@@ -13,10 +13,16 @@ pub enum Run {
         /// 程序启动前采集普通文件，可重复指定
         #[arg(long, value_name = "FILE")]
         before: Vec<PathBuf>,
+        /// 启动前采集并保存托管副本，可重复指定
+        #[arg(long, value_name = "FILE")]
+        copy_before: Vec<PathBuf>,
         /// 主进程退出后采集普通文件，声明时可以不存在，可重复指定
         #[arg(long, value_name = "FILE")]
         after: Vec<PathBuf>,
-        /// 只记录文件大小，后续校验不追溯补写历史哈希
+        /// 主进程退出后采集并保存托管副本，可重复指定
+        #[arg(long, value_name = "FILE")]
+        copy_after: Vec<PathBuf>,
+        /// 对 --before 和 --after 只记录大小，托管副本始终计算哈希
         #[arg(long)]
         defer_hash: bool,
         /// PROGRAM [ARG…]，程序路径和原样参数。参数与输出会保存，标准输入为 EOF
@@ -29,6 +35,9 @@ pub enum Run {
         run_id: String,
         /// 工作树内外的普通文件，原有记录保持不变
         file: PathBuf,
+        /// 保存本次关联的托管副本，计算 SHA-256
+        #[arg(long, conflicts_with = "defer_hash")]
+        copy: bool,
         /// 只记录文件大小，延后计算当前哈希
         #[arg(long)]
         defer_hash: bool,
@@ -38,9 +47,9 @@ pub enum Run {
         /// 提交时返回的运行标识
         run_id: String,
     },
-    /// 按 Run ID 读取运行结果与启动时的工作空间信息
+    /// 按 Run ID 读取运行结果、启动时的工作空间信息和托管副本路径
     Result {
-        /// 计算原路径当前的 SHA-256，与已记录的哈希比较
+        /// 分别校验原文件和托管副本，比较当前与采集时的 SHA-256
         #[arg(long)]
         verify: bool,
         /// 提交时返回的运行标识
@@ -54,7 +63,9 @@ impl Run {
             Self::Start {
                 mut command,
                 before,
+                copy_before,
                 after,
+                copy_after,
                 defer_hash,
             } => {
                 let program = command.remove(0);
@@ -64,7 +75,9 @@ impl Run {
                     command,
                     run::FilePlan {
                         before,
+                        copy_before,
                         after,
+                        copy_after,
                         defer_hash,
                     },
                 ))
@@ -72,10 +85,11 @@ impl Run {
             Self::Attach {
                 run_id,
                 file,
+                copy,
                 defer_hash,
             } => print_result(
                 resolve_directory(directory)
-                    .and_then(|dir| run::attach(&run_id, &dir, &file, defer_hash)),
+                    .and_then(|dir| run::attach(&run_id, &dir, &file, defer_hash, copy)),
             ),
             Self::Status { run_id } => {
                 print_result(resolve_directory(directory).and_then(|_| run::status(&run_id)))

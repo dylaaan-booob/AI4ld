@@ -176,3 +176,17 @@ ai4ld run result "$id" --verify
 - `run result` 的 `file_plan` 保留提交声明，`files` 列出实际采集尝试。启动失败时不会执行退出后采集。主进程正常、非零或因信号退出时都会尝试采集，结算不等待派生进程关闭输出流。
 - 每条记录包含采集阶段 `phase`（`before`、`after` 或 `supplement`）、原文件的绝对路径 `path`、实际采集时间 `observed_at_ms`（Unix 毫秒）、字节数 `size` 和可取得的 `sha256`。失败原因保存在 `error`，未取得的事实为 `null`。采集或校验失败产生 `run_file_failed` 警告，程序退出结果不变。后续查询也会报告采集失败。
 - 对大文件可在 `run start` 或 `run attach` 使用 `--defer-hash` 跳过本次内容读取。查询时 `current.readable` 表示当前能否打开原路径的普通文件。加上 `--verify` 才计算当前的 `current.sha256` 并给出校验时间 `current.verified_at_ms`。两次哈希都可用时，`current.matches` 表示是否相同，否则为 `null`。本次校验不补写历史哈希。需要保存新的观察结果时使用 `run attach`。
+
+### 保存和读取托管副本
+
+要保留某次关联的实际内容，在提交时用 `--copy-before` 或 `--copy-after` 指定文件，事后补充时用 `run attach --copy`。以下示例保存 `data` 被覆盖前后的内容，只记录 `report.csv` 的大小。将 `id` 设为回执中的 Run ID 后，再保存评估结果。
+
+```sh
+ai4ld -C "$HOME/proof/计算" run start --copy-before data --copy-after data --after report.csv --defer-hash -- /bin/sh ./train.sh
+ai4ld -C "$HOME/资料" run attach "$id" '评估结果.csv' --copy
+ai4ld run result "$id" --verify
+```
+
+- 保存副本时，AI4ld 用同一批字节计算大小和 SHA-256。相同内容在 Run Store 中只保存一份，每次关联各自保留路径、阶段和时间。主进程退出后采集的副本不会随派生进程的后续写入而改变。`run start --defer-hash` 只影响 `--before` 和 `--after`。`run attach` 的 `--copy` 与 `--defer-hash` 互斥。
+- 从任何有效目录运行 `ai4ld run result "$id"`，按 `files` 中的 `phase`、`path` 和 `observed_at_ms` 找到目标关联。用 `copy.path` 的绝对路径直接读取文件，例如将该值赋给 `saved` 后执行 `cat "$saved" > restored.bin`。文件内容不进入控制消息或 JSON。服务退出、解除注册或移除仓库后仍可读取副本。请勿修改共享副本。
+- `copy.readable` 与 `current.readable` 分别表示托管副本和原路径当前能否打开。`--verify` 还会分别给出 `copy.matches` 和 `current.matches`，可据此核对两者与采集时的内容。原路径变化不会改写原有记录。未请求或未成功保存时 `copy` 为 `null`，即使记录了哈希也无法据此恢复文件。复制或校验失败时报告 `run_file_failed` 警告，保留已取得的证据和程序退出结果。

@@ -12,7 +12,7 @@ use std::{
     time::SystemTime,
 };
 
-pub use files::{Association, Current, FilePlan, Phase, attach};
+pub use files::{Association, Current, FilePlan, ManagedCopy, Phase, attach};
 pub use ipc::{SERVICE_MODE, serve};
 
 #[derive(Serialize, Deserialize)]
