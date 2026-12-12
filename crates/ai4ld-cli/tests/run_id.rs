@@ -88,6 +88,8 @@ fn concurrent_submissions_share_one_attempt_then_a_new_id_repeats_the_experiment
                 "start",
                 "--run-id",
                 &ID.to_lowercase(),
+                "--before",
+                "missing",
                 "--",
                 "./other",
                 "changed",
@@ -98,6 +100,7 @@ fn concurrent_submissions_share_one_attempt_then_a_new_id_repeats_the_experiment
     std::fs::write(s.path("release"), "").unwrap();
     let original = s.finished(ID);
     assert_eq!(original["exit_code"], 4);
+    assert_eq!(original["files"], serde_json::json!([]));
     s.wait_for_exit();
     assert_eq!(retry(), s.json(".", &["run", "status", ID]));
     assert_eq!(s.json(".", &["run", "result", ID]), original);

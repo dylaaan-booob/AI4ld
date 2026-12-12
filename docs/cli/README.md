@@ -174,4 +174,20 @@ id_file=$(mktemp) && uuidgen > "$id_file" && printf '%s\n' "$id_file" &&
 
 执行服务在检查工作空间之前登记 ID。并发或稍后重提同一 ID 只返回原运行的 `status`，其中 `preparing` 表示仍在准备，尚未确认程序启动。若原尝试启动失败，重提仍以退出码 1 返回原诊断。工作空间检查未完成时，记录中的目录和程序来自提交请求，项目与 Git 信息尚不可用。
 
-重提不会比较或替换目录、程序、参数和环境，也不会再次准备或执行。修正错误后重试或重复相同实验均需使用新 ID。
+重提不会比较或替换目录、程序、参数、环境和文件声明，也不会再次准备或执行。修正错误后重试或重复相同实验均需使用新 ID。
+
+### 关联运行文件
+
+在提交时用 `--before` 和 `--after` 分别声明要在程序启动前、主进程退出后采集的普通文件。两项都可以重复指定，支持工作树内外的路径。相对路径以提交时的执行目录为基准。下面的命令在程序覆盖 `data` 前后各采集一次，另声明一份可能尚未生成的报告。
+
+```sh
+ai4ld -C "$HOME/proof/计算" run start --before data --after data --after report.csv -- /bin/sh ./train.sh
+ai4ld -C "$HOME/资料" run attach "$id" '评估结果.csv'
+ai4ld run result "$id" --verify
+```
+
+将 `id` 设为回执中的 Run ID。`run attach` 从本次调用的工作目录解析路径，补充一条独立记录。文件关联只记录采集时观察到的事实，无法据此确认程序实际使用了哪些内容。
+
+- `run result` 的 `file_plan` 保留提交声明，`files` 列出实际采集尝试。启动失败时不会执行退出后采集。主进程正常、非零或因信号退出时都会尝试采集，结算不等待派生进程关闭输出流。
+- 每条记录包含采集阶段 `phase`（`before`、`after` 或 `supplement`）、原文件的绝对路径 `path`、实际采集时间 `observed_at_ms`（Unix 毫秒）、字节数 `size` 和可取得的 `sha256`。失败原因保存在 `error`，未取得的事实为 `null`。采集或校验失败产生 `run_file_failed` 警告，程序退出结果不变。后续查询也会报告采集失败。
+- 对大文件可在 `run start` 或 `run attach` 使用 `--defer-hash` 跳过本次内容读取。查询时 `current.readable` 表示当前能否打开原路径的普通文件。加上 `--verify` 才计算当前的 `current.sha256` 并给出校验时间 `current.verified_at_ms`。两次哈希都可用时，`current.matches` 表示是否相同，否则为 `null`。本次校验不补写历史哈希。需要保存新的观察结果时使用 `run attach`。

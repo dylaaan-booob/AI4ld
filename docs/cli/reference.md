@@ -231,6 +231,7 @@ Usage: ai4ld run [OPTIONS] <COMMAND>
 
 Commands:
   start   在注册工作树中启动程序，确认启动后返回 Run ID
+  attach  按本次工作目录补充文件关联，记录补充时的内容
   status  按 Run ID 查询启动、运行和退出状态
   result  按 Run ID 读取运行结果与启动时的工作空间信息
   help    Print this message or the help of the given subcommand(s)
@@ -264,6 +265,42 @@ Options:
 
       --run-id <UUID>
           预先保存的 UUID，省略时自动生成。失联后用原 ID 查询或重提，重新执行请换新 ID
+
+      --before <FILE>
+          程序启动前采集普通文件，可重复指定
+
+      --after <FILE>
+          主进程退出后采集普通文件，声明时可以不存在，可重复指定
+
+      --defer-hash
+          只记录文件大小，后续校验不追溯补写历史哈希
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld run attach`
+
+```text
+按本次工作目录补充文件关联，记录补充时的内容
+
+Usage: ai4ld run attach [OPTIONS] <RUN_ID> <FILE>
+
+Arguments:
+  <RUN_ID>
+          提交前保存或提交时返回的运行标识
+
+  <FILE>
+          工作树内外的普通文件，原有记录保持不变
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --defer-hash
+          只记录文件大小，延后计算当前哈希
 
   -h, --help
           Print help
@@ -306,6 +343,9 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+      --verify
+          计算原路径当前的 SHA-256，与已记录的哈希比较
 
   -h, --help
           Print help

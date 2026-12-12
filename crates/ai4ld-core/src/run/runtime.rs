@@ -1,4 +1,4 @@
-use super::{Receipt, RunResult, RunWorkspace, State, Status, Submission, now_ms, store};
+use super::{Phase, Receipt, RunResult, RunWorkspace, State, Status, Submission, now_ms, store};
 use crate::{Error, ErrorKind, Report, Repository, Result, Worktree, git, resolve_directory};
 use std::{os::unix::process::ExitStatusExt, process::Stdio};
 use tokio::process::{Child, Command};
@@ -25,6 +25,8 @@ fn initial_record(request: &Submission) -> Result<RunResult> {
         },
         program: request.program.clone().into(),
         args: request.args.clone(),
+        file_plan: request.file_plan.clone(),
+        files: vec![],
         directory: request.directory.clone(),
         workspace: None,
     })
@@ -92,7 +94,8 @@ pub(super) fn launch(request: Submission) -> (Result<Report<Receipt>>, Option<Ru
     let prepared = git::CALLER_ENV.sync_scope(request.environment.clone(), || {
         prepare(&request, &mut record)
     });
-    let (child, mut warnings) = match prepared.and_then(|report| {
+    let (child, mut warnings) = match prepared.and_then(|mut report| {
+        report.warnings.extend(record.capture(Phase::Before));
         spawn(&record, request.environment).map(|child| (child, report.warnings))
     }) {
         Ok(child) => child,
@@ -158,7 +161,11 @@ impl Running {
             self.record.status.exit_code = exit.code();
             self.record.status.signal = exit.signal();
             self.record.status.state = State::Finished;
-            let _ = tokio::task::spawn_blocking(move || store::save(&self.record)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                self.record.capture(Phase::After);
+                store::save(&self.record)
+            })
+            .await;
         }
     }
 }

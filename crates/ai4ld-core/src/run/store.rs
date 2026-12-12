@@ -1,4 +1,4 @@
-use super::{RunResult, Status};
+use super::{Association, RunResult, Status};
 use crate::{Error, ErrorKind, Result, storage};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
@@ -27,7 +27,7 @@ pub(super) fn claim(record: &RunResult) -> Result<Option<Status>> {
     let path = dir.join("runs.sqlite");
     let db = Connection::open(&path).map_err(|e| problem(&path, e))?;
     db.execute(
-        "CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, record TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, record TEXT NOT NULL, supplements TEXT NOT NULL DEFAULT '[]')",
         [],
     )
     .map_err(|e| problem(&path, e))?;
@@ -93,4 +93,34 @@ pub(super) fn create_logs(record: &RunResult) -> Result<(fs::File, fs::File)> {
     fs::create_dir(dir).map_err(|e| problem(dir, e))?;
     let create = |path: &Path| fs::File::create_new(path).map_err(|e| problem(path, e));
     Ok((create(&record.stdout)?, create(&record.stderr)?))
+}
+
+// A later runtime save must not overwrite a concurrent supplement.
+pub(super) fn append(id: &str, file: &Association) -> Result<()> {
+    let path = root()?.join("runs.sqlite");
+    let data = serde_json::to_string(file).map_err(|e| problem(&path, e))?;
+    let changed = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .and_then(|db| db.execute(
+            "UPDATE runs SET supplements = json_insert(supplements, '$[#]', json(?2)) WHERE run_id = ?1",
+            params![id, data],
+        ))
+        .map_err(|e| problem(&path, e))?;
+    if changed != 1 {
+        return Err(problem(&path, "运行记录缺失"));
+    }
+    Ok(())
+}
+
+pub(super) fn supplements(id: &str) -> Result<Vec<Association>> {
+    let path = root()?.join("runs.sqlite");
+    let data: String = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|db| {
+            db.query_row(
+                "SELECT supplements FROM runs WHERE run_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+        })
+        .map_err(|e| problem(&path, e))?;
+    serde_json::from_str(&data).map_err(|e| problem(&path, e))
 }

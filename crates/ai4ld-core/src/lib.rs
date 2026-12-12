@@ -56,6 +56,7 @@ pub enum ErrorKind {
     ProjectUnavailable,
     RunNotFound,
     RunStore,
+    RunFile,
     Runtime,
     ProgramStart,
     Git,

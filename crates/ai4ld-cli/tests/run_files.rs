@@ -1,0 +1,221 @@
+mod common;
+#[path = "common/run.rs"]
+mod run;
+
+use run::RunSandbox;
+use std::fs;
+
+const ROOT: &str = "Research/study/main";
+const C: &str = "6b23c0d5f35d1b11f9b683f0b0a617355deb11277d91ae091d399c655b87940d";
+const D: &str = "3f39d5c348e5b79d06e842c114e6cc571583bbf44e4b0ebfda1a01ec05745d43";
+const E: &str = "a9f51566bd6705f7ea6ad54bb9deb449f795582d6529a0e22207b8981233ec58";
+
+#[test]
+fn each_association_keeps_the_content_observed_at_its_own_time() {
+    let s = RunSandbox::new();
+    let dir = "Research/study/main/研究";
+    fs::create_dir(s.path(dir)).unwrap();
+    let file = s.path(dir).join("data");
+    fs::write(&file, "C").unwrap();
+    let receipt = s.json(
+        ".",
+        &[
+            "-C",
+            dir,
+            "run",
+            "start",
+            "--before",
+            "data",
+            "--after",
+            "data",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf D > data; exit 4",
+        ],
+    );
+    let id = receipt["run_id"].as_str().unwrap();
+    let settled = s.finished(id);
+    assert_eq!(settled["exit_code"], 4);
+    assert_eq!(settled["files"][0]["sha256"], C);
+    assert_eq!(settled["files"][1]["sha256"], D);
+
+    fs::write(&file, "E").unwrap();
+    s.json(".", &["-C", ROOT, "run", "attach", id, "研究/data"]);
+    let result = s.json(".", &["run", "result", id]);
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    for (association, (phase, digest)) in
+        files
+            .iter()
+            .zip([("before", C), ("after", D), ("supplement", E)])
+    {
+        assert_eq!(association["phase"], phase);
+        assert_eq!(association["sha256"], digest);
+        assert_eq!(association["size"], 1);
+        assert_eq!(association["path"], file.to_str().unwrap());
+    }
+    let time = |i: usize| files[i]["observed_at_ms"].as_u64().unwrap();
+    assert!(time(0) <= result["started_at_ms"].as_u64().unwrap());
+    assert!(result["exited_at_ms"].as_u64().unwrap() <= time(1));
+    assert!(time(1) <= time(2));
+
+    let checked = s.json(".", &["run", "result", id, "--verify"]);
+    for (i, matches) in [false, false, true].iter().enumerate() {
+        let current = &checked["files"][i]["current"];
+        assert_eq!(current["readable"], true);
+        assert_eq!(current["sha256"], E);
+        assert_eq!(current["matches"], *matches);
+    }
+
+    s.json(ROOT, &["project", "unregister"]);
+    fs::remove_file(&file).unwrap();
+    let missing = s.cli(".", &["run", "result", id, "--verify"]);
+    let result: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    for (i, hash) in [C, D, E].iter().enumerate() {
+        let past = &result["files"][i];
+        assert_eq!(past["sha256"], *hash);
+        assert_eq!(past["current"]["readable"], false);
+        assert!(past["current"]["matches"].is_null());
+    }
+    let warning: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
+    assert_eq!(warning["level"], "warning");
+    assert_eq!(warning["code"], "run_file_failed");
+}
+
+#[test]
+fn checking_the_current_file_never_backdates_a_deferred_hash() {
+    let s = RunSandbox::new();
+    let external = s.path("外部 数据");
+    fs::write(&external, "C").unwrap();
+    let receipt = s.json(
+        ROOT,
+        &[
+            "run",
+            "start",
+            "--before",
+            external.to_str().unwrap(),
+            "--defer-hash",
+            "--",
+            "/usr/bin/true",
+        ],
+    );
+    let id = receipt["run_id"].as_str().unwrap();
+    let settled = s.finished(id);
+    let original = &settled["files"][0];
+    assert_eq!(original["size"], 1);
+    assert!(original["sha256"].is_null());
+    fs::write(&external, "E").unwrap();
+    let checked = s.json(".", &["run", "result", id, "--verify"]);
+    let file = &checked["files"][0];
+    assert!(file["sha256"].is_null());
+    assert_eq!(file["current"]["sha256"], E);
+    assert!(file["current"]["matches"].is_null());
+    assert!(
+        file["current"]["verified_at_ms"].as_u64().unwrap()
+            >= settled["exited_at_ms"].as_u64().unwrap()
+    );
+    assert_eq!(s.json(".", &["run", "result", id]), settled);
+}
+
+#[test]
+fn failed_associations_survive_the_caller_and_do_not_change_a_signal_exit() {
+    let s = RunSandbox::new();
+    let started = s.cli(
+        ROOT,
+        &[
+            "run",
+            "start",
+            "--before",
+            ".",
+            "--after",
+            "new",
+            "--after",
+            "missing",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf D > new; kill -TERM $$",
+        ],
+    );
+    let receipt: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    let id = receipt["run_id"].as_str().unwrap();
+    let warning = |stderr: &[u8]| {
+        let value: serde_json::Value = serde_json::from_slice(stderr).unwrap();
+        assert_eq!(value["level"], "warning");
+        assert_eq!(value["run_id"], id);
+        assert_eq!(value["code"], "run_file_failed");
+    };
+    warning(&started.stderr);
+    s.wait_for_exit();
+    let out = s.cli(".", &["run", "result", id]);
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["signal"], 15);
+    assert_eq!(result["files"][0]["size"], serde_json::Value::Null);
+    assert_eq!(result["files"][1]["sha256"], D);
+    assert_eq!(result["files"][2]["phase"], "after");
+    assert!(result["files"][2]["observed_at_ms"].is_null());
+    assert!(result["files"][2]["error"].is_string());
+    let stderr = std::str::from_utf8(&out.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 2);
+    stderr.lines().for_each(|line| warning(line.as_bytes()));
+    warning(&s.cli(".", &["run", "attach", id, "absent"]).stderr);
+    s.failure(
+        ".",
+        &["run", "attach", "missing", "absent"],
+        "run_not_found",
+    );
+}
+
+#[test]
+fn pending_output_and_concurrent_supplements_are_independent_of_settlement() {
+    let s = RunSandbox::new();
+    let script = r#"
+        echo "$$ $PPID" > "$HOME/pids"
+        for i in {1..200}; do
+            if [ -e release ]; then printf D > result; exit 0; fi
+            /bin/sleep 0.05
+        done
+        exit 1
+    "#;
+    let receipt = s.json(
+        ROOT,
+        &[
+            "run",
+            "start",
+            "--after",
+            "result",
+            "--",
+            "/bin/bash",
+            "-c",
+            script,
+        ],
+    );
+    let id = receipt["run_id"].as_str().unwrap();
+    let running = s.json(".", &["run", "result", id]);
+    assert_eq!(running["file_plan"]["after"], serde_json::json!(["result"]));
+    assert_eq!(running["files"], serde_json::json!([]));
+    std::thread::scope(|scope| {
+        for path in ["a", "b"] {
+            fs::write(s.path(path), "C").unwrap();
+            let s = &s;
+            scope.spawn(move || {
+                let file = s.json(".", &["run", "attach", id, path]);
+                assert_eq!(file["sha256"], C);
+            });
+        }
+    });
+    fs::write(s.path(ROOT).join("release"), "").unwrap();
+    let settled = s.finished(id);
+    let files = settled["files"].as_array().unwrap();
+    assert_eq!(settled["exit_code"], 0);
+    assert_eq!(files.len(), 3);
+    for (path, digest) in [("a", C), ("b", C), ("Research/study/main/result", D)] {
+        assert!(
+            files
+                .iter()
+                .any(|file| file["path"] == s.path(path).to_str().unwrap()
+                    && file["sha256"] == digest)
+        );
+    }
+}
