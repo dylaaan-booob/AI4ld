@@ -29,6 +29,14 @@ pub struct Receipt {
     pub paper_id: Option<Uuid>,
     pub completion_id: Option<Uuid>,
     pub delivery: Option<completion::Delivery>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub additional_deliveries: Vec<DeliveryReceipt>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeliveryReceipt {
+    pub completion_id: Uuid,
+    pub delivery: completion::Delivery,
 }
 
 #[derive(Debug, Serialize)]
@@ -40,6 +48,24 @@ pub struct DecisionRecord {
     pub decision: Decision,
     pub paper_id: Option<Uuid>,
     pub paper_exists: bool,
+}
+
+fn handled_alias(
+    db: &Connection,
+    current: Uuid,
+    handled: &HashMap<Uuid, usize>,
+) -> rusqlite::Result<Option<usize>> {
+    db.prepare("SELECT candidate_id FROM candidates WHERE current_id=?1")
+        .and_then(|mut stmt| {
+            let mut aliases = stmt.query([current])?;
+            while let Some(row) = aliases.next()? {
+                let alias: Uuid = row.get(0)?;
+                if let Some(&index) = handled.get(&alias) {
+                    return Ok(Some(index));
+                }
+            }
+            Ok(None)
+        })
 }
 
 impl Library {
@@ -103,28 +129,18 @@ impl Library {
                 paper_id: None,
                 completion_id: None,
                 delivery: None,
+                additional_deliveries: vec![],
             };
             let mut pending = None;
+            let mut merged = None;
             if let Some((current, result)) = origin {
-                let previous = tx
-                    .prepare("SELECT candidate_id FROM candidates WHERE current_id=?1")
-                    .and_then(|mut stmt| {
-                        let mut aliases = stmt.query([current])?;
-                        while let Some(row) = aliases.next()? {
-                            let alias: Uuid = row.get(0)?;
-                            if let Some(&index) = handled.get(&alias) {
-                                return Ok(Some(index));
-                            }
-                        }
-                        Ok(None)
-                    })
-                    .map_err(|e| self.problem(e))?;
+                let previous =
+                    handled_alias(&tx, current, &handled).map_err(|e| self.problem(e))?;
                 if let Some(index) = previous {
                     value[index].candidate_id = Some(current);
                     value[index].requested_ids.push(id);
                     continue;
                 }
-                handled.insert(current, value.len());
                 receipt.outcome = match decision {
                     Decision::Pending => Outcome::Pending,
                     Decision::Excluded => Outcome::Excluded,
@@ -143,6 +159,7 @@ impl Library {
                             } else {
                                 outcome
                             };
+                            handled.insert(current, value.len());
                             value.push(receipt);
                             continue;
                         }
@@ -159,18 +176,23 @@ impl Library {
                     )
                     .map_err(|e| self.problem(e))?;
                 receipt.candidate_id = Some(current);
-                handled.insert(current, value.len());
-                let encoded = encode(&decision).map_err(|e| self.problem(e))?;
-                tx.execute(
-                    "UPDATE candidates SET decision=?2 WHERE candidate_id=?1",
-                    params![current, encoded],
-                )
-                .map_err(|e| self.problem(e))?;
-                tx.execute(
-                    "INSERT INTO screening_decisions VALUES(?1,?2,?3,?4,?5,?6)",
-                    params![current, id, result, now() as i64, encoded, receipt.paper_id],
-                )
-                .map_err(|e| self.problem(e))?;
+                if decision == Decision::Selected {
+                    merged = handled_alias(&tx, current, &handled).map_err(|e| self.problem(e))?;
+                }
+                handled.insert(current, merged.unwrap_or(value.len()));
+                if !merged.is_some_and(|index| value[index].paper_id.is_some()) {
+                    let encoded = encode(&decision).map_err(|e| self.problem(e))?;
+                    tx.execute(
+                        "UPDATE candidates SET decision=?2 WHERE candidate_id=?1",
+                        params![current, encoded],
+                    )
+                    .map_err(|e| self.problem(e))?;
+                    tx.execute(
+                        "INSERT INTO screening_decisions VALUES(?1,?2,?3,?4,?5,?6)",
+                        params![current, id, result, now() as i64, encoded, receipt.paper_id],
+                    )
+                    .map_err(|e| self.problem(e))?;
+                }
             }
             tx.commit().map_err(|e| self.problem(e))?;
             if let Some(pending) = pending {
@@ -186,7 +208,30 @@ impl Library {
                     }
                 });
             }
-            value.push(receipt);
+            if let Some(index) = merged {
+                let earlier = &mut value[index];
+                earlier.candidate_id = receipt.candidate_id;
+                earlier.requested_ids.push(id);
+                earlier.paper_id = receipt.paper_id;
+                if earlier.outcome != Outcome::Created {
+                    earlier.outcome = receipt.outcome;
+                }
+                if let (Some(completion_id), Some(delivery)) =
+                    (receipt.completion_id, receipt.delivery)
+                {
+                    if earlier.completion_id.is_some() {
+                        earlier.additional_deliveries.push(DeliveryReceipt {
+                            completion_id,
+                            delivery,
+                        });
+                    } else {
+                        earlier.completion_id = Some(completion_id);
+                        earlier.delivery = Some(delivery);
+                    }
+                }
+            } else {
+                value.push(receipt);
+            }
         }
         Ok(Report { value, warnings })
     }
