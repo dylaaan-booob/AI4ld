@@ -808,7 +808,7 @@ fn online_concurrent_selections_and_reselection_share_only_live_paper_notes() {
     let project = "Research/study/main";
     let research = s.path(project).join("WORKSPACE.md");
     let original = fs::read(&research).unwrap();
-    let doi = "10.1038/nature12373";
+    let doi = "10.3390/su16177745";
     let session = s.json(".", &["search", "session", "create"]);
     let session = session["session_id"].as_str().unwrap();
     s.json(
@@ -826,6 +826,13 @@ fn online_concurrent_selections_and_reselection_share_only_live_paper_notes() {
     let candidates = s.json(".", &["search", "candidates", session]);
     let id = candidates[0]["candidate_id"].as_str().unwrap();
     s.wait_for_exit();
+    // The real Crossref search supplied the candidate. Refuse further provider
+    // access locally so completion failures cannot race the deletion preview.
+    fs::write(
+        s.path("Library/Application Support/AI4ld/private"),
+        "blocked",
+    )
+    .unwrap();
     let select = |dir: &str| s.json(dir, &["search", "select", session, id, session, id]);
     let (a, b) = thread::scope(|scope| {
         let first = scope.spawn(|| select(project));
@@ -837,6 +844,39 @@ fn online_concurrent_selections_and_reselection_share_only_live_paper_notes() {
     assert_ne!(a[0]["outcome"] == "created", b[0]["outcome"] == "created");
     let lib = Library::in_app_dir(&s.path("Library/Application Support/AI4ld"));
     let paper = lib.get(doi).unwrap().paper_id;
+    let created = if a[0]["outcome"] == "created" {
+        &a[0]
+    } else {
+        &b[0]
+    };
+    assert_eq!(created["delivery"], "accepted");
+    let task = s.json(
+        project,
+        &[
+            "completion",
+            "wait",
+            created["completion_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(task["state"], "failed");
+    let attempts = task["attempts"].as_array().unwrap();
+    assert!(
+        attempts
+            .iter()
+            .any(|a| a["target"]["provider"] == "openalex" && a["target"]["purpose"] == "exact")
+    );
+    assert!(
+        attempts
+            .iter()
+            .any(|a| a["target"]["provider"] == "crossref" && a["target"]["purpose"] == "reverse")
+    );
+    assert_eq!(
+        s.json(".", &["completion", "history", &paper.to_string()])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     lib.save_note(paper, &lib.read_note(paper).unwrap(), "Keep")
         .unwrap();
     assert_eq!(select(project)[0]["paper_id"], paper.to_string());
