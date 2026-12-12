@@ -216,6 +216,31 @@ ai4ld search candidate "$candidate_id" --abstract
 
 这些读取均不唤起执行服务。整体删除调查会撤回该调查的在途检索，并清除其历史、关系和候选。其他调查、共享文献和笔记继续保留。
 
+### 逐项筛选候选文献
+
+```sh
+ai4ld search select "$session_id" "$first" "$second"
+ai4ld search exclude "$session_id" "$second"
+ai4ld search pending "$session_id" "$second"
+ai4ld search candidate "$first"
+```
+
+三条筛选命令都接受一个或多个候选 ID，按给定顺序处理。再次发现同一文献会保留这次调查的决定。其他调查独立筛选。排除或恢复待定只改变本调查的决定，已收录文献仍能从检索取得可靠增补。选入不修改项目或科研文件。
+
+可靠的直接身份或已核实的版本关系可归并候选。仅在归并时优先保留 `selected`，其次是 `excluded`、`pending`。之后可以通过任一原 ID 重新决定整篇文献的状态。同批重复操作只执行一次，回执的 `requested_ids` 列出不同的请求 ID，`candidate_id` 表示当前去向。用旧 ID 查看 `candidate` 时，`original_results` 给出该 ID 当时关联的结果 ID，可用 `search result` 复核各次证据。整篇文献的 `decisions` 保留决定时间、请求及当时的候选、结果和 Paper UUID。对选入记录，`paper_exists` 表示当时的文献是否仍在库中。
+
+`match_status` 表示当前匹配情况，取值为 `clues_only`、`unmatched`、`matched` 或 `conflict`。当前匹配的 UUID 见 `paper_id`。删除文献后，历史选入及旧引用仍指向原 UUID。读取和重新发现不会重建文献。再次明确选入时，按当前库中情况复用或新建，旧笔记和旧引用不会迁移。
+
+`select` 在提交每一项时重新核对候选和当前文献库。仅有 OpenAlex Work 线索时，由执行服务按需精查并核对出版位置。内部查证不增加检索历史，也不替代 PMLR 官方核验。新建文献须有可靠直接标识和可用题名。若一项包含多条合格预印本，按首次发现顺序收录，保留各自的书目。
+
+命令成功时返回 JSON 数组，即使部分候选未选入也退出 0。请逐项读取 `outcome`。
+
+- `created`、`reused`、`supplemented`、`promoted` 分别表示新建、复用、增补和晋升，均返回 `paper_id`。
+- `insufficient_evidence` 表示证据不足，`verification_unavailable` 表示无法通过执行服务查证，`verification_failed` 携带具体查证问题。`conflict` 提供冲突原因和各标识当前的归属。`not_found` 表示本调查没有这个候选。失败项保留原决定，不影响其他成功项。
+- `excluded` 和 `pending` 表示排除或恢复待定。调查不存在时整条命令失败，退出 1。
+
+首次收录或后续选入、检索带来新增适用目标时，文献变更和补全责任同时保存。选入回执中的 `completion_id` 和 `delivery` 表示本次补全和交付情况，无新增责任时为空。接管成功后即可取得文献 UUID，无需等补全结束。交付受阻或无法确认时保留已收录结果并给出警告。检索概要的 `first_delivery_problem` 给出首项交付问题的补全 ID。用 `completion history "$paper_id"` 查看各次结局，必要时用 `library complete "$paper_id"` 接续。单纯重选和其他联网操作不会重放遗留任务。整体删除调查会停止后续筛选和在途查证，已经提交的文献、笔记和补全继续保留。
+
 ### 沿 OpenAlex 引用链或相似性继续检索
 
 每次查询指定一个种子。用 `--work-id` 核对返回的 Work ID，或用 `--doi` 核对顶层 DOI。仅命中某个出版位置时不能确认种子。查询不受关注来源限制，支持 `--background`。种子核实、分批取证和重试都属于同一次检索。
