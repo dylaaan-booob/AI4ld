@@ -1,13 +1,34 @@
 use crate::run::RunSandbox;
-use serde_json::json;
-use std::fs;
+use std::{
+    fs,
+    time::{Duration, SystemTime},
+};
 
-// Model a prior Retry-After. No request should leave the sandbox before cancellation.
-pub fn cool_crossref(s: &RunSandbox) {
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(50);
+// Keep cancellation tests queued inside the 60s budget. Longer cooling
+// rejects the request locally, so delivery tests can check service_limit.
+pub fn hold_for_cancel(s: &RunSandbox) {
+    cool_services(s, Duration::from_secs(50));
+}
+
+pub fn cool_services(s: &RunSandbox, duration: Duration) {
+    let deadline = SystemTime::now() + duration;
+    let services = [
+        "arxiv-service",
+        "crossref-service",
+        "europe-pmc-service",
+        "ncbi-service",
+        "openalex-service",
+        "opencitations-service",
+        "pmlr-service",
+        "rxiv-service",
+    ];
+    let cooldowns = services
+        .map(|name| (name, deadline))
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
     fs::write(
         s.path("Library/Application Support/AI4ld/provider-cooldowns.json"),
-        json!({"crossref-service":deadline}).to_string(),
+        serde_json::to_vec(&cooldowns).unwrap(),
     )
     .unwrap();
 }

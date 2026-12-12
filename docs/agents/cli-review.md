@@ -6,7 +6,15 @@
 scripts/review-cli "$sha"
 ```
 
-脚本打印完整提交 SHA，用 Git 归档建立临时源码副本，在独立的 Cargo 输出目录中运行该提交的 CLI 测试。审查报告记录 SHA 和实际运行的用例。未提交的改动不在归档内，开发中验证本地修改用 `cargo test --locked -p ai4ld-cli`。
+脚本打印完整提交 SHA，用 Git 归档建立临时源码副本，在独立的 Cargo 输出目录中运行该提交的 CLI 测试。审查报告记录 SHA 和实际运行的用例。未提交的改动不在归档内，开发中验证本地修改用 `scripts/test-offline -p ai4ld-cli`。
+
+## 离线执行边界
+
+在 Apple Silicon macOS 上，首次构建或锁文件变化后，先在允许联网的环境运行 `cargo fetch --locked --target aarch64-apple-darwin` 准备依赖。CI 在离线测试前运行全目标 Clippy，已准备工作区依赖。
+
+`scripts/test-offline --workspace` 运行锁定的工作区测试。它同时使用 Cargo 的离线解析和 macOS 的 `sandbox-exec`，禁止测试进程及其子进程向 IP 地址发起连接，包含环回 TCP。Unix socket、进程间通信和受控传输可用。缺少依赖或无法启用沙盒时命令失败。直接运行 `cargo test` 不提供进程级网络限制。
+
+归档的默认组、离线 `--case` 和仓库外探针都使用这层限制。CLI 样本独立设置 HOME、Git 和应用目录。取消场景用短冷却维持等待，交付场景用超过执行预算的冷却核对 `service_limit`。新增访问服务时更新共享的测试冷却清单。意外的 `network` 错误不能证明预期的冷却或访问失败。
 
 ## 按需验收
 
@@ -33,7 +41,7 @@ scripts/review-cli "$sha" --case rxiv_guide_configuration_and_invalid_combinatio
   --case online_rxiv_biorxiv_interval_and_medrxiv_exact
 ```
 
-前两例离线核对命令、范围配置、真实 IPC 后台结局，以及受控区间和 Exact 写入后跨进程选入、晋升、笔记和首次公开日期。预置服务冷却验证补全交付及定向刷新失败。在线例匿名按 bioRxiv 2025-03-21 至 03-28 的 `cell_biology` 取前两行，再向 medRxiv 精查 `10.1101/2020.09.09.20191205`，核实修订和正式声明。两站共享同一主机，请串行运行。`cargo test --locked -p ai4ld-core --lib '::rxiv'` 另核对受控分页、跨页竞争声明、修订书目、自动补全、请求共享、单订阅取消和跨重启冷却。
+前两例离线核对命令、范围配置、真实 IPC 后台结局，以及受控区间和 Exact 写入后跨进程选入、晋升、笔记和首次公开日期。预置服务冷却验证补全交付及定向刷新失败。在线例匿名按 bioRxiv 2025-03-21 至 03-28 的 `cell_biology` 取前两行，再向 medRxiv 精查 `10.1101/2020.09.09.20191205`，核实修订和正式声明。两站共享同一主机，请串行运行。`scripts/test-offline -p ai4ld-core --lib '::rxiv'` 另核对受控分页、跨页竞争声明、修订书目、自动补全、请求共享、单订阅取消和跨重启冷却。
 
 ### arXiv 验收
 
@@ -43,7 +51,7 @@ scripts/review-cli "$sha" --case arxiv_exact_guide_and_local_validation_distingu
   --case online_arxiv_latest_select_then_verify_v1
 ```
 
-前两例离线。跨目录用例由受控 Atom 写入候选，在隔离 HOME 预置服务冷却，验证真实 CLI 的选入、补全交付、指定修订刷新及失败结局。在线例通过公开 API 按裸号查 `1706.03762`，选入后再精查 `1706.03762v1`。运行期间避免并发使用 arXiv 旧版 API。限流时记录原样本和已完成步骤。执行 `cargo test --locked -p ai4ld-core --lib arxiv` 可核对受控的修订匹配、晋升、日期更正、单连接限速及请求共享。
+前两例离线。跨目录用例由受控 Atom 写入候选，在隔离 HOME 预置服务冷却，验证真实 CLI 的选入、补全交付、指定修订刷新及失败结局。在线例通过公开 API 按裸号查 `1706.03762`，选入后再精查 `1706.03762v1`。运行期间避免并发使用 arXiv 旧版 API。限流时记录原样本和已完成步骤。执行 `scripts/test-offline -p ai4ld-core --lib arxiv` 可核对受控的修订匹配、晋升、日期更正、单连接限速及请求共享。
 
 arXiv Keyword 可另选以下用例。
 
@@ -55,7 +63,7 @@ scripts/review-cli "$sha" --case arxiv_keyword_guide_and_validation_keep_native_
   --case online_arxiv_keyword_category_keeps_native_order_and_raw_limit
 ```
 
-前四例离线核对参数、类别设置、真实 IPC 中断与删除，以及受控 Atom 写入后的跨目录回读、选入和迟到页保护。预置冷却下的自动补全验证失败结算。最后一例在隔离 HOME 后台查询 `cat:cs.LG`，按上游顺序取两条并逐条复查类别和修订。样本随上游变化。不要同时运行其他 arXiv 联网用例。分页异常、30000 条窗口、修订归并与共享节奏由 `cargo test --locked -p ai4ld-core --lib arxiv` 的受控用例覆盖。
+前四例离线核对参数、类别设置、真实 IPC 中断与删除，以及受控 Atom 写入后的跨目录回读、选入和迟到页保护。预置冷却下的自动补全验证失败结算。最后一例在隔离 HOME 后台查询 `cat:cs.LG`，按上游顺序取两条并逐条复查类别和修订。样本随上游变化。不要同时运行其他 arXiv 联网用例。分页异常、30000 条窗口、修订归并与共享节奏由 `scripts/test-offline -p ai4ld-core --lib arxiv` 的受控用例覆盖。
 
 ### PubMed 期刊检索验收
 
@@ -65,7 +73,7 @@ scripts/review-cli "$sha" --case pubmed_keyword_guide_validation_and_empty_scope
   --case online_pubmed_keyword_nature_title_and_publication_date
 ```
 
-前两例离线核对原生参数、空范围、受控 History 批次写入后跨目录回读生效条件和缺失项、选入与 PMID 复用。预置冷却只验证真实 IPC 后台失败结算和补全交付。最后一例匿名向 NCBI 查询 2024 年 Nature（0028-0836）的 `cancer[ti]`，按 History 复核前两项，避免与其他 E-utilities 联网测试并发。运行 `cargo test --locked -p ai4ld-core --lib pubmed_keyword` 验证受控重叠分段、总量与父样本变化、单日超窗、响应异常、限量和取消。
+前两例离线核对原生参数、空范围、受控 History 批次写入后跨目录回读生效条件和缺失项、选入与 PMID 复用。预置冷却只验证真实 IPC 后台失败结算和补全交付。最后一例匿名向 NCBI 查询 2024 年 Nature（0028-0836）的 `cancer[ti]`，按 History 复核前两项，避免与其他 E-utilities 联网测试并发。运行 `scripts/test-offline -p ai4ld-core --lib pubmed_keyword` 验证受控重叠分段、总量与父样本变化、单日超窗、响应异常、限量和取消。
 
 ### PubMed 引用与相似性验收
 
@@ -76,7 +84,7 @@ scripts/review-cli "$sha" --case pubmed_elink_guide_validation_and_ipc_cancellat
   --case online_pubmed_elink_similar
 ```
 
-前两例离线核对参数和真实 IPC 取消。受控 ELink 与 EFetch 写入后，真实 CLI 跨目录查看关系、结果、候选，选入并复查 UUID，删除调查后拒绝迟到响应。预置冷却仅验证补全交付和失败结算。后三例匿名串行查询 PMID `35361970`，各取前两条非自指关系，逐条核对 EFetch。避免与其他 NCBI 联网测试并发。运行 `cargo test --locked -p ai4ld-core --lib pubmed_elink` 核对受控的种子、方向、重复、乱序、部分缺失、窗口风险、共享节奏和批次取消。
+前两例离线核对参数和真实 IPC 取消。受控 ELink 与 EFetch 写入后，真实 CLI 跨目录查看关系、结果、候选，选入并复查 UUID，删除调查后拒绝迟到响应。预置冷却仅验证补全交付和失败结算。后三例匿名串行查询 PMID `35361970`，各取前两条非自指关系，逐条核对 EFetch。避免与其他 NCBI 联网测试并发。运行 `scripts/test-offline -p ai4ld-core --lib pubmed_elink` 核对受控的种子、方向、重复、乱序、部分缺失、窗口风险、共享节奏和批次取消。
 
 ### PubMed 精查验收
 
@@ -87,7 +95,7 @@ scripts/review-cli "$sha" --case pubmed_exact_guide_and_validation_are_local \
   --case online_pubmed_pmid_and_doi_reach_one_candidate
 ```
 
-前三例离线核对帮助与参数、跨目录选入、补全交付、指定用途刷新和私有配置。预置服务冷却验证失败结算。最后一例匿名查询 PMID `31452104` 和 DOI `10.1007/978-1-4939-9752-7_10`，核实两次出现对应同一候选。执行 `cargo test --locked -p ai4ld-core --lib pubmed` 验证受控 XML 和 JSON、乱序与冲突、按证据补全、带 Key 的 POST 共享、取消与冷却恢复。真实 Key 不参与测试。
+前三例离线核对帮助与参数、跨目录选入、补全交付、指定用途刷新和私有配置。预置服务冷却验证失败结算。最后一例匿名查询 PMID `31452104` 和 DOI `10.1007/978-1-4939-9752-7_10`，核实两次出现对应同一候选。执行 `scripts/test-offline -p ai4ld-core --lib pubmed` 验证受控 XML 和 JSON、乱序与冲突、按证据补全、带 Key 的 POST 共享、取消与冷却恢复。真实 Key 不参与测试。
 
 ### OpenCitations 验收
 
@@ -97,7 +105,7 @@ scripts/review-cli "$sha" --case opencitations_cli_validates_locally_and_cancels
   --case online_opencitations_native_seeds_and_explicit_crossref_followup
 ```
 
-前两例离线。第一例使用预置服务冷却和真实 IPC 检查参数、取消及删除。第二例由受控传输交给 Search 写入关系，以真实 CLI 回读并在第二次响应到达前删除调查。在线例匿名查询 DOI `10.7717/peerj-cs.421`、PMID `33817056` 和 OMID `br/06101801781` 的两个方向，逐次取前三条，再主动向 Crossref 查证引用端点。上游顺序变化可能影响样本。Token 请求头、共享节奏与冷却恢复由 `cargo test --locked -p ai4ld-core --lib opencitations` 受控验证。
+前两例离线。第一例使用预置服务冷却和真实 IPC 检查参数、取消及删除。第二例由受控传输交给 Search 写入关系，以真实 CLI 回读并在第二次响应到达前删除调查。在线例匿名查询 DOI `10.7717/peerj-cs.421`、PMID `33817056` 和 OMID `br/06101801781` 的两个方向，逐次取前三条，再主动向 Crossref 查证引用端点。上游顺序变化可能影响样本。Token 请求头、共享节奏与冷却恢复由 `scripts/test-offline -p ai4ld-core --lib opencitations` 受控验证。
 
 ## 一次性复现
 
@@ -127,7 +135,7 @@ scripts/review-cli "$sha" --case pmlr_guide_help_and_invalid_targets_are_local \
   --case online_pmlr_arxiv_hirose_exact_pair_and_proof
 ```
 
-离线用例由受控 Atom 与 HTML 驱动 Search 和卷核验，跨目录调用真实 Select 和回读命令。另一路在核验前预置 PMLR 服务冷却，通过 IPC 检查卷不可查时的独立收录和未决回执。在线用例分别查询 `pmlr-v300-hirose26a` 和 `2604.07191`，同批选入时按需请求完整官方卷。避免同时访问 arXiv 旧版 API。受控对照用 `cargo test --locked -p ai4ld-core --lib pmlr` 及 `cargo test --locked -p ai4ld-core --test pmlr`。
+离线用例由受控 Atom 与 HTML 驱动 Search 和卷核验，跨目录调用真实 Select 和回读命令。另一路在核验前预置 PMLR 服务冷却，通过 IPC 检查卷不可查时的独立收录和未决回执。在线用例分别查询 `pmlr-v300-hirose26a` 和 `2604.07191`，同批选入时按需请求完整官方卷。避免同时访问 arXiv 旧版 API。受控对照用 `scripts/test-offline -p ai4ld-core --lib pmlr` 及 `scripts/test-offline -p ai4ld-core --test pmlr`。
 
 ### Europe PMC 来源键验收
 
@@ -137,7 +145,7 @@ scripts/review-cli "$sha" --case europe_pmc_exact_guide_and_invalid_keys_are_loc
   --case online_europe_pmc_med_core
 ```
 
-前两例离线。第二例用受控 Europe PMC core 和 Crossref 记录写入两个调查，真实 CLI 跨目录选入、重启回读和复用 UUID。预置配置读取失败和服务冷却，仅验证补全交付和定向刷新失败结算。第三例通过公开 REST 查询 `MED:31452104`，回读来源键及 PMID。服务超时或拒绝访问时记录原样本和失败原因。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc` 验证受控身份冲突、PPR 兄弟键、日期更正及跨来源补全。
+前两例离线。第二例用受控 Europe PMC core 和 Crossref 记录写入两个调查，真实 CLI 跨目录选入、重启回读和复用 UUID。预置配置读取失败和服务冷却，仅验证补全交付和定向刷新失败结算。第三例通过公开 REST 查询 `MED:31452104`，回读来源键及 PMID。服务超时或拒绝访问时记录原样本和失败原因。另用 `scripts/test-offline -p ai4ld-core --lib europe_pmc` 验证受控身份冲突、PPR 兄弟键、日期更正及跨来源补全。
 
 ### Europe PMC DOI 归属验收
 
@@ -147,7 +155,7 @@ scripts/review-cli "$sha" --case europe_pmc_exact_guide_and_invalid_keys_are_loc
   --case online_europe_pmc_doi_verifies_ppr
 ```
 
-前两例离线。受控 REST 响应为同一 DOI 返回 PPR 和 MED，跨目录通过真实 CLI 回读问题、分别选入、核对原始声明和 Library。后续联网补全受阻，未验证其在线成功。第三例匿名查询 `10.26434/chemrxiv.5901226.v3`，核对 `PPR:PPR97325` 和自身 DOI。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc_doi` 验证跨页两种顺序、已有所有者、取消、总量变化、游标、重复与来源错配。
+前两例离线。受控 REST 响应为同一 DOI 返回 PPR 和 MED，跨目录通过真实 CLI 回读问题、分别选入、核对原始声明和 Library。后续联网补全受阻，未验证其在线成功。第三例匿名查询 `10.26434/chemrxiv.5901226.v3`，核对 `PPR:PPR97325` 和自身 DOI。另用 `scripts/test-offline -p ai4ld-core --lib europe_pmc_doi` 验证跨页两种顺序、已有所有者、取消、总量变化、游标、重复与来源错配。
 
 ### 共同发表与修订级 DOI 验收
 
@@ -157,7 +165,7 @@ scripts/review-cli "$sha" --case publication_pair_guide_and_targeted_refresh_are
   --case online_europe_pmc_chemrxiv_revision_dois_and_article
 ```
 
-离线用例核对原生帮助与 guide。受控 Search 和 PMID EFetch 核验后，由真实 CLI 跨目录选入两篇预印本，复查共同 UUID、历史和旧 ID 改判。预置冷却仅检查定向反查的 IPC 与失败结算。在线用例匿名查询 Europe PMC 的 PPR36064、PPR97325 和 MED:31012313，再隔离后续补全，验证 ChemRxiv 两个实测 DOI 对应同一条预印本及正式论文。运行 `cargo test --locked -p ai4ld-core --lib europe_pmc` 核对受控的正反向声明、角色冲突、核验期间所有者变更、反查覆盖及预印本书目。
+离线用例核对原生帮助与 guide。受控 Search 和 PMID EFetch 核验后，由真实 CLI 跨目录选入两篇预印本，复查共同 UUID、历史和旧 ID 改判。预置冷却仅检查定向反查的 IPC 与失败结算。在线用例匿名查询 Europe PMC 的 PPR36064、PPR97325 和 MED:31012313，再隔离后续补全，验证 ChemRxiv 两个实测 DOI 对应同一条预印本及正式论文。运行 `scripts/test-offline -p ai4ld-core --lib europe_pmc` 核对受控的正反向声明、角色冲突、核验期间所有者变更、反查覆盖及预印本书目。
 
 ### Europe PMC 引用验收
 
@@ -167,7 +175,7 @@ scripts/review-cli "$sha" --case europe_pmc_citation_guide_validation_and_ipc_ca
   --case online_europe_pmc_citation_checks_both_directions_and_core_records
 ```
 
-前两例离线验证帮助及本地校验、预置冷却时的真实 IPC 取消、受控端点查证后的跨目录回读、独立排除和删除调查后的迟到响应。第三例匿名查询 PMID `31452104` 的参考文献与 `MED:31452104` 的施引文献，各取前两行，核对原生顺序与 core 记录。样本可能随上游更新。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc::citations` 检查原生页码和页长、限量截断、乱序取回、重复和缺失端点、跨页 DOI 歧义、选入和未完成查证。
+前两例离线验证帮助及本地校验、预置冷却时的真实 IPC 取消、受控端点查证后的跨目录回读、独立排除和删除调查后的迟到响应。第三例匿名查询 PMID `31452104` 的参考文献与 `MED:31452104` 的施引文献，各取前两行，核对原生顺序与 core 记录。样本可能随上游更新。另用 `scripts/test-offline -p ai4ld-core --lib europe_pmc::citations` 检查原生页码和页长、限量截断、乱序取回、重复和缺失端点、跨页 DOI 歧义、选入和未完成查证。
 
 ### Europe PMC Keyword 验收
 
@@ -178,4 +186,4 @@ scripts/review-cli "$sha" --case europe_pmc_keyword_guide_validation_and_empty_j
   --case online_europe_pmc_keyword_nature_and_preprints
 ```
 
-前三例离线。用预置服务冷却检查范围替换、IPC 取消和调查删除。受控 core 写入后，跨目录选入、变更配置、补入摘要并复查原始结果和 Paper，覆盖调查删除后的迟到响应。自动补全仅检查失败结算。最后一例通过公开 REST 在同一调查按 `TITLE:cancer` 和 2024 年首次出版日期分别查询 Nature（0028-0836）与 PPR，各取前两行。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc::keyword` 核对角色与修订、跨组重叠、游标、总量变化和异常页。
+前三例离线。用预置服务冷却检查范围替换、IPC 取消和调查删除。受控 core 写入后，跨目录选入、变更配置、补入摘要并复查原始结果和 Paper，覆盖调查删除后的迟到响应。自动补全仅检查失败结算。最后一例通过公开 REST 在同一调查按 `TITLE:cancer` 和 2024 年首次出版日期分别查询 Nature（0028-0836）与 PPR，各取前两行。另用 `scripts/test-offline -p ai4ld-core --lib europe_pmc::keyword` 核对角色与修订、跨组重叠、游标、总量变化和异常页。

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Cargo's --offline only protects dependency resolution. Apply the macOS
+# restriction to the whole process tree, including the execution runtime.
+set -eu
+exec /usr/bin/sandbox-exec -p '(version 1)
+    (allow default)
+    (deny network-outbound (remote ip "*:*"))' \
+    cargo test --locked --offline "$@"

@@ -1,7 +1,7 @@
 mod common;
 #[path = "common/network.rs"]
 mod network;
-use network::{child, cool_crossref, service};
+use network::{child, hold_for_cancel, service};
 #[path = "common/run.rs"]
 mod run;
 use run::RunSandbox;
@@ -182,9 +182,27 @@ fn background_receipt_and_reading_a_failed_outcome_succeed_independently() {
     s.failure(".", &["search", "wait", id], "search_not_found");
 }
 
+fn block_services(s: &RunSandbox) {
+    network::cool_services(s, std::time::Duration::from_secs(600));
+}
+
+fn assert_cooled_completion(done: &serde_json::Value) {
+    assert_eq!(done["state"], "failed");
+    let attempts = done["attempts"].as_array().unwrap();
+    assert!(!attempts.is_empty());
+    for attempt in attempts {
+        assert_eq!(
+            attempt["problem"],
+            json!({"provider":{"transport":"service_limit"}}),
+            "{}",
+            attempt["target"]
+        );
+    }
+}
+
 fn cooling(s: &RunSandbox) -> String {
     let session = s.json(".", &["search", "session", "create"]);
-    cool_crossref(s);
+    hold_for_cancel(s);
     session["session_id"].as_str().unwrap().to_owned()
 }
 
@@ -860,6 +878,14 @@ fn check_concurrent_selection(s: &RunSandbox, session: &str, doi: &str) {
     );
     assert_eq!(task["state"], "failed");
     let attempts = task["attempts"].as_array().unwrap();
+    for attempt in attempts {
+        assert_eq!(
+            attempt["problem"],
+            json!({"provider":{"transport":"no_access"}}),
+            "{}",
+            attempt["target"]
+        );
+    }
     assert!(
         attempts
             .iter()
@@ -1032,12 +1058,7 @@ fn opencitations_cli_validates_locally_and_cancels_or_deletes_inflight_searches(
                 && entry["kind"] == "citation"
                 && entry["one_of"] == json!(["doi", "pmid", "omid"]))
     );
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(50);
-    fs::write(
-        s.path("Library/Application Support/AI4ld/provider-cooldowns.json"),
-        json!({"opencitations-service":deadline}).to_string(),
-    )
-    .unwrap();
+    hold_for_cancel(&s);
     let args = |provider, direction, field, value| {
         [
             "search",
@@ -1326,12 +1347,7 @@ fn offline_arxiv_revision_select_refresh_and_history_across_processes() {
     let candidate = results[0]["candidate_id"].as_str().unwrap();
     let detail = s.json(".", &["search", "result", result]);
     assert_eq!(detail["evidence"]["source"]["record_id"], "1706.03762v1");
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    fs::write(
-        app.join("provider-cooldowns.json"),
-        json!({"arxiv-service":deadline}).to_string(),
-    )
-    .unwrap();
+    block_services(&s);
     let receipt = s.json(project, &["search", "select", id, candidate]);
     let paper = receipt[0]["paper_id"].as_str().unwrap();
     assert_eq!(receipt[0]["delivery"], "accepted");
@@ -1343,7 +1359,8 @@ fn offline_arxiv_revision_select_refresh_and_history_across_processes() {
             receipt[0]["completion_id"].as_str().unwrap(),
         ],
     );
-    assert_eq!(auto["state"], "failed");
+    assert_cooled_completion(&auto);
+
     assert_eq!(auto["attempts"][0]["target"]["purpose"], "exact");
     let refresh = s.json(
         project,
@@ -1356,6 +1373,7 @@ fn offline_arxiv_revision_select_refresh_and_history_across_processes() {
             "--wait",
         ],
     );
+    assert_cooled_completion(&refresh);
     assert_eq!(refresh["attempts"][0]["target"]["purpose"], "exact:v1");
     assert_eq!(
         refresh["attempts"][0]["problem"],
@@ -1432,12 +1450,7 @@ fn arxiv_keyword_interrupt_preserves_the_background_query_until_session_deletion
         ".",
         &["config", "sources", "set", "--arxiv", "cs.LG", "cs.CL"],
     );
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(50);
-    fs::write(
-        s.path("Library/Application Support/AI4ld/provider-cooldowns.json"),
-        json!({"arxiv-service":deadline}).to_string(),
-    )
-    .unwrap();
+    hold_for_cancel(&s);
     let base = ["search", "keyword", id, "--provider", "arxiv"];
     let result = s.json(
         project,
@@ -1520,12 +1533,7 @@ fn offline_arxiv_keyword_reloads_occurrences_and_blocks_a_late_page_after_cli_de
     );
     assert_eq!(exact[0]["candidate_id"], candidate);
     let late = arxiv_keyword_sample(&app, id.parse().unwrap(), || {
-        let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-        fs::write(
-            app.join("provider-cooldowns.json"),
-            json!({"arxiv-service":deadline}).to_string(),
-        )
-        .unwrap();
+        block_services(&s);
         let selected = s.json(project, &["search", "select", id, candidate]);
         assert_eq!(selected[0]["delivery"], "accepted");
         let done = s.json(
@@ -1536,7 +1544,8 @@ fn offline_arxiv_keyword_reloads_occurrences_and_blocks_a_late_page_after_cli_de
                 selected[0]["completion_id"].as_str().unwrap(),
             ],
         );
-        assert_eq!(done["state"], "failed");
+        assert_cooled_completion(&done);
+
         s.json(project, &["search", "session", "delete", id]);
     });
     assert_eq!(
@@ -1619,12 +1628,7 @@ fn offline_pmlr_arxiv_selection_rechecks_owners_and_preserves_history() {
         let candidates = s.json(".", &["search", "candidates", id]);
         let a = candidates[0]["candidate_id"].as_str().unwrap();
         let b = candidates[1]["candidate_id"].as_str().unwrap();
-        let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-        fs::write(
-            app.join("provider-cooldowns.json"),
-            json!({"pmlr-service":deadline,"arxiv-service":deadline}).to_string(),
-        )
-        .unwrap();
+        block_services(&s);
         let selected = s.json(project, &["search", "select", id, a, b]);
         let conference = &selected[0]["conference"];
         if verified {
@@ -1747,17 +1751,6 @@ fn pubmed_exact_guide_and_validation_are_local() {
     assert!(!s.path(".ai4ld").exists());
 }
 
-fn cool_pubmed_completion(app: &std::path::Path) {
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    let cooldowns = json!({
-        "ncbi-service": deadline,
-        "crossref-service": deadline,
-        "openalex-service": deadline,
-        "europe-pmc-service": deadline,
-    });
-    fs::write(app.join("provider-cooldowns.json"), cooldowns.to_string()).unwrap();
-}
-
 #[test]
 fn offline_pubmed_selection_reload_and_targeted_refresh_via_ipc() {
     let s = RunSandbox::new();
@@ -1776,7 +1769,7 @@ fn offline_pubmed_selection_reload_and_targeted_refresh_via_ipc() {
         ],
     );
     let id = rows[0]["candidate_id"].as_str().unwrap();
-    cool_pubmed_completion(&app);
+    block_services(&s);
     let receipt = s.json(project, &["search", "select", session, id]);
     let paper = receipt[0]["paper_id"].as_str().unwrap();
     assert_eq!(receipt[0]["delivery"], "accepted");
@@ -1788,7 +1781,8 @@ fn offline_pubmed_selection_reload_and_targeted_refresh_via_ipc() {
             receipt[0]["completion_id"].as_str().unwrap(),
         ],
     );
-    assert_eq!(done["state"], "failed");
+    assert_cooled_completion(&done);
+
     assert!(
         done["attempts"]
             .as_array()
@@ -1880,12 +1874,7 @@ fn offline_europe_pmc_select_reopen_and_crossref_reuse() {
     let other = next["session_id"].as_str().unwrap();
     ai4ld_core::provider::crossref_sample(&app, other.parse().unwrap());
     fs::write(app.join("private"), "blocked").unwrap();
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    std::fs::write(
-        app.join("provider-cooldowns.json"),
-        json!({"europe-pmc-service":deadline}).to_string(),
-    )
-    .unwrap();
+    block_services(&s);
     let candidates = s.json(project, &["search", "candidates", session]);
     let receipt = s.json(
         ".",
@@ -1985,12 +1974,7 @@ fn offline_europe_pmc_doi_keeps_disputed_records_after_select() {
     let candidates = s.json(project, &["search", "candidates", session]);
     assert_eq!(candidates.as_array().unwrap().len(), 2);
     fs::write(app.join("private"), "blocked").unwrap();
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    fs::write(
-        app.join("provider-cooldowns.json"),
-        json!({"europe-pmc-service":deadline}).to_string(),
-    )
-    .unwrap();
+    block_services(&s);
     let mut papers = vec![];
     for (index, key) in ["PPR:PPR9", "MED:12"].into_iter().enumerate() {
         let candidate = &candidates[index];
@@ -2065,11 +2049,7 @@ fn offline_rxiv_interval_exact_and_promotion_keep_the_note_and_revision_history(
     let session = s.json(cwd, &["search", "session", "create"]);
     let id = session["session_id"].as_str().unwrap();
     let app = s.path("Library/Application Support/AI4ld");
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    let block = || {
-        fs::write(app.join("provider-cooldowns.json"),json!({"rxiv-service":deadline,"ncbi-service":deadline,"openalex-service":deadline,"crossref-service":deadline}).to_string()).unwrap()
-    };
-    block();
+    block_services(&s);
     let doi = "10.1101/339747";
     let range = [
         "search",
@@ -2107,7 +2087,7 @@ fn offline_rxiv_interval_exact_and_promotion_keep_the_note_and_revision_history(
     let sample = |exact| {
         fs::remove_file(app.join("provider-cooldowns.json")).unwrap();
         let search = ai4ld_core::provider::rxiv_sample(&app, id.parse().unwrap(), exact);
-        block();
+        block_services(&s);
         search
     };
     let interval = sample(false);
@@ -2156,11 +2136,12 @@ fn offline_rxiv_interval_exact_and_promotion_keep_the_note_and_revision_history(
         cwd,
         &["library", "refresh", paper, "--biorxiv", doi, "--wait"],
     );
-    assert_eq!(refresh["state"], "failed");
+    assert_cooled_completion(&refresh);
+
     assert_eq!(refresh["attempts"].as_array().unwrap().len(), 1);
     fs::remove_file(app.join("provider-cooldowns.json")).unwrap();
     ai4ld_core::provider::crossref_sample(&app, id.parse().unwrap());
-    block();
+    block_services(&s);
     s.wait_for_exit();
     let detail = s.json(cwd, &["library", "show", "10.1234/example"]);
     assert_eq!(detail["paper_id"], paper);
@@ -2350,7 +2331,7 @@ fn offline_pubmed_keyword_scope_pages_and_selection_survive_reopen() {
     let rows = s.json(".", &["search", "results", &search]);
     assert_eq!(rows[0]["problem"], "missing_pmid");
     let id = rows[1]["candidate_id"].as_str().unwrap();
-    cool_pubmed_completion(&app);
+    block_services(&s);
     let job = s.json(
         project,
         &[
@@ -2385,6 +2366,7 @@ fn offline_pubmed_keyword_scope_pages_and_selection_survive_reopen() {
             receipt[0]["completion_id"].as_str().unwrap(),
         ],
     );
+    assert_cooled_completion(&done);
     assert!(
         done["attempts"]
             .as_array()
@@ -2471,12 +2453,7 @@ fn offline_publication_pair_select_pending_and_reverse_refresh() {
     let a = candidates[0]["candidate_id"].as_str().unwrap();
     let b = candidates[1]["candidate_id"].as_str().unwrap();
     fs::write(app.join("private"), "blocked").unwrap();
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    fs::write(
-        app.join("provider-cooldowns.json"),
-        json!({"europe-pmc-service":deadline,"ncbi-service":deadline}).to_string(),
-    )
-    .unwrap();
+    block_services(&s);
     let receipt = s.json(".", &["search", "select", session, a, b]);
     assert_eq!(receipt[0]["publication"]["status"], "verified");
     assert_eq!(receipt[0]["requested_ids"], json!([a, b]));
@@ -2549,12 +2526,7 @@ fn online_europe_pmc_chemrxiv_revision_dois_and_article() {
     s.wait_for_exit();
     let app = s.path("Library/Application Support/AI4ld");
     fs::write(app.join("private"), "blocked").unwrap();
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    fs::write(
-        app.join("provider-cooldowns.json"),
-        json!({"europe-pmc-service":deadline,"ncbi-service":deadline}).to_string(),
-    )
-    .unwrap();
+    block_services(&s);
     let receipt = s.json(
         ".",
         &[
@@ -2630,12 +2602,7 @@ fn europe_pmc_citation_guide_validation_and_ipc_cancellation() {
         );
     }
     assert_eq!(s.json(".", &["search", "history", session]), json!([]));
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(50);
-    fs::write(
-        s.path("Library/Application Support/AI4ld/provider-cooldowns.json"),
-        json!({"europe-pmc-service":deadline}).to_string(),
-    )
-    .unwrap();
+    hold_for_cancel(&s);
     let start = s.json(".", &args("europe-pmc", "citations", "--key", "med:1"));
     let id = start["search_id"].as_str().unwrap();
     assert_eq!(
@@ -2857,12 +2824,7 @@ fn offline_europe_pmc_keyword_reloads_increment_and_blocks_late_page_after_delet
     assert!(original["paper_id"].is_null());
     assert!(original["evidence"]["abstract_text"].is_null());
     let candidate = rows[0]["candidate_id"].as_str().unwrap();
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    fs::write(
-        app.join("provider-cooldowns.json"),
-        json!({"ncbi-service":deadline,"europe-pmc-service":deadline}).to_string(),
-    )
-    .unwrap();
+    block_services(&s);
     let selected = s.json(project, &["search", "select", session, candidate]);
     let paper = selected[0]["paper_id"].as_str().unwrap();
     let done = s.json(
@@ -2873,7 +2835,8 @@ fn offline_europe_pmc_keyword_reloads_increment_and_blocks_late_page_after_delet
             selected[0]["completion_id"].as_str().unwrap(),
         ],
     );
-    assert_eq!(done["state"], "failed");
+    assert_cooled_completion(&done);
+
     s.wait_for_exit();
     fs::remove_file(app.join("provider-cooldowns.json")).unwrap();
     let next = europe_pmc_keyword_sample(&app, uid, true, || {}).unwrap();
@@ -2907,12 +2870,7 @@ fn europe_pmc_keyword_background_cancellation_keeps_scope_until_session_deletion
     let project = "Research/study/main";
     let created = s.json(".", &["search", "session", "create"]);
     let session = created["session_id"].as_str().unwrap();
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(50);
-    fs::write(
-        s.path("Library/Application Support/AI4ld/provider-cooldowns.json"),
-        json!({"europe-pmc-service":deadline}).to_string(),
-    )
-    .unwrap();
+    hold_for_cancel(&s);
     s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
     let base = [
         "search",
@@ -3084,12 +3042,7 @@ fn pubmed_elink_guide_validation_and_ipc_cancellation() {
     ];
     s.failure(".", &[&similar[..], &["PMC1"]].concat(), "invalid_query");
     assert_eq!(s.json(".", &["search", "history", session]), json!([]));
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(50);
-    fs::write(
-        s.path("Library/Application Support/AI4ld/provider-cooldowns.json"),
-        json!({"ncbi-service":deadline}).to_string(),
-    )
-    .unwrap();
+    hold_for_cancel(&s);
     let job = s.json(
         ".",
         &[&similar[..], &["pmid:35361970", "--background"]].concat(),
@@ -3155,7 +3108,7 @@ fn offline_pubmed_elink_mixed_history_selection_and_late_efetch() {
         .to_string();
     let candidates = s.json(".", &["search", "candidates", session]);
     assert_eq!(candidates.as_array().unwrap().len(), 1);
-    cool_pubmed_completion(&app);
+    block_services(&s);
     let candidate = candidates[0]["candidate_id"].as_str().unwrap();
     let selected = s.json(project, &["search", "select", session, candidate]);
     let done = s.json(
@@ -3166,6 +3119,7 @@ fn offline_pubmed_elink_mixed_history_selection_and_late_efetch() {
             selected[0]["completion_id"].as_str().unwrap(),
         ],
     );
+    assert_cooled_completion(&done);
     assert!(
         done["attempts"]
             .as_array()
