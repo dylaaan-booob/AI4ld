@@ -578,3 +578,86 @@ export PATH="$HOME:$PATH"
     assert_eq!(result["error"]["kind"], "run_interrupted");
     assert!(!s.path(ROOT).join("launched").exists());
 }
+
+#[test]
+fn waiters_keep_confirmed_exit_when_the_run_store_becomes_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = RunSandbox::new();
+    let store = s.path("Library/Application Support/AI4ld/runs");
+    let script = r#"
+        echo "$$ $PPID" > "$HOME/pids"
+        for i in {1..150}; do
+            if [ -e "$HOME/go" ]; then echo data > output; exit 7; fi
+            /bin/sleep 0.05
+        done
+        exit 1
+    "#;
+    let submit = client(
+        &s,
+        ROOT,
+        &[
+            "run",
+            "start",
+            "--wait",
+            "--run-id",
+            ID,
+            "--after",
+            "output",
+            "--",
+            "/bin/bash",
+            "-c",
+            script,
+        ],
+    );
+    run::until(|| {
+        s.path("pids").exists() && s.json(".", &["run", "status", ID])["state"] == "running"
+    });
+    let observer = client(&s, ".", &["run", "wait", ID]);
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o500)).unwrap();
+    fs::write(s.path("go"), "").unwrap();
+    let outputs = [submit, observer].map(|child| child.wait_with_output().unwrap());
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    for out in outputs {
+        assert!(out.status.success(), "{out:?}");
+        let status: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(status["exit_code"], 7, "{out:?}");
+        assert!(status["exited_at_ms"].is_number());
+        assert_eq!(status["state"], "unsettled");
+        let warning: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(warning["code"], "run_store_error");
+        assert_eq!(warning["level"], "warning");
+        assert_eq!(warning["run_id"], ID);
+    }
+    s.wait_for_exit();
+    let stored = s.json(".", &["run", "result", ID]);
+    assert_eq!(stored["state"], "exit_unknown");
+    assert!(stored["exit_code"].is_null());
+}
+
+#[test]
+fn losing_the_service_and_store_after_start_reports_the_accepted_run_id() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = RunSandbox::new();
+    let runtime = service(&s);
+    let store = s.path("Library/Application Support/AI4ld/runs");
+    let script = r#"echo $$ > "$HOME/pids"; exec /bin/sleep 1"#;
+    let submit = client(
+        &s,
+        ROOT,
+        &["run", "start", "--wait", "--", "/bin/sh", "-c", script],
+    );
+    run::until(|| {
+        s.path("pids").exists() && s.json(".", &["run", "list"])[0]["state"] == "running"
+    });
+    let id = s.json(".", &["run", "list"])[0]["run_id"].clone();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o000)).unwrap();
+    crash(runtime);
+    let out = submit.wait_with_output().unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    s.json(ROOT, &["run", "start", "--wait", "--", "/usr/bin/true"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["run_id"], id);
+    assert!(error["message"].as_str().unwrap().contains("已启动"));
+}

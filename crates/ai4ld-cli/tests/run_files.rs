@@ -405,3 +405,27 @@ fn a_damaged_copy_is_neither_reused_nor_overwritten() {
     );
     assert_eq!(fs::read(path).unwrap(), b"D");
 }
+
+#[test]
+fn waiting_surfaces_exit_capture_warnings_without_changing_program_status() {
+    let s = RunSandbox::new();
+    let started = s.cli(
+        ROOT,
+        &[
+            "run", "start", "--wait", "--after", "missing", "--", "/bin/sh", "-c", "exit 7",
+        ],
+    );
+    let status: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert_eq!(status["state"], "finished");
+    assert_eq!(status["exit_code"], 7);
+    let id = status["run_id"].as_str().unwrap();
+    s.wait_for_exit();
+    let waited = s.cli(".", &["run", "wait", id]);
+    assert_eq!(started.stdout, waited.stdout);
+    for out in [started, waited] {
+        let warning: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(warning["level"], "warning");
+        assert_eq!(warning["code"], "run_file_failed");
+        assert_eq!(warning["run_id"], id);
+    }
+}

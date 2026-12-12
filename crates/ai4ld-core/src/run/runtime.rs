@@ -3,15 +3,17 @@ use super::{
     ipc::ActiveRuns, now_ms, program, store,
 };
 use crate::{Error, ErrorKind, Report, Repository, Result, Worktree, git, resolve_directory};
-use std::{os::unix::process::ExitStatusExt, process::Stdio};
+use std::{os::unix::process::ExitStatusExt, process::Stdio, sync::Arc};
 use tokio::{
     process::{Child, Command},
     sync::{mpsc, oneshot, watch},
 };
 
+pub(super) type Outcome = Option<Arc<Report<Status>>>;
+
 pub(super) struct Control {
-    _owner: std::fs::File,
-    pub(super) done: watch::Receiver<()>,
+    pub(super) owner: Option<std::fs::File>,
+    pub(super) done: watch::Receiver<Outcome>,
     stop: Option<mpsc::Sender<Stop>>,
 }
 
@@ -155,7 +157,7 @@ pub(super) fn existing(status: Status) -> Result<Report<Receipt>> {
 pub(super) fn launch(
     mut request: Submission,
     runs: &ActiveRuns,
-    observer: watch::Receiver<()>,
+    observer: watch::Receiver<Outcome>,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> (Result<Report<Receipt>>, Option<Running>) {
     let mut record = match initial_record(&request) {
@@ -169,7 +171,7 @@ pub(super) fn launch(
             active.insert(
                 request.run_id,
                 Control {
-                    _owner: owner,
+                    owner: Some(owner),
                     done: observer,
                     stop: None,
                 },
@@ -303,7 +305,7 @@ impl Running {
         Err(error)
     }
 
-    pub(super) async fn settle(mut self) {
+    pub(super) async fn settle(mut self) -> Outcome {
         let exit = loop {
             let request = tokio::select! {
                 biased;
@@ -336,18 +338,33 @@ impl Running {
                 .send(accepted.map(|value| Report { value, warnings }));
         };
         drop(self.requests);
-        if let Ok(exit) = exit {
-            self.record.status.exited_at_ms = Some(now_ms());
-            self.record.status.exit_code = exit.code();
-            self.record.status.signal = exit.signal();
-            let _ = tokio::task::spawn_blocking(move || {
-                self.record.status.state = State::Settling;
-                let _ = store::save(&self.record);
-                self.record.capture(Phase::After);
-                self.record.status.state = State::Finished;
-                store::save(&self.record)
+        let exit = exit.ok()?;
+        self.record.status.exited_at_ms = Some(now_ms());
+        self.record.status.exit_code = exit.code();
+        self.record.status.signal = exit.signal();
+        tokio::task::spawn_blocking(move || {
+            let record = &mut self.record;
+            record.status.state = State::Settling;
+            let interim = store::save(record);
+            let mut warnings = record.capture(Phase::After);
+            record.status.state = State::Finished;
+            let saved = store::save(record);
+            if saved.is_err() {
+                record.status.state = State::Unsettled;
+            }
+            // One diagnostic per settlement. A failed final write matters
+            // even if the exit itself was recorded before file capture.
+            if let Some(mut error) = saved.err().or_else(|| interim.err()) {
+                error.message = "主进程已退出，结算期间未能更新运行记录".into();
+                error.run_id = Some(record.status.run_id.clone());
+                warnings.push(error);
+            }
+            Arc::new(Report {
+                value: self.record.status,
+                warnings,
             })
-            .await;
-        }
+        })
+        .await
+        .ok()
     }
 }

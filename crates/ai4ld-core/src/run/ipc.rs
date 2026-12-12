@@ -1,4 +1,4 @@
-use super::{Receipt, RunId, Submission, runtime};
+use super::{Receipt, RunId, State, Status, Submission, runtime};
 use crate::{Report, Result, storage};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -25,7 +25,7 @@ use tokio::{
 };
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 const MAX_FRAME: usize = 4 * 1024 * 1024;
@@ -129,7 +129,7 @@ fn lock_file(name: &str) -> io::Result<fs::File> {
         .open(dir.join(name))
 }
 
-async fn connect(path: &Path) -> io::Result<UnixStream> {
+async fn connect(path: &Path, start_service: bool) -> io::Result<UnixStream> {
     // Serialize cold starts through readiness, never through launch or settlement.
     let startup = lock_file("execution-start.lock")?;
     loop {
@@ -143,10 +143,11 @@ async fn connect(path: &Path) -> io::Result<UnixStream> {
     let mut socket = match UnixStream::connect(path).await {
         Ok(socket) => socket,
         Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
+            if start_service
+                && matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
         {
             let mut service = Command::new(env::current_exe()?)
                 .arg(SERVICE_MODE)
@@ -188,13 +189,13 @@ pub(super) type ActiveRuns = Arc<Mutex<HashMap<RunId, runtime::Control>>>;
 pub(super) async fn submit(
     request: Submission,
     interrupt: &mut Signal,
-) -> io::Result<Result<Report<Receipt>>> {
+) -> io::Result<Result<(Report<Receipt>, UnixStream)>> {
     let mut socket = tokio::select! {
         connected = request_socket(Request::Start(Box::new(request))) => connected?,
         _ = interrupt.recv() => return Err(io::ErrorKind::Interrupted.into()),
     };
     tokio::select! {
-        received = receive(&mut socket) => received,
+        received = receive::<Result<Report<Receipt>>>(&mut socket) => Ok(received?.map(|reply| (reply, socket))),
         _ = interrupt.recv() => {
             let _ = socket.write_u8(CANCEL_PREPARATION).await;
             Err(io::ErrorKind::Interrupted.into())
@@ -202,8 +203,14 @@ pub(super) async fn submit(
     }
 }
 
-pub(super) async fn wait(id: RunId) -> io::Result<()> {
-    let mut socket = request_socket(Request::Wait(id)).await?;
+pub(super) async fn wait(
+    id: RunId,
+    submission: Option<UnixStream>,
+) -> io::Result<Option<Report<Status>>> {
+    let mut socket = match submission {
+        Some(socket) => socket,
+        None => request_socket(Request::Wait(id)).await?,
+    };
     receive(&mut socket).await
 }
 
@@ -214,7 +221,8 @@ pub(super) async fn stop(id: RunId, force: bool) -> io::Result<Result<Report<boo
 }
 
 async fn request_socket(request: Request) -> io::Result<UnixStream> {
-    let mut socket = timeout(HANDSHAKE, connect(&socket_path()?)).await??;
+    let start_service = matches!(request, Request::Start(_));
+    let mut socket = timeout(HANDSHAKE, connect(&socket_path()?, start_service)).await??;
     timeout(HANDSHAKE, send(&mut socket, &request)).await??;
     Ok(socket)
 }
@@ -235,18 +243,21 @@ async fn handle(mut socket: UnixStream, runs: ActiveRuns) -> io::Result<()> {
         }
         Request::Wait(id) => {
             let done = runs.lock().await.get(&id).map(|run| run.done.clone());
-            if let Some(mut done) = done {
+            let outcome = if let Some(mut done) = done {
                 tokio::select! {
-                    _ = done.changed() => {}
+                    _ = done.changed() => done.borrow().clone(),
                     _ = socket.read_u8() => return Ok(()),
                 }
-            }
-            return timeout(HANDSHAKE, send(&mut socket, &())).await?;
+            } else {
+                None
+            };
+            return timeout(HANDSHAKE, send(&mut socket, &outcome.as_deref())).await?;
         }
     };
     let id = request.run_id;
     let registry = runs.clone();
-    let (done, observer) = watch::channel(());
+    let wait = request.wait_for_exit;
+    let (done, observer) = watch::channel(None);
     let cancel = Arc::new(AtomicBool::new(false));
     let token = cancel.clone();
     let mut launch =
@@ -263,14 +274,33 @@ async fn handle(mut socket: UnixStream, runs: ActiveRuns) -> io::Result<()> {
     let owned = done.receiver_count() > 0;
     // Loss of the receipt does not release the service from its obligations.
     let sent = timeout(HANDSHAKE, send(&mut socket, &reply)).await;
-    drop(socket);
-    if let Some(child) = running {
-        child.settle().await;
+    let Some(child) = running else {
+        if owned {
+            runs.lock().await.remove(&id);
+        }
+        return sent?;
+    };
+    let waiting = wait.then_some(socket);
+    let outcome = child.settle().await;
+    {
+        let mut runs = runs.lock().await;
+        if outcome
+            .as_ref()
+            .is_some_and(|r| matches!(r.value.state, State::Unsettled))
+        {
+            // Release the Run lock. A racing waiter can still obtain the
+            // unsaved exit from this instance until it goes idle.
+            runs.get_mut(&id).unwrap().owner.take();
+        } else {
+            runs.remove(&id);
+        }
+        done.send_replace(outcome.clone());
     }
-    if owned {
-        runs.lock().await.remove(&id);
+    sent??;
+    if let Some(mut socket) = waiting {
+        timeout(HANDSHAKE, send(&mut socket, &outcome.as_deref())).await??;
     }
-    sent?
+    Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]

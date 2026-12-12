@@ -167,7 +167,7 @@ fn problem(id: &str, path: &Path, message: &str, cause: impl ToString) -> Error 
 }
 
 impl Association {
-    fn warning(&self, id: &str) -> Option<Error> {
+    pub(super) fn warning(&self, id: &str) -> Option<Error> {
         Some(problem(
             id,
             &self.path,

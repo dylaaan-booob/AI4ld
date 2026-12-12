@@ -30,6 +30,7 @@ struct Submission {
     args: Vec<String>,
     snapshot: bool,
     file_plan: FilePlan,
+    wait_for_exit: bool,
     environment: Vec<(OsString, OsString)>,
 }
 
@@ -167,10 +168,11 @@ pub async fn start(
         args,
         snapshot,
         file_plan,
+        wait_for_exit,
         environment: env::vars_os().collect(),
     };
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|e| Error::io(directory, e))?;
-    let mut report = ipc::submit(request, &mut interrupt)
+    let (mut report, socket) = ipc::submit(request, &mut interrupt)
         .await
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::Interrupted {
@@ -193,8 +195,22 @@ pub async fn start(
             e
         })?;
     if wait_for_exit {
-        let completed = wait_for(&run_id.to_string(), &mut interrupt).await?;
+        let started = matches!(report.value, Receipt::Started { .. });
+        let completed = wait_for(
+            &run_id.to_string(),
+            &mut interrupt,
+            started.then_some(socket),
+        )
+        .await
+        .map_err(|mut err| {
+            err.run_id = Some(run_id.to_string());
+            if started {
+                err.message = format!("程序已启动，{}", err.message);
+            }
+            err
+        })?;
         report.value = runtime::existing(completed.value)?.value;
+        report.warnings.extend(completed.warnings);
     }
     Ok(report)
 }
@@ -203,27 +219,55 @@ pub async fn start(
 pub async fn wait(id: &str) -> Result<Report<Status>> {
     let mut interrupt =
         signal(SignalKind::interrupt()).map_err(|e| Error::io(Path::new("."), e))?;
-    wait_for(id, &mut interrupt).await
+    wait_for(id, &mut interrupt, None).await
 }
 
-async fn wait_for(id: &str, interrupt: &mut Signal) -> Result<Report<Status>> {
-    let current = status(id)?;
-    if !current.value.active() {
-        return Ok(current);
+fn stored_outcome(id: &str) -> Result<Report<Status>> {
+    let record = store::read(id)?;
+    let warnings = record
+        .files
+        .iter()
+        .filter(|file| matches!(file.phase, Phase::After))
+        .filter_map(|file| file.warning(&record.status.run_id))
+        .collect();
+    Ok(Report {
+        value: record.status,
+        warnings,
+    })
+}
+
+async fn wait_for(
+    id: &str,
+    interrupt: &mut Signal,
+    submission: Option<tokio::net::UnixStream>,
+) -> Result<Report<Status>> {
+    if submission.is_none() {
+        let current = stored_outcome(id)?;
+        if !current.value.active()
+            && !matches!(
+                current.value.state,
+                State::ExitUnknown | State::Unsettled | State::StartUnknown
+            )
+        {
+            return Ok(current);
+        }
     }
     let run_id = RunId::parse_str(id).expect("validated Run ID");
-    let id = current.value.run_id;
     tokio::select! {
-        _ = ipc::wait(run_id) => (),
+        outcome = ipc::wait(run_id, submission) => {
+            if let Ok(Some(report)) = outcome {
+                return Ok(report);
+            }
+        },
         _ = interrupt.recv() => return Err(Error {
             kind: ErrorKind::RunInterrupted,
             message: "已中断本次等待，未请求停止程序".into(),
             path: None,
             cause: None,
-            run_id: Some(id),
+            run_id: Some(run_id.to_string()),
         })
     };
-    let mut latest = status(&id)?;
+    let mut latest = stored_outcome(id)?;
     latest.value.interrupted(false);
     Ok(latest)
 }
