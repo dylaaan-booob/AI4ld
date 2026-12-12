@@ -326,6 +326,7 @@ fn diagnose(level: &str, error: &core::Error) {
         IndexReadFailed => "index_read_failed",
         IndexUpdateFailed => "index_update_failed",
         LibraryStore => "library_store_error",
+        SearchInterrupted => "search_interrupted",
         SearchFailed => "search_failed",
         SearchNotFound => "search_not_found",
         InvalidQuery => "invalid_query",

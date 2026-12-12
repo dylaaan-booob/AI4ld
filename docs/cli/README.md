@@ -141,7 +141,7 @@ ai4ld search session show 3795fad7-3b1f-44ab-a55e-14d2c1c7c788
 
 ## 精查与接续调查
 
-`ai4ld search guide` 在本地列出可用查询、必填参数、范围与限制。以下示例使用同一调查的 UUID。每次 `exact` 都向执行服务提交新的同步检索，即使该 DOI 在以前的检索中已经命中。等价的在途请求可以共用一次网络访问。
+`ai4ld search guide` 在本地列出可用查询、必填参数、范围与限制。以下示例使用同一调查的 UUID。每次 `exact` 都向执行服务提交新的检索，默认同步等待，即使该 DOI 在以前的检索中已经命中。等价的在途请求可以共用一次网络访问。
 
 ```sh
 ai4ld search guide
@@ -188,6 +188,22 @@ ai4ld search candidate "$candidate_id" --abstract
 - `result` 查看当次证据，`candidate` 查看当前候选和最近一次命中的证据。二者按需加 `--abstract` 读取摘要。历史、结果和候选列表默认跳过 0 条，返回至多 50 条。`--offset` 和 `--limit` 只控制本次展示，不影响联网取得量。
 
 这些读取均不唤起执行服务。整体删除调查会撤回该调查的在途检索，并清除其历史和候选。其他调查、共享文献和笔记继续保留。
+
+### 在后台检索
+
+加上 `--background` 后，执行服务接管检索，命令返回含 `search_id` 的概要。关闭提交终端后仍可从任意有效目录接续。排队、Provider 冷却、重试和结算期间，服务会继续执行。
+
+```sh
+ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373 --background
+ai4ld search status "$search_id"
+ai4ld search wait "$search_id"
+```
+
+`delivery` 表示提交进度。`recorded` 表示查询已保存，`accepted` 表示服务已接管。若丢失回执，命令会核对持久记录。无法确认接管时，提交命令退出 1，诊断保留 `search_id`。可用 `status` 或 `history` 核查 `delivery: unconfirmed` 和 `execution_problem: handoff_failed`。
+
+`state` 表示执行进度或结局。接管后为 `running`。`wait` 等到检索结束，与 `status` 返回相同格式的概要。后台提交和读取均可成功退出，即使执行结局为 `failed` 或 `cancelled`。若执行器失联且没有最终结算，已取得记录时显示 `partial`，否则显示 `failed`。`execution_problem` 为 `executor_lost`，`finished_at_ms` 保留空值。可通过 `show` 和 `results` 查看已提交的页面。
+
+对 `wait` 按 Ctrl-C 只中断本次等待，退出 1 并报告 `search_interrupted`。要取消剩余检索，请运行 `ai4ld search cancel "$search_id"`。`accepted: true` 表示执行器已收到取消请求，最终结局以 `wait` 为准。已结束的检索返回 `accepted: false`。中断同步检索会请求取消本次检索。其他等待者和共享同一请求的其他检索仍可继续。
 
 ## 查询共享文献库
 
@@ -402,7 +418,7 @@ ai4ld run start --wait -- /bin/sh ./train.sh
 
 ### 执行服务与连接故障
 
-同一用户在同一应用数据目录下提交的 Run 共享执行服务。CLI 按需启动服务，核实服务就绪后再发送请求。所有启动准备、等待与停止请求、程序执行和结果结算结束后，服务空闲约一秒即退出。下一次提交会重新启动服务。
+同一用户在同一应用数据目录下提交的 Run 和联网检索共享执行服务。CLI 按需启动服务，核实服务就绪后再发送请求。所有启动准备、等待与停止请求、程序执行、联网检索和结果结算结束后，服务空闲约一秒即退出。下一次提交会重新启动服务。
 
 macOS 使用当前用户私有目录 `~/.ai4ld/`（0700）中的 `exec.sock`（0600）。双方核对系统提供的对端用户身份和协议版本。提交连接用独立的单字节指令请求取消准备。其余业务消息采用长度前缀和 JSON，每帧最多 4 MiB。服务为正在接收的帧共预留至多 32 MiB，接收超时、超出预算、截断或格式错误时关闭对应连接。CLI 等待服务就绪、服务接收请求各限时 5 秒，程序启动准备与执行用时不受此限。
 

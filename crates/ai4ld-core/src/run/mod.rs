@@ -17,7 +17,7 @@ use std::{
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 pub use files::{Association, Current, FilePlan, ManagedCopy, Phase, attach};
-pub use ipc::{SERVICE_MODE, search, serve};
+pub use ipc::{SERVICE_MODE, cancel_search, search, serve, wait_search};
 pub use logs::{LogStatus, LogStream, Logs, read_log};
 pub use snapshot::{Snapshot, snapshot};
 pub use uuid::Uuid as RunId;

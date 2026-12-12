@@ -12,7 +12,7 @@ pub enum Search {
     /// 管理本机跨项目的文献调查
     #[command(subcommand)]
     Session(Session),
-    /// 同步精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
+    /// 精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
     Exact {
         session_id: Uuid,
         #[arg(long, value_enum)]
@@ -22,7 +22,16 @@ pub enum Search {
         /// 仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
         #[arg(long,num_args=1..)]
         work_id: Vec<String>,
+        /// 执行服务接管后返回检索身份，默认同步等待
+        #[arg(long)]
+        background: bool,
     },
+    /// 查看本次检索进度或最终结局
+    Status { search_id: Uuid },
+    /// 等待检索结束，中断等待不取消执行
+    Wait { search_id: Uuid },
+    /// 请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
+    Cancel { search_id: Uuid },
     /// 按发起顺序读取调查中的检索概要
     History {
         session_id: Uuid,
@@ -108,21 +117,21 @@ impl Search {
             Self::Guide => print_value(library.map(|_| {
                 serde_json::json!([{
                     "provider":"crossref","kind":"exact","required":["doi"],
-                    "usage":"search exact <SESSION_ID> --provider crossref --doi <DOI>...",
+                    "usage":"search exact <SESSION_ID> --provider crossref --doi <DOI>... [--background]",
                     "scope":"一个或多个 DOI，按规范化标识去重，不限制出版来源",
-                    "execution":"同步联网，按组保留原生顺序；不限制取得量",
+                    "execution":"默认同步联网，--background 在接管后返回 search_id。按组保留原生顺序，不限制取得量",
                     "limitations":"仅核实返回记录自身的 DOI，逐目标状态及未完成原因见 search show"
                 },{
                     "provider":"openalex","kind":"exact","any_of":["work_id","doi"],
-                    "usage":"search exact <SESSION_ID> --provider openalex [--work-id <WORK_ID>...] [--doi <DOI>...]",
+                    "usage":"search exact <SESSION_ID> --provider openalex [--work-id <WORK_ID>...] [--doi <DOI>...] [--background]",
                     "scope":"至少一个 Work ID 或 DOI，先查 Work ID 再查 DOI，各自按首次出现顺序去重，不限制出版来源",
-                    "execution":"同步联网，按组保留原生顺序，不限制取得量",
+                    "execution":"默认同步联网，--background 在接管后返回 search_id。按组保留原生顺序，不限制取得量",
                     "limitations":"位置关联保留发现证据，不能证明直接命中。用 search show 查看目标状态"
                 }])
             })),
             Self::Exact {
                 session_id,
-                provider, work_id, doi,
+                provider, work_id, doi, background,
             } => {
                 let query = match provider {
                     Provider::Crossref if !work_id.is_empty() => {
@@ -133,8 +142,17 @@ impl Search {
                     Provider::OpenAlex=>Query::OpenAlexExact{work_id,doi},
                 };
                 print_result(library.and_then(|_| {
-                    ai4ld_core::run::search(session_id, query)
+                    ai4ld_core::run::search(session_id, query, background)
                 }))
+            }
+            Self::Status { search_id } => {
+                print_value(library.and_then(|lib| lib.search_status(search_id)))
+            }
+            Self::Cancel { search_id } => {
+                print_value(library.and_then(|_| ai4ld_core::run::cancel_search(search_id)))
+            }
+            Self::Wait { search_id } => {
+                print_value(library.and_then(|_| ai4ld_core::run::wait_search(search_id)))
             }
             Self::History { session_id, page } => {
                 print_value(library.and_then(|lib| lib.search_history(session_id, page.into())))

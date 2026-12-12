@@ -317,3 +317,42 @@ async fn confirmed_empty_updates_only_the_original_owner_and_has_no_discovery() 
         }
     }
 }
+
+#[tokio::test]
+async fn lost_executor_keeps_committed_pages_and_reports_the_interruption() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    {
+        let work = lib.execute_search(session, id, query(), &client, Wait::default());
+        tokio::select! {
+            result = work => panic!("execution ended before the second page: {result:?}"),
+            _ = async {
+                let (_, reply) = wire.recv().await.unwrap();
+                let first = br#"{"status":"ok","message-type":"work-list","message":{
+                    "items":[{"DOI":"10.1234/b"}],"total-results":2,"next-cursor":"next"}}"#;
+                reply.send(Ok(response(200, first))).unwrap();
+                let _next = wire.recv().await.unwrap();
+                assert_eq!(lib.search_status(id).unwrap().state, State::Running);
+            } => ()
+        }
+    }
+    let again = Library::in_app_dir(tmp.path());
+    let history = again.search_history(session, Page::default()).unwrap();
+    assert_eq!(history[0].state, State::Partial);
+    assert_eq!(history[0].retrieved, 1);
+    let search = again.search(id).unwrap();
+    assert_eq!(search.summary.state, State::Partial);
+    assert!(matches!(
+        search.summary.execution_problem,
+        Some(ExecutionProblem::ExecutorLost)
+    ));
+    assert_eq!(
+        again.search_results(id, false, Page::default()).unwrap()[0]
+            .doi
+            .as_deref(),
+        Some("10.1234/b")
+    );
+}

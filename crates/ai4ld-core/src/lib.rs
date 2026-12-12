@@ -47,6 +47,7 @@ pub enum ErrorKind {
     LibraryStore,
     PaperNotFound,
     SearchSessionNotFound,
+    SearchInterrupted,
     SearchFailed,
     SearchNotFound,
     InvalidQuery,
