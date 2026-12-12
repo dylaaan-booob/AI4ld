@@ -27,7 +27,8 @@ pub struct Library {
     path: PathBuf,
 }
 
-/// Direct evidence from a publication record, excluding links to other versions.
+/// Evidence for one publication record. Providers map source fields to their
+/// roles here before Core checks ownership and relationships between versions.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Publication<'a> {
     pub title: Option<&'a str>,
@@ -43,6 +44,7 @@ pub struct Publication<'a> {
     pub pmlr_url: Option<&'a str>,
     pub arxiv_claims: &'a [ArxivClaim],
     pub proceedings: Option<PmlrProceedings<'a>>,
+    /// This record's own DOI, including a preprint's DOI or arXiv DataCite DOI.
     pub doi: Option<&'a str>,
     pub pmid: Option<&'a str>,
     pub pmcid: Option<&'a str>,
@@ -51,6 +53,7 @@ pub struct Publication<'a> {
     pub preprint: Option<NativePreprint<'a>>,
     /// A native has-preprint relation on a formal record. Ordinary links belong in Metadata.
     pub has_preprint: Option<&'a str>,
+    /// Formal publication declared by a preprint, e.g. the journal DOI in arXiv Atom.
     pub published_doi: Option<&'a str>,
 }
 

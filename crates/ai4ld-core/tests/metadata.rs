@@ -500,10 +500,8 @@ fn native_family_evidence_prevents_mixing_a_formal_abstract_into_a_preprint() {
     let app = tempfile::tempdir().unwrap();
     let lib = Library::in_app_dir(app.path());
     let preprint = Publication {
-        preprint: Some(NativePreprint::Biorxiv {
-            doi: "10.1101/123456",
-            version: Some("1"),
-        }),
+        doi: Some("10.1101/123456"),
+        preprint: Some(NativePreprint::Biorxiv { version: Some("1") }),
         title: Some("Trial"),
         ..Default::default()
     };

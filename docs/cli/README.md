@@ -145,7 +145,7 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 
 查询带修订号的标识会定位整篇预印本。详情的 `preprints` 分别列出已确认家族的 `family`、直接标识和已观察到的修订（`revisions`）。只有列出的修订有相应记录。先凭 DOI 收录且明确标为预印本的记录，可以在确认原生平台后补入家族及修订。bioRxiv 与 medRxiv 的修订按平台区分。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一家族。普通关联、引用和托管地址不提供直接标识。
 
-预印本声明的正式版 DOI 见 `published_dois`，正式版声明的预印本见 `bibliography.has_preprints`。声明只指向一个目标，收到另一版本的记录并确认关系后，两个版本的直接标识才能定位同一篇文献。若声明指向互相竞争的出版记录，或两个版本已各有 UUID，文献库会保留原有归属。
+预印本自身的 DOI 属于该家族的 `direct_identifiers`，包括 arXiv 的 DataCite DOI。预印本声明的正式版 DOI 见 `published_dois`，正式版声明的预印本见 `bibliography.has_preprints`。仅有声明时，目标标识仍归目标版本。收到另一版本的记录并确认关系后，两个版本的直接标识都能定位同一篇文献。若声明指向互相竞争的出版记录，或两个版本已各有 UUID，文献库会保留原有归属。
 
 出版方确认的无 DOI 的 PMLR 文章可单独收录。文章链接可用于查询，单凭托管位置无法确认身份。关联 arXiv 时，文献库核对原生会议与年份声明（`preprints[].arxiv_claims`），并要求官方卷中规范化题名和完整有序作者唯一匹配且指向该文章。若已通过其他来源关联 arXiv，后到的 PMLR 文章键也须与该预印本的题名和作者逐项核验。核验通过后，`bibliography.conference_match` 记录双方身份、会议、年份和卷地址。声明矛盾或匹配不唯一时仍可查询已确认的正式记录。
 

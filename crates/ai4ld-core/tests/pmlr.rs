@@ -416,14 +416,6 @@ fn failed_cross_checks_leave_the_publisher_record_independently_usable() {
             },
         ),
         (
-            "competing DOI",
-            Publication {
-                doi: Some("10.1234/other"),
-                ..draft
-            },
-            volume,
-        ),
-        (
             "competing published DOI",
             Publication {
                 published_doi: Some("10.1234/other"),
