@@ -187,8 +187,7 @@ pub fn openalex_count_sample(
 }
 
 /// Install the standard small fixture or the separately rebuilt CC0 snapshot.
-#[tokio::main(flavor = "current_thread")]
-pub async fn registry_sample(app: &std::path::Path, rebuilt: Option<&std::path::Path>) {
+pub fn registry_sample(app: &std::path::Path, rebuilt: Option<&std::path::Path>) {
     use crate::registry::fixture::{fixture, fixture_manifest};
     let (manifest, database) = match rebuilt {
         Some(path) => (
@@ -203,6 +202,22 @@ pub async fn registry_sample(app: &std::path::Path, rebuilt: Option<&std::path::
             )
         }
     };
+    install_registry(app, manifest, database);
+}
+
+pub fn previous_registry_sample(app: &std::path::Path) {
+    let file = crate::registry::fixture::fixture_for("2026-10-13");
+    let mut manifest = crate::registry::fixture::fixture_manifest(file.path());
+    manifest.release = "2026-10-13".into();
+    install_registry(
+        app,
+        serde_json::to_vec(&manifest).unwrap(),
+        std::fs::read(file.path()).unwrap(),
+    );
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn install_registry(app: &std::path::Path, manifest: Vec<u8>, database: Vec<u8>) {
     let (client, mut wire) = fixture::controlled(app);
     let registry = crate::library::Library::in_app_dir(app).source_registry();
     let (done, ()) = tokio::join!(registry.update(&client, Wait::default()), async {

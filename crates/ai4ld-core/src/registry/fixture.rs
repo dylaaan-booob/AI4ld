@@ -1,4 +1,8 @@
 pub fn fixture() -> tempfile::NamedTempFile {
+    fixture_for("2026-10-14")
+}
+
+pub fn fixture_for(date: &str) -> tempfile::NamedTempFile {
     let file = tempfile::NamedTempFile::new().unwrap();
     let db = rusqlite::Connection::open(file.path()).unwrap();
     db.execute_batch(include_str!("../../../../tools/registry/v2.sql"))
@@ -23,6 +27,11 @@ pub fn fixture() -> tempfile::NamedTempFile {
          INSERT INTO aliases VALUES (10,'alias','Former Name'),(10,'abbreviation','E. S.');
          INSERT INTO name_keys VALUES
             ('example strasse',10),('example strasse',11),('former name',10),('e. s.',10);",
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE metadata SET value=?1 WHERE key='snapshot_date'",
+        [date],
     )
     .unwrap();
     file

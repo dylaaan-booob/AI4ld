@@ -617,7 +617,7 @@ impl Search {
                 },{
                     "provider":"openalex","kind":"source_lookup","one_of":["source_id","issn","name"],
                     "completion":"已收录出版记录仅有号码时自动按号查证，不新增主动查询。library complete 补查缺口，library refresh <PAPER_ID> --source-issn <ISSN> 定向重查。共享号码或查证不完整时归属待定",
-                    "preferences":"config sources follow --source-id ID [--issn ISSN...] 关注已核实的期刊或替换其选用号码，仅缺号时省略 --issn。config sources unfollow --source-id ID 取消关注。config sources show 的 issn 是默认范围，shared_issn 提示按号码可能检出其他来源",
+                    "preferences":"config sources follow --source-id ID [--issn ISSN...] 关注已核实的期刊或替换其选用号码，仅缺号时省略 --issn。缺号期刊首次取得可靠且无歧义的号码后自动纳入默认范围，已有选择不扩展。config sources unfollow --source-id ID 取消关注。config sources show 的 issn 是默认范围，shared_issn 提示按号码可能检出其他来源",
                     "usage":"source lookup (--source-id ID | --issn ISSN | --name TEXT) [--limit N] [--session SESSION_ID [--background]]",
                     "scope":"查询各类型出版来源。名称、别名和缩写用于发现，按 Source ID 或 ISSN、eISSN 核实。source known 只读本机证据",
                     "execution":"source registry status 查看本机名录。先在已安装名录精确查找，未安装或确无命中时联网。--session 记入调查，search sources 分页读取，不产生文献候选",

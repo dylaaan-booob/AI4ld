@@ -7,7 +7,7 @@ use crate::{
     Result,
     config::source_id,
     provider::{self, Coordinator, Wait, pages::Problem},
-    registry::RegistryQuery,
+    registry::{Registry, RegistryQuery},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,20 @@ pub struct SourceEvidence {
     pub observation: Observation,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub registry_release: Option<String>,
+}
+
+impl SourceEvidence {
+    fn from_registry(source: Source, release: &str, observed_at: u64) -> Self {
+        Self {
+            observation: Observation {
+                provider: "openalex".into(),
+                record_id: source.id.clone(),
+                observed_at,
+            },
+            source,
+            registry_release: Some(release.into()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -201,15 +215,7 @@ impl SourceLookup {
         let sources = found
             .sources
             .into_iter()
-            .map(|source| SourceEvidence {
-                observation: Observation {
-                    provider: "openalex".into(),
-                    record_id: source.id.clone(),
-                    observed_at,
-                },
-                source,
-                registry_release: Some(found.release.clone()),
-            })
+            .map(|source| SourceEvidence::from_registry(source, &found.release, observed_at))
             .collect();
         Ok(Some(SourceResults { report, sources }))
     }
@@ -536,15 +542,163 @@ impl Library {
         let ids = self.record_sources(&tx, lookup, &mut results)?;
         let facts = ids
             .into_iter()
-            .zip(results.sources)
+            .zip(&results.sources)
             .take(lookup.limit)
             .map(|(id, item)| (id, item.observation.observed_at))
             .collect();
         tx.commit().map_err(|e| self.problem(e))?;
+        self.adopt_lookup(&results)?;
         Ok(SourceReceipt {
             report: results.report,
             facts,
         })
+    }
+
+    pub(super) fn adopt_admission(&self, result: &super::Admission) -> Result<()> {
+        use super::Admission;
+        match result {
+            Admission::Created(paper)
+            | Admission::Supplemented { paper, .. }
+            | Admission::Promoted { paper, .. } => {
+                self.adopt_journal_numbers(paper.bibliography.journal_numbers())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn adopt_registry(&self, registry: &Registry) -> Result<()> {
+        let pending = self.pending_journals()?;
+        self.registry_numbers(registry, pending, None)
+    }
+
+    fn pending_journals(&self) -> Result<Vec<String>> {
+        let settings = crate::Sources::read(&self.path.with_file_name("config.toml"))?;
+        Ok(settings
+            .journals
+            .into_iter()
+            .filter(|j| j.issn.is_empty())
+            .map(|j| j.source_id)
+            .collect())
+    }
+
+    pub(super) fn adopt_lookup(&self, result: &SourceResults) -> Result<()> {
+        // A name match alone never enrolls a journal. Each returned Source
+        // still carries its own ID, type and verified serial numbers.
+        if result.report.limited
+            || !matches!(
+                result.report.status,
+                SourceStatus::Confirmed | SourceStatus::Discovery
+            )
+        {
+            return Ok(());
+        }
+        let numbers = result
+            .sources
+            .iter()
+            .map(|e| &e.source)
+            .filter(|s| s.kind == "journal")
+            .flat_map(|s| s.issns.iter().map(|n| (s.id.clone(), n.clone())))
+            .collect();
+        self.adopt_journal_numbers(numbers)
+    }
+
+    pub(super) fn adopt_journal_numbers(&self, mut numbers: Vec<(String, String)>) -> Result<()> {
+        if numbers.is_empty() {
+            return Ok(());
+        }
+        let mut pending = self.pending_journals()?;
+        pending.retain(|id| numbers.iter().any(|(source, _)| id == source));
+        if pending.is_empty() {
+            return Ok(());
+        }
+        numbers.retain(|(id, _)| pending.contains(id));
+        if self
+            .source_registry()
+            .read(|registry| self.registry_numbers(&registry, pending, Some(&numbers)))?
+            .is_none()
+        {
+            self.apply_numbers(&numbers)?;
+        }
+        Ok(())
+    }
+
+    // An update supplies numbers for all pending journals. Otherwise, use the
+    // installed edition to check the ID and each newly reported serial number.
+    fn registry_numbers(
+        &self,
+        registry: &Registry,
+        ids: Vec<String>,
+        reported: Option<&[(String, String)]>,
+    ) -> Result<()> {
+        let mut evidence = std::collections::BTreeMap::new();
+        let mut from_registry = vec![];
+        for id in ids {
+            for source in registry.lookup(RegistryQuery::Id(&id), None)?.sources {
+                if reported.is_none() && source.kind == "journal" {
+                    from_registry.extend(source.issns.iter().map(|n| (id.clone(), n.clone())));
+                }
+                evidence.insert(source.id.clone(), source);
+            }
+        }
+        let numbers = reported.unwrap_or(&from_registry);
+        // Keep competing IDs even after this edition is removed.
+        for (_, n) in numbers {
+            for other in registry.lookup(RegistryQuery::Issn(n), None)?.sources {
+                evidence.insert(other.id.clone(), other);
+            }
+        }
+        if !evidence.is_empty() {
+            let observed_at = super::search::now();
+            let mut db = self.writer()?;
+            let tx = self.initialize(&mut db)?;
+            for source in evidence.into_values() {
+                let item = SourceEvidence::from_registry(source, registry.release(), observed_at);
+                remember(&tx, &item).map_err(|e| self.problem(e))?;
+            }
+            tx.commit().map_err(|e| self.problem(e))?;
+        }
+        self.apply_numbers(numbers)
+    }
+
+    fn apply_numbers(&self, numbers: &[(String, String)]) -> Result<()> {
+        if numbers.is_empty() {
+            return Ok(());
+        }
+        let path = self.path.with_file_name("config.toml");
+        let Some(db) = self.reader()? else {
+            return Ok(());
+        };
+        // The deferred read begins under the config lock. Hold that snapshot
+        // through publication so a competing identity cannot commit in between.
+        let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
+        crate::config::change_sources(
+            &path,
+            |sources| {
+                for mut journal in sources
+                    .journals
+                    .clone()
+                    .into_iter()
+                    .filter(|j| j.issn.is_empty())
+                {
+                    for (source_id, n) in numbers {
+                        if source_id != &journal.source_id || journal.issn.contains(n) {
+                            continue;
+                        }
+                        let owners = identities(&tx, &SourceTarget::Issn(n.clone()))
+                            .map_err(|e| self.problem(e))?;
+                        if matches!(owners.as_slice(), [(id,kind)] if id == source_id && kind == "journal")
+                        {
+                            journal.issn.push(n.clone());
+                        }
+                    }
+                    if !journal.issn.is_empty() {
+                        sources.select(journal);
+                    }
+                }
+                Ok(())
+            },
+            |_| Ok(()),
+        )
     }
 
     pub(super) fn record_sources(

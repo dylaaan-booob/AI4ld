@@ -1456,8 +1456,10 @@ impl Execution<'_> {
         let mut deliver =
             |tx: rusqlite::Transaction<'_>, before: HashMap<Uuid, super::Paper>| -> Result<()> {
                 let mut pending = vec![];
+                let mut numbers = vec![];
                 for (id, prior) in before {
                     let after = super::read_paper(&tx, id).map_err(|e| library.problem(e))?;
+                    numbers.extend(after.bibliography.journal_numbers());
                     if let Some(item) = library.record_increment(&tx, Some(&prior), &after)? {
                         pending.push(item);
                     }
@@ -1479,7 +1481,7 @@ impl Execution<'_> {
                         failure
                     });
                 }
-                Ok(())
+                library.adopt_journal_numbers(numbers)
             };
         let mut revisions =
             matches!(exact, Plan::RxivInterval(_)).then(interval::Revisions::default);

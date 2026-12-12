@@ -294,6 +294,23 @@ scripts/review-cli "$sha" --case sources::rebuilt_registry_completes_both_nature
 
 第二例由受控传输安装完整制品，核对 Nature 的 0028-0836 和 1476-4687 均归 S137773608。两例都用服务冷却检查移除名录后定向刷新的 `service_limit` 和已有覆盖，不访问外部服务。运行 `scripts/test-offline -p ai4ld-core --lib -- completion::tests::source verified_positions_compete` 检查实际按号请求、空结果和不完整响应、竞争身份、类型冲突、新增号码、名录损坏、共享请求的取消和删除重收录。
 
+### 缺号期刊首次自动选号验收
+
+```sh
+scripts/review-cli "$sha" --case sources::id_only_follow_accepts_the_first_uncontested_numbers_and_preserves_direct_selections \
+  --case sources::id_only_follow_rejects_shared_incomplete_or_conflicting_evidence_and_stops_after_first_selection \
+  --case sources::registry_adds_only_uncontested_numbers_of_id_only_journals_and_keeps_their_provenance \
+  --case sources::standalone_lookup_checks_the_installed_registry_for_competing_issns \
+  --case sources::an_accepted_openalex_publication_position_supplies_the_journals_first_numbers \
+  --case sources::newly_verified_position_on_an_existing_paper_sets_the_default_without_another_select \
+  --case sources::core_admission_and_targeted_supplement_apply_verified_journal_positions \
+  --case sources::a_late_source_result_respects_unfollow_and_explicit_selection_from_another_process
+```
+
+以上离线用例用受控响应和隔离 CLI 检查共享号码、类型冲突、查证不完整、已核实的出版位置、迟到结果与并发选号。另用 `scripts/test-offline -p ai4ld-core --lib source_completion_supplies` 核对按号码和 Work 补全后再次提交查询的默认范围。
+
+按[名录构建说明](../../tools/registry/README.md)准备 2026-10-14 版并设置 `OPENALEX_REGISTRY`，执行 `scripts/review-cli "$sha" --case sources::rebuilt_registry_update_supplies_three_providers_without_rewriting_earlier_searches`。通过受控传输将小型模拟前版升级到完整制品，核对 Nature 两个号码自动纳入后，三家期刊检索的默认、替换和空范围以及更新前的实际结果。非空查询通过预置冷却检查 IPC 与 `service_limit`，不访问外部服务。
+
 ### 关注期刊与默认范围验收
 
 ```sh
