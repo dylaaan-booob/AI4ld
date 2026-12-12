@@ -1,5 +1,5 @@
 use super::*;
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
 fn text(node: Node) -> Option<String> {
     let value = node
@@ -264,26 +264,8 @@ fn article(node: Node, at: u64) -> Option<Evidence> {
 pub(super) type ArticleRow = (Option<String>, Option<Evidence>);
 
 pub(super) fn parse(body: &[u8], at: u64) -> Result<Vec<ArticleRow>, Problem> {
-    let xml = std::str::from_utf8(body).map_err(|_| Problem::InvalidResponse)?;
-    let doc = Document::parse_with_options(
-        xml,
-        roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..Default::default()
-        },
-    )
-    .map_err(|_| Problem::InvalidResponse)?;
+    let doc = document(body, "PubmedArticleSet")?;
     let root = doc.root_element();
-    if !root.has_tag_name("PubmedArticleSet") {
-        return Err(Problem::InvalidResponse);
-    }
-    for node in root.descendants().filter(Node::is_element) {
-        match node.tag_name().name().to_ascii_lowercase().as_str() {
-            "error" | "errorlist" => return Err(Problem::EntrezError),
-            "warning" | "warninglist" => return Err(Problem::EntrezWarning),
-            _ => (),
-        }
-    }
     Ok(root
         .children()
         .filter(Node::is_element)

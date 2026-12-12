@@ -26,6 +26,11 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    PubmedCitation {
+        pmid: String,
+        direction: opencitations::Direction,
+        limit: Option<u64>,
+    },
     PubmedKeyword(Box<pubmed::Keyword>),
     EuropePmcDoiExact {
         doi: Vec<String>,
@@ -1039,6 +1044,7 @@ pub(crate) enum Plan {
     Rxiv(rxiv::Exact),
     Arxiv(arxiv::Exact),
     Pmlr(pmlr::Exact),
+    PubmedRelations(pubmed::Relations),
     Pubmed(pubmed::Exact),
     PubmedKeyword(pubmed::KeywordPlan),
     Crossref(crossref::Exact),
@@ -1056,6 +1062,7 @@ impl Plan {
             Self::EuropePmc(q) => Box::new(q.identities()),
             Self::Pmlr(q) => Box::new(q.identities()),
             Self::RxivInterval(_)
+            | Self::PubmedRelations(_)
             | Self::PubmedKeyword(_)
             | Self::Keyword(_)
             | Self::ArxivKeyword(_) => Box::new(std::iter::empty()),
@@ -1071,7 +1078,9 @@ impl Query {
         match self {
             Self::RxivInterval(_) => "interval",
             Self::OpenAlexKeyword(_) | Self::ArxivKeyword(_) | Self::PubmedKeyword(_) => "keyword",
-            Self::OpenAlexCitation { .. } | Self::OpenCitationsCitation { .. } => "citation",
+            Self::PubmedCitation { .. }
+            | Self::OpenAlexCitation { .. }
+            | Self::OpenCitationsCitation { .. } => "citation",
             Self::OpenAlexRelated { .. } => "related",
             _ => "exact",
         }
@@ -1082,7 +1091,9 @@ impl Query {
             Self::RxivInterval(q) => q.server.name(),
             Self::RxivExact { server, .. } => server.name(),
             Self::ArxivExact { .. } | Self::ArxivKeyword(_) => "arxiv",
-            Self::PubmedExact { .. } | Self::PubmedKeyword(_) => "pubmed",
+            Self::PubmedCitation { .. } | Self::PubmedExact { .. } | Self::PubmedKeyword(_) => {
+                "pubmed"
+            }
             Self::EuropePmcDoiExact { .. } | Self::EuropePmcExact { .. } => "europe_pmc",
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
@@ -1105,6 +1116,11 @@ impl Query {
             Self::RxivExact { server, doi } => rxiv::Exact::new(*server, doi).map(Plan::Rxiv),
             Self::ArxivExact { id } => arxiv::Exact::new(id).map(Plan::Arxiv),
             Self::EuropePmcDoiExact { doi } => europe_pmc::Exact::by_doi(doi).map(Plan::EuropePmc),
+            Self::PubmedCitation {
+                pmid,
+                direction,
+                limit,
+            } => pubmed::Relations::new(pmid, *direction, *limit).map(Plan::PubmedRelations),
             Self::PubmedExact { pmid, doi } => pubmed::Exact::new(pmid, doi).map(Plan::Pubmed),
             Self::EuropePmcExact { key } => europe_pmc::Exact::new(key).map(Plan::EuropePmc),
             Self::PmlrExact { article } => pmlr::Exact::new(article).map(Plan::Pmlr),
@@ -1130,6 +1146,8 @@ impl Query {
             kind: ErrorKind::InvalidQuery,
             message: if matches!(self, Self::OpenCitationsCitation { .. }) {
                 "请提供有效的 DOI、PMID 或 br/数字 格式的 OMID，限量必须为正数".into()
+            } else if matches!(self, Self::PubmedCitation { .. }) {
+                "请提供一个有效 PMID，限量必须为正数".into()
             } else if matches!(
                 self,
                 Self::OpenAlexCitation { .. } | Self::OpenAlexRelated { .. }
@@ -1287,6 +1305,7 @@ impl Execution<'_> {
                 Plan::Rxiv(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Arxiv(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::PubmedKeyword(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::PubmedRelations(q) => q.fetch(client, wait, &mut commit).await,
                 Plan::Pubmed(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::EuropePmc(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Pmlr(q) => q.fetch_progress(client, wait, emit).await,

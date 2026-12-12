@@ -24,7 +24,9 @@ fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
         | Request::OpenAlexReferences(_)
         | Request::OpenCitations(..)
         | Request::Pubmed(
-            super::pubmed::Utility::Search { .. } | super::pubmed::Utility::History { .. },
+            super::pubmed::Utility::Link { .. }
+            | super::pubmed::Utility::Search { .. }
+            | super::pubmed::Utility::History { .. },
         )
         | Request::ArxivKeyword(_) => false,
         Request::Pubmed(_)

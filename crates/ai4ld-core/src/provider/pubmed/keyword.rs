@@ -319,7 +319,7 @@ impl<F: FnMut(&Page, &Group) -> crate::Result<()>> Retrieval<'_, F> {
                     return Ok(None);
                 }
             };
-            let rows = verify_batch(Ok(records), ids, group, Some(journals));
+            let rows = verify_batch(Ok(records), ids, group, Batch::Keyword(journals));
             (self.emit)(
                 &Page {
                     group: position,

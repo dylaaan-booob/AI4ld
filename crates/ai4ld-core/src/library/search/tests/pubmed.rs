@@ -558,3 +558,153 @@ async fn pubmed_keyword_cancellation_preserves_committed_pages_and_marks_unvisit
     assert!(s.groups[1].problems.is_empty());
     assert!(!s.summary.limited);
 }
+
+fn elink(name: &str, links: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE eLinkResult PUBLIC "-//NLM//DTD elink 20101123//EN" "https://eutils.ncbi.nlm.nih.gov/eutils/dtd/20101123/elink.dtd">
+<eLinkResult><LinkSet><DbFrom>pubmed</DbFrom><IdList><Id>35361970</Id></IdList><LinkSetDb>
+<DbTo>pubmed</DbTo><LinkName>{name}</LinkName>{links}</LinkSetDb></LinkSet></eLinkResult>"#
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_elink_accepts_empty_only_for_the_requested_seed_and_relation() {
+    let references = || Query::PubmedCitation {
+        pmid: "pmid:35361970".into(),
+        direction: opencitations::Direction::References,
+        limit: None,
+    };
+    let empty = elink("pubmed_pubmed_refs", "");
+    for xml in [
+        &empty,
+        &format!(
+            "{}{}",
+            empty.split_once("<LinkSetDb>").unwrap().0,
+            "</LinkSet></eLinkResult>"
+        ),
+    ] {
+        let (history, _) = run(references(), &[xml]).await;
+        assert_eq!(history.summary.state, State::Completed);
+        assert_eq!(history.groups[0].total, Some(0));
+        assert_eq!(history.summary.relations, 0);
+    }
+    for invalid in [
+        empty.replace("35361970", "9"),
+        empty.replace("35361970", "35361970</Id><Id>9"),
+        empty.replace("DbFrom>pubmed", "DbFrom>pmc"),
+        empty.replace("DbTo>pubmed", "DbTo>pmc"),
+        empty.replace("pubmed_pubmed_refs", "pubmed_pubmed_citedin"),
+        empty.replace("</LinkSet>", "<ERROR>failed</ERROR></LinkSet>"),
+        empty.replace("</LinkSet>", "<Warning>failed</Warning></LinkSet>"),
+        empty.replace("</LinkSet>", "</LinkSet><LinkSet/>"),
+    ] {
+        let (history, _) = run(references(), &[&invalid]).await;
+        assert_eq!(history.summary.state, State::Failed, "{invalid}");
+        assert_eq!(history.groups[0].total, None);
+        assert_eq!(history.summary.relations, 0);
+    }
+}
+
+fn links(name: &str, ids: &[usize]) -> String {
+    elink(
+        name,
+        &ids.iter()
+            .map(|id| format!("<Link><Id>{id}</Id></Link>"))
+            .collect::<String>(),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_elink_commits_raw_citations_then_restores_each_efetch_occurrence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let search = Uuid::new_v4();
+    let query = Query::PubmedCitation {
+        pmid: "35361970".into(),
+        direction: opencitations::Direction::Citations,
+        limit: Some(4),
+    };
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, search, query, &client, Wait::default()),
+        async {
+            let (req, tx) = wire.recv().await.unwrap();
+            assert_eq!(req.url().path(), "/entrez/eutils/elink.fcgi");
+            for pair in [
+                ("db", "pubmed"),
+                ("dbfrom", "pubmed"),
+                ("id", "35361970"),
+                ("linkname", "pubmed_pubmed_citedin"),
+            ] {
+                assert!(
+                    req.url()
+                        .query_pairs()
+                        .any(|(k, v)| (k.as_ref(), v.as_ref()) == pair)
+                );
+            }
+            tx.send(Ok(response(
+                200,
+                links("pubmed_pubmed_citedin", &[3, 2, 3, 1, 4]).as_bytes(),
+            )))
+            .unwrap();
+            let (req, tx) = tokio::time::timeout(std::time::Duration::from_secs(3), wire.recv())
+                .await
+                .expect("expected EFetch")
+                .unwrap();
+            let saved = Library::in_app_dir(tmp.path()).search(search).unwrap();
+            assert_eq!(
+                (
+                    saved.summary.relations,
+                    saved.summary.unresolved_relations,
+                    saved.summary.valid
+                ),
+                (4, 4, 0)
+            );
+            assert_eq!(saved.groups[0].total, Some(5));
+            assert!(saved.summary.limited);
+            assert_eq!(req.url().path(), "/entrez/eutils/efetch.fcgi");
+            assert!(
+                req.url()
+                    .query_pairs()
+                    .any(|(k, v)| k == "id" && v == "3,2,1")
+            );
+            let body = format!(
+                "<PubmedArticleSet>{}{}</PubmedArticleSet>",
+                article(1, "0028-0836"),
+                article(3, "0028-0836")
+            );
+            tx.send(Ok(response(200, body.as_bytes()))).unwrap();
+        }
+    );
+    let done = done.unwrap();
+    assert_eq!(done.state, State::Partial);
+    assert_eq!(
+        (
+            done.relations,
+            done.unresolved_relations,
+            done.valid,
+            done.distinct_candidates
+        ),
+        (4, 1, 3, 2)
+    );
+    let facts = lib.search_relations(search, Page::default()).unwrap();
+    assert!(
+        facts
+            .iter()
+            .all(|r| r.basis == "pubmed_pubmed_citedin" && r.direction == "incoming")
+    );
+    assert_eq!(facts[1].problem, Some(pages::Problem::MissingPmid));
+    let rows = lib.search_results(search, false, Page::default()).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r.title.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        ["Article 3", "Article 3", "Article 1"]
+    );
+    for (i, row) in [0, 2, 3].into_iter().zip(rows) {
+        assert_eq!(facts[i].result_id, Some(row.result_id));
+    }
+    assert!(lib.lookup("pmid:3").unwrap().is_none());
+}

@@ -2,6 +2,10 @@ use super::{Client, Failure};
 
 #[derive(Clone, Debug)]
 pub enum Utility {
+    Link {
+        seed: String,
+        name: &'static str,
+    },
     Fetch(String),
     Summary(String),
     Doi(String),
@@ -28,6 +32,7 @@ impl Utility {
             Self::Doi(doi) => ("esearch", "json", "term", &format!("\"{doi}\"[aid]")),
             Self::Search { term, .. } => ("esearch", "json", "term", term),
             Self::History { environment, .. } => ("efetch", "xml", "WebEnv", environment),
+            Self::Link { seed, .. } => ("elink", "xml", "id", seed),
             Self::Fetch(ids) => ("efetch", "xml", "id", ids),
         };
         let endpoint = format!("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/{utility}.fcgi");
@@ -40,6 +45,10 @@ impl Utility {
                 .append_pair("retstart", "0");
         }
         match self {
+            Self::Link { name, .. } => {
+                form.append_pair("dbfrom", "pubmed")
+                    .append_pair("linkname", name);
+            }
             Self::Search { maximum, .. } => {
                 form.append_pair("usehistory", "y")
                     .append_pair("retstart", "0")
@@ -74,6 +83,8 @@ use super::{Coordinator, Request, Wait, pages::*};
 use crate::library::*;
 use std::time::SystemTime;
 mod article;
+mod relations;
+pub(crate) use relations::Relations;
 mod keyword;
 pub use keyword::Keyword;
 pub(crate) use keyword::KeywordPlan;
@@ -268,7 +279,7 @@ impl Exact {
                 observed_at,
                 problems: vec![],
             };
-            let rows = verify_batch(records, ids, &mut group, None);
+            let rows = verify_batch(records, ids, &mut group, Batch::Exact);
             emit(
                 &Page {
                     group: groups.len(),
@@ -339,22 +350,28 @@ impl Exact {
     }
 }
 
+enum Batch<'a> {
+    Exact,
+    Keyword(&'a [String]),
+    Relations,
+}
+
 fn verify_batch(
     records: Result<Vec<article::ArticleRow>, Problem>,
     ids: &[String],
     group: &mut Group,
-    journals: Option<&[String]>,
+    batch: Batch<'_>,
 ) -> Vec<Row> {
     let mut rows = vec![];
     let mut verified = std::collections::HashMap::new();
     let failure = records.as_ref().err().copied();
     match records {
         Ok(records) => {
-            group.retrieved += if journals.is_some() {
-                ids.len()
-            } else {
-                records.len()
-            } as u64;
+            group.retrieved += match batch {
+                Batch::Keyword(_) => ids.len() as u64,
+                Batch::Exact => records.len() as u64,
+                Batch::Relations => 0,
+            };
             for (key, evidence) in records {
                 let Some(key) = key.filter(|k| ids.contains(k)) else {
                     group.problems.push(Problem::UnexpectedPmid);
@@ -393,7 +410,7 @@ fn verify_batch(
             .remove(id)
             .unwrap_or(Err(failure.unwrap_or(Problem::MissingPmid)))
             .and_then(|e| {
-                if let Some(scope) = journals
+                if let Batch::Keyword(scope) = batch
                     && (e.publication_type != Some(PublicationType::Journal)
                         || !e.issns.iter().any(|s| scope.contains(s)))
                 {
@@ -401,7 +418,7 @@ fn verify_batch(
                 }
                 Ok(e)
             });
-        if journals.is_some()
+        if !matches!(batch, Batch::Exact)
             && let Err(problem) = &row
         {
             rows.push(Row {
@@ -429,11 +446,38 @@ fn verify_batch(
                 LookupStatus::Failed
             }
         };
-        group.targets.push(Target {
-            key: TargetKey::Pmid(id.clone()),
-            status,
-            location_matches: vec![],
-        });
+        if !matches!(batch, Batch::Relations) {
+            group.targets.push(Target {
+                key: TargetKey::Pmid(id.clone()),
+                status,
+                location_matches: vec![],
+            });
+        }
     }
     rows
+}
+
+fn document<'a>(body: &'a [u8], name: &'static str) -> Result<roxmltree::Document<'a>, Problem> {
+    use roxmltree::{Document, Node};
+    let xml = std::str::from_utf8(body).map_err(|_| Problem::InvalidResponse)?;
+    let doc = Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| Problem::InvalidResponse)?;
+    let root = doc.root_element();
+    if !root.has_tag_name(name) {
+        return Err(Problem::InvalidResponse);
+    }
+    for node in root.descendants().filter(Node::is_element) {
+        match node.tag_name().name().to_ascii_lowercase().as_str() {
+            "error" | "errorlist" => return Err(Problem::EntrezError),
+            "warning" | "warninglist" => return Err(Problem::EntrezWarning),
+            _ => (),
+        }
+    }
+    Ok(doc)
 }
