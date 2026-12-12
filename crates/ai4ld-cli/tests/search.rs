@@ -798,3 +798,70 @@ fn keyword_guide_describes_the_independent_channel_filters_and_acquisition_limit
         assert!(text.contains(option), "{option}");
     }
 }
+
+#[test]
+#[ignore = "requires public Crossref API access"]
+fn online_concurrent_selections_and_reselection_share_only_live_paper_notes() {
+    use ai4ld_core::library::Library;
+    use std::{fs, thread};
+    let s = run::RunSandbox::new();
+    let project = "Research/study/main";
+    let research = s.path(project).join("WORKSPACE.md");
+    let original = fs::read(&research).unwrap();
+    let doi = "10.1038/nature12373";
+    let session = s.json(".", &["search", "session", "create"]);
+    let session = session["session_id"].as_str().unwrap();
+    s.json(
+        ".",
+        &[
+            "search",
+            "exact",
+            session,
+            "--provider",
+            "crossref",
+            "--doi",
+            doi,
+        ],
+    );
+    let candidates = s.json(".", &["search", "candidates", session]);
+    let id = candidates[0]["candidate_id"].as_str().unwrap();
+    s.wait_for_exit();
+    let select = |dir: &str| s.json(dir, &["search", "select", session, id, session, id]);
+    let (a, b) = thread::scope(|scope| {
+        let first = scope.spawn(|| select(project));
+        (select("."), first.join().unwrap())
+    });
+    assert_eq!(a.as_array().unwrap().len(), 2);
+    assert_eq!(a[1]["outcome"], "not_found");
+    assert_eq!(a[0]["paper_id"], b[0]["paper_id"]);
+    assert_ne!(a[0]["outcome"] == "created", b[0]["outcome"] == "created");
+    let lib = Library::in_app_dir(&s.path("Library/Application Support/AI4ld"));
+    let paper = lib.get(doi).unwrap().paper_id;
+    lib.save_note(paper, &lib.read_note(paper).unwrap(), "Keep")
+        .unwrap();
+    assert_eq!(select(project)[0]["paper_id"], paper.to_string());
+    assert_eq!(lib.read_note(paper).unwrap().markdown, "Keep");
+    s.wait_for_exit();
+    lib.delete(paper, lib.delete_preview(paper).unwrap().revision)
+        .unwrap();
+    let detail = s.json(project, &["search", "candidate", id]);
+    assert_eq!(detail["decisions"][0]["paper_id"], paper.to_string());
+    assert_eq!(detail["decisions"][0]["paper_exists"], false);
+    assert!(detail["paper_id"].is_null());
+    assert_ne!(select(".")[0]["paper_id"], paper.to_string());
+    assert!(
+        lib.read_note(lib.get(doi).unwrap().paper_id)
+            .unwrap()
+            .markdown
+            .is_empty()
+    );
+    s.json(".", &["search", "session", "delete", session]);
+    assert_eq!(
+        s.json(project, &["library", "list"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(fs::read(research).unwrap(), original);
+}
