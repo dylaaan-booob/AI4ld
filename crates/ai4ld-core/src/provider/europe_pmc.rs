@@ -318,6 +318,41 @@ fn medical_key(key: &str) -> Option<Relation> {
     })
 }
 
+// Statements can overlap, for example two comments naming the same DOI
+// with a PMID and a PMCID respectively. Only a shared identifier connects them.
+fn publication_group(
+    groups: &mut Vec<Vec<Identifier>>,
+    link: Option<&Relation>,
+    doi: Option<&String>,
+) {
+    let mut group = vec![];
+    if let Some(link) = link {
+        group.push(if link.namespace == "pmid" {
+            Identifier::Pmid(link.target.clone())
+        } else {
+            Identifier::Pmcid(link.target.clone())
+        });
+    }
+    if let Some(doi) = doi {
+        group.push(Identifier::Doi(doi.clone()));
+    }
+    if group.is_empty() {
+        return;
+    }
+    groups.retain(|other| {
+        if !other.iter().any(|key| group.contains(key)) {
+            return true;
+        }
+        for key in other {
+            if !group.contains(key) {
+                group.push(key.clone());
+            }
+        }
+        false
+    });
+    groups.push(group);
+}
+
 fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -> Option<Evidence> {
     let (src, id) = key.split_once(':')?;
     if row["source"] != src || row["id"] != id {
@@ -413,6 +448,7 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
         native.related_pmid = text(row, "pmid");
         native.related_pmcid = text(row, "pmcid");
     }
+    let mut groups = vec![];
     let mut published_dois = vec![];
     let mut relations = vec![];
     let mut has_preprints = vec![];
@@ -440,7 +476,9 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
             // A key in the same declaration as a disputed DOI cannot
             // independently establish a link, in either direction.
             if queried_doi.is_none() || link.doi.as_ref() != queried_doi {
-                relations.extend(link.key.as_deref().and_then(medical_key));
+                let key = link.key.as_deref().and_then(medical_key);
+                publication_group(&mut groups, key.as_ref(), link.doi.as_ref());
+                relations.extend(key);
             }
             published_dois.extend(link.doi.clone());
         }
@@ -510,7 +548,12 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
                 }
                 dates.extend(event.clone());
             }
-            VersionRole::Published => published_dois.extend(peer_doi.clone()),
+            VersionRole::Published => {
+                if queried_doi.is_none() || peer_doi.as_ref() != queried_doi {
+                    publication_group(&mut groups, medical_key(&peer).as_ref(), peer_doi.as_ref());
+                }
+                published_dois.extend(peer_doi.clone());
+            }
             VersionRole::Preprint => {
                 if queried_doi.is_none() || peer_doi.as_ref() != queried_doi {
                     has_preprints.push(format!("europe_pmc:{peer}"));
@@ -532,6 +575,12 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
         .is_some_and(|d| published_dois.contains(d) || has_preprints.contains(d))
     {
         doi = None
+    }
+    // Contradictory values in the same namespace are still a conflict.
+    if groups.len() > 1 && !inconsistent(&groups.concat()) {
+        native.separate_targets = groups;
+        published_dois.clear();
+        relations.clear();
     }
     if preprint {
         dates.extend(date(

@@ -551,7 +551,7 @@ fn incompatible(a: &Identifier, b: &Identifier) -> bool {
             || std::mem::discriminant(a) == std::mem::discriminant(b))
 }
 
-fn inconsistent(ids: &[Identifier]) -> bool {
+pub(crate) fn inconsistent(ids: &[Identifier]) -> bool {
     ids.iter()
         .enumerate()
         .any(|(i, a)| ids[..i].iter().any(|b| incompatible(a, b)))

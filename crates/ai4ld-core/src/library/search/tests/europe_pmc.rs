@@ -1994,3 +1994,62 @@ async fn selecting_a_peer_during_efetch_reuses_its_new_owner() {
     assert_eq!(lib.list().unwrap().len(), 1);
     assert_eq!(lib.get("pmid:123").unwrap().preprints.len(), 2);
 }
+
+#[tokio::test(start_paused = true)]
+async fn disjoint_preprint_of_statements_on_one_record_need_confirmation_before_binding() {
+    for answer in ["unresolved", "same", "competing"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let s = lib.create_session(None).unwrap().session_id;
+        let links = json!([{"type":"Preprint of","doi":"10.1234/example"},
+            {"type":"Preprint of","source":"MED","id":"123"}]);
+        search(&lib, s, &["PPR:PPR1"], &[draft("PPR1", links)]).await;
+        let id = lib.candidates(s, Page::default()).unwrap()[0].candidate_id;
+        let body = match answer {
+            "same" => String::from_utf8_lossy(E_FETCH).into_owned(),
+            "competing" => String::from_utf8_lossy(E_FETCH).replace("10.1234/", "10.2345/"),
+            _ => "<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>123</PMID><Article><ArticleTitle>No DOI</ArticleTitle></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>".to_owned(),
+        };
+        check_pair(&lib, s, id, body.as_bytes()).await;
+        let done = lib
+            .screen(s, Decision::Selected, &[id])
+            .await
+            .unwrap()
+            .value;
+        match answer {
+            "same" => {
+                assert!(matches!(
+                    done[0].publication,
+                    Some(PublicationOutcome::Verified { .. })
+                ));
+                assert_eq!(lib.get("PPR:PPR1").unwrap(), lib.get("pmid:123").unwrap());
+            }
+            "competing" => {
+                assert!(matches!(done[0].outcome, Outcome::Conflict(_)));
+                assert!(lib.list().unwrap().is_empty());
+            }
+            _ => {
+                assert!(matches!(
+                    done[0].publication,
+                    Some(PublicationOutcome::Unresolved { .. })
+                ));
+                let p = lib.get("PPR:PPR1").unwrap();
+                let draft = &p.preprints[0];
+                assert!(draft.published_dois.is_empty() && draft.published_ids.is_empty());
+                assert_eq!(
+                    draft.bibliography.discovery[0]
+                        .value
+                        .europe_pmc
+                        .as_ref()
+                        .unwrap()
+                        .comments
+                        .len(),
+                    2
+                );
+                search(&lib, s, &["MED:123"], &[core(json!({"source":"MED","id":"123","title":"Journal record","journalTitle":"Journal"}))]).await;
+                assert!(lib.lookup("pmid:123").unwrap().is_none());
+                assert_eq!(lib.candidates(s, Page::default()).unwrap().len(), 2);
+            }
+        }
+    }
+}

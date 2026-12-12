@@ -66,7 +66,7 @@ fn pair(db: &Connection, session: Uuid, id: Uuid) -> rusqlite::Result<Option<Pai
          LEFT JOIN candidates peer ON peer.candidate_id=b.candidate_id
          WHERE origin.session_id=?1 AND origin.candidate_id=?2
          AND (peer.session_id=?1 OR b.paper_id IS NOT NULL) AND a.target<>b.target
-         ORDER BY b.paper_id IS NULL, b.rowid",
+         ORDER BY a.source<>b.source, b.paper_id IS NULL, b.rowid",
     )?;
     let mut rows = rows.query(params![session, id])?;
     let mut selected: Option<Pair> = None;
@@ -86,7 +86,7 @@ fn pair(db: &Connection, session: Uuid, id: Uuid) -> rusqlite::Result<Option<Pai
             let owner = library::owner(db, &key)?;
             owners.push((key, owner));
         }
-        if owners[2].1.is_some() && owners[2].1 == owners[3].1 {
+        if owners[0].0 != owners[1].0 && owners[2].1.is_some() && owners[2].1 == owners[3].1 {
             continue;
         }
         if let Some(old) = &selected {
@@ -260,6 +260,22 @@ pub(super) fn verified(
             doi: doi.clone(),
         });
         return Ok(None);
+    }
+    // Only augment the admission copy. Keep the original statements
+    // independently readable in the SearchResult and the native evidence.
+    for record in records.iter_mut() {
+        let Some(native) = &record.discovery.europe_pmc else {
+            continue;
+        };
+        let targets = native.separate_targets.iter().flatten();
+        if plan.owners[2..]
+            .iter()
+            .all(|(key, _)| targets.clone().any(|t| t == key))
+        {
+            for (key, _) in &plan.owners[2..] {
+                record.bind_publication(key);
+            }
+        }
     }
     receipt.publication = Some(Verified {
         pmid: plan.pmid,

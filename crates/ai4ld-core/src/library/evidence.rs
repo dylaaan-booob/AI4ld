@@ -378,6 +378,10 @@ pub struct MeshHeading {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EuropePmcEntry {
     pub comments: Vec<EuropePmcLink>,
+    /// Disjoint Preprint of statements. Their identifiers are lookup clues
+    /// until a formal record establishes the common target.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub separate_targets: Vec<Vec<super::Identifier>>,
     pub versions: Vec<EuropePmcVersion>,
     pub number: Option<u32>,
     pub related_pmid: Option<String>,

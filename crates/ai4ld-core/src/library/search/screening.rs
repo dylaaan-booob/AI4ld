@@ -410,6 +410,32 @@ pub(super) fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid>
     Ok(root)
 }
 
+impl Evidence {
+    pub(super) fn bind_publication(&mut self, target: &Identifier) {
+        match target {
+            Identifier::Pmid(value) | Identifier::Pmcid(value) => {
+                let link = library::Relation {
+                    kind: "PreprintOf".into(),
+                    namespace: if matches!(target, Identifier::Pmid(_)) {
+                        "pmid"
+                    } else {
+                        "pmcid"
+                    }
+                    .into(),
+                    target: value.clone(),
+                };
+                if !self.relations.contains(&link) {
+                    self.relations.push(link);
+                }
+            }
+            Identifier::Doi(doi) if !self.published_dois.contains(doi) => {
+                self.published_dois.push(doi.clone());
+            }
+            _ => (),
+        }
+    }
+}
+
 pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Evidence>> {
     let mut records = db
         .prepare(
@@ -439,37 +465,20 @@ pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Eviden
                     .get_or_insert(library::PublicationType::Preprint);
             }
             if ids.contains(&source) {
-                if !reverse && let Identifier::Pmid(value) | Identifier::Pmcid(value) = &target {
-                    let link = library::Relation {
-                        kind: "PreprintOf".into(),
-                        namespace: if matches!(target, Identifier::Pmid(_)) {
-                            "pmid"
-                        } else {
-                            "pmcid"
-                        }
-                        .into(),
-                        target: value.clone(),
-                    };
-                    if !record.relations.contains(&link) {
-                        record.relations.push(link);
-                    }
+                if !reverse {
+                    record.bind_publication(&target);
                     continue;
                 }
                 let key = match &target {
                     Identifier::Pmid(id) => format!("pmid:{id}"),
                     Identifier::Pmcid(id) => format!("pmcid:{id}"),
-                    Identifier::EuropePmc(id) if reverse => format!("europe_pmc:{id}"),
+                    Identifier::EuropePmc(id) => format!("europe_pmc:{id}"),
                     Identifier::Doi(doi) => doi.clone(),
                     Identifier::Arxiv(id) => format!("arxiv:{id}"),
                     _ => continue,
                 };
-                let claims = if reverse {
-                    &mut record.has_preprints
-                } else {
-                    &mut record.published_dois
-                };
-                if !claims.contains(&key) {
-                    claims.push(key);
+                if !record.has_preprints.contains(&key) {
+                    record.has_preprints.push(key);
                 }
             }
         }
@@ -560,11 +569,15 @@ pub(super) fn index_versions(
     let mut separate = targets
         .iter()
         .filter(|key| matches!(key, Identifier::Doi(_) | Identifier::Pmid(_)));
-    if draft
-        && let (Some(key), None) = (separate.next(), separate.next())
-        && let Some(source) = e.with_publication(|r| r.identifiers().into_iter().next())
-    {
-        publication::clue(db, None, Some(id), e.title.as_deref(), &source, key)?;
+    if draft && let Some(source) = e.with_publication(|r| r.identifiers().into_iter().next()) {
+        if let (Some(key), None) = (separate.next(), separate.next()) {
+            publication::clue(db, None, Some(id), e.title.as_deref(), &source, key)?;
+        }
+        if let Some(native) = &e.discovery.europe_pmc {
+            for key in native.separate_targets.iter().flatten() {
+                publication::clue(db, None, Some(id), e.title.as_deref(), &source, key)?;
+            }
+        }
     }
     for key in targets {
         db.execute(
