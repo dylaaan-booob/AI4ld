@@ -3,6 +3,7 @@ mod common;
 mod run;
 
 use run::RunSandbox;
+use serde_json::Value;
 
 const ROOT: &str = "Research/study/main";
 const ID: &str = "ED1852CB-4083-47FD-B963-3674B79ED481";
@@ -21,6 +22,37 @@ fn caller_can_save_an_id_before_start_and_query_it_as_written() {
         &["run", "start", "--run-id", "invalid", "--", "/usr/bin/true"],
         2,
     );
+}
+
+fn concurrent_starts(id: &str, start: impl Fn() -> Value + Sync) -> Vec<Value> {
+    const CLIENTS: usize = 6;
+    let gate = std::sync::Barrier::new(CLIENTS);
+    let responses = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..CLIENTS)
+            .map(|_| {
+                scope.spawn(|| {
+                    gate.wait();
+                    start()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        responses
+            .iter()
+            .filter(|r| r.get("state").is_none())
+            .count(),
+        1,
+        "{id}: {responses:?}"
+    );
+    for response in &responses {
+        assert_eq!(response["run_id"], id.to_lowercase());
+    }
+    responses
 }
 
 #[test]
@@ -52,30 +84,7 @@ fn concurrent_submissions_share_one_attempt_then_a_new_id_repeats_the_experiment
             ],
         )
     };
-    let gate = std::sync::Barrier::new(6);
-    let responses = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..6)
-            .map(|_| {
-                scope.spawn(|| {
-                    gate.wait();
-                    start(ID)
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .map(|worker| worker.join().unwrap())
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(
-        responses
-            .iter()
-            .filter(|r| r.get("state").is_none())
-            .count(),
-        1
-    );
-    for response in responses {
-        assert_eq!(response["run_id"], ID.to_lowercase());
+    for response in concurrent_starts(ID, || start(ID)) {
         if let Some(state) = response.get("state") {
             assert!(state == "preparing" || state == "starting" || state == "running");
         }
@@ -112,6 +121,52 @@ fn concurrent_submissions_share_one_attempt_then_a_new_id_repeats_the_experiment
         std::fs::read_to_string(s.path("count")).unwrap(),
         "trial\ntrial\n"
     );
+}
+
+#[test]
+#[ignore = "100 rounds of concurrent Run ID submissions against one Run Store"]
+fn repeated_concurrent_submissions() {
+    let s = RunSandbox::new();
+    let warm = s.json(ROOT, &["run", "start", "--wait", "--", "/usr/bin/true"]);
+    assert_eq!(warm["exit_code"], 0);
+    let script = r#"echo "$$ $PPID" >> "$HOME/pids"; echo "$1" >> "$HOME/effects""#;
+    // The last field identifies the round in CLI diagnostics.
+    let ids: Vec<_> = (1..=100)
+        .map(|round| format!("ed1852cb-4083-47fd-b963-{round:012}"))
+        .collect();
+
+    // Start the next round while earlier runs may still be settling.
+    for id in &ids {
+        let responses = concurrent_starts(id, || {
+            s.json(
+                ROOT,
+                &[
+                    "run", "start", "--run-id", id, "--", "/bin/sh", "-c", script, "trial", id,
+                ],
+            )
+        });
+        for response in responses {
+            if let Some(state) = response.get("state") {
+                assert!(
+                    matches!(
+                        state.as_str(),
+                        Some("preparing" | "starting" | "running" | "settling" | "finished")
+                    ),
+                    "{id}: {response}"
+                );
+            }
+        }
+    }
+    for id in &ids {
+        let status = s.json(".", &["run", "wait", id]);
+        assert_eq!(status["run_id"], *id);
+        assert_eq!(status["state"], "finished", "{id}: {status}");
+        assert_eq!(status["exit_code"], 0, "{id}: {status}");
+    }
+    let effects = std::fs::read_to_string(s.path("effects")).unwrap();
+    let mut actual: Vec<_> = effects.lines().collect();
+    actual.sort_unstable();
+    assert_eq!(actual, ids);
 }
 
 #[test]
