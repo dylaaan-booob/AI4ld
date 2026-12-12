@@ -1065,3 +1065,69 @@ async fn screening_failed_verification_is_an_item_problem_and_leaves_the_decisio
     assert_eq!(lib.candidate(clue).unwrap().decision, Decision::Excluded);
     assert_eq!(result[1].outcome, Outcome::Created);
 }
+
+#[tokio::test]
+async fn screening_rechecks_live_owners_for_promotion_supplement_and_conflict_in_one_batch() {
+    use crate::library::{Admission, Metadata, Publication, PublicationType};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let rows=records(&lib,s,Query::CrossrefExact{doi:vec!["10.1234/a".into(),"10.1234/b".into(),"10.1234/c".into()]},br#"{"status":"ok","message-type":"work-list","message":{"items":[
+        {"DOI":"10.1234/a","title":["Formal"],"type":"journal-article","relation":{"has-preprint":[{"id-type":"doi","id":"10.1234/x"}]}},
+        {"DOI":"10.1234/b","title":["Conflict"],"type":"journal-article","relation":{"has-preprint":[{"id-type":"doi","id":"10.1234/y"}]}},
+        {"DOI":"10.1234/c","title":["Supplement"],"type":"journal-article","abstract":"New abstract"}
+    ],"total-results":3}}"#).await;
+    let seed = |doi, kind| {
+        let Admission::Created(p) = lib
+            .admit(Publication {
+                doi: Some(doi),
+                title: Some("Existing"),
+                metadata: Metadata {
+                    publication_type: Some(kind),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        p.paper_id
+    };
+    let x = seed("10.1234/x", PublicationType::Preprint);
+    let y = seed("10.1234/y", PublicationType::Preprint);
+    let b = seed("10.1234/b", PublicationType::Journal);
+    let c = seed("10.1234/c", PublicationType::Journal);
+    let ids = rows
+        .iter()
+        .map(|r| r.candidate_id.unwrap())
+        .collect::<Vec<_>>();
+    let result = lib.screen(s, Decision::Selected, &ids).await.unwrap().value;
+    assert_eq!(result[0].outcome, Outcome::Promoted);
+    assert_eq!(result[0].paper_id, Some(x));
+    let Outcome::Conflict(ref conflict) = result[1].outcome else {
+        panic!()
+    };
+    assert_eq!(
+        conflict.reason,
+        crate::library::ConflictReason::MultipleOwners
+    );
+    assert_eq!(
+        conflict
+            .owners
+            .iter()
+            .filter_map(|(_, id)| *id)
+            .collect::<Vec<_>>(),
+        [b, y]
+    );
+    assert_eq!(lib.candidate(ids[1]).unwrap().decision, Decision::Pending);
+    assert!(
+        lib.get("10.1234/b")
+            .unwrap()
+            .bibliography
+            .coverage
+            .is_empty()
+    );
+    assert_eq!(result[2].outcome, Outcome::Supplemented);
+    assert_eq!(result[2].paper_id, Some(c));
+}
