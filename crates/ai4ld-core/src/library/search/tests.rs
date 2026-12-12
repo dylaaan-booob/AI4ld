@@ -404,3 +404,54 @@ async fn screening_exclusion_survives_rediscovery_and_is_local_to_the_session() 
     assert_eq!(lib.candidate(id).unwrap().decision, Decision::Pending);
     assert!(lib.list().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn screening_mixed_admissions_keep_decisions_and_deleted_uuids_separate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let rows = records(&lib,s,query(),br#"{"status":"ok","message-type":"work-list","message":{"items":[{"DOI":"10.1234/a"},{"DOI":"10.1234/b","title":["B"]}],"total-results":2}}"#).await;
+    let ids: Vec<_> = rows.iter().map(|r| r.candidate_id.unwrap()).collect();
+    lib.screen(s, Decision::Excluded, &ids).await.unwrap();
+    let result = lib.screen(s, Decision::Selected, &ids).await.unwrap().value;
+    assert_eq!(result[0].outcome, Outcome::InsufficientEvidence);
+    assert_eq!(lib.candidate(ids[0]).unwrap().decision, Decision::Excluded);
+    assert_eq!(result[1].outcome, Outcome::Created);
+    let paper = result[1].paper_id.unwrap();
+    let again = lib
+        .screen(s, Decision::Selected, &ids[1..])
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(again[0].outcome, Outcome::Reused);
+    assert_eq!(again[0].paper_id, Some(paper));
+    assert!(again[0].completion_id.is_none());
+    lib.delete(paper, lib.delete_preview(paper).unwrap().revision)
+        .unwrap();
+    records(&lib, s, query(), BATCH).await;
+    let current = lib.candidate(ids[1]).unwrap();
+    assert_eq!(current.decision, Decision::Selected);
+    assert_eq!(current.paper_id, None);
+    let log = lib.decision_history(ids[1]).unwrap();
+    assert_eq!(log[1].paper_id, Some(paper));
+    assert!(!log[1].paper_exists);
+    assert_eq!(log[1].result_id, rows[1].result_id);
+    let new = lib
+        .screen(s, Decision::Selected, &ids[1..])
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(new[0].outcome, Outcome::Created);
+    assert_ne!(new[0].paper_id.unwrap(), paper);
+    assert_eq!(
+        lib.decision_history(ids[1]).unwrap()[3].paper_id,
+        new[0].paper_id
+    );
+    assert_eq!(
+        lib.search_result(rows[1].result_id)
+            .unwrap()
+            .result
+            .paper_id,
+        None
+    );
+}

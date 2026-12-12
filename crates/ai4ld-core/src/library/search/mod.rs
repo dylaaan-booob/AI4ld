@@ -88,6 +88,7 @@ pub struct Search {
 pub enum Decision {
     Pending,
     Excluded,
+    Selected,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

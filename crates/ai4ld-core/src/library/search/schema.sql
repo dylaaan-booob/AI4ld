@@ -36,3 +36,12 @@ CREATE TABLE IF NOT EXISTS search_results (
 );
 CREATE INDEX IF NOT EXISTS search_order ON search_results(search_id);
 CREATE INDEX IF NOT EXISTS candidate_occurrences ON search_results(candidate_id);
+CREATE TABLE IF NOT EXISTS screening_decisions (
+    candidate_id BLOB NOT NULL REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+    requested_id BLOB NOT NULL,
+    result_id BLOB NOT NULL,
+    decided_at_ms INTEGER NOT NULL,
+    decision TEXT NOT NULL,
+    paper_id BLOB
+);
+CREATE INDEX IF NOT EXISTS decision_history ON screening_decisions(candidate_id);
