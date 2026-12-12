@@ -1,4 +1,4 @@
-use super::RunResult;
+use super::{RunResult, Status};
 use crate::{Error, ErrorKind, Result, storage};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
@@ -17,7 +17,7 @@ pub(super) fn root() -> Result<PathBuf> {
         .join("runs"))
 }
 
-pub(super) fn claim(record: &RunResult) -> Result<bool> {
+pub(super) fn claim(record: &RunResult) -> Result<Option<Status>> {
     let dir = root()?;
     fs::DirBuilder::new()
         .recursive(true)
@@ -38,7 +38,15 @@ pub(super) fn claim(record: &RunResult) -> Result<bool> {
             params![record.status.run_id, data],
         )
         .map_err(|e| problem(&path, e))?;
-    Ok(inserted == 1)
+    if inserted == 1 {
+        return Ok(None);
+    }
+    // Reuse the writer. Concurrent read-only opens in the same service can
+    // interfere with SQLite file locking on macOS (SQLITE_IOERR_LOCK).
+    let data = load(&db, &record.status.run_id).map_err(|e| problem(&path, e))?;
+    serde_json::from_str(&data)
+        .map(Some)
+        .map_err(|e| problem(&path, e))
 }
 
 pub(super) fn save(record: &RunResult) -> Result<()> {
@@ -58,6 +66,12 @@ pub(super) fn save(record: &RunResult) -> Result<()> {
     Ok(())
 }
 
+fn load(db: &Connection, id: &str) -> rusqlite::Result<String> {
+    db.query_row("SELECT record FROM runs WHERE run_id = ?1", [id], |row| {
+        row.get(0)
+    })
+}
+
 pub(super) fn read(id: &str) -> Result<RunResult> {
     let path = root()?.join("runs.sqlite");
     let missing = || Error::new(ErrorKind::RunNotFound, "未找到运行记录", &path);
@@ -68,12 +82,7 @@ pub(super) fn read(id: &str) -> Result<RunResult> {
         .map_err(|_| missing())?
         .to_string();
     let data: String = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|db| {
-            db.query_row("SELECT record FROM runs WHERE run_id = ?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()
-        })
+        .and_then(|db| load(&db, &id).optional())
         .map_err(|e| problem(&path, e))?
         .ok_or_else(missing)?;
     serde_json::from_str(&data).map_err(|e| problem(&path, e))

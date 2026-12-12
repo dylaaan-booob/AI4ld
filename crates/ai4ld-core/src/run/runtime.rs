@@ -66,8 +66,7 @@ fn prepare(request: &Submission, record: &mut RunResult) -> Result<Report<()>> {
     Ok(Report::discovered((), &repo.common, vec![]))
 }
 
-fn existing(id: &str) -> Result<Report<Receipt>> {
-    let status = store::read(id)?.status;
+fn existing(status: Status) -> Result<Report<Receipt>> {
     if let State::StartFailed = status.state
         && let Some(error) = status.error
     {
@@ -86,8 +85,8 @@ pub(super) fn launch(request: Submission) -> (Result<Report<Receipt>>, Option<Ru
     };
     // Claim the ID before even running Git. A duplicate can observe preparation in progress.
     match store::claim(&record) {
-        Ok(true) => (),
-        Ok(false) => return (existing(&record.status.run_id), None),
+        Ok(None) => (),
+        Ok(Some(status)) => return (existing(status), None),
         Err(err) => return (Err(err), None),
     }
     let prepared = git::CALLER_ENV.sync_scope(request.environment.clone(), || {
