@@ -29,10 +29,11 @@ fn append_help(command: &mut Command, output: &mut String) {
 
 #[test]
 fn cli_reference_is_current() {
+    const UPDATE: &str = "AI4LD_UPDATE_REFERENCE=1 cargo test --locked -p ai4ld-cli --bin ai4ld cli_reference_is_current";
     let mut command = Cli::command();
     command.build();
     let mut generated = format!(
-        "# AI4ld CLI {}\n\n由 clap 原生帮助生成。在仓库根目录运行 `AI4LD_UPDATE_REFERENCE=1 cargo test --locked -p ai4ld-cli cli_reference_is_current` 以更新。\n",
+        "# AI4ld CLI {}\n\n由 clap 原生帮助生成。在仓库根目录运行 `{UPDATE}` 以更新。\n",
         command.get_version().unwrap()
     );
     append_help(&mut command, &mut generated);
@@ -43,6 +44,6 @@ fn cli_reference_is_current() {
     assert_eq!(
         fs::read_to_string(&path).unwrap_or_default(),
         generated,
-        "请执行 AI4LD_UPDATE_REFERENCE=1 cargo test --locked -p ai4ld-cli cli_reference_is_current"
+        "请执行 {UPDATE}"
     );
 }

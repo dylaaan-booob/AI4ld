@@ -151,14 +151,23 @@ fn native_reverse_declaration_targets_only_its_named_family_in_either_order() {
 fn reverse_declaration_cannot_override_any_forward_claim() {
     let app = tempfile::tempdir().unwrap();
     let lib = Library::in_app_dir(app.path());
-    let original = create(
+    let first = create(
         &lib,
         Publication {
-            doi: article().doi,
-            published_doi: Some("10.1234/Rival"),
+            published_doi: article().doi,
             ..draft()
         },
     );
+    let rival = Publication {
+        published_doi: Some("10.1234/Rival"),
+        ..draft()
+    };
+    let Admission::Supplemented {
+        paper: original, ..
+    } = lib.complete(first.paper_id, rival).unwrap()
+    else {
+        panic!()
+    };
     let reverse = Publication {
         has_preprint: Some("arxiv:2401.10001"),
         ..article()
@@ -396,10 +405,8 @@ fn an_edge_to_another_preprint_cannot_establish_a_publication_chain() {
     let first = create(
         &lib,
         Publication {
-            preprint: Some(NativePreprint::Biorxiv {
-                doi: "10.1101/123456",
-                version: Some("1"),
-            }),
+            doi: Some("10.1101/123456"),
+            preprint: Some(NativePreprint::Biorxiv { version: Some("1") }),
             published_doi: article().doi,
             title: Some("Preprint"),
             ..Default::default()
@@ -429,10 +436,8 @@ fn a_native_claim_on_an_existing_preprint_doi_is_checked_even_without_platform_f
     let original = create(
         &lib,
         Publication {
-            preprint: Some(NativePreprint::Biorxiv {
-                doi: "10.1101/123456",
-                version: Some("1"),
-            }),
+            doi: Some("10.1101/123456"),
+            preprint: Some(NativePreprint::Biorxiv { version: Some("1") }),
             title: Some("Preprint"),
             ..Default::default()
         },
@@ -552,10 +557,8 @@ fn a_preprint_identified_by_doi_can_gain_its_native_family_and_promote() {
     let lib = Library::in_app_dir(app.path());
     let original = create(&lib, doi_preprint());
     let native = Publication {
-        preprint: Some(NativePreprint::Biorxiv {
-            doi: "10.1101/123456",
-            version: Some("2"),
-        }),
+        doi: Some("10.1101/123456"),
+        preprint: Some(NativePreprint::Biorxiv { version: Some("2") }),
         published_doi: article().doi,
         ..Default::default()
     };
@@ -582,10 +585,7 @@ fn a_preprint_identified_by_doi_can_gain_its_native_family_and_promote() {
 #[test]
 fn a_preprint_doi_cannot_also_be_a_formal_target_in_either_order() {
     let native = Publication {
-        preprint: Some(NativePreprint::Biorxiv {
-            doi: "10.1101/123456",
-            version: Some("1"),
-        }),
+        preprint: Some(NativePreprint::Biorxiv { version: Some("1") }),
         ..doi_preprint()
     };
     let claim = Publication {

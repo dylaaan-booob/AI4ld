@@ -99,6 +99,28 @@ fn datacite_doi_is_a_preprint_identity_but_a_published_doi_is_only_a_claim() {
 }
 
 #[test]
+fn arxiv_record_owns_its_doi_and_only_declares_the_publication_target() {
+    let app = tempfile::tempdir().unwrap();
+    let library = Library::in_app_dir(app.path());
+    let record = Publication {
+        title: Some("Preprint"),
+        preprint: Some(NativePreprint::Arxiv("2401.00123v1")),
+        doi: Some("10.1234/Draft"),
+        published_doi: Some("10.1234/Article"),
+        ..Default::default()
+    };
+    let Admission::Created(paper) = library.admit(record).unwrap() else {
+        panic!()
+    };
+    assert_eq!(library.get("10.1234/draft").unwrap(), paper);
+    assert_eq!(
+        paper.preprints[0].published_dois,
+        [Identifier::Doi("10.1234/article".into())]
+    );
+    assert!(library.lookup("10.1234/article").unwrap().is_none());
+}
+
+#[test]
 fn rxiv_native_dois_and_revision_numbers_are_scoped_to_their_platform() {
     let app = tempfile::tempdir().unwrap();
     let library = Library::in_app_dir(app.path());
@@ -107,8 +129,8 @@ fn rxiv_native_dois_and_revision_numbers_are_scoped_to_their_platform() {
     let doi = row["doi"].as_str().unwrap();
     let record = Publication {
         title: row["title"].as_str(),
+        doi: Some(doi),
         preprint: Some(NativePreprint::Biorxiv {
-            doi,
             version: row["version"].as_str(),
         }),
         published_doi: row["published"].as_str(),
@@ -137,10 +159,8 @@ fn rxiv_native_dois_and_revision_numbers_are_scoped_to_their_platform() {
     let Admission::Created(med) = library
         .admit(Publication {
             title: Some("Other"),
-            preprint: Some(NativePreprint::Medrxiv {
-                doi: "https://doi.org/10.64898/2025.12.07.A-1v3",
-                version: None,
-            }),
+            doi: Some("https://doi.org/10.64898/2025.12.07.A-1v3"),
+            preprint: Some(NativePreprint::Medrxiv { version: None }),
             ..Default::default()
         })
         .unwrap()
@@ -353,45 +373,51 @@ fn an_arxiv_doi_cannot_hide_an_existing_owner_of_another_direct_id() {
 fn invalid_native_claims_never_admit_and_legacy_arxiv_subject_codes_survive_doi_folding() {
     let app = tempfile::tempdir().unwrap();
     let library = Library::in_app_dir(app.path());
-    let record = |native| Publication {
+    let record = |native, doi| Publication {
         title: Some("Entry"),
         preprint: Some(native),
+        doi,
         ..Default::default()
     };
     for invalid in [
-        NativePreprint::Arxiv("2202.123"),
-        NativePreprint::Arxiv("2202.123456"),
-        NativePreprint::Arxiv("math.ag/0101234"),
-        NativePreprint::Arxiv("https://example.org/abs/2202.12345"),
-        NativePreprint::Arxiv("2202.12345vA"),
-        NativePreprint::Biorxiv {
-            doi: "10.1234/1234",
-            version: None,
-        },
-        NativePreprint::Medrxiv {
-            doi: "10.1101/abc/def",
-            version: Some("1"),
-        },
-        NativePreprint::Medrxiv {
-            doi: "10.64898/abc",
-            version: Some("v0"),
-        },
-        NativePreprint::Biorxiv {
-            doi: "10.1101/1234v2",
-            version: Some("3"),
-        },
+        record(NativePreprint::Arxiv("2202.123"), None),
+        record(NativePreprint::Arxiv("2202.123456"), None),
+        record(NativePreprint::Arxiv("math.ag/0101234"), None),
+        record(
+            NativePreprint::Arxiv("https://example.org/abs/2202.12345"),
+            None,
+        ),
+        record(NativePreprint::Arxiv("2202.12345vA"), None),
+        record(
+            NativePreprint::Biorxiv { version: None },
+            Some("10.1234/1234"),
+        ),
+        record(
+            NativePreprint::Medrxiv { version: Some("1") },
+            Some("10.1101/abc/def"),
+        ),
+        record(
+            NativePreprint::Medrxiv {
+                version: Some("v0"),
+            },
+            Some("10.64898/abc"),
+        ),
+        record(
+            NativePreprint::Biorxiv { version: Some("3") },
+            Some("10.1101/1234v2"),
+        ),
     ] {
         assert_eq!(
-            library.match_record(record(invalid)).unwrap(),
+            library.match_record(invalid).unwrap(),
             RecordMatch::CluesOnly
         );
         assert_eq!(
-            library.admit(record(invalid)).unwrap(),
+            library.admit(invalid).unwrap(),
             Admission::InsufficientEvidence
         );
     }
     let Admission::Created(paper) = library
-        .admit(record(NativePreprint::Arxiv("math.AG/0101234v2")))
+        .admit(record(NativePreprint::Arxiv("math.AG/0101234v2"), None))
         .unwrap()
     else {
         panic!()
@@ -460,20 +486,15 @@ fn a_shared_doi_cannot_transfer_revisions_between_rxiv_platforms() {
     let doi = "10.1101/2024.01.02.123456";
     let original = Publication {
         title: Some("Sample"),
-        preprint: Some(NativePreprint::Biorxiv {
-            doi,
-            version: Some("1"),
-        }),
+        doi: Some(doi),
+        preprint: Some(NativePreprint::Biorxiv { version: Some("1") }),
         ..Default::default()
     };
     let Admission::Created(paper) = lib.admit(original).unwrap() else {
         panic!()
     };
     let wrong = Publication {
-        preprint: Some(NativePreprint::Medrxiv {
-            doi,
-            version: Some("2"),
-        }),
+        preprint: Some(NativePreprint::Medrxiv { version: Some("2") }),
         ..original
     };
     assert!(matches!(lib.admit(wrong).unwrap(), Admission::Conflict(_)));

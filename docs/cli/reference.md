@@ -1,6 +1,6 @@
 # AI4ld CLI 0.1.0
 
-由 clap 原生帮助生成。在仓库根目录运行 `AI4LD_UPDATE_REFERENCE=1 cargo test --locked -p ai4ld-cli cli_reference_is_current` 以更新。
+由 clap 原生帮助生成。在仓库根目录运行 `AI4LD_UPDATE_REFERENCE=1 cargo test --locked -p ai4ld-cli --bin ai4ld cli_reference_is_current` 以更新。
 
 ## `ai4ld`
 

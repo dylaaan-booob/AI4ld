@@ -12,11 +12,9 @@ pub enum NativePreprint<'a> {
         versions: &'a [PprVersion<'a>],
     },
     Biorxiv {
-        doi: &'a str,
         version: Option<&'a str>,
     },
     Medrxiv {
-        doi: &'a str,
         version: Option<&'a str>,
     },
 }
@@ -80,22 +78,13 @@ impl Publication<'_> {
             Some(NativePreprint::Arxiv(id)) => {
                 let mut native = arxiv(id)?;
                 native.arxiv_claims = self.arxiv_claims.to_vec();
-                if let Some(doi) = self.doi.and_then(normalize_doi) {
-                    if let Some(own) = datacite(&doi) {
-                        extend(&mut native.direct_identifiers, own.direct_identifiers);
-                        extend(&mut native.revisions, own.revisions);
-                    } else {
-                        // An arXiv Atom entry may name its journal publication here.
-                        native.published_dois.push(doi);
-                    }
-                }
                 native
             }
-            Some(NativePreprint::Biorxiv { doi, version }) => {
-                rxiv(Identifier::Biorxiv, doi, version)?
+            Some(NativePreprint::Biorxiv { version }) => {
+                rxiv(Identifier::Biorxiv, self.doi?, version)?
             }
-            Some(NativePreprint::Medrxiv { doi, version }) => {
-                rxiv(Identifier::Medrxiv, doi, version)?
+            Some(NativePreprint::Medrxiv { version }) => {
+                rxiv(Identifier::Medrxiv, self.doi?, version)?
             }
             Some(NativePreprint::EuropePmc { versions }) => europe_pmc(self.europe_pmc?, versions)?,
             None => self
@@ -104,7 +93,7 @@ impl Publication<'_> {
                 .and_then(|doi| datacite(&doi))
                 .or_else(|| europe_pmc(self.europe_pmc?, &[]))?,
         };
-        if is_ppr(&evidence.family)
+        if (matches!(self.preprint, Some(NativePreprint::Arxiv(_))) || is_ppr(&evidence.family))
             && let Some(doi) = self.doi.and_then(normalize_doi)
         {
             if let Some(arxiv) = datacite(&doi) {
