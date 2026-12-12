@@ -135,6 +135,8 @@ pub struct Reference {
 /// Ordered evidence from a single source record. Gaps identify partial fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doi_spellings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub openalex: Option<WorkAssociation>,
     pub raw_type: Option<String>,
@@ -173,6 +175,15 @@ pub struct PublicationPosition {
 }
 
 impl Discovery {
+    pub(crate) fn observe_doi(&mut self, raw: &str, key: &str) {
+        if let Some(spelling) = super::doi_spelling(raw)
+            && caseless::default_case_fold_str(spelling) == key
+            && !self.doi_spellings.iter().any(|s| s == spelling)
+        {
+            self.doi_spellings.push(spelling.into());
+        }
+    }
+
     pub(super) fn location_only(&self) -> bool {
         self.openalex.is_some() && self.gaps.iter().any(|g| g == "work_association")
     }

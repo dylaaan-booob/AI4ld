@@ -189,6 +189,22 @@ pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<u
         pos.doi.clone()
     };
     let owner = selected == primary && doi == top_doi;
+    if let Some(key) = &doi {
+        let location = selected
+            .map(|i| &item["locations"][i])
+            .unwrap_or(primary_value);
+        for raw in [
+            &item["doi"],
+            &location["doi"],
+            &location["id"],
+            &location["landing_page_url"],
+        ]
+        .into_iter()
+        .filter_map(Value::as_str)
+        {
+            discovery.observe_doi(raw, key);
+        }
+    }
     if !item["doi"].is_null() && top_doi.is_none() {
         discovery.gaps.push("doi".into())
     }

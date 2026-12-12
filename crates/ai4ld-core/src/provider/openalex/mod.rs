@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::{collections::HashSet, time::SystemTime};
 
 pub struct Exact {
+    spellings: super::pages::DoiSpellings,
     single_work: bool,
     works: Vec<String>,
     dois: Vec<String>,
@@ -87,6 +88,7 @@ impl Exact {
         };
         Ok(Self {
             single_work: false,
+            spellings: super::pages::DoiSpellings::new(dois),
             works: normalize(works, work_id)?,
             dois: normalize(dois, doi)?,
             candidate_source: None,
@@ -100,6 +102,7 @@ impl Exact {
     pub(crate) fn single_work(id: &str) -> Self {
         Self {
             single_work: true,
+            spellings: Default::default(),
             candidate_source: None,
             works: vec![id.to_owned()],
             dois: vec![],
@@ -194,12 +197,12 @@ impl Exact {
                         .items
                         .iter()
                         .map(|item| {
-                            verify(
+                            self.spellings.attach(verify(
                                 item,
                                 &mut group,
                                 &mut seen,
                                 self.candidate_source.as_deref(),
-                            )
+                            ))
                         })
                         .collect();
                     emit(

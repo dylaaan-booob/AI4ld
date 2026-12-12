@@ -39,6 +39,12 @@ async fn single_doi_uses_current_access_and_matches_the_records_own_identity() {
     assert_eq!(record.title.as_deref(), Some("Field evidence"));
     assert_eq!(record.source.record_id, "10.1234/ab");
     assert_eq!(record.source.provider, "crossref");
+    let lib = Library::in_app_dir(tmp.path());
+    record.with_publication(|r| lib.admit(r)).unwrap();
+    assert_eq!(
+        lib.get("10.1234/Ab").unwrap().bibliography.doi_spellings,
+        ["10.1234/AB", "10.1234/Ab"]
+    );
     assert!(record.source.observed_at > 0);
     assert!(Exact::new(&[]).is_err());
     assert!(Exact::new(&["no doi".into()]).is_err());

@@ -590,7 +590,7 @@ impl Library {
         let paper_id = summary.paper_id;
         let mut next = summary.current.clone();
         while let Some(target) = next {
-            let mut records = vec![];
+            let mut records: Vec<super::Evidence> = vec![];
             let mut repeated = vec![];
             let mut collect = |page: &crossref::Page| {
                 for row in &page.rows {
@@ -600,16 +600,37 @@ impl Library {
                         repeated.push(row.doi.clone());
                     }
                     if let Some(record) = &row.evidence {
-                        records.push(record.clone());
+                        if target.purpose == "reverse"
+                            && let Some(existing) = records.iter().find(|r| r.doi == record.doi)
+                        {
+                            if existing.published_dois != record.published_dois {
+                                repeated.push(record.doi.clone());
+                            }
+                        } else {
+                            records.push(record.clone());
+                        }
                     }
                 }
                 Ok(())
             };
             let groups = match &target.key {
                 LookupTarget::Direct(Identifier::Doi(doi)) if target.purpose == "reverse" => {
-                    crossref::Exact::reverse(doi)
-                        .fetch(client, wait.clone(), collect)
-                        .await?
+                    let paper = read_paper(db, paper_id)
+                        .optional()
+                        .map_err(|e| self.problem(e))?;
+                    let stored = paper.iter().flat_map(|p| &p.bibliography.doi_spellings);
+                    let requested = match &summary.mode {
+                        Mode::Refresh(refresh) => refresh.reverse.as_slice(),
+                        _ => &[],
+                    };
+                    crossref::reverse(
+                        doi,
+                        requested.iter().chain(stored),
+                        client,
+                        wait.clone(),
+                        collect,
+                    )
+                    .await?
                 }
                 LookupTarget::Direct(Identifier::Doi(doi)) if target.provider == "crossref" => {
                     crossref::Exact::new(std::slice::from_ref(doi))
@@ -631,6 +652,11 @@ impl Library {
                         .await?
                 }
             };
+            let mut groups = groups;
+            if !repeated.is_empty() && !groups[0].problems.contains(&crossref::Problem::Duplicate) {
+                groups[0].problems.push(crossref::Problem::Duplicate);
+                groups[0].targets[0].status = LookupStatus::Partial;
+            }
             let group = &groups[0];
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)

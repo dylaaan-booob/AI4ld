@@ -154,6 +154,8 @@ pub struct Fact<T> {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bibliography {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doi_spellings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub discovery: Vec<Fact<super::Discovery>>,
     pub dates: Vec<DateFact>,
     pub coverage: Vec<Coverage>,
@@ -294,6 +296,22 @@ impl Bibliography {
 
     pub(super) fn merge(&mut self, title: &str, version: &Identifier, record: Publication<'_>) {
         let source = record.source;
+        if let Some(raw) = record.doi.and_then(super::doi_spelling) {
+            let observed = record
+                .metadata
+                .discovery
+                .map(|d| d.doi_spellings.as_slice())
+                .unwrap_or_default();
+            for spelling in observed
+                .iter()
+                .map(String::as_str)
+                .chain(observed.is_empty().then_some(raw))
+            {
+                if !self.doi_spellings.iter().any(|s| s == spelling) {
+                    self.doi_spellings.push(spelling.to_owned());
+                }
+            }
+        }
         if self.title_source.is_none() && text(record.title) == Some(title) {
             self.title_source = source.cloned();
         }
