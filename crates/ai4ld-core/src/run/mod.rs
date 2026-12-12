@@ -196,12 +196,11 @@ pub async fn start(
         })?;
     if wait_for_exit {
         let started = matches!(report.value, Receipt::Started { .. });
-        let completed = wait_for(
-            &run_id.to_string(),
-            &mut interrupt,
-            started.then_some(socket),
-        )
-        .await
+        let completed = if started {
+            wait_for(run_id, &mut interrupt, Some(socket)).await
+        } else {
+            wait_stored(&run_id.to_string(), &mut interrupt).await
+        }
         .map_err(|mut err| {
             err.run_id = Some(run_id.to_string());
             if started {
@@ -219,40 +218,35 @@ pub async fn start(
 pub async fn wait(id: &str) -> Result<Report<Status>> {
     let mut interrupt =
         signal(SignalKind::interrupt()).map_err(|e| Error::io(Path::new("."), e))?;
-    wait_for(id, &mut interrupt, None).await
+    wait_stored(id, &mut interrupt).await
 }
 
-fn stored_outcome(id: &str) -> Result<Report<Status>> {
-    let record = store::read(id)?;
+fn stored_outcome(record: RunResult) -> Report<Status> {
     let warnings = record
         .files
         .iter()
         .filter(|file| matches!(file.phase, Phase::After))
         .filter_map(|file| file.warning(&record.status.run_id))
         .collect();
-    Ok(Report {
+    Report {
         value: record.status,
         warnings,
-    })
+    }
+}
+
+async fn wait_stored(id: &str, interrupt: &mut Signal) -> Result<Report<Status>> {
+    let (id, record) = store::read_identified(id)?;
+    if matches!(record.status.state, State::Finished | State::StartFailed) {
+        return Ok(stored_outcome(record));
+    }
+    wait_for(id, interrupt, None).await
 }
 
 async fn wait_for(
-    id: &str,
+    run_id: RunId,
     interrupt: &mut Signal,
     submission: Option<tokio::net::UnixStream>,
 ) -> Result<Report<Status>> {
-    if submission.is_none() {
-        let current = stored_outcome(id)?;
-        if !current.value.active()
-            && !matches!(
-                current.value.state,
-                State::ExitUnknown | State::Unsettled | State::StartUnknown
-            )
-        {
-            return Ok(current);
-        }
-    }
-    let run_id = RunId::parse_str(id).expect("validated Run ID");
     tokio::select! {
         outcome = ipc::wait(run_id, submission) => {
             if let Ok(Some(report)) = outcome {
@@ -267,13 +261,14 @@ async fn wait_for(
             run_id: Some(run_id.to_string()),
         })
     };
-    let mut latest = stored_outcome(id)?;
+    let mut latest = stored_outcome(store::read(&run_id.to_string())?);
     latest.value.interrupted(false);
     Ok(latest)
 }
 
 pub fn stop(id: &str, force: bool) -> Result<Report<StopReceipt>> {
-    let current = status(id)?.value;
+    let (id, record) = store::read_identified(id)?;
+    let current = record.status;
     let mut reply = Report {
         value: StopReceipt {
             run_id: current.run_id,
@@ -283,7 +278,6 @@ pub fn stop(id: &str, force: bool) -> Result<Report<StopReceipt>> {
         warnings: vec![],
     };
     if matches!(current.state, State::Running) {
-        let id = RunId::parse_str(id).expect("validated Run ID");
         let accepted = ipc::stop(id, force).map_err(|err| Error {
             kind: ErrorKind::Runtime,
             message: "无法确认停止请求，请按 Run ID 核实".into(),

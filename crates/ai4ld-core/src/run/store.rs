@@ -1,4 +1,4 @@
-use super::{Association, RunResult, RunSummary, Status};
+use super::{Association, RunId, RunResult, RunSummary, Status};
 use crate::{Error, ErrorKind, Result, storage};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
@@ -63,22 +63,25 @@ pub(super) fn claim(record: &RunResult) -> Result<Claim> {
     )))
 }
 
-pub(super) fn save(record: &RunResult) -> Result<()> {
+fn update(id: &str, sql: &str, value: &impl serde::Serialize) -> Result<()> {
     let path = root()?.join("runs.sqlite");
-    let data = serde_json::to_string(record).map_err(|e| problem(&path, e))?;
+    let data = serde_json::to_string(value).map_err(|e| problem(&path, e))?;
     let changed = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .and_then(|db| {
-            db.execute(
-                // Preserve a snapshot added by another client during execution.
-                "UPDATE runs SET record = json_insert(?2, '$.snapshot', json_extract(record, '$.snapshot')) WHERE run_id = ?1",
-                params![record.status.run_id, data],
-            )
-        })
+        .and_then(|db| db.execute(sql, params![id, data]))
         .map_err(|e| problem(&path, e))?;
     if changed != 1 {
         return Err(problem(&path, "运行记录缺失"));
     }
     Ok(())
+}
+
+pub(super) fn save(record: &RunResult) -> Result<()> {
+    // Preserve a snapshot added by another client during execution.
+    update(
+        &record.status.run_id,
+        "UPDATE runs SET record = json_insert(?2, '$.snapshot', json_extract(record, '$.snapshot')) WHERE run_id = ?1",
+        record,
+    )
 }
 
 fn load(db: &Connection, path: &Path, id: &str) -> Result<RunResult> {
@@ -93,17 +96,20 @@ fn load(db: &Connection, path: &Path, id: &str) -> Result<RunResult> {
 }
 
 pub(super) fn read(id: &str) -> Result<RunResult> {
+    read_identified(id).map(|(_, record)| record)
+}
+
+pub(super) fn read_identified(id: &str) -> Result<(RunId, RunResult)> {
     let path = root()?.join("runs.sqlite");
     let missing = || Error::new(ErrorKind::RunNotFound, "未找到运行记录", &path);
     if !path.try_exists().map_err(|e| problem(&path, e))? {
         return Err(missing());
     }
-    let id = super::RunId::parse_str(id)
-        .map_err(|_| missing())?
-        .to_string();
+    let id = RunId::parse_str(id).map_err(|_| missing())?;
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| problem(&path, e))?;
-    reconcile(&db, &path, load(&db, &path, &id)?)
+    let record = load(&db, &path, &id.to_string())?;
+    Ok((id, reconcile(&db, &path, record)?))
 }
 
 fn reconcile(db: &Connection, path: &Path, mut record: RunResult) -> Result<RunResult> {
@@ -158,18 +164,11 @@ pub(super) fn create_logs(record: &RunResult) -> Result<(fs::File, fs::File)> {
 
 // A later runtime save must not overwrite a concurrent supplement.
 pub(super) fn append(id: &str, file: &Association) -> Result<()> {
-    let path = root()?.join("runs.sqlite");
-    let data = serde_json::to_string(file).map_err(|e| problem(&path, e))?;
-    let changed = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .and_then(|db| db.execute(
-            "UPDATE runs SET supplements = json_insert(supplements, '$[#]', json(?2)) WHERE run_id = ?1",
-            params![id, data],
-        ))
-        .map_err(|e| problem(&path, e))?;
-    if changed != 1 {
-        return Err(problem(&path, "运行记录缺失"));
-    }
-    Ok(())
+    update(
+        id,
+        "UPDATE runs SET supplements = json_insert(supplements, '$[#]', json(?2)) WHERE run_id = ?1",
+        file,
+    )
 }
 
 pub(super) fn supplements(id: &str) -> Result<Vec<Association>> {
@@ -187,18 +186,9 @@ pub(super) fn supplements(id: &str) -> Result<Vec<Association>> {
 }
 
 pub(super) fn save_snapshot(id: &str, snapshot: &super::Snapshot) -> Result<()> {
-    let path = root()?.join("runs.sqlite");
-    let data = serde_json::to_string(snapshot).map_err(|e| problem(&path, e))?;
-    let changed = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .and_then(|db| {
-            db.execute(
-                "UPDATE runs SET record = json_set(record, '$.snapshot', json(?2)) WHERE run_id = ?1",
-                params![id, data],
-            )
-        })
-        .map_err(|e| problem(&path, e))?;
-    if changed != 1 {
-        return Err(problem(&path, "运行记录缺失"));
-    }
-    Ok(())
+    update(
+        id,
+        "UPDATE runs SET record = json_set(record, '$.snapshot', json(?2)) WHERE run_id = ?1",
+        snapshot,
+    )
 }
