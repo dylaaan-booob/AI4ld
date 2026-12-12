@@ -344,12 +344,14 @@ impl Bibliography {
         }
         if let Some(source) = source {
             for event in meta.dates.iter().filter(|event| event.date.valid()) {
-                if !self.dates.iter().any(|d| {
+                if let Some(saved) = self.dates.iter_mut().find(|d| {
                     d.version == *version
                         && d.event == *event
                         && d.source.provider == source.provider
                         && d.source.record_id == source.record_id
                 }) {
+                    saved.source.observed_at = saved.source.observed_at.max(source.observed_at);
+                } else {
                     self.dates.push(DateFact {
                         event: event.clone(),
                         version: version.clone(),

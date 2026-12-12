@@ -320,6 +320,22 @@ async fn rxiv_revised_first_posting_can_move_first_public_later() {
         timeline.assessments[0].first_public,
         crate::library::DateUse::CorrectedBySource
     );
+    search(
+        &lib,
+        session,
+        exact(),
+        vec![(PATH, details(vec![revision(1), revision(2)]))],
+    )
+    .await;
+    let restored = lib.get(DOI).unwrap();
+    assert_eq!(
+        restored.timeline().first_public,
+        Some(EventDate::Day(2020, 9, 10))
+    );
+    assert_eq!(
+        restored.bibliography.dates.len(),
+        timeline.assessments.len()
+    );
 }
 
 #[tokio::test(start_paused = true)]
