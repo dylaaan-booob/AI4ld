@@ -236,8 +236,9 @@ Usage: ai4ld library [OPTIONS] <COMMAND>
 Commands:
   complete        查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
   refresh         强制刷新全部或指定目标，包括已有可靠覆盖的目标
+  sources         按当前书目的出版来源统计文献，未决文献单列为 unresolved。将 source 值传给 library list --source 可列出对应文献
   list            列出文献 UUID、题名和主要身份
-  show            按 UUID、正式版或预印本的直接标识读取当前书目、各出版记录的来源与版本证据及出版时间线
+  show            按 UUID、正式版或预印本的直接标识查看当前书目、各出版记录的来源、关注与默认号码、版本证据及出版时间线
   note            读取或保存全局共享的文献笔记
   delete-preview  预览永久删除的目标、影响和当前版本，供研究者核对
   delete          仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
@@ -343,6 +344,23 @@ Options:
           Print help
 ```
 
+## `ai4ld library sources`
+
+```text
+按当前书目的出版来源统计文献，未决文献单列为 unresolved。将 source 值传给 library list --source 可列出对应文献
+
+Usage: ai4ld library sources [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld library list`
 
 ```text
@@ -356,6 +374,9 @@ Options:
 
           [default: .]
 
+      --source <SOURCE>
+          按 library sources 的 source 值筛选当前书目。可用 OpenAlex Source ID、arxiv、biorxiv、medrxiv 或 unresolved
+
   -h, --help
           Print help
 ```
@@ -363,7 +384,7 @@ Options:
 ## `ai4ld library show`
 
 ```text
-按 UUID、正式版或预印本的直接标识读取当前书目、各出版记录的来源与版本证据及出版时间线
+按 UUID、正式版或预印本的直接标识查看当前书目、各出版记录的来源、关注与默认号码、版本证据及出版时间线
 
 Usage: ai4ld library show [OPTIONS] <KEY>
 
@@ -2180,7 +2201,7 @@ Usage: ai4ld config sources [OPTIONS] <COMMAND>
 
 Commands:
   show      查看默认号码、各刊选用的号码、已知共享号码、会议和预印本类别
-  follow    关注已核实的期刊，或替换该刊选用的号码
+  follow    按 --source-id 或 --paper 关注已核实的期刊，或替换该刊选用的号码
   unfollow  取消对期刊的关注，保留其他选择仍需的号码
   set       替换指定的列表，选项后不提供值表示清空该列表
   help      Print this message or the help of the given subcommand(s)
@@ -2215,9 +2236,9 @@ Options:
 ## `ai4ld config sources follow`
 
 ```text
-关注已核实的期刊，或替换该刊选用的号码
+按 --source-id 或 --paper 关注已核实的期刊，或替换该刊选用的号码
 
-Usage: ai4ld config sources follow [OPTIONS] --source-id <SOURCE_ID>
+Usage: ai4ld config sources follow [OPTIONS] <--source-id <SOURCE_ID>|--paper <PAPER>>
 
 Options:
   -C, --directory <DIR>
@@ -2227,6 +2248,9 @@ Options:
 
       --source-id <SOURCE_ID>
           在本机已知的期刊 OpenAlex Source ID
+
+      --paper <PAPER>
+          按文献 UUID 或直接标识定位 Paper，关注当前书目已核实的期刊
 
       --issn <ISSN>...
           选用的一个或多个 ISSN 或 eISSN。仅缺号时可省略，首次核实无歧义的号码后自动纳入，已有选择不扩展

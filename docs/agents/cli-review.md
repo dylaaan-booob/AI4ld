@@ -293,6 +293,18 @@ scripts/review-cli "$sha" --case sources::source_lookup_validates_locally_and_ca
 
 `scripts/test-offline -p ai4ld-core --lib -- ::sources:: identical_source_lookups` 使用受控传输。共享号码的样本取自 [Allfold 固定提交](https://github.com/dylaaan-booob/allfold/tree/336f47f2f9a5bafd78cd9063f9954102c80ec792/resources) 中的 OpenAlex CC0 来源数据。2026-10-14 的投影同时包含 S7407053284 和 S7407061930。测试先返回两条再只返回后一条，核对限量下的竞争身份、历史和重启回读。另验标识冲突、同名异源、旧名、无号条目、不完整响应、认证头和共享请求中的独立取消。
 
+### 按出版来源查阅文献库
+
+```sh
+scripts/review-cli "$sha" --case sources::source_preferences_are_discoverable_without_a_session_or_network \
+  --case sources::library_counts_a_multi_number_journal_once_per_current_paper \
+  --case sources::library_lists_shared_number_owners_separately_and_leaves_the_number_alone_unresolved \
+  --case library_promotes_the_current_source_without_borrowing_any_preprint_platform \
+  --case unreadable_preferences_leave_library_sources_visible_with_a_diagnostic
+```
+
+以上离线用例以受控 OpenAlex Work 和真实 Library 建立数据，用隔离 CLI 跨目录复查当前书目计数、按来源列举、逐条记录的关注和号码、配置损坏时的诊断。涵盖 Nature 的不同载体、共享 2698-6752 的两个来源与仅有号码的未决记录、按文献关注和取消后的历史、三种原生预印本平台及晋升。另用 `scripts/test-offline -p ai4ld-core --lib -- verification_reuses_the_publisher_uuid a_newly_verified_competitor_blocks` 核对删除调查后的 PMLR 会议位置，以及发现竞争来源后原归属转为未决。
+
 ### 出版来源补全验收
 
 ```sh

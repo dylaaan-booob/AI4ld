@@ -198,6 +198,8 @@ ai4ld config sources unfollow --source-id S137773608
 
 `follow` 按本机已核实的 OpenAlex Source ID 关注期刊。选用一个或多个该刊的 ISSN 或 eISSN，重复执行会替换该刊的选择。例如 Nature 的两个号码都已核实，第一次只选 `0028-0836`，第二次改用 `1476-4687`。只有确实缺号的期刊才可省略 `--issn`，此时只关注该刊的 ID。来源身份尚未核实、类型冲突或号码与期刊不符时，原配置保持不变。
 
+也可从已收录的文献关注期刊。先用 `ai4ld library show "$paper_id"` 核对当前来源和号码。以 Nature 论文为例，可执行 `ai4ld config sources follow --paper "$paper_id" --issn 0028-0836`。每次在 `--paper` 与 `--source-id` 中选一个。`--paper` 接受 UUID 或任一已确认的直接标识，始终采用该文献当前书目已核实的期刊。晋升后即使传入预印本标识，也会核对正式版。来源未决或属于其他类型时无法据此关注。选号规则与按 ID 关注相同，收录本身不会新增关注。
+
 仅按 ID 关注的缺号期刊，在来源查找、安装或更新名录、收录或补充出版记录时，首次取得可靠且无歧义的 ISSN 或 eISSN 后会自动选用这些号码。按同一 Source ID 核对期刊身份，逐个排除有竞争来源的号码。仅凭同名、单独的 ISSN-L、未完成的来源查证或类型冲突的记录不会自动选号。名录更新只在本机核对缺号的关注期刊，不会联网重查文献库。
 
 手动或自动选定号码后，新发现的同刊号码不会扩大范围。后续 OpenAlex、PubMed 和 Europe PMC 期刊检索使用更新后的默认范围，仍可用 `--issn` 临时替换或清空。已有调查记录保留提交时的条件、有效范围和结果。
@@ -605,6 +607,10 @@ ai4ld search wait "$search_id"
 
 ```sh
 ai4ld library list
+ai4ld library sources
+ai4ld library list --source S137773608
+ai4ld library list --source arxiv
+ai4ld library list --source unresolved
 ai4ld library show 'https://doi.org/10.1234/Paper.7'
 ai4ld library show 'pmid:2991' --abstract
 ai4ld library show 'MED:2991'
@@ -613,11 +619,24 @@ ai4ld library show 'pmlr-v300-hirose26a'
 ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 ```
 
-`list` 按收录时间从新到旧返回 JSON 数组，每项包含稳定的文献 UUID（`paper_id`）、题名（`title`）和主要身份（`primary_identity`）。空库返回 `[]`。`show` 按 UUID 或任一已确认的直接标识精确读取一篇文献，另含全部直接标识（`direct_identifiers`）。例如
+`list` 按收录时间从新到旧返回 JSON 数组，每项包含稳定的文献 UUID（`paper_id`）、题名（`title`）和主要身份（`primary_identity`）。空库返回 `[]`。
 
-```json
-{"paper_id":"c0452074-63ab-4204-b9c2-555d4bd7b8aa","title":"边界条件","primary_identity":{"doi":"10.1234/paper.7"},"direct_identifiers":[{"doi":"10.1234/paper.7"}]}
-```
+`library sources` 每组返回来源标识 `source`、已知名称 `name` 和篇数 `count`。把 `source` 传给 `library list --source` 就能按同一规则列举该组文献。有效标识在库中没有对应文献时返回 `[]`。两个命令都只读取本机保留的出版事实，每次按当前证据判断归属，无需安装名录。
+
+- 每篇 Paper 只计入当前书目对应的一组。期刊的多个号码不会重复计数。晋升后按正式版来源统计，正式版来源未决时计入 `unresolved`。
+- 优先按核实的 OpenAlex Source ID 归组。若记录没有这类归属证据，凭原生平台直接标识可归入 `arxiv`、`biorxiv` 或 `medrxiv`。平台名称、DOI 前缀、PMLR 会议名称都不足以推断 Source ID。
+- 缺少可靠标识或存在未消除的歧义时，单列为 `unresolved`。例如 `S7407053284` 和 `S7407061930` 共享 `2698-6752`，有明确出版位置的论文分别计入相应来源，仅有该共享号码的论文列为未决。不能将 ISSN 当作 `--source` 的值。
+
+`show` 按 UUID 或任一已确认的直接标识精确读取一篇文献，另含全部直接标识（`direct_identifiers`）。`source_scopes` 首项对应当前书目，后续项列出其他预印本记录。各项的 `version` 对应该记录的 `primary_identity`，`source` 与分组标识含义相同。当前配置无法读取时，命令仍返回文献并报告警告，`source_scopes` 为 `null`。
+
+| 字段 | 含义 |
+| --- | --- |
+| `followed` | 是否明确关注该期刊或配置了该会议 ID。单独选用号码或预印本类别不会据此建立来源身份。 |
+| `observed_issn` | 该出版记录实际观测到的去重号码。各号码的载体和依据见 `publication_sources`。 |
+| `selected_issn` | 明确关注该期刊时为它选用的号码，可以包含本条记录没有提供的同刊号码。 |
+| `default_issn` | 本条记录的实际号码与当前默认期刊范围的交集。共享号码可能出现在未关注或来源未决的记录中。 |
+
+例如只为 Nature 选用 `0028-0836`，一篇已核实归属 Nature 且仅提供 `1476-4687` 的文献仍显示 `followed: true`，`selected_issn` 为 `["0028-0836"]`，`default_issn` 为空。取消关注后，来源与计数都保留，先前检索的有效范围也不会改变。
 
 有增量书目时，`show` 在 `bibliography` 中给出当前版本的有序作者、出版类型、出版来源和卷期页等信息。加上 `--abstract` 可同时读取已有摘要（`abstract_text`）。列表不含书目详情和摘要。
 

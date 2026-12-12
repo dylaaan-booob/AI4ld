@@ -172,3 +172,28 @@ fn all_aliases_resolve_to_the_same_detail_and_stay_out_of_the_summary() {
     );
     s.failure(".", &["library", "show", "PMC:2991"], "paper_not_found");
 }
+
+#[test]
+fn unreadable_preferences_leave_library_sources_visible_with_a_diagnostic() {
+    use ai4ld_core::library::{Library, Publication};
+    let s = Sandbox::new();
+    Library::in_app_dir(&s.path(APP))
+        .admit(Publication {
+            title: Some("Original paper"),
+            doi: Some("10.1234/a"),
+            ..Default::default()
+        })
+        .unwrap();
+    fs::write(s.path(APP).join("config.toml"), "[broken").unwrap();
+    assert_eq!(
+        s.json(".", &["library", "sources"]),
+        json!([{"source":"unresolved","count":1,"name":null}])
+    );
+    let detail = s.cli(".", &["library", "show", "10.1234/a"]);
+    let value: serde_json::Value = serde_json::from_slice(&detail.stdout).unwrap();
+    let warning: serde_json::Value = serde_json::from_slice(&detail.stderr).unwrap();
+    assert_eq!(value["title"], "Original paper");
+    assert_eq!(value["source_scopes"], serde_json::Value::Null);
+    assert_eq!(warning["level"], "warning");
+    assert_eq!(warning["code"], "config_error");
+}

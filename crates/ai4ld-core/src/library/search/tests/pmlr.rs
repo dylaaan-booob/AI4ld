@@ -359,7 +359,20 @@ async fn verification_reuses_the_publisher_uuid_and_preserves_search_and_note() 
     );
     assert_eq!(lib.candidate_evidence(id).unwrap().source.record_id, KEY);
     lib.delete_session(session).unwrap();
-    let saved = Library::in_app_dir(tmp.path()).get(KEY).unwrap();
+    let reopened = Library::in_app_dir(tmp.path());
+    let saved = reopened.get(KEY).unwrap();
+    let counts = reopened.source_counts().unwrap();
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts[0].source, "S4306419146");
+    assert_eq!(counts[0].count, 1);
+    assert_eq!(
+        reopened.list_by_source("S4306419146").unwrap()[0].paper_id,
+        paper
+    );
+    assert!(reopened.list_by_source("arxiv").unwrap().is_empty());
+    let scopes = reopened.source_scopes(&saved).unwrap();
+    assert_eq!(scopes.len(), 1);
+    assert_eq!(scopes[0].source, "S4306419146");
     assert_eq!(saved.direct_identifiers, [Identifier::Pmlr(KEY.into())]);
     let b = saved.bibliography;
     assert_eq!(b.publication_sources.len(), 2);

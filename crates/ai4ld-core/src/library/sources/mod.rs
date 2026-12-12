@@ -378,7 +378,10 @@ pub(super) fn identities(
     )?.query_map([encode(target)?], |row| Ok((row.get(0)?,row.get(1)?)))?.collect()
 }
 
-fn known(db: &Connection, target: &SourceTarget) -> rusqlite::Result<Vec<(i64, SourceEvidence)>> {
+pub(super) fn known(
+    db: &Connection,
+    target: &SourceTarget,
+) -> rusqlite::Result<Vec<(i64, SourceEvidence)>> {
     let mut stmt = db.prepare(
         "SELECT description,observed_at,record_id,fact_id,NULLIF(registry_release,'') FROM
           (SELECT f.*, row_number() OVER(PARTITION BY source_id ORDER BY observed_at DESC,fact_id DESC) AS rank

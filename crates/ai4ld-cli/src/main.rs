@@ -135,9 +135,15 @@ enum Library {
     },
     /// 强制刷新全部或指定目标，包括已有可靠覆盖的目标
     Refresh(Box<RefreshArgs>),
+    /// 按当前书目的出版来源统计文献，未决文献单列为 unresolved。将 source 值传给 library list --source 可列出对应文献
+    Sources,
     /// 列出文献 UUID、题名和主要身份
-    List,
-    /// 按 UUID、正式版或预印本的直接标识读取当前书目、各出版记录的来源与版本证据及出版时间线
+    List {
+        /// 按 library sources 的 source 值筛选当前书目。可用 OpenAlex Source ID、arxiv、biorxiv、medrxiv 或 unresolved
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// 按 UUID、正式版或预印本的直接标识查看当前书目、各出版记录的来源、关注与默认号码、版本证据及出版时间线
     Show {
         /// 文献 UUID 或直接标识，PMLR 可用完整文章键或出版方文章链接
         key: String,
@@ -164,6 +170,7 @@ struct PaperDetail {
     #[serde(flatten)]
     paper: core::library::Paper,
     timeline: core::library::Timeline,
+    source_scopes: Option<Vec<core::library::RecordScope>>,
 }
 
 #[derive(Subcommand)]
@@ -213,11 +220,15 @@ enum Worktree {
 enum Sources {
     /// 查看默认号码、各刊选用的号码、已知共享号码、会议和预印本类别
     Show,
-    /// 关注已核实的期刊，或替换该刊选用的号码
+    /// 按 --source-id 或 --paper 关注已核实的期刊，或替换该刊选用的号码
+    #[command(group(clap::ArgGroup::new("target").required(true).args(["source_id", "paper"])))]
     Follow {
         /// 在本机已知的期刊 OpenAlex Source ID
         #[arg(long)]
-        source_id: String,
+        source_id: Option<String>,
+        /// 按文献 UUID 或直接标识定位 Paper，关注当前书目已核实的期刊
+        #[arg(long)]
+        paper: Option<String>,
         /// 选用的一个或多个 ISSN 或 eISSN。仅缺号时可省略，首次核实无歧义的号码后自动纳入，已有选择不扩展
         #[arg(long, num_args = 1..)]
         issn: Vec<String>,
@@ -351,11 +362,15 @@ fn main() -> ExitCode {
                         wait,
                     )
                 })),
-                Library::List => print_value(library.and_then(|lib| lib.list())),
+                Library::Sources => print_value(library.and_then(|lib| lib.source_counts())),
+                Library::List { source } => print_value(library.and_then(|lib| match source {
+                    Some(key) => lib.list_by_source(&key),
+                    None => lib.list(),
+                })),
                 Library::Show {
                     key,
                     include_abstract,
-                } => print_value(library.and_then(|lib| {
+                } => print_result(library.and_then(|lib| {
                     let mut paper = lib.get(&key)?;
                     if !include_abstract {
                         paper.bibliography.abstract_text = None;
@@ -363,9 +378,17 @@ fn main() -> ExitCode {
                             preprint.bibliography.abstract_text = None;
                         }
                     }
-                    Ok(PaperDetail {
-                        timeline: paper.timeline(),
-                        paper,
+                    let (source_scopes, warnings) = match lib.source_scopes(&paper) {
+                        Ok(scopes) => (Some(scopes), vec![]),
+                        Err(error) => (None, vec![error]),
+                    };
+                    Ok(core::Report {
+                        value: PaperDetail {
+                            timeline: paper.timeline(),
+                            source_scopes,
+                            paper,
+                        },
+                        warnings,
                     })
                 })),
                 Library::Note(command) => command.execute(library, &directory),
@@ -425,8 +448,15 @@ fn main() -> ExitCode {
             };
             let result = match config {
                 Config::Sources(Sources::Show) => return print_value(core::sources()),
-                Config::Sources(Sources::Follow { source_id, issn }) => {
-                    return print_value(core::follow_journal(&source_id, issn));
+                Config::Sources(Sources::Follow {
+                    source_id,
+                    paper,
+                    issn,
+                }) => {
+                    return print_value(match paper {
+                        Some(key) => core::follow_paper_journal(&key, issn),
+                        None => core::follow_journal(&source_id.expect("required by clap"), issn),
+                    });
                 }
                 Config::Sources(Sources::Unfollow { source_id }) => {
                     return print_value(core::unfollow_journal(&source_id));

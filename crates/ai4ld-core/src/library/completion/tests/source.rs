@@ -134,6 +134,9 @@ async fn a_newly_verified_competitor_blocks_number_only_attribution_but_keeps_th
         original.source_attribution.unwrap().source_id.as_deref(),
         Some("S7407053284")
     );
+    assert_eq!(lib.list_by_source("S7407053284").unwrap()[0].paper_id, id);
+    let counts = lib.source_counts().unwrap();
+    assert_eq!(counts[0].name.as_deref(), Some("ZGD"));
     let file = fixture();
     install(
         &lib,
@@ -158,6 +161,9 @@ async fn a_newly_verified_competitor_blocks_number_only_attribution_but_keeps_th
     let current = reopened.get("WOS:1").unwrap().bibliography;
     assert_eq!(current.coverage, original.coverage);
     assert!(current.source_attribution.unwrap().source_id.is_none());
+    assert!(reopened.list_by_source("S7407053284").unwrap().is_empty());
+    assert_eq!(reopened.list_by_source("unresolved").unwrap().len(), 2);
+    assert_eq!(reopened.source_counts().unwrap()[0].count, 2);
     let (refresh, _) = probe(
         &reopened,
         id,

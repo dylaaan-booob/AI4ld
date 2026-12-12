@@ -621,10 +621,22 @@ fn source_preferences_are_discoverable_without_a_session_or_network() {
     .unwrap();
     assert!(
         help.contains("--source-id")
+            && help.contains("--paper")
             && help.contains("--issn")
             && help.contains("缺号")
             && help.contains("首次")
     );
+    for (command, term) in [
+        ("list", "unresolved"),
+        ("sources", "当前书目"),
+        ("show", "关注"),
+    ] {
+        let help = s.cli(PROJECT, &["library", command, "--help"]);
+        assert!(
+            String::from_utf8(help.stdout).unwrap().contains(term),
+            "{command}"
+        );
+    }
     let guide = s.json(".", &["search", "guide"]);
     let lookup = guide
         .as_array()
@@ -635,6 +647,9 @@ fn source_preferences_are_discoverable_without_a_session_or_network() {
         .to_string();
     for term in [
         "config sources follow",
+        "--paper",
+        "library sources",
+        "library list --source",
         "config sources unfollow",
         "shared_issn",
         "首次",
@@ -1186,16 +1201,32 @@ fn an_accepted_openalex_publication_position_supplies_the_journals_first_numbers
 }
 
 fn nature_article(app: &std::path::Path, id: &str) {
-    let venue = json!({"id":"doi:10.1234/a","doi":"10.1234/a","version":"publishedVersion",
-        "source":{"type":"journal","id":"https://openalex.org/S137773608","display_name":"Nature","issn":["0028-0836","1476-4687"],"issn_l":"0028-0836"}});
-    let work = json!({"id":"https://openalex.org/W1","title":"Article","doi":"https://doi.org/10.1234/a","type":"article",
+    journal_article(
+        app,
+        id,
+        "W1",
+        "10.1234/a",
+        json!({"type":"journal","id":"https://openalex.org/S137773608","display_name":"Nature","issn":["0028-0836","1476-4687"],"issn_l":"0028-0836"}),
+    );
+}
+
+fn journal_article(
+    app: &std::path::Path,
+    id: &str,
+    work_id: &str,
+    doi: &str,
+    source: serde_json::Value,
+) {
+    let venue =
+        json!({"id":format!("doi:{doi}"),"doi":doi,"version":"publishedVersion","source":source});
+    let work = json!({"id":format!("https://openalex.org/{work_id}"),"title":"Article","doi":format!("https://doi.org/{doi}"),"type":"article",
         "primary_location":venue,"locations_count":1,"locations":[venue]});
     let done = ai4ld_core::provider::delayed_sample(
         app,
         id.parse().unwrap(),
         ai4ld_core::library::search::Query::OpenAlexExact {
             work_id: vec![],
-            doi: vec!["10.1234/a".into()],
+            doi: vec![doi.into()],
         },
         json!({"meta":{"count":1},"results":[work]})
             .to_string()
@@ -1426,4 +1457,217 @@ fn core_admission_and_targeted_supplement_apply_verified_journal_positions() {
             "{mode}"
         );
     }
+}
+
+#[test]
+fn library_counts_a_multi_number_journal_once_per_current_paper() {
+    use ai4ld_core::library::{Library, Publication};
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let lib = Library::in_app_dir(&app);
+    assert_eq!(s.json(".", &["library", "sources"]), json!([]));
+    let session = lib.create_session(None).unwrap().session_id.to_string();
+    lib.admit(Publication {
+        title: Some("Article"),
+        doi: Some("10.1234/a"),
+        ..Default::default()
+    })
+    .unwrap();
+    nature_article(&app, &session);
+    lib.admit(Publication {
+        title: Some("Online"),
+        doi: Some("10.1234/online"),
+        ..Default::default()
+    })
+    .unwrap();
+    journal_article(
+        &app,
+        &session,
+        "W2",
+        "10.1234/online",
+        json!({
+            "id":NATURE_ID, "type":"journal", "display_name":"Nature", "issn":["1476-4687"]
+        }),
+    );
+    let counts = s.json(PROJECT, &["library", "sources"]);
+    assert_eq!(
+        counts,
+        json!([{"source":NATURE_ID,"name":"Nature","count":2}])
+    );
+    assert_eq!(
+        s.json(".", &["library", "list", "--source", NATURE_ID]),
+        s.json(PROJECT, &["library", "list"])
+    );
+    assert_eq!(s.json(".", SHOW)["issn"], json!([]));
+    let show = ["library", "show", "10.1234/a"];
+    s.json(
+        ".",
+        &["config", "sources", "set", "--conference", NATURE_ID],
+    );
+    let original = s.json(".", &show);
+    assert_eq!(original["source_scopes"][0]["followed"], false);
+    let history = s.json(".", &["search", "history", &session]);
+    s.json(
+        PROJECT,
+        &[
+            "config",
+            "sources",
+            "follow",
+            "--source-id",
+            NATURE_ID,
+            "--issn",
+            "0028-0836",
+        ],
+    );
+    let detail = s.json(".", &show);
+    let online = s.json(PROJECT, &["library", "show", "10.1234/online"]);
+    assert_eq!(online["source_scopes"][0]["followed"], true);
+    assert_eq!(
+        online["source_scopes"][0]["observed_issn"],
+        json!(["1476-4687"])
+    );
+    assert_eq!(
+        online["source_scopes"][0]["selected_issn"],
+        json!(["0028-0836"])
+    );
+    assert_eq!(online["source_scopes"][0]["default_issn"], json!([]));
+    assert_eq!(
+        detail["source_scopes"],
+        json!([{
+            "version":{"doi":"10.1234/a"}, "source":NATURE_ID, "followed":true,
+            "observed_issn":["0028-0836","1476-4687"], "selected_issn":["0028-0836"], "default_issn":["0028-0836"]
+        }])
+    );
+    s.json(
+        ".",
+        &["config", "sources", "unfollow", "--source-id", NATURE_ID],
+    );
+    assert_eq!(s.json(PROJECT, &show), original);
+    assert_eq!(s.json(".", &["library", "sources"]), counts);
+    assert_eq!(s.json(PROJECT, &["search", "history", &session]), history);
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+fn library_lists_shared_number_owners_separately_and_leaves_the_number_alone_unresolved() {
+    use ai4ld_core::library::{Library, Metadata, Observation, Publication, PublicationType};
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let lib = Library::in_app_dir(&app);
+    let session = lib.create_session(None).unwrap().session_id;
+    for (work, doi, source, title) in [
+        ("W1", "10.1234/a", "S7407053284", "ZGD"),
+        (
+            "W2",
+            "10.1234/b",
+            "S7407061930",
+            "Zeitschrift für Geographiedidaktik",
+        ),
+    ] {
+        lib.admit(Publication {
+            title: Some(title),
+            doi: Some(doi),
+            ..Default::default()
+        })
+        .unwrap();
+        journal_article(
+            &app,
+            &session.to_string(),
+            work,
+            doi,
+            json!({
+                "type":"journal","id":source,"display_name":title,"issn":["2698-6752"]
+            }),
+        );
+    }
+    lib.admit(Publication {
+        title: Some("Only the number"),
+        doi: Some("10.1234/c"),
+        source: Some(&Observation {
+            provider: "crossref".into(),
+            record_id: "10.1234/c".into(),
+            observed_at: 1,
+        }),
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Journal),
+            issns: &["2698-6752"],
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    lib.delete_session(session).unwrap();
+    let counts = s.json(PROJECT, &["library", "sources"]);
+    assert_eq!(
+        counts,
+        json!([
+            {"source":"S7407053284","count":1,"name":"ZGD"},
+            {"source":"S7407061930","count":1,"name":"Zeitschrift für Geographiedidaktik"},
+            {"source":"unresolved","count":1,"name":null}
+        ])
+    );
+    for (key, doi) in [
+        ("S7407053284", "10.1234/a"),
+        ("s7407061930", "10.1234/b"),
+        ("unresolved", "10.1234/c"),
+    ] {
+        let papers = s.json(".", &["-C", PROJECT, "library", "list", "--source", key]);
+        assert_eq!(papers.as_array().unwrap().len(), 1);
+        assert_eq!(papers[0]["primary_identity"]["doi"], doi);
+    }
+    assert_eq!(
+        s.json(".", &["library", "list", "--source", "S137773608"]),
+        json!([])
+    );
+    s.failure(
+        ".",
+        &["library", "list", "--source", "2698-6752"],
+        "invalid_query",
+    );
+    let follow = ["config", "sources", "follow", "--paper"];
+    for bad in [
+        &["10.1234/c", "--issn", "2698-6752"][..],
+        &["10.1234/a", "--issn", "0028-0836"],
+        &["10.1234/a"],
+    ] {
+        s.failure(".", &[&follow[..], bad].concat(), "config_error");
+    }
+    s.failure(
+        ".",
+        &[&follow[..], &["10.1234/missing"]].concat(),
+        "paper_not_found",
+    );
+    s.expect_exit(
+        ".",
+        &[&follow[..], &["10.1234/a", "--source-id", "S7407053284"]].concat(),
+        2,
+    );
+    let selected = s.json(
+        PROJECT,
+        &[&follow[..], &["10.1234/a", "--issn", "26986752"]].concat(),
+    );
+    assert_eq!(
+        selected["shared_issn"][0]["source_ids"],
+        json!(["S7407053284", "S7407061930"])
+    );
+    for (doi, is_owner) in [
+        ("10.1234/a", true),
+        ("10.1234/b", false),
+        ("10.1234/c", false),
+    ] {
+        let detail = s.json(".", &["library", "show", doi]);
+        let scope = &detail["source_scopes"][0];
+        assert_eq!(scope["followed"], is_owner);
+        assert_eq!(scope["default_issn"], json!(["2698-6752"]));
+        assert_eq!(
+            scope["selected_issn"],
+            if is_owner {
+                json!(["2698-6752"])
+            } else {
+                json!([])
+            }
+        );
+    }
+    assert_eq!(s.json(".", &["library", "sources"]), counts);
+    assert!(!s.path(".ai4ld/exec.sock").exists());
 }

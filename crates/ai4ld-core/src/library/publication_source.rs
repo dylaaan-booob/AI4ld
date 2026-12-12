@@ -258,3 +258,190 @@ impl super::Bibliography {
         Ok(())
     }
 }
+
+#[derive(Debug, Serialize)]
+pub struct SourceCount {
+    pub source: String,
+    pub name: Option<String>,
+    pub count: usize,
+}
+
+impl super::Bibliography {
+    fn source_key(&self, draft_ids: &[super::Identifier]) -> &str {
+        if let Some(attribution) = &self.source_attribution {
+            return attribution.source_id.as_deref().unwrap_or("unresolved");
+        }
+        // The shared 10.1101 prefix and repository names cannot identify a platform.
+        let mut platforms = draft_ids.iter().filter_map(|id| match id {
+            super::Identifier::Arxiv(_) => Some("arxiv"),
+            super::Identifier::Biorxiv(_) => Some("biorxiv"),
+            super::Identifier::Medrxiv(_) => Some("medrxiv"),
+            _ => None,
+        });
+        platforms
+            .next()
+            .filter(|first| platforms.all(|p| p == *first))
+            .unwrap_or("unresolved")
+    }
+}
+
+impl super::Library {
+    // One current record per Paper, including those with no bibliography yet.
+    fn visit_sources(
+        &self,
+        mut visit: impl FnMut(&rusqlite::Connection, super::PaperSummary, &str) -> rusqlite::Result<()>,
+    ) -> crate::Result<()> {
+        let Some(db) = self.reader()? else {
+            return Ok(());
+        };
+        let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
+        let mut stmt = tx.prepare(
+            "SELECT p.paper_id, p.title, p.primary_identity, d.evidence, b.payload
+             FROM papers p
+             LEFT JOIN preprints d ON d.paper_id=p.paper_id AND d.primary_identity=p.primary_identity
+             LEFT JOIN bibliographies b ON b.paper_id=p.paper_id AND b.version=p.primary_identity
+             ORDER BY p.rowid DESC",
+        ).map_err(|e| self.problem(e))?;
+        let papers = stmt
+            .query_map([], |row| {
+                let paper = super::PaperSummary {
+                    paper_id: row.get(0)?,
+                    title: row.get(1)?,
+                    primary_identity: row.get(2)?,
+                };
+                let (mut book, ids) = if row.get_ref(3)? != rusqlite::types::ValueRef::Null {
+                    let draft = super::search::decode::<super::Preprint>(row, 3)?;
+                    (draft.bibliography, draft.direct_identifiers)
+                } else if row.get_ref(4)? != rusqlite::types::ValueRef::Null {
+                    (super::search::decode(row, 4)?, vec![])
+                } else {
+                    (Box::default(), vec![])
+                };
+                book.attribute_source(&tx)?;
+                Ok((paper, book, ids))
+            })
+            .map_err(|e| self.problem(e))?;
+        for row in papers {
+            let (paper, book, ids) = row.map_err(|e| self.problem(e))?;
+            visit(&tx, paper, book.source_key(&ids)).map_err(|e| self.problem(e))?;
+        }
+        Ok(())
+    }
+
+    pub fn source_counts(&self) -> crate::Result<Vec<SourceCount>> {
+        use super::sources::{SourceTarget, known};
+        let mut counts = std::collections::BTreeMap::<String, SourceCount>::new();
+        self.visit_sources(|db, _, key| {
+            if let Some(group) = counts.get_mut(key) {
+                group.count += 1;
+                return Ok(());
+            }
+            let name = match key {
+                "unresolved" => None,
+                "arxiv" => Some("arXiv".to_owned()),
+                "biorxiv" => Some("bioRxiv".to_owned()),
+                "medrxiv" => Some("medRxiv".to_owned()),
+                id => known(db, &SourceTarget::Id(id.to_owned()))?
+                    .into_iter()
+                    .map(|(_, item)| item.source.name)
+                    .find(|name| !name.is_empty()),
+            };
+            counts.insert(
+                key.to_owned(),
+                SourceCount {
+                    source: key.to_owned(),
+                    name,
+                    count: 1,
+                },
+            );
+            Ok(())
+        })?;
+        Ok(counts.into_values().collect())
+    }
+
+    pub fn list_by_source(&self, source: &str) -> crate::Result<Vec<super::PaperSummary>> {
+        let key = match source.trim().to_ascii_lowercase().as_str() {
+            key @ ("arxiv" | "biorxiv" | "medrxiv" | "unresolved") => key.to_owned(),
+            _ => crate::source_id(source).ok_or_else(|| {
+                crate::provider::invalid(
+                    "请指定 library sources 列出的 OpenAlex Source ID、预印本平台或 unresolved",
+                )
+            })?,
+        };
+        let mut papers = vec![];
+        self.visit_sources(|_, paper, source| {
+            if source == key {
+                papers.push(paper);
+            }
+            Ok(())
+        })?;
+        Ok(papers)
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecordScope {
+    pub version: super::Identifier,
+    pub source: String,
+    pub followed: bool,
+    pub observed_issn: Vec<String>,
+    pub selected_issn: Vec<String>,
+    pub default_issn: Vec<String>,
+}
+
+impl super::Library {
+    pub fn source_scopes(&self, paper: &super::Paper) -> crate::Result<Vec<RecordScope>> {
+        let preferences = crate::Sources::read(&self.path.with_file_name("config.toml"))?;
+        let scope =
+            |version: &super::Identifier, book: &super::Bibliography, ids: &[super::Identifier]| {
+                let source = book.source_key(ids);
+                let kind = book.publication_type.as_ref().map(|fact| fact.value);
+                let journal = preferences
+                    .journals
+                    .iter()
+                    .find(|j| kind == Some(PublicationType::Journal) && j.source_id == source);
+                let conference = kind == Some(PublicationType::Conference)
+                    && preferences.conference.iter().any(|id| id == source);
+                let mut observed_issn = vec![];
+                for fact in &book.publication_sources {
+                    for number in &fact.value.issns {
+                        if !observed_issn.contains(&number.value) {
+                            observed_issn.push(number.value.clone());
+                        }
+                    }
+                }
+                RecordScope {
+                    version: version.clone(),
+                    source: source.to_owned(),
+                    followed: journal.is_some() || conference,
+                    default_issn: preferences
+                        .issn
+                        .iter()
+                        .filter(|n| observed_issn.contains(n))
+                        .cloned()
+                        .collect(),
+                    observed_issn,
+                    selected_issn: journal.map(|j| j.issn.clone()).unwrap_or_default(),
+                }
+            };
+        let current = paper
+            .preprints
+            .iter()
+            .find(|p| p.primary_identity == paper.primary_identity);
+        let mut scopes = vec![scope(
+            &paper.primary_identity,
+            &paper.bibliography,
+            current.map_or(&[], |draft| draft.direct_identifiers.as_slice()),
+        )];
+        for draft in &paper.preprints {
+            if draft.primary_identity != paper.primary_identity {
+                scopes.push(scope(
+                    &draft.primary_identity,
+                    &draft.bibliography,
+                    &draft.direct_identifiers,
+                ));
+            }
+        }
+        Ok(scopes)
+    }
+}

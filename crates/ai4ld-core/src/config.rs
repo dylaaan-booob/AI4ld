@@ -302,8 +302,29 @@ fn journal_id(id: &str, path: &Path) -> Result<String> {
 }
 
 pub fn follow_journal(id: &str, issn: Vec<String>) -> Result<SourcePreferences> {
+    follow_verified_journal(|path| journal_id(id, path), issn)
+}
+
+pub fn follow_paper_journal(key: &str, issn: Vec<String>) -> Result<SourcePreferences> {
+    follow_verified_journal(
+        |path| {
+            Library::local()?
+                .get(key)?
+                .bibliography
+                .source_attribution
+                .and_then(|a| a.source_id)
+                .ok_or_else(|| Error::new(ErrorKind::Config, "当前书目没有已核实的期刊来源", path))
+        },
+        issn,
+    )
+}
+
+fn follow_verified_journal(
+    target: impl FnOnce(&Path) -> Result<String>,
+    issn: Vec<String>,
+) -> Result<SourcePreferences> {
     update_sources(|sources, path| {
-        let id = journal_id(id, path)?;
+        let id = target(path)?;
         let facts = Library::local()?.source_descriptions(&id)?;
         let source = facts
             .first()

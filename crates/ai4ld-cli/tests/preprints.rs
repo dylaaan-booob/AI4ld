@@ -175,3 +175,87 @@ fn co_published_preprints_share_a_note_before_promotion_but_preserve_the_first_b
         );
     }
 }
+
+#[test]
+fn library_promotes_the_current_source_without_borrowing_any_preprint_platform() {
+    use ai4ld_core::library::{Metadata, PublicationType};
+    for (native, doi, platform) in [
+        (
+            NativePreprint::Arxiv("2401.01001v2"),
+            "10.48550/arxiv.2401.01001",
+            "arxiv",
+        ),
+        (
+            NativePreprint::Biorxiv { version: Some("1") },
+            "10.1101/123456",
+            "biorxiv",
+        ),
+        (
+            NativePreprint::Medrxiv { version: Some("2") },
+            "10.1101/123456",
+            "medrxiv",
+        ),
+    ] {
+        let s = Sandbox::new();
+        let lib = Library::in_app_dir(&s.path("Library/Application Support/AI4ld"));
+        let Admission::Created(original) = lib
+            .admit(Publication {
+                title: Some("First draft"),
+                preprint: Some(native),
+                doi: Some(doi),
+                published_dois: &["10.1234/formal"],
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let id = original.paper_id.to_string();
+        lib.admit(Publication {
+            title: Some("Second draft"),
+            doi: Some("10.1101/654321"),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Preprint),
+                ..Default::default()
+            },
+            published_dois: &["10.1234/formal"],
+            ..Default::default()
+        })
+        .unwrap();
+        let before = s.json(".", &["library", "sources"]);
+        assert_eq!(before.as_array().unwrap().len(), 1);
+        assert_eq!(before[0]["source"], platform);
+        let drafts = ["library", "list", "--source", platform];
+        assert_eq!(s.json(".", &drafts)[0]["paper_id"], id);
+        lib.admit(Publication {
+            title: Some("Article"),
+            doi: Some("10.1234/formal"),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Journal),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(s.json(".", &drafts), json!([]));
+        assert_eq!(
+            s.json(".", &["library", "sources"]),
+            json!([{"source":"unresolved","name":null,"count":1}])
+        );
+        let papers = s.json(".", &["library", "list", "--source", "unresolved"]);
+        assert_eq!(papers[0]["paper_id"], id);
+        assert_eq!(papers[0]["primary_identity"]["doi"], "10.1234/formal");
+        let paper = s.json(".", &["library", "show", doi]);
+        let scopes = paper["source_scopes"].as_array().unwrap();
+        assert_eq!(scopes.len(), 3);
+        assert_eq!(scopes[0]["version"], paper["primary_identity"]);
+        assert_eq!(scopes[0]["source"], "unresolved");
+        assert_eq!(
+            scopes[1]["version"],
+            paper["preprints"][0]["primary_identity"]
+        );
+        assert_eq!(scopes[1]["source"], platform);
+        assert_eq!(scopes[2]["source"], "unresolved");
+        assert!(scopes.iter().all(|scope| scope["followed"] == false));
+    }
+}
