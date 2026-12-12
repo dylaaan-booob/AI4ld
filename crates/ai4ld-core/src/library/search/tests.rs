@@ -1260,3 +1260,37 @@ async fn screening_competing_claims_during_rediscovery() {
         "conflicting draft was actually bound to b"
     );
 }
+
+#[tokio::test]
+async fn secondary_location_doi_is_partial_without_empty_coverage() {
+    use crate::library::{LookupStatus, Metadata, Publication, PublicationType};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    lib.admit(Publication {
+        title: Some("Final"),
+        doi: Some("10.1234/b"),
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Journal),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let q = Query::OpenAlexExact {
+        work_id: vec![],
+        doi: vec!["10.1234/a".into(), "10.1234/b".into()],
+    };
+    let rows=records(&lib,s,q,br#"{"meta":{"count":1},"results":[{"id":"W1","title":"Article","type":"article","doi":"10.1234/a","authorships":[],"locations_count":2,"primary_location":{"id":"doi:10.1234/a","source":{"type":"journal"}},"locations":[{"id":"doi:10.1234/a","source":{"type":"journal"}},{"id":"doi:10.1234/b","version":"publishedVersion","source":{"type":"conference","id":"S1"}}]}]}"#).await;
+    let search = lib.search(rows[0].search_id).unwrap();
+    let target = &search.groups[0].targets[1];
+    assert_eq!(target.status, LookupStatus::Partial);
+    assert_eq!(target.location_matches[0].index, 1);
+    assert!(
+        lib.get("10.1234/b")
+            .unwrap()
+            .bibliography
+            .coverage
+            .is_empty()
+    );
+}

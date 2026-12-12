@@ -322,19 +322,23 @@ fn verify(
     }
     let mut direct = None;
     let mut location = None;
+    let claims = item["locations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(mapping::doi_claims)
+        .collect::<Vec<_>>();
     for t in &mut group.targets {
         match &t.key {
             TargetKey::WorkId(w) if work == w => direct = Some(t),
             TargetKey::Doi(d) if Some(d) == top.as_ref() => direct = Some(t),
             TargetKey::Doi(d) => {
-                for (index, l) in item["locations"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                {
-                    if l["doi"].as_str().and_then(doi).as_ref() == Some(d) {
-                        location.get_or_insert(index);
+                for (index, position) in claims.iter().enumerate() {
+                    if position.contains(d) {
+                        // Even a disputed association rules out confirmed absence.
+                        if position.len() == 1 {
+                            location.get_or_insert(index);
+                        }
                         t.location_matches.push(LocationMatch {
                             work_id: work.clone(),
                             index,

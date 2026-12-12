@@ -63,7 +63,7 @@ fn date(item: &Value) -> Option<PublicationEvent> {
     })
 }
 
-pub(super) fn position(value: &Value) -> PublicationPosition {
+pub(super) fn doi_claims(value: &Value) -> Vec<String> {
     let mut claims = vec![];
     for d in [
         value["doi"].as_str().and_then(super::doi),
@@ -80,6 +80,11 @@ pub(super) fn position(value: &Value) -> PublicationPosition {
             claims.push(d)
         }
     }
+    claims
+}
+
+pub(super) fn position(value: &Value) -> PublicationPosition {
+    let mut claims = doi_claims(value);
     let doi = if claims.len() == 1 {
         claims.pop()
     } else {
