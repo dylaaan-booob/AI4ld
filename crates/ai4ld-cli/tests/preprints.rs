@@ -1,0 +1,58 @@
+mod common;
+use ai4ld_core::library::{Admission, Library, NativePreprint, Publication};
+use common::Sandbox;
+use serde_json::json;
+
+#[test]
+fn show_resolves_native_and_datacite_keys_and_distinguishes_version_claims() {
+    let s = Sandbox::new();
+    let lib = Library::in_app_dir(&s.path("Library/Application Support/AI4ld"));
+    let Admission::Created(paper) = lib
+        .admit(Publication {
+            title: Some("Preprint"),
+            preprint: Some(NativePreprint::Arxiv("https://arxiv.org/abs/2301.01001v2")),
+            doi: Some("10.48550/arXiv.2301.01001"),
+            published_doi: Some("10.1234/Published"),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let id = paper.paper_id.to_string();
+    let detail = s.json(".", &["library", "show", &id]);
+    assert_eq!(detail["paper_id"], id);
+    assert_eq!(
+        detail["direct_identifiers"],
+        json!([{"arxiv":"2301.01001"},{"doi":"10.48550/arxiv.2301.01001"}])
+    );
+    assert_eq!(
+        detail["preprints"][0]["family"],
+        json!({"arxiv":"2301.01001"})
+    );
+    assert_eq!(
+        detail["preprints"][0]["revisions"],
+        json!([{"record":{"arxiv":"2301.01001"},"version":"v2"}])
+    );
+    assert_eq!(
+        detail["preprints"][0]["published_dois"],
+        json!([{"doi":"10.1234/published"}])
+    );
+    for key in [
+        "arxiv:2301.01001",
+        "https://arxiv.org/abs/2301.01001v2",
+        "https://doi.org/10.48550/arXiv.2301.01001",
+    ] {
+        assert_eq!(s.json(".", &["library", "show", key]), detail);
+    }
+    s.failure(
+        ".",
+        &["library", "show", "10.1234/published"],
+        "paper_not_found",
+    );
+    assert!(
+        s.json(".", &["library", "list"])[0]
+            .get("preprints")
+            .is_none()
+    );
+}

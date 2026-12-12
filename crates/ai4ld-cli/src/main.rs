@@ -50,7 +50,7 @@ enum Commands {
 enum Library {
     /// 列出文献 UUID、题名和主要身份
     List,
-    /// 按 UUID、DOI、PMID、PMCID、WoS 或 Europe PMC 记录键精确读取书目和直接标识
+    /// 按 UUID、出版记录标识或预印本家族标识读取书目、身份和版本证据
     Show { key: String },
     /// 读取或保存全局共享的文献笔记
     #[command(subcommand)]
