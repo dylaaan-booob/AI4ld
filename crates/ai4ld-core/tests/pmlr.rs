@@ -2,7 +2,8 @@ use ai4ld_core::library::*;
 
 const KEY: &str = "pmlr-v300-hirose26a";
 const URL: &str = "https://proceedings.mlr.press/v300/hirose26a.html";
-const TITLE: &str = "Mixture Proportion Estimation and Weakly-supervised Kernel Test";
+const TITLE: &str =
+    "Mixture Proportion Estimation and Weakly-supervised Kernel Test for Conditional Independence";
 const AUTHORS: &[&str] = &["Yushi Hirose", "Akito Narahara", "Takafumi Kanamori"];
 const CONFERENCE: &str = "International Conference on Artificial Intelligence and Statistics";
 
@@ -105,7 +106,9 @@ fn draft() -> Publication<'static> {
     Publication {
         preprint: Some(NativePreprint::Arxiv("https://arxiv.org/abs/2604.07191v1")),
         doi: Some("10.48550/arXiv.2604.07191"),
-        title: Some("Mixture proportion estimation and weakly supervised kernel test"),
+        title: Some(
+            "Mixture proportion estimation and weakly supervised kernel test for conditional independence",
+        ),
         authors: AUTHORS,
         ..Default::default()
     }
@@ -216,7 +219,7 @@ const ENTRIES: &[ProceedingsEntry<'static>] = &[
         url: "https://proceedings.mlr.press/v300/other26a.html",
     },
     ProceedingsEntry {
-        title: "Mixture Proportion Estimation and Weakly‐supervised Kernel Test!",
+        title: "Mixture Proportion Estimation and Weakly‐supervised Kernel Test for Conditional Independence!",
         authors: AUTHORS,
         url: URL,
     },
@@ -750,4 +753,50 @@ fn a_late_pmlr_key_must_match_the_archived_arxiv_byline() {
         Admission::Conflict(_)
     ));
     assert!(library.lookup(KEY).unwrap().is_none());
+}
+
+#[test]
+fn a_proof_uses_one_complete_revision_after_a_retitle() {
+    for complete in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::in_app_dir(dir.path());
+        let source = publisher();
+        let claims = [ArxivClaim::Comment("AISTATS 2026".into())];
+        for (version, title, statement) in [
+            (
+                "2604.07191v1",
+                TITLE,
+                if complete { &claims[..] } else { &[] },
+            ),
+            (
+                "2604.07191v2",
+                "Revised title",
+                if complete { &[] } else { &claims[..] },
+            ),
+        ] {
+            library
+                .admit(Publication {
+                    preprint: Some(NativePreprint::Arxiv(version)),
+                    title: Some(title),
+                    arxiv_claims: statement,
+                    ..draft()
+                })
+                .unwrap();
+        }
+        let id = library.get("2604.07191").unwrap().paper_id;
+        library
+            .admit(Publication {
+                proceedings: Some(proceedings()),
+                ..article(&source)
+            })
+            .unwrap();
+        let paper = library.get(KEY).unwrap();
+        assert_eq!(paper.paper_id == id, complete);
+        if complete {
+            assert_eq!(paper.preprints[0].title.as_deref(), Some("Revised title"));
+            let proof = serde_json::to_value(paper.bibliography.conference_match).unwrap();
+            assert_eq!(proof["revision"], "v1");
+            assert_eq!(proof["claims"][0]["comment"], "AISTATS 2026");
+        }
+    }
 }

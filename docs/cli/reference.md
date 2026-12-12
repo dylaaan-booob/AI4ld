@@ -302,6 +302,33 @@ Options:
       --openalex-doi <DOI>...
           用 OpenAlex 按 DOI 查 Work
 
+      --pubmed-doi <DOI>...
+          用 PubMed 核实正式出版记录自身的 DOI
+
+      --pubmed-pmid <PMID>...
+          用 PubMed EFetch 按 PMID 刷新完整书目
+
+      --pubmed-summary <PMID>...
+          仅用 PubMed ESummary 更新指定 PMID 的概要
+
+      --europe-pmc <KEY>...
+          用 Europe PMC 来源键（如 MED:31452104）刷新 core
+
+      --europe-pmc-reverse <PMID>...
+          用 Europe PMC 按已确认的正式 PMID 反查预印本
+
+      --pmlr <ARTICLE>...
+          用 PMLR 文章键或规范文章 URL 刷新已确认的正式出版记录
+
+      --arxiv <ID>...
+          用 arXiv 裸号刷新最新版，或附 vN 重查已精查的修订
+
+      --biorxiv <DOI>...
+          按已核实的 bioRxiv 平台线索和自身 DOI 刷新全部修订
+
+      --medrxiv <DOI>...
+          按已核实的 medRxiv 平台线索和自身 DOI 刷新全部修订
+
       --work-id <WORK_ID>...
           精查已关联的 OpenAlex Work
 
@@ -481,10 +508,11 @@ Usage: ai4ld search [OPTIONS] <COMMAND>
 Commands:
   guide       查看各提供方可用的查询条件、范围和限制
   session     管理本机跨项目的文献调查
-  keyword     按指定出版范围检索 OpenAlex Works
-  exact       精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
-  citation    查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
-  related     查询 OpenAlex 相关 Works，仅表示相似性
+  keyword     按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
+  interval    按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
+  exact       精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
+  citation    查询 OpenAlex、OpenCitations、PubMed 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
+  related     查询 OpenAlex 相关 Works 或 PubMed 相似文献。仅表示相似性
   relations   按原始顺序读取关系、原始参考条目和未解析端点
   status      查看本次检索进度或最终结局
   wait        等待检索结束，中断等待不取消执行
@@ -633,9 +661,9 @@ Options:
 ## `ai4ld search keyword`
 
 ```text
-按指定出版范围检索 OpenAlex Works
+按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
 
-Usage: ai4ld search keyword [OPTIONS] --provider <PROVIDER> --scope <SCOPE> <SESSION_ID>
+Usage: ai4ld search keyword [OPTIONS] --provider <PROVIDER> <SESSION_ID>
 
 Arguments:
   <SESSION_ID>
@@ -648,10 +676,25 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: openalex]
+          [possible values: openalex, arxiv, pubmed, europe-pmc]
 
       --scope <SCOPE>
+          OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 固定 journal
+
           [possible values: journal, conference, preprint]
+
+      --category <CATEGORY>
+          arXiv 类别，例如 cs.LG。可单独查询，不自动套用关注来源
+
+      --sort-by <SORT_BY>
+          arXiv 原生排序字段
+
+          [possible values: relevance, lastUpdatedDate, submittedDate]
+
+      --sort-order <SORT_ORDER>
+          arXiv 原生排序方向
+
+          [possible values: ascending, descending]
 
       --issn [<ISSN>...]
           期刊 ISSN 或 eISSN，省略用配置，显式空列表不发请求
@@ -660,16 +703,16 @@ Options:
           会议范围需显式指定已配置的 OpenAlex Source ID
 
       --search <SEARCH>
-          Works 原生文本检索，支持大写 AND、OR、NOT
+          Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
 
       --search-exact <SEARCH_EXACT>
-          保留词形，支持布尔式和通配符
+          仅 OpenAlex，保留词形，支持布尔式和通配符
 
       --from <YYYY-MM-DD>
-          出版日期下界，含当日
+          出版日期下界（Europe PMC 用 FIRST_PDATE，PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
 
       --to <YYYY-MM-DD>
-          出版日期上界，含当日
+          出版日期上界，arXiv 按 GMT 提交日期，含当日
 
       --keyword-id <KEYWORD_ID>...
 
@@ -684,7 +727,7 @@ Options:
           OpenAlex 原生排序，多键以逗号分隔
 
       --limit <LIMIT>
-          跨组原始行数上限，省略则持续翻页
+          跨页、跨组原始行数上限，省略则持续翻页。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
 
       --background
           执行服务接管后返回检索身份，默认同步等待
@@ -693,10 +736,49 @@ Options:
           Print help
 ```
 
+## `ai4ld search interval`
+
+```text
+按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
+
+Usage: ai4ld search interval [OPTIONS] --provider <PROVIDER> --from <YYYY-MM-DD> --to <YYYY-MM-DD> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: biorxiv, medrxiv]
+
+      --from <YYYY-MM-DD>
+
+
+      --to <YYYY-MM-DD>
+
+
+      --category <CATEGORY>
+          单个原生类别，空格可以写成下划线。省略时检索全部类别
+
+      --limit <LIMIT>
+          按原始行截取。retrieved 包括末页超额行，included 为纳入的原始行数
+
+      --background
+          后台执行，接管后返回 search_id
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld search exact`
 
 ```text
-精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
+精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
 
 Usage: ai4ld search exact [OPTIONS] --provider <PROVIDER> <SESSION_ID>
 
@@ -711,10 +793,22 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: crossref, openalex]
+          [possible values: pubmed, europe-pmc, biorxiv, medrxiv, arxiv, pmlr, crossref, openalex]
+
+      --id <ID>...
+          仅 arXiv，接受新旧编号、arXiv: 前缀或摘要页 URL。裸号取最新版，附 vN 指定修订
+
+      --key <KEY>...
+          仅 Europe PMC，来源键如 MED:31452104、PMC:PMC123、PPR:PPR97325
+
+      --article <ARTICLE>...
+          仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a
+
+      --pmid <PMID>...
+          仅 PubMed，按 PMID 或 PubMed 文章 URL 直接 EFetch，与 DOI 分别去重
 
       --doi <DOI>...
-
+          Crossref、OpenAlex 或 Europe PMC 的 DOI。Europe PMC 逐项核对所有页，争议 DOI 不分配。PubMed 按 [aid] 核实唯一正式记录。bioRxiv、medRxiv 按自身 DOI 查全部修订
 
       --work-id <WORK_ID>...
           仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
@@ -729,9 +823,9 @@ Options:
 ## `ai4ld search citation`
 
 ```text
-查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
+查询 OpenAlex、OpenCitations、PubMed 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
 
-Usage: ai4ld search citation [OPTIONS] --provider <PROVIDER> --direction <DIRECTION> <SESSION_ID>
+Usage: ai4ld search citation [OPTIONS] --provider <PROVIDER> --direction <DIRECTION> <--doi <DOI>|--work-id <WORK_ID>|--pmid <PMID>|--omid <OMID>|--key <KEY>> <SESSION_ID>
 
 Arguments:
   <SESSION_ID>
@@ -744,13 +838,22 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: openalex]
+          [possible values: openalex, opencitations, pubmed, europe-pmc]
+
+      --key <KEY>
+          仅 Europe PMC，种子来源键如 MED:31452104。查证端点时保留有歧义的候选
+
+      --pmid <PMID>
+          OpenCitations、PubMed 或 Europe PMC 种子 PMID
+
+      --omid <OMID>
+          OpenCitations 种子 OMID，格式为 br/数字
 
       --doi <DOI>
-          种子自身的 DOI
+          OpenAlex 或 OpenCitations 种子自身的 DOI
 
       --work-id <WORK_ID>
-          种子 Work ID 或 OpenAlex Work URL
+          仅 OpenAlex，种子 Work ID 或 Work URL
 
       --limit <LIMIT>
           最多取得的原始关系数，默认不限
@@ -760,9 +863,11 @@ Options:
 
       --direction <DIRECTION>
           Possible values:
-          - referenced-works: 种子引用的 Works
-          - cites:            引用种子的 Works
-          - raw-references:   参考条目原文及提供方链接，不生成候选
+          - references:       OpenCitations、PubMed 或 Europe PMC 出向参考文献
+          - citations:        OpenCitations、PubMed 或 Europe PMC 入向施引文献
+          - referenced-works: OpenAlex 种子引用的 Works
+          - cites:            OpenAlex 引用种子的 Works
+          - raw-references:   OpenAlex 参考条目原文及提供方链接，不生成候选
 
   -h, --help
           Print help (see a summary with '-h')
@@ -771,9 +876,9 @@ Options:
 ## `ai4ld search related`
 
 ```text
-查询 OpenAlex 相关 Works，仅表示相似性
+查询 OpenAlex 相关 Works 或 PubMed 相似文献。仅表示相似性
 
-Usage: ai4ld search related [OPTIONS] --provider <PROVIDER> <SESSION_ID>
+Usage: ai4ld search related [OPTIONS] --provider <PROVIDER> <--doi <DOI>|--work-id <WORK_ID>|--pmid <PMID>> <SESSION_ID>
 
 Arguments:
   <SESSION_ID>
@@ -786,13 +891,16 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: openalex]
+          [possible values: openalex, pubmed]
+
+      --pmid <PMID>
+          仅 PubMed，按 ELink 推荐顺序剔除自指，再按限量截取并分批核实 PMID
 
       --doi <DOI>
-          种子自身的 DOI
+          OpenAlex 或 OpenCitations 种子自身的 DOI
 
       --work-id <WORK_ID>
-          种子 Work ID 或 OpenAlex Work URL
+          仅 OpenAlex，种子 Work ID 或 Work URL
 
       --limit <LIMIT>
           最多取得的原始关系数，默认不限
@@ -1013,6 +1121,8 @@ Options:
 ```text
 按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
 
+PMLR 会议文章与 arXiv 预印本有明确线索时，按需查证官方卷和同一次修订。 conference.status 为 unresolved 时仍可独立收录，日后可能发生 UUID 冲突。 预印本声明分别给出正式 DOI 和 PMID 时，按配对线索用 EFetch 核实正式记录自身的 DOI。 publication.status 为 unresolved 表示关系未决，保留各自独立成立的身份。
+
 Usage: ai4ld search select [OPTIONS] <SESSION_ID> <CANDIDATE_ID>...
 
 Arguments:
@@ -1029,7 +1139,7 @@ Options:
           [default: .]
 
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 ## `ai4ld search exclude`
@@ -1547,7 +1657,7 @@ Options:
 Usage: ai4ld config sources [OPTIONS] <COMMAND>
 
 Commands:
-  show  读取期刊和会议的关注来源
+  show  读取期刊、会议和预印本类别等关注来源
   set   替换指定的列表，选项后不提供值表示清空该列表
   help  Print this message or the help of the given subcommand(s)
 
@@ -1564,7 +1674,7 @@ Options:
 ## `ai4ld config sources show`
 
 ```text
-读取期刊和会议的关注来源
+读取期刊、会议和预印本类别等关注来源
 
 Usage: ai4ld config sources show [OPTIONS]
 
@@ -1596,6 +1706,15 @@ Options:
 
       --conference [<CONFERENCE>...]
           会议的 OpenAlex Source ID
+
+      --arxiv [<ARXIV>...]
+          arXiv 关注类别，例如 cs.LG。检索时用 --category 显式选择
+
+      --biorxiv [<BIORXIV>...]
+          bioRxiv 关注类别，例如 cell_biology。区间检索时用 --category 显式选择
+
+      --medrxiv [<MEDRXIV>...]
+          medRxiv 关注类别，例如 cardiovascular_medicine。区间检索时用 --category 显式选择
 
   -h, --help
           Print help
@@ -1650,7 +1769,7 @@ Usage: ai4ld config provider set [OPTIONS] <FIELD>
 
 Arguments:
   <FIELD>
-          [possible values: openalex-key, crossref-key, crossref-mailto]
+          [possible values: ncbi-key, openalex-key, opencitations-token, crossref-key, crossref-mailto]
 
 Options:
   -C, --directory <DIR>
@@ -1671,7 +1790,7 @@ Usage: ai4ld config provider clear [OPTIONS] <FIELD>
 
 Arguments:
   <FIELD>
-          [possible values: openalex-key, crossref-key, crossref-mailto]
+          [possible values: ncbi-key, openalex-key, opencitations-token, crossref-key, crossref-mailto]
 
 Options:
   -C, --directory <DIR>

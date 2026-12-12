@@ -58,9 +58,12 @@ CREATE TABLE IF NOT EXISTS candidate_versions (
 CREATE INDEX IF NOT EXISTS declarations_by_candidate ON candidate_versions(candidate_id);
 CREATE TABLE IF NOT EXISTS search_relations (
     search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    source_group INTEGER NOT NULL,
+    source_page INTEGER NOT NULL,
     position INTEGER NOT NULL,
+    resolved INTEGER NOT NULL,
     detail TEXT NOT NULL,
-    PRIMARY KEY(search_id,position)
+    PRIMARY KEY(search_id,source_group,source_page,position)
 );
 CREATE TABLE IF NOT EXISTS candidate_verifications (
     result_id BLOB PRIMARY KEY NOT NULL REFERENCES search_results(result_id) ON DELETE CASCADE,
@@ -74,4 +77,40 @@ CREATE TABLE IF NOT EXISTS candidate_bindings (
     target TEXT NOT NULL,
     toward_preprint INTEGER NOT NULL,
     PRIMARY KEY(candidate_id,source,target)
+);
+
+-- Only native conference evidence, addressable by title without scanning past searches.
+CREATE TABLE IF NOT EXISTS conference_records (
+    paper_id BLOB REFERENCES papers(paper_id) ON DELETE CASCADE,
+    candidate_id BLOB REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+    identity TEXT NOT NULL,
+    title TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    CHECK ((paper_id IS NULL) <> (candidate_id IS NULL)),
+    UNIQUE(paper_id,evidence),
+    UNIQUE(candidate_id,evidence)
+);
+CREATE INDEX IF NOT EXISTS conference_titles ON conference_records(title);
+CREATE INDEX IF NOT EXISTS conference_keys ON conference_records(identity);
+CREATE TABLE IF NOT EXISTS conference_checks (
+    result_id BLOB PRIMARY KEY NOT NULL REFERENCES search_results(result_id) ON DELETE CASCADE,
+    evidence TEXT NOT NULL
+);
+
+-- A normalized title only selects potential DOI/PMID pairs for native verification.
+CREATE TABLE IF NOT EXISTS publication_clues (
+    paper_id BLOB REFERENCES papers(paper_id) ON DELETE CASCADE,
+    candidate_id BLOB REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    source TEXT NOT NULL,
+    target TEXT NOT NULL,
+    CHECK ((paper_id IS NULL) <> (candidate_id IS NULL)),
+    UNIQUE(paper_id,title,source,target),
+    UNIQUE(candidate_id,title,source,target)
+);
+CREATE INDEX IF NOT EXISTS publication_titles ON publication_clues(title);
+CREATE INDEX IF NOT EXISTS publication_sources ON publication_clues(source);
+CREATE TABLE IF NOT EXISTS publication_checks (
+    result_id BLOB PRIMARY KEY NOT NULL REFERENCES search_results(result_id) ON DELETE CASCADE,
+    evidence TEXT NOT NULL
 );

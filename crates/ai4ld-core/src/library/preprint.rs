@@ -28,15 +28,22 @@ pub struct Preprint {
     pub primary_identity: Identifier,
     pub direct_identifiers: Vec<Identifier>,
     pub revisions: Vec<Revision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bibliography_revision: Option<Revision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arxiv_claims: Vec<super::ArxivClaim>,
     pub published_dois: Vec<Identifier>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub published_ids: Vec<Identifier>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revision {
     pub record: Identifier,
     pub version: String,
+    /// Observed on the PPR record itself, never inferred from another DOI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doi: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -61,6 +68,7 @@ fn europe_pmc(key: &str, versions: &[PprVersion<'_>]) -> Option<Preprint> {
         }
         if let Some(number) = version.number.filter(|n| *n > 0) {
             let revision = Revision {
+                doi: None,
                 record,
                 version: format!("v{number}"),
             };
@@ -115,7 +123,10 @@ impl Publication<'_> {
             }
         }
         extend(&mut evidence.direct_identifiers, self.other_identifiers());
-        evidence.published_dois = self.published_targets(&evidence.direct_identifiers);
+        (evidence.published_dois, evidence.published_ids) = self
+            .published_targets(&evidence.direct_identifiers)
+            .into_iter()
+            .partition(|id| matches!(id, Identifier::Doi(_)));
         Some(evidence)
     }
 
@@ -128,6 +139,18 @@ impl Publication<'_> {
         {
             if datacite(&doi).is_none() && !ids.contains(&doi) && !targets.contains(&doi) {
                 targets.push(doi);
+            }
+        }
+        for link in self.metadata.relations {
+            if link.kind.eq_ignore_ascii_case("PreprintOf")
+                && let Some(id) = match link.namespace.as_str() {
+                    "pmid" => super::normalize_pmid(&link.target),
+                    "pmcid" => super::normalize_pmcid(&link.target),
+                    _ => None,
+                }
+                && !targets.contains(&id)
+            {
+                targets.push(id);
             }
         }
         targets
@@ -161,23 +184,35 @@ pub(super) fn lookup_doi(key: &str) -> Option<Identifier> {
     Some(datacite(&doi).map_or(doi, |p| p.primary_identity))
 }
 
-pub(super) fn arxiv(raw: &str) -> Option<Preprint> {
+pub(crate) fn arxiv_id(raw: &str) -> Option<(&str, Option<u32>)> {
     static ARXIV: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"^(?:https?://arxiv\.org/abs/)?",
+            r"^(?:(?i-u:arxiv):|https?://arxiv\.org/abs/)?",
             r"([0-9]{4}\.[0-9]{4,5}|[a-z-]+(?:\.[A-Z]{2})?/[0-9]{7})",
             r"(v[1-9][0-9]*)?$"
         ))
         .unwrap()
     });
     let parts = ARXIV.captures(raw.trim())?;
-    Some(Preprint::new(
-        Identifier::Arxiv(parts[1].to_owned()),
-        parts.get(2).map(|v| v.as_str().to_owned()),
+    Some((
+        parts.get(1)?.as_str(),
+        parts
+            .get(2)
+            .map(|v| v.as_str()[1..].parse())
+            .transpose()
+            .ok()?,
     ))
 }
 
-pub(super) fn rxiv(
+pub(super) fn arxiv(raw: &str) -> Option<Preprint> {
+    let (id, revision) = arxiv_id(raw)?;
+    Some(Preprint::new(
+        Identifier::Arxiv(id.to_owned()),
+        revision.map(|v| format!("v{v}")),
+    ))
+}
+
+pub(crate) fn rxiv(
     platform: fn(String) -> Identifier,
     raw: &str,
     version: Option<&str>,
@@ -213,26 +248,111 @@ pub(super) fn rxiv(
 }
 
 impl Preprint {
+    /// A second DOI needs two different, numbered PPR members of this
+    /// native family. Each accession must attest its own DOI.
+    pub(super) fn distinct_revision(
+        &self,
+        prior: &Identifier,
+        claim: &Identifier,
+        record: Publication<'_>,
+    ) -> bool {
+        // A later non-native lookup need not repeat the native version
+        // list for DOI aliases already attested on two different revisions.
+        if record.preprint.is_none()
+            && let (Identifier::Doi(old), Identifier::Doi(new)) = (prior, claim)
+        {
+            return self.revisions.iter().any(|a| {
+                a.doi.as_ref() == Some(old)
+                    && self.revisions.iter().any(|b| {
+                        b.doi.as_ref() == Some(new)
+                            && a.record != b.record
+                            && a.version != b.version
+                    })
+            });
+        }
+        let (
+            Identifier::Doi(old),
+            Identifier::Doi(_),
+            Some(NativePreprint::EuropePmc { versions }),
+            Some(key),
+        ) = (prior, claim, record.preprint, record.europe_pmc)
+        else {
+            return false;
+        };
+        let Some(current) = normalize_europe_pmc(key).filter(is_ppr) else {
+            return false;
+        };
+        let Some(n) = self
+            .revisions
+            .iter()
+            .find(|v| v.record == current)
+            .map(|v| v.version.clone())
+            .or_else(|| {
+                versions
+                    .iter()
+                    .find(|v| v.key == key)?
+                    .number
+                    .filter(|n| *n > 0)
+                    .map(|n| format!("v{n}"))
+            })
+        else {
+            return false;
+        };
+        self.revisions
+            .iter()
+            .filter(|v| v.doi.as_ref() == Some(old))
+            .any(|v| {
+                v.record != current
+                    && v.version != n
+                    && (self.direct_identifiers.contains(&current)
+                        || versions.iter().any(|other| {
+                            normalize_europe_pmc(other.key).as_ref() == Some(&v.record)
+                        }))
+            })
+    }
+
     fn new(primary_identity: Identifier, version: Option<String>) -> Self {
         Self {
             title: None,
             bibliography: Box::default(),
             direct_identifiers: vec![primary_identity.clone()],
+            bibliography_revision: None,
             revisions: version
                 .map(|version| Revision {
+                    doi: None,
                     record: primary_identity.clone(),
                     version,
                 })
                 .into_iter()
                 .collect(),
             published_dois: vec![],
+            published_ids: vec![],
             arxiv_claims: vec![],
             primary_identity,
         }
     }
 
+    pub(super) fn declarations(&self) -> impl Iterator<Item = &Identifier> {
+        self.published_dois.iter().chain(&self.published_ids)
+    }
+
     pub(super) fn save(&self, db: &Connection, id: Uuid) -> rusqlite::Result<()> {
-        for target in &self.published_dois {
+        for target in self.declarations() {
+            if self.published_dois.is_empty()
+                || !self
+                    .published_ids
+                    .iter()
+                    .any(|id| matches!(id, Identifier::Pmid(_)))
+            {
+                super::search::publication::clue(
+                    db,
+                    Some(id),
+                    None,
+                    self.title.as_deref(),
+                    &self.primary_identity,
+                    target,
+                )?;
+            }
             db.execute("INSERT OR IGNORE INTO version_targets(target,paper_id,source,toward_preprint) VALUES (?1,?2,?3,0)", params![target,id,self.primary_identity])?;
         }
         let evidence = serde_json::to_string(self)
@@ -267,6 +387,11 @@ pub(super) fn supplement(
     record: Publication<'_>,
 ) -> rusqlite::Result<bool> {
     let incoming = record.preprint_evidence();
+    let rxiv_revision = incoming
+        .as_ref()
+        .and_then(|r| r.revisions.first())
+        .filter(|r| matches!(r.record, Identifier::Biorxiv(_) | Identifier::Medrxiv(_)))
+        .cloned();
     let saved = paper
         .preprints
         .iter_mut()
@@ -274,11 +399,28 @@ pub(super) fn supplement(
     let (saved, mut changed) = if let Some(saved) = saved {
         let mut changed = extend(&mut saved.direct_identifiers, ids.iter().cloned());
         if let Some(incoming) = incoming {
-            changed |= extend(&mut saved.revisions, incoming.revisions)
-                | extend(&mut saved.arxiv_claims, incoming.arxiv_claims)
-                | extend(&mut saved.published_dois, incoming.published_dois);
+            for revision in incoming.revisions {
+                if !saved
+                    .revisions
+                    .iter()
+                    .any(|v| v.record == revision.record && v.version == revision.version)
+                {
+                    saved.revisions.push(revision);
+                    changed = true;
+                }
+            }
+            changed |= extend(&mut saved.arxiv_claims, incoming.arxiv_claims)
+                | extend(&mut saved.published_dois, incoming.published_dois)
+                | extend(&mut saved.published_ids, incoming.published_ids);
         } else {
-            changed |= extend(&mut saved.published_dois, record.published_targets(ids));
+            for target in record.published_targets(ids) {
+                let claims = if matches!(target, Identifier::Doi(_)) {
+                    &mut saved.published_dois
+                } else {
+                    &mut saved.published_ids
+                };
+                changed |= extend(claims, [target]);
+            }
         }
         (saved, changed)
     } else {
@@ -298,7 +440,66 @@ pub(super) fn supplement(
         }
         (paper.preprints.push_mut(draft), true)
     };
-    if saved.title.is_none() {
+    // Only a native record with bibliographic content can advance the
+    // book. A higher number in a link or a version list is history only.
+    let revision = match record.preprint {
+        Some(NativePreprint::EuropePmc { .. }) => {
+            let revision = saved.revisions.iter_mut().find(|v|
+                matches!(&v.record, Identifier::EuropePmc(k) if Some(k.as_str())==record.europe_pmc));
+            if let Some(v) = revision.as_deref()
+                && v.doi.is_none()
+                && let Some(Identifier::Doi(doi)) = record.doi.and_then(normalize_doi)
+            {
+                if let Some(current) = &mut saved.bibliography_revision
+                    && current.record == v.record
+                {
+                    current.doi = Some(doi.clone());
+                }
+                let v = revision.unwrap();
+                v.doi = Some(doi);
+                changed = true;
+                Some(v.clone())
+            } else {
+                revision.cloned()
+            }
+        }
+        Some(NativePreprint::Arxiv(id)) => arxiv_id(id).and_then(|(id, v)| {
+            Some(Revision {
+                doi: None,
+                record: Identifier::Arxiv(id.to_owned()),
+                version: format!("v{}", v?),
+            })
+        }),
+        _ => rxiv_revision,
+    };
+    let has_book = record.title.is_some_and(|s| !s.trim().is_empty())
+        || !record.authors.is_empty()
+        || record.metadata.abstract_text.is_some();
+    if let Some(new) = &revision
+        && has_book
+        && saved.bibliography_revision.as_ref().is_none_or(|old| {
+            (old.record == new.record || (is_ppr(&old.record) && is_ppr(&new.record)))
+                && (old.version.len(), &old.version) < (new.version.len(), &new.version)
+        })
+    {
+        saved.bibliography_revision = revision.clone();
+        saved.title = None;
+        let prior = std::mem::take(&mut *saved.bibliography);
+        *saved.bibliography = super::Bibliography {
+            discovery: prior.discovery,
+            dates: prior.dates,
+            coverage: prior.coverage,
+            relations: prior.relations,
+            doi_spellings: prior.doi_spellings,
+            citation_counts: prior.citation_counts,
+            ..Default::default()
+        };
+        changed = true;
+    }
+    let current = saved.bibliography_revision.is_none()
+        || revision == saved.bibliography_revision
+        || (revision.is_none() && record.source.is_none());
+    if current && saved.title.is_none() {
         saved.title = record
             .title
             .map(str::trim)
@@ -311,12 +512,21 @@ pub(super) fn supplement(
         saved.title.as_deref().unwrap_or_default(),
         &saved.primary_identity,
         record,
+        current,
     );
     changed |= saved.bibliography != before;
     if changed {
         saved.save(db, paper.paper_id)?;
         if paper.primary_identity == saved.primary_identity {
             paper.bibliography = saved.bibliography.clone();
+            let title = saved.title.as_deref().unwrap_or_default();
+            if paper.title != title {
+                paper.title = title.to_owned();
+                db.execute(
+                    "UPDATE papers SET title=?1 WHERE paper_id=?2",
+                    params![title, paper.paper_id],
+                )?;
+            }
         }
     }
     Ok(changed)

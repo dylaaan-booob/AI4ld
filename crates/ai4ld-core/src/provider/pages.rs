@@ -5,8 +5,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetKey {
+    EuropePmc(String),
+    Arxiv(String),
     Doi(String),
     WorkId(String),
+    Pmlr(String),
+    Pmid(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,6 +31,37 @@ pub struct Row {
     pub doi: Option<String>,
     pub evidence: Option<Evidence>,
 }
+
+/// A native occurrence retains its origin even when another request supplies its bibliography.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Relation {
+    pub group: usize,
+    pub page: usize,
+    pub index: u64,
+    pub direction: String,
+    pub basis: String,
+    pub problem: Option<Problem>,
+    pub result_id: Option<uuid::Uuid>,
+    #[serde(flatten)]
+    pub native: RelationEvidence,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "lowercase")]
+pub enum RelationEvidence {
+    Pubmed {
+        seed: String,
+        pmid: Option<String>,
+    },
+    #[serde(rename = "europe_pmc")]
+    EuropePmc(super::europe_pmc::Citation),
+    OpenAlex(super::openalex::Endpoints),
+    OpenCitations(super::opencitations::Citation),
+}
+
+pub(crate) type RelationRow<'a> = (Relation, Option<&'a Row>);
+pub(crate) type EmitRelations<'a> =
+    dyn FnMut(&Page, &Group, &mut [RelationRow<'_>]) -> crate::Result<()> + 'a;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Group {
@@ -64,20 +99,38 @@ pub struct LocationMatch {
 pub enum Problem {
     Transport(Failure),
     InvalidResponse,
+    TargetLost,
     TotalChanged,
     TotalExceeded,
     NoProgress,
+    NativeWindow,
     Duplicate,
     LocationOnly,
     TimedOut,
     IncompleteWork,
+    UnexpectedSeed,
+    MissingEndpoint,
+    MissingOci,
+    CompetingPublication,
     UnexpectedDoi,
+    AmbiguousDoi,
+    UnconfirmedDoi,
     MissingDoi,
+    MissingPmid,
+    MissingHistory,
+    UnexpectedPmid,
+    ConflictingArticleIds,
+    EntrezError,
+    EntrezWarning,
     UnexpectedWork,
     MissingWork,
     UnresolvedWork,
     PossiblyTruncated,
     OutOfScope,
+    RevisionMismatch {
+        target: usize,
+        returned: Option<u32>,
+    },
 }
 
 impl Group {
@@ -88,20 +141,35 @@ impl Group {
             .iter()
             .filter(|t| t.status == LookupStatus::Empty)
             .filter_map(|t| {
-                let TargetKey::Doi(doi) = &t.key else {
-                    return None;
+                let direct = |key| Lookup {
+                    target: LookupTarget::Direct(key),
+                    purpose: "exact".into(),
+                    status: t.status,
+                };
+                let (lookup, key) = match &t.key {
+                    TargetKey::Arxiv(value) => {
+                        (super::arxiv::Key::parse(value)?.lookup(t.status), value)
+                    }
+                    TargetKey::Doi(value) => {
+                        let mut lookup = direct(Identifier::Doi(value.clone()));
+                        if self.provider == "pubmed" {
+                            lookup.purpose = "confirm_doi".into();
+                        }
+                        (lookup, value)
+                    }
+                    TargetKey::Pmlr(value) => (direct(Identifier::Pmlr(value.clone())), value),
+                    TargetKey::EuropePmc(value) => {
+                        (super::europe_pmc::lookup(value, t.status), value)
+                    }
+                    TargetKey::WorkId(_) | TargetKey::Pmid(_) => return None,
                 };
                 Some(Coverage {
                     source: Observation {
                         provider: self.provider.clone(),
-                        record_id: doi.clone(),
+                        record_id: key.clone(),
                         observed_at: self.observed_at,
                     },
-                    lookup: Lookup {
-                        target: LookupTarget::Direct(Identifier::Doi(doi.clone())),
-                        purpose: "exact".into(),
-                        status: t.status,
-                    },
+                    lookup,
                 })
             })
     }

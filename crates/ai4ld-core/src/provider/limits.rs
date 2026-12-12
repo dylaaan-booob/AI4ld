@@ -9,12 +9,78 @@ use tokio::{
 pub(super) struct Scope {
     service: &'static str,
     pool: String,
-    rates: Vec<(String, u32)>,
+    rates: Vec<(String, Duration)>,
     concurrent: usize,
+}
+
+fn interval(rate: u32) -> Duration {
+    Duration::from_secs(1).div_f64(rate.into())
 }
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
+        // Both servers share api.biorxiv.org. Local courtesy rate.
+        if matches!(request, Request::RxivInterval(..) | Request::RxivExact(..)) {
+            return Self {
+                service: "rxiv-service",
+                pool: "rxiv".into(),
+                rates: vec![("rxiv".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
+        if matches!(request, Request::Pubmed(_)) {
+            let (pool, rate) = match &access.ncbi_key {
+                Some(key) => (format!("ncbi-{:x}", Sha256::digest(key)), 10),
+                None => ("ncbi-ip".into(), 3),
+            };
+            return Self {
+                service: "ncbi-service",
+                rates: vec![(pool.clone(), interval(rate))],
+                pool,
+                concurrent: rate as usize,
+            };
+        }
+        // https://info.arxiv.org/help/api/tou.html — all legacy API traffic.
+        if matches!(request, Request::ArxivExact(_) | Request::ArxivKeyword(_)) {
+            return Self {
+                service: "arxiv-service",
+                pool: "arxiv".into(),
+                rates: vec![("arxiv".into(), Duration::from_secs(3))],
+                concurrent: 1,
+            };
+        }
+        // Local courtesy limit for public EBI REST queries.
+        if matches!(
+            request,
+            Request::EuropePmcExact { .. }
+                | Request::EuropePmcKeyword { .. }
+                | Request::EuropePmcRelations { .. }
+        ) {
+            return Self {
+                service: "europe-pmc-service",
+                pool: "europe-pmc".into(),
+                rates: vec![("europe-pmc".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
+        // Public proceedings pages. Local courtesy limit, shared across all callers.
+        if matches!(request, Request::PmlrArticle(_) | Request::PmlrVolume(_)) {
+            return Self {
+                service: "pmlr-service",
+                pool: "pmlr".into(),
+                rates: vec![("pmlr".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
+        // https://api.opencitations.net/index/v2 — 180 requests/minute per IP, with or without a token.
+        if matches!(request, Request::OpenCitations(..)) {
+            return Self {
+                service: "opencitations-service",
+                pool: "opencitations-ip".into(),
+                rates: vec![("opencitations-ip".into(), interval(3))],
+                concurrent: 1,
+            };
+        }
         // https://help.openalex.org/api/authentication/#rate-limits
         if matches!(
             request,
@@ -26,7 +92,7 @@ impl Scope {
                 .as_ref()
                 .map(|key| format!("openalex-{:x}", Sha256::digest(key)))
                 .unwrap_or_else(|| "openalex".into());
-            let mut rates = vec![(pool.clone(), if keyed { 30 } else { 10 })];
+            let mut rates = vec![(pool.clone(), interval(if keyed { 30 } else { 10 }))];
             if let Request::OpenAlexWorks(params) = request {
                 for (name, value) in params {
                     if matches!(name.as_str(), "search" | "search.exact")
@@ -36,7 +102,10 @@ impl Scope {
                             .count()
                             > 5
                     {
-                        rates.push((format!("{pool}-boolean"), if keyed { 2 } else { 1 }));
+                        rates.push((
+                            format!("{pool}-boolean"),
+                            interval(if keyed { 2 } else { 1 }),
+                        ));
                     }
                     if name == "filter"
                         && value.split(',').any(|f| {
@@ -48,7 +117,7 @@ impl Scope {
                             })
                         })
                     {
-                        rates.push((format!("{pool}-wide"), 1));
+                        rates.push((format!("{pool}-wide"), interval(1)));
                     }
                 }
             }
@@ -77,7 +146,7 @@ impl Scope {
         Self {
             service: "crossref-service",
             pool: pool.into(),
-            rates: vec![(rate.into(), per_second)],
+            rates: vec![(rate.into(), interval(per_second))],
             concurrent,
         }
     }
@@ -93,6 +162,7 @@ struct Lane {
 
 struct State {
     cooldowns: Cooldowns,
+    ncbi_ip: std::collections::VecDeque<Instant>,
     lanes: HashMap<String, Lane>,
 }
 
@@ -107,6 +177,7 @@ impl Limits {
     pub fn new(app: &std::path::Path) -> Result<Self, Failure> {
         let state = State {
             cooldowns: Cooldowns::load(app)?,
+            ncbi_ip: Default::default(),
             lanes: HashMap::new(),
         };
         Ok(Self {
@@ -131,11 +202,9 @@ impl Limits {
                 if next.is_some_and(|t| t >= now + super::BUDGET) {
                     return Err(Failure::ServiceLimit);
                 }
-                for (name, per_second) in &scope.rates {
+                for (name, minimum) in &scope.rates {
                     let lane = state.lanes.entry(name.clone()).or_default();
-                    let interval = lane
-                        .interval
-                        .unwrap_or(Duration::from_secs(1).div_f64((*per_second).into()));
+                    let interval = lane.interval.unwrap_or(*minimum);
                     next = next.max(lane.last.map(|t| t + interval).filter(|t| *t > now));
                     if let Some(delay) = state.cooldowns.remaining(name) {
                         if delay >= super::BUDGET {
@@ -144,7 +213,22 @@ impl Limits {
                         next = next.max(Some(now + delay));
                     }
                 }
+                // NCBI counts traffic with a key against the anonymous IP
+                // window, but keyed requests only wait for their own lane.
+                // https://ncbiinsights.ncbi.nlm.nih.gov/2017/11/02/new-api-keys-for-the-e-utilities/
+                if scope.pool == "ncbi-ip" && state.ncbi_ip.len() == 3 {
+                    let until = state.ncbi_ip[0] + Duration::from_secs(1);
+                    if until > now {
+                        next = next.max(Some(until));
+                    }
+                }
                 if !full && next.is_none() {
+                    if scope.service == "ncbi-service" {
+                        if state.ncbi_ip.len() == 3 {
+                            state.ncbi_ip.pop_front();
+                        }
+                        state.ncbi_ip.push_back(now);
+                    }
                     for (name, _) in &scope.rates {
                         state.lanes.get_mut(name).unwrap().last = Some(now);
                     }
@@ -196,7 +280,7 @@ impl Limits {
                 return Err(Failure::ServiceLimit);
             }
         }
-        if scope.service == "openalex-service" {
+        if scope.service != "crossref-service" {
             return Ok(());
         }
         let header = |name: &str| reply.headers.get(name).and_then(|v| v.to_str().ok());

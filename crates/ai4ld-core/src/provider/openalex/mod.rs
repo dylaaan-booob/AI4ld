@@ -441,4 +441,4 @@ fn verify(
 
 mod relations;
 pub(crate) use relations::Relations;
-pub use relations::{Citation, Relation};
+pub use relations::{Citation, Endpoints};

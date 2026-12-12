@@ -1,6 +1,11 @@
 use crate::{print_result, print_value};
 use ai4ld_core::library::search::{Decision, Page, Query};
-use ai4ld_core::provider::{openalex::Citation, pages::TargetKey};
+use ai4ld_core::provider::{
+    openalex::Citation,
+    opencitations,
+    pages::TargetKey,
+    rxiv::{Interval, Server},
+};
 use ai4ld_core::{library::Library, resolve_directory};
 use clap::Subcommand;
 use std::{path::Path, process::ExitCode};
@@ -13,14 +18,46 @@ pub enum Search {
     /// 管理本机跨项目的文献调查
     #[command(subcommand)]
     Session(Session),
-    /// 按指定出版范围检索 OpenAlex Works
+    /// 按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
     Keyword(Box<KeywordArgs>),
-    /// 精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
+    /// 按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
+    Interval {
+        session_id: Uuid,
+        #[arg(long,value_parser=["biorxiv","medrxiv"])]
+        provider: String,
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        from: String,
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        to: String,
+        /// 单个原生类别，空格可以写成下划线。省略时检索全部类别
+        #[arg(long)]
+        category: Option<String>,
+        /// 按原始行截取。retrieved 包括末页超额行，included 为纳入的原始行数
+        #[arg(long)]
+        limit: Option<u64>,
+        /// 后台执行，接管后返回 search_id
+        #[arg(long)]
+        background: bool,
+    },
+    /// 精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
     Exact {
         session_id: Uuid,
         #[arg(long, value_enum)]
         provider: Provider,
-        #[arg(long,required_unless_present="work_id",num_args=1..)]
+        /// 仅 arXiv，接受新旧编号、arXiv: 前缀或摘要页 URL。裸号取最新版，附 vN 指定修订
+        #[arg(long,num_args=1..,conflicts_with_all=["doi","work_id","article"])]
+        id: Vec<String>,
+        /// 仅 Europe PMC，来源键如 MED:31452104、PMC:PMC123、PPR:PPR97325
+        #[arg(long,num_args=1..,conflicts_with_all=["doi","work_id","article","id"])]
+        key: Vec<String>,
+        /// 仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a
+        #[arg(long,num_args=1..,conflicts_with_all=["doi","work_id"])]
+        article: Vec<String>,
+        /// 仅 PubMed，按 PMID 或 PubMed 文章 URL 直接 EFetch，与 DOI 分别去重
+        #[arg(long,num_args=1..,conflicts_with_all=["work_id","article","id","key"])]
+        pmid: Vec<String>,
+        /// Crossref、OpenAlex 或 Europe PMC 的 DOI。Europe PMC 逐项核对所有页，争议 DOI 不分配。PubMed 按 [aid] 核实唯一正式记录。bioRxiv、medRxiv 按自身 DOI 查全部修订
+        #[arg(long,required_unless_present_any=["work_id","article","id","pmid","key"],num_args=1..)]
         doi: Vec<String>,
         /// 仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
         #[arg(long,num_args=1..)]
@@ -29,15 +66,36 @@ pub enum Search {
         #[arg(long)]
         background: bool,
     },
-    /// 查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
+    /// 查询 OpenAlex、OpenCitations、PubMed 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
+    #[command(group = clap::ArgGroup::new("seed").required(true).args(["doi","work_id","pmid","omid","key"]))]
     Citation {
+        #[arg(long, value_parser=["openalex","opencitations","pubmed","europe-pmc"])]
+        provider: String,
+        /// 仅 Europe PMC，种子来源键如 MED:31452104。查证端点时保留有歧义的候选
+        #[arg(long)]
+        key: Option<String>,
+        /// OpenCitations、PubMed 或 Europe PMC 种子 PMID
+        #[arg(long)]
+        pmid: Option<String>,
+        /// OpenCitations 种子 OMID，格式为 br/数字
+        #[arg(long)]
+        omid: Option<String>,
         #[command(flatten)]
         options: RelationOptions,
         #[arg(long, value_enum)]
         direction: Direction,
     },
-    /// 查询 OpenAlex 相关 Works，仅表示相似性
-    Related(RelationOptions),
+    /// 查询 OpenAlex 相关 Works 或 PubMed 相似文献。仅表示相似性
+    #[command(group = clap::ArgGroup::new("seed").required(true).args(["doi","work_id","pmid"]))]
+    Related {
+        #[arg(long, value_parser=["openalex","pubmed"])]
+        provider: String,
+        /// 仅 PubMed，按 ELink 推荐顺序剔除自指，再按限量截取并分批核实 PMID
+        #[arg(long)]
+        pmid: Option<String>,
+        #[command(flatten)]
+        options: RelationOptions,
+    },
     /// 按原始顺序读取关系、原始参考条目和未解析端点
     Relations {
         search_id: Uuid,
@@ -73,6 +131,11 @@ pub enum Search {
         include_abstract: bool,
     },
     /// 按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
+    ///
+    /// PMLR 会议文章与 arXiv 预印本有明确线索时，按需查证官方卷和同一次修订。
+    /// conference.status 为 unresolved 时仍可独立收录，日后可能发生 UUID 冲突。
+    /// 预印本声明分别给出正式 DOI 和 PMID 时，按配对线索用 EFetch 核实正式记录自身的 DOI。
+    /// publication.status 为 unresolved 表示关系未决，保留各自独立成立的身份。
     Select(Batch),
     /// 排除候选，保留共享文献和补全
     Exclude(Batch),
@@ -142,6 +205,12 @@ pub enum Session {
 
 #[derive(Clone, clap::ValueEnum)]
 pub enum Provider {
+    Pubmed,
+    EuropePmc,
+    Biorxiv,
+    Medrxiv,
+    Arxiv,
+    Pmlr,
     Crossref,
     #[value(name = "openalex")]
     OpenAlex,
@@ -149,23 +218,25 @@ pub enum Provider {
 
 #[derive(Clone, clap::ValueEnum)]
 pub enum Direction {
-    /// 种子引用的 Works
+    /// OpenCitations、PubMed 或 Europe PMC 出向参考文献
+    References,
+    /// OpenCitations、PubMed 或 Europe PMC 入向施引文献
+    Citations,
+    /// OpenAlex 种子引用的 Works
     ReferencedWorks,
-    /// 引用种子的 Works
+    /// OpenAlex 引用种子的 Works
     Cites,
-    /// 参考条目原文及提供方链接，不生成候选
+    /// OpenAlex 参考条目原文及提供方链接，不生成候选
     RawReferences,
 }
 
 #[derive(clap::Args)]
 pub struct RelationOptions {
     session_id: Uuid,
-    #[arg(long, value_parser=["openalex"])]
-    provider: String,
-    /// 种子自身的 DOI
-    #[arg(long, required_unless_present = "work_id", conflicts_with = "work_id")]
+    /// OpenAlex 或 OpenCitations 种子自身的 DOI
+    #[arg(long)]
     doi: Option<String>,
-    /// 种子 Work ID 或 OpenAlex Work URL
+    /// 仅 OpenAlex，种子 Work ID 或 Work URL
     #[arg(long)]
     work_id: Option<String>,
     /// 最多取得的原始关系数，默认不限
@@ -177,10 +248,70 @@ pub struct RelationOptions {
 }
 
 impl RelationOptions {
-    fn seed(&self) -> TargetKey {
+    fn openalex_seed(&self) -> TargetKey {
         match &self.doi {
             Some(d) => TargetKey::Doi(d.clone()),
             None => TargetKey::WorkId(self.work_id.clone().unwrap()),
+        }
+    }
+
+    fn citation(
+        &self,
+        provider: &str,
+        direction: Direction,
+        pmid: Option<String>,
+        omid: Option<String>,
+        key: Option<String>,
+    ) -> Query {
+        use clap::CommandFactory;
+        let invalid = || -> ! {
+            crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,
+            "PubMed 支持 references、citations 和单个 PMID。Europe PMC 支持 references、citations 和来源键或 PMID。OpenCitations 支持 references、citations 和 DOI、PMID 或 OMID。OpenAlex 支持 referenced-works、cites、raw-references 和 DOI 或 Work ID").exit()
+        };
+        let limit = self.limit;
+        let citation_direction = || match direction {
+            Direction::References => opencitations::Direction::References,
+            Direction::Citations => opencitations::Direction::Citations,
+            _ => invalid(),
+        };
+        match provider {
+            "pubmed" => Query::PubmedCitation {
+                pmid: pmid.unwrap_or_else(|| invalid()),
+                direction: citation_direction(),
+                limit,
+            },
+            "europe-pmc" => Query::EuropePmcCitation {
+                seed: match (key, pmid) {
+                    (Some(key), _) => TargetKey::EuropePmc(key),
+                    (_, Some(id)) => TargetKey::Pmid(id),
+                    _ => invalid(),
+                },
+                direction: citation_direction(),
+                limit,
+            },
+            "openalex" if pmid.is_none() && omid.is_none() && key.is_none() => {
+                Query::OpenAlexCitation {
+                    seed: self.openalex_seed(),
+                    limit,
+                    direction: match direction {
+                        Direction::ReferencedWorks => Citation::ReferencedWorks,
+                        Direction::Cites => Citation::Cites,
+                        Direction::RawReferences => Citation::RawReferences,
+                        _ => invalid(),
+                    },
+                }
+            }
+            "opencitations" => Query::OpenCitationsCitation {
+                seed: match (&self.doi, pmid, omid) {
+                    (Some(doi), _, _) => opencitations::Seed::Doi(doi.clone()),
+                    (_, Some(id), _) => opencitations::Seed::Pmid(id),
+                    (_, _, Some(id)) => opencitations::Seed::Omid(id),
+                    _ => invalid(),
+                },
+                direction: citation_direction(),
+                limit,
+            },
+            _ => invalid(),
         }
     }
 }
@@ -207,26 +338,40 @@ impl From<Pagination> for Page {
 #[derive(clap::Args)]
 pub struct KeywordArgs {
     session_id: Uuid,
-    #[arg(long,value_parser=["openalex"])]
+    #[arg(long,value_parser=["openalex","arxiv","pubmed","europe-pmc"])]
     provider: String,
-    #[arg(long,value_parser=["journal","conference","preprint"])]
-    scope: String,
+    /// OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 固定 journal
+    #[arg(long,value_parser=["journal","conference","preprint"],required_if_eq_any([("provider","openalex"),("provider","europe-pmc")]))]
+    scope: Option<String>,
+    /// arXiv 类别，例如 cs.LG。可单独查询，不自动套用关注来源
+    #[arg(long)]
+    category: Option<String>,
+    /// arXiv 原生排序字段
+    #[arg(long,value_parser=["relevance","lastUpdatedDate","submittedDate"])]
+    sort_by: Option<String>,
+    /// arXiv 原生排序方向
+    #[arg(long,value_parser=["ascending","descending"])]
+    sort_order: Option<String>,
     /// 期刊 ISSN 或 eISSN，省略用配置，显式空列表不发请求
     #[arg(long,num_args=0..)]
     issn: Option<Vec<String>>,
     /// 会议范围需显式指定已配置的 OpenAlex Source ID
     #[arg(long,num_args=1..)]
     source_id: Vec<String>,
-    /// Works 原生文本检索，支持大写 AND、OR、NOT
-    #[arg(long, conflicts_with = "search_exact")]
+    /// Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
+    #[arg(
+        long,
+        conflicts_with = "search_exact",
+        required_if_eq("provider", "pubmed")
+    )]
     search: Option<String>,
-    /// 保留词形，支持布尔式和通配符
+    /// 仅 OpenAlex，保留词形，支持布尔式和通配符
     #[arg(long)]
     search_exact: Option<String>,
-    /// 出版日期下界，含当日
+    /// 出版日期下界（Europe PMC 用 FIRST_PDATE，PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
     #[arg(long, value_name = "YYYY-MM-DD")]
     from: Option<String>,
-    /// 出版日期上界，含当日
+    /// 出版日期上界，arXiv 按 GMT 提交日期，含当日
     #[arg(long, value_name = "YYYY-MM-DD")]
     to: Option<String>,
     #[arg(long,num_args=1..)]
@@ -238,7 +383,7 @@ pub struct KeywordArgs {
     /// OpenAlex 原生排序，多键以逗号分隔
     #[arg(long)]
     sort: Option<String>,
-    /// 跨组原始行数上限，省略则持续翻页
+    /// 跨页、跨组原始行数上限，省略则持续翻页。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
     limit: Option<u64>,
     /// 执行服务接管后返回检索身份，默认同步等待
@@ -251,7 +396,70 @@ impl KeywordArgs {
         self,
     ) -> ai4ld_core::Result<ai4ld_core::Report<ai4ld_core::library::search::Summary>> {
         use ai4ld_core::provider::openalex::{Keyword, Scope};
-        let scope = match self.scope.as_str() {
+        use clap::CommandFactory;
+        let has_openalex_options = !self.source_id.is_empty()
+            || self.search_exact.is_some()
+            || !self.keyword_id.is_empty()
+            || !self.topic_id.is_empty()
+            || !self.primary_topic_id.is_empty()
+            || self.sort.is_some();
+        if self.provider == "arxiv" {
+            if self
+                .scope
+                .as_deref()
+                .is_some_and(|scope| scope != "preprint")
+                || self.issn.is_some()
+                || has_openalex_options
+            {
+                crate::Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "arXiv 不接受期刊、会议或 OpenAlex 专用条件",
+                    )
+                    .exit()
+            }
+            let query = Query::ArxivKeyword(Box::new(ai4ld_core::provider::arxiv::Keyword {
+                search: self.search,
+                category: self.category,
+                from: self.from,
+                to: self.to,
+                sort_by: self.sort_by,
+                sort_order: self.sort_order,
+                limit: self.limit,
+            }));
+            return ai4ld_core::run::search(self.session_id, query, self.background);
+        }
+        if self.category.is_some() || self.sort_by.is_some() || self.sort_order.is_some() {
+            crate::Cli::command()
+                .error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "只有 arXiv 接受 --category、--sort-by 或 --sort-order",
+                )
+                .exit()
+        }
+        if matches!(self.provider.as_str(), "pubmed" | "europe-pmc")
+            && (self.scope.as_deref() == Some("conference")
+                || (self.provider == "pubmed" && self.scope.as_deref() == Some("preprint"))
+                || has_openalex_options)
+        {
+            crate::Cli::command()
+                .error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "PubMed 只支持期刊，Europe PMC 支持期刊和预印本。均不支持 OpenAlex 专用条件",
+                )
+                .exit()
+        }
+        if self.provider == "pubmed" {
+            let query = Query::PubmedKeyword(Box::new(ai4ld_core::provider::pubmed::Keyword {
+                search: self.search.unwrap_or_default(),
+                issn: self.issn,
+                from: self.from,
+                to: self.to,
+                limit: self.limit,
+            }));
+            return ai4ld_core::run::search(self.session_id, query, self.background);
+        }
+        let scope = match self.scope.as_deref().unwrap_or_default() {
             "journal" if self.source_id.is_empty() => Scope::Journal { issn: self.issn },
             "conference" if self.issn.is_none() && !self.source_id.is_empty() => {
                 Scope::Conference {
@@ -269,6 +477,17 @@ impl KeywordArgs {
                     .exit()
             }
         };
+        if self.provider == "europe-pmc" {
+            let query =
+                Query::EuropePmcKeyword(Box::new(ai4ld_core::provider::europe_pmc::Keyword {
+                    scope,
+                    search: self.search,
+                    from: self.from,
+                    to: self.to,
+                    limit: self.limit,
+                }));
+            return ai4ld_core::run::search(self.session_id, query, self.background);
+        }
         let query = Query::OpenAlexKeyword(Box::new(Keyword {
             scope,
             search: self.search,
@@ -291,7 +510,7 @@ impl Search {
         let library = resolve_directory(directory).and_then(|_| Library::local());
         match self {
             Self::Guide => print_value(library.map(|_| {
-                serde_json::json!([{
+                let mut guide=serde_json::json!([{
                     "provider":"crossref","kind":"exact","required":["doi"],
                     "usage":"search exact <SESSION_ID> --provider crossref --doi <DOI>... [--background]",
                     "scope":"一个或多个 DOI，按规范化标识去重，不限制出版来源",
@@ -317,19 +536,155 @@ impl Search {
                     "execution":"默认同步，不设限量。--limit 按原始关系计数，重复和未解析端点占用名额",
                     "limitations":"原始条目不生成候选。用 search relations 查看原文、标识和未解析原因。出向列表最多 5000 项，施引续页需要 Key"
                 },{
+                    "provider":"opencitations","kind":"citation","one_of":["doi","pmid","omid"],
+                    "usage":"search citation <SESSION_ID> --provider opencitations (--doi <DOI> | --pmid <PMID> | --omid br/<数字>) --direction <references|citations> [--limit N] [--background]",
+                    "scope":"references 查种子引用的对象，citations 查引用种子的对象。不限制出版来源。可从标准输入设置 config provider set opencitations-token",
+                    "execution":"默认同步，Index 整表返回。--limit 按原始顺序截取，重复、缺标识和未解析项也计数。匿名与带 Token 请求共享每 IP 每分钟 180 次限速",
+                    "limitations":"仅保存引用关系，不生成候选或自动查证。用 search relations 查看两端标识和问题，选定 DOI 可另发 search exact"
+                },{
                     "provider":"openalex","kind":"related","one_of":["work_id","doi"],
                     "usage":"search related <SESSION_ID> --provider openalex (--work-id <WORK_ID> | --doi <DOI>) [--limit <N>] [--background]",
                     "scope":"按单个种子读取 OpenAlex related_works，不限制出版来源",
                     "execution":"默认同步，取得全部推荐。--limit 按原始顺序限制关系数，用 search relations 核对端点",
                     "limitations":"最多 10 个相似 Work。相似性不能证明引用或版本关系"
-                }])
+                },{
+                    "provider":"arxiv","kind":"keyword","any_of":["search","category","from","to"],
+                    "usage":"search keyword <SESSION_ID> --provider arxiv [--search EXPR] [--category CATEGORY] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--sort-by relevance|lastUpdatedDate|submittedDate] [--sort-order ascending|descending] [--limit N] [--background]",
+                    "scope":"仅预印本。至少指定表达式、类别或提交日期之一。类别如 cs.LG，可用 config sources set --arxiv 保存，检索时须显式选择",
+                    "filters":"支持 ti:、au:、abs: 等字段和 AND、OR、ANDNOT。整段表达式加括号与 cat: 和 submittedDate 取交集。GMT 日期上下界均含当日",
+                    "execution":"公开 Atom，无需凭据。默认同步，单连接且请求间隔至少三秒。按原生顺序取回，--limit 按原始条目计数，重复和异常条目也占名额",
+                    "limitations":"省略限量时持续翻页，原生窗口为 30000 条。用 search show 查看实际条件、上游总量和分页问题。按编号及修订可另发 search exact"
+                },{
+                    "provider":"arxiv","kind":"exact","required":["id"],
+                    "usage":"search exact <SESSION_ID> --provider arxiv --id <ID>... [--background]",
+                    "scope":"新旧编号、arXiv: 前缀或摘要页 URL。裸号取最新版，附 vN 指定修订，分开去重。不限期刊或类别",
+                    "execution":"公开 Atom，无需凭据。默认同步。每组至多 10 项，同一编号不同目标分组，单连接且请求间隔至少三秒",
+                    "limitations":"修订不符不能确认命中或查无结果。选入后按需补查最新版。原始证据见 search result，当前书目见 library show"
+                },{
+                    "provider":"pubmed","kind":"citation","required":["pmid","direction"],
+                    "usage":"search citation <SESSION_ID> --provider pubmed --pmid <PMID> --direction <references|citations> [--limit N] [--background]",
+                    "scope":"一个 PMID，不限期刊。references 查参考文献，citations 查施引文献",
+                    "execution":"匿名或从标准输入 config provider set ncbi-key。默认同步，剔除自指后按 ELink 顺序限量，重复和未解析关系都占名额。先保存关系，再分批 EFetch",
+                    "limitations":"只涵盖 NCBI 提供的关联。search relations 查看原始位置和缺失 PMID，search show 查看限量和可能截断"
+                },{
+                    "provider":"pubmed","kind":"related","required":["pmid"],
+                    "usage":"search related <SESSION_ID> --provider pubmed --pmid <PMID> [--limit N] [--background]",
+                    "scope":"一个 PMID，不限期刊。仅表示相似性，不证明引用或版本关系，不触发自动补全",
+                    "execution":"匿名或从标准输入 config provider set ncbi-key。默认同步，剔除自指后按 ELink 推荐顺序限量，重复和未解析关系都占名额。先保存关系，再分批 EFetch",
+                    "limitations":"推荐列表可能截断。search relations 查看各次出现，search results 查看已核实文献"
+                },{
+                    "provider":"pubmed","kind":"keyword","required":["search"],
+                    "usage":"search keyword <SESSION_ID> --provider pubmed --search EXPR [--scope journal] [--issn [ISSN...]] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N] [--background]",
+                    "scope":"仅期刊。省略 --issn 使用提交时配置的 ISSN 和 eISSN，显式列表全部替换，空范围不联网",
+                    "filters":"PubMed 原生词组、布尔、字段与 MeSH 表达式整体加括号，与期刊和出版日期 [dp] 取交集，含首尾两天",
+                    "execution":"默认同步。匿名或从标准输入 config provider set ncbi-key。按 ESearch History 分批 EFetch，--limit 跨组按原始 PMID 计，重复、缺失和范围外项也占名额",
+                    "limitations":"需超过 9999 个 PMID 时按出版日期从早到晚分段，段内按原生顺序。分段可能重叠，不能累加总量。单日超窗、样本变化和应用警告见 search show"
+                },{
+                    "provider":"pubmed","kind":"exact","any_of":["pmid","doi"],
+                    "usage":"search exact <SESSION_ID> --provider pubmed [--pmid <PMID>...] [--doi <DOI>...] [--background]",
+                    "scope":"至少一个 PMID 或 DOI。支持 PubMed 文章 URL。先查 PMID 再查 DOI，各自按首次出现顺序去重，不限制期刊",
+                    "execution":"默认同步。PMID 每组最多 100 项。匿名或通过标准输入 config provider set ncbi-key，带 Key 由表单 POST 发送",
+                    "limitations":"PMID 用 EFetch。DOI 按 [aid] 查找，经 ESummary 和必要的 EFetch 核实唯一正式记录。多个竞争记录、应用警告和缺失项不记为空。用 search show 查看逐目标结局"
+                },{
+                    "provider":"europe_pmc","kind":"keyword","required":["scope"],
+                    "usage":"search keyword <SESSION_ID> --provider europe-pmc --scope journal|preprint [--search EXPR] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--issn [ISSN...]] [--limit N] [--background]",
+                    "scope":"journal 省略 --issn 使用提交时的 ISSN 和 eISSN，显式列表全部替换，空范围不联网。preprint 固定 SRC:PPR，不接受 --issn",
+                    "filters":"Europe PMC 原生检索式整体与范围及 FIRST_PDATE 取交集，含首尾两日",
+                    "execution":"公开 REST，无需凭据，默认同步。core 按来源键核实并记录覆盖。--limit 跨组、跨页按原始行计，含重复、异常和范围外记录",
+                    "limitations":"各组独立按 cursorMark 翻页，范围可能重叠，总量不能相加。游标停滞、总量变化及范围外记录见 search show 的 groups[].problems"
+                },{
+                    "provider":"europe_pmc","kind":"citation","one_of":["key","pmid"],
+                    "usage":"search citation <SESSION_ID> --provider europe-pmc (--key <SOURCE:ID> | --pmid <PMID>) --direction <references|citations> [--limit N] [--background]",
+                    "scope":"公开 REST，无需凭据，不限制期刊。PMID 对应 MED。references 查参考文献，citations 查施引文献",
+                    "execution":"默认同步，--limit 按原始关系计数，含重复和未匹配条目。先保存原文，再按合格来源键或缺键时的 DOI 核对 core",
+                    "limitations":"用 search relations 查看原文、问题和 verification_results。仅唯一核实时设置 result_id。争议 DOI 不分配，独立候选可分别筛选，不递归查引用"
+                },{
+                    "provider":"europe_pmc","kind":"exact","one_of":["key","doi"],
+                    "usage":"search exact <SESSION_ID> --provider europe-pmc (--key <SOURCE:ID>... | --doi <DOI>...) [--background]",
+                    "scope":"来源键如 MED:31452104、PMC:PMC123、PPR:PPR97325，来源名转大写，记录号区分大小写。也可按 DOI 精查。不限期刊",
+                    "execution":"公开 REST，无需凭据。默认同步，按首次出现顺序去重后逐项取 core，DOI 按游标核对全部命中",
+                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 关联编号不作为直接身份。DOI 有争议或取证未完成时保留可确认的原生记录，不分配 DOI 或记空覆盖。用 search show 查看逐项目标和问题。明确的 Preprint of / in 声明支持跨阶段归属，相似推断仅作线索。library refresh --europe-pmc 刷新 core，--europe-pmc-reverse 按正式 PMID 反查预印本"
+                },{
+                    "provider":"pmlr","kind":"exact","required":["article"],
+                    "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",
+                    "scope":"接受 PMLR 文章键或规范文章 URL，按首次出现顺序去重，不限制出版来源",
+                    "execution":"公开 HTML，无需凭据。默认同步逐篇核查，--background 在接管后返回 search_id",
+                    "limitations":"无 DOI 也可选入。OpenAlex 会议候选缺直接身份时按需核验文章。存在明确 arXiv 线索或调查、文献库内有匹配的题名、完整有序作者和会议年份声明时，select 可查卷。须由同一次修订与完整官方卷唯一匹配。conference.status 为 unresolved 时可独立收录，日后可能发生 UUID 冲突。地址、书目或 DOI 矛盾及未核实的 404 均不能确认覆盖"
+
+                }]);
+                for provider in ["biorxiv","medrxiv"]{
+                    guide.as_array_mut().unwrap().extend([
+                        serde_json::json!({
+                            "provider":provider,"kind":"interval","required":["from","to"],
+                            "usage":format!("search interval <SESSION_ID> --provider {provider} --from YYYY-MM-DD --to YYYY-MM-DD [--category CATEGORY] [--limit N] [--background]"),
+                            "scope":format!("发布区间含首尾，默认全部类别。config sources set --{provider} 可保存关注类别，检索时按名称显式选择一个，空格可写成下划线。无文本检索"),
+                            "execution":"公开 details，按上游顺序取首发和修订。--limit 截取原始行，重复、无效和范围外行占名额。retrieved 包括末页超额行，included 是实际纳入范围的行数，limited 表示限量截断",
+                            "limitations":"与另一平台共用访问节奏和冷却。异常保留已核实页，区间结果不提供 DOI 全修订覆盖"
+                        }),
+                        serde_json::json!({
+                            "provider":provider,"kind":"exact","required":["doi"],
+                            "usage":format!("search exact <SESSION_ID> --provider {provider} --doi <DOI>... [--background]"),
+                            "scope":"指定平台自身的 10.1101 或 10.64898 DOI，不附 vN。按首次出现顺序去重，逐项查证全部修订",
+                            "execution":"公开 details，无需凭据。仅已核实的最新版提供书目，首版提供首次公开证据，published 指向正式 DOI",
+                            "limitations":"共享前缀不能确定平台。竞争声明不分配归属。合格 Exact 满足平台查证，失败、取消或未核实的空响应不关闭缺口"
+                        })
+                    ]);
+                }
+                guide
+            })),
+            Self::Interval{session_id,provider,from,to,category,limit,background}=>print_result(library.and_then(|_|{
+                let server=if provider=="biorxiv"{Server::Biorxiv}else{Server::Medrxiv};
+                ai4ld_core::run::search(session_id,Query::RxivInterval(Interval{server,from,to,category,limit}),background)
             })),
             Self::Keyword(args) => print_result(library.and_then(|_| args.execute())),
             Self::Exact {
                 session_id,
-                provider, work_id, doi, background,
+                provider, work_id, doi, pmid, article, id, key, background,
             } => {
                 let query = match provider {
+                    Provider::EuropePmc if !key.is_empty()=>Query::EuropePmcExact{key},
+                    Provider::EuropePmc if !doi.is_empty() && work_id.is_empty() && pmid.is_empty()=>Query::EuropePmcDoiExact{doi},
+                    Provider::EuropePmc => {
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "Europe PMC 仅支持 --key 或 --doi").exit()
+                    }
+                    _ if !key.is_empty()=>{
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "--key 仅适用于 Europe PMC").exit()
+                    }
+                    Provider::Arxiv if !id.is_empty()=>Query::ArxivExact{id},
+                    Provider::Arxiv => {
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "arXiv 仅支持 --id").exit()
+                    }
+                    _ if !id.is_empty()=>{
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "--id 仅适用于 arXiv").exit()
+                    }
+                    Provider::Pmlr if !article.is_empty()=>Query::PmlrExact{article},
+                    Provider::Pmlr => {
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "PMLR 仅支持 --article").exit()
+                    }
+                    _ if !article.is_empty()=>{
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "--article 仅适用于 PMLR").exit()
+                    }
+                    Provider::Pubmed if work_id.is_empty()=>Query::PubmedExact{pmid,doi},
+                    Provider::Pubmed => {
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "PubMed 仅支持 --pmid、--doi").exit()
+                    }
+                    _ if !pmid.is_empty()=>{
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "--pmid 仅适用于 PubMed 精查").exit()
+                    }
+                    Provider::Biorxiv|Provider::Medrxiv if !work_id.is_empty()=>{
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,"bioRxiv 与 medRxiv 仅支持 --doi").exit()
+                    }
+                    Provider::Biorxiv=>Query::RxivExact{server:Server::Biorxiv,doi},
+                    Provider::Medrxiv=>Query::RxivExact{server:Server::Medrxiv,doi},
                     Provider::Crossref if !work_id.is_empty() => {
                         use clap::CommandFactory;
                         crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "Crossref 仅支持 --doi").exit()
@@ -341,19 +696,19 @@ impl Search {
                     ai4ld_core::run::search(session_id, query, background)
                 }))
             }
-            Self::Citation { options, direction } => print_result(library.and_then(|_| {
-                ai4ld_core::run::search(options.session_id,Query::OpenAlexCitation {
-                    seed: options.seed(),
-                    direction: match direction {
-                        Direction::ReferencedWorks => Citation::ReferencedWorks,
-                        Direction::Cites => Citation::Cites,
-                        Direction::RawReferences => Citation::RawReferences,
-                    },
-                    limit:options.limit,
-                }, options.background)
+            Self::Citation { options, direction,provider,pmid,omid,key } => print_result(library.and_then(|_| {
+                let query=options.citation(&provider,direction,pmid,omid,key);
+                ai4ld_core::run::search(options.session_id,query,options.background)
             })),
-            Self::Related(options) => print_result(library.and_then(|_| {
-                ai4ld_core::run::search(options.session_id, Query::OpenAlexRelated {seed:options.seed(),limit:options.limit}, options.background)
+            Self::Related {options,provider,pmid} => print_result(library.and_then(|_| {
+                use clap::CommandFactory;
+                let limit=options.limit;
+                let query=match (provider.as_str(),pmid) {
+                    ("pubmed",Some(pmid))=>Query::PubmedRelated{pmid,limit},
+                    ("openalex",None)=>Query::OpenAlexRelated{seed:options.openalex_seed(),limit},
+                    _=>crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,"PubMed 需要单个 PMID，OpenAlex 需要 DOI 或 Work ID").exit(),
+                };
+                ai4ld_core::run::search(options.session_id, query, options.background)
             })),
             Self::Relations {search_id,page} => print_value(library.and_then(|lib|lib.search_relations(search_id,page.into()))),
             Self::Status { search_id } => {

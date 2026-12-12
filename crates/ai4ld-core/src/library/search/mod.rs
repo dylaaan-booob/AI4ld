@@ -2,14 +2,21 @@
 use super::{Evidence, Identifier, IdentityConflict, Library, RecordMatch};
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, crossref, openalex, pages},
+    provider::{
+        Coordinator, Wait, arxiv, crossref, europe_pmc, openalex, opencitations, pages, pmlr,
+        pubmed, rxiv,
+    },
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, fs, os::unix::fs::OpenOptionsExt};
 use uuid::Uuid;
 
+mod conference;
+pub(super) mod publication;
 mod screening;
+pub use conference::ConferenceOutcome;
+pub use publication::PublicationOutcome;
 #[cfg(test)]
 mod tests;
 pub use screening::*;
@@ -19,8 +26,52 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    PubmedRelated {
+        pmid: String,
+        limit: Option<u64>,
+    },
+    PubmedCitation {
+        pmid: String,
+        direction: opencitations::Direction,
+        limit: Option<u64>,
+    },
+    EuropePmcCitation {
+        seed: pages::TargetKey,
+        direction: opencitations::Direction,
+        limit: Option<u64>,
+    },
+    PubmedKeyword(Box<pubmed::Keyword>),
+    EuropePmcDoiExact {
+        doi: Vec<String>,
+    },
+    PubmedExact {
+        pmid: Vec<String>,
+        doi: Vec<String>,
+    },
+    EuropePmcExact {
+        key: Vec<String>,
+    },
+    #[serde(rename = "opencitations_citation")]
+    OpenCitationsCitation {
+        seed: opencitations::Seed,
+        direction: opencitations::Direction,
+        limit: Option<u64>,
+    },
     #[serde(rename = "openalex_keyword")]
     OpenAlexKeyword(Box<openalex::Keyword>),
+    EuropePmcKeyword(Box<europe_pmc::Keyword>),
+    ArxivKeyword(Box<arxiv::Keyword>),
+    RxivInterval(rxiv::Interval),
+    RxivExact {
+        server: rxiv::Server,
+        doi: Vec<String>,
+    },
+    ArxivExact {
+        id: Vec<String>,
+    },
+    PmlrExact {
+        article: Vec<String>,
+    },
     CrossrefExact {
         doi: Vec<String>,
     },
@@ -92,6 +143,10 @@ pub struct Summary {
     pub started_at_ms: u64,
     pub finished_at_ms: Option<u64>,
     pub retrieved: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub included: Option<u64>,
+    pub relations: u64,
+    pub unresolved_relations: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
     pub matched_papers: i64,
@@ -140,6 +195,8 @@ pub enum MatchStatus {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Candidate {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<pages::Problem>,
     pub match_status: MatchStatus,
     pub session_id: Uuid,
     pub latest_result: Uuid,
@@ -154,7 +211,16 @@ pub struct Candidate {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct RelationPosition {
+    pub group: usize,
+    pub page: usize,
+    pub index: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SearchResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation: Option<RelationPosition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_id: Option<String>,
     pub result_id: Uuid,
@@ -211,6 +277,24 @@ pub(super) fn now() -> u64 {
 }
 
 impl Library {
+    /// Stop this verification subscription if another process deletes its session.
+    async fn verify_while_open<T>(
+        &self,
+        session: Uuid,
+        request: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let deleted = async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                self.session(session)?;
+            }
+        };
+        tokio::select! {
+            result = request => result,
+            error = deleted => error,
+        }
+    }
+
     pub async fn execute_search(
         &self,
         session_id: Uuid,
@@ -232,6 +316,15 @@ impl Library {
         query: Query,
     ) -> Result<tempfile::NamedTempFile> {
         let effective_scope = match &query {
+            Query::EuropePmcKeyword(q) => {
+                Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
+            }
+            Query::PubmedKeyword(q) => Some(
+                openalex::Scope::Journal {
+                    issn: q.issn.clone(),
+                }
+                .resolve(&self.path.with_file_name("config.toml"))?,
+            ),
             Query::OpenAlexKeyword(q) => {
                 Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
             }
@@ -250,12 +343,24 @@ impl Library {
             search_id,
             provider: query.provider().into(),
             kind: query.kind().into(),
-            empty_scope: matches!(&plan, Plan::Keyword(q) if q.empty()),
+            empty_scope: matches!(&plan, Plan::Keyword(q) if q.empty())
+                || matches!(&plan, Plan::PubmedKeyword(q) if q.empty())
+                || matches!(&plan, Plan::EuropePmcKeyword(q) if q.empty()),
             limited: false,
             state: State::Recorded,
             started_at_ms: now(),
             finished_at_ms: None,
             retrieved: 0,
+            included: matches!(
+                &query,
+                Query::RxivInterval(_)
+                    | Query::EuropePmcCitation { .. }
+                    | Query::PubmedCitation { .. }
+                    | Query::PubmedRelated { .. }
+            )
+            .then_some(0),
+            relations: 0,
+            unresolved_relations: 0,
             valid: 0,
             first_problem: None,
             first_delivery_problem: None,
@@ -313,11 +418,9 @@ impl Library {
             .map_err(|e| self.problem(e))?;
         let exact = query.query.validate(query.effective_scope.as_ref())?;
         let mut original = HashMap::new();
-        for doi in exact.dois() {
-            if let Some(owner) =
-                super::owner(&tx, &Identifier::Doi(doi.clone())).map_err(|e| self.problem(e))?
-            {
-                original.insert(doi.clone(), owner);
+        for key in exact.identities() {
+            if let Some(owner) = super::owner(&tx, &key).map_err(|e| self.problem(e))? {
+                original.insert(key, owner);
             }
         }
         summary.delivery = Delivery::Accepted;
@@ -524,9 +627,9 @@ impl Library {
         .map_err(|e| self.problem(e))
     }
 
-    pub fn search_relations(&self, id: Uuid, page: Page) -> Result<Vec<openalex::Relation>> {
+    pub fn search_relations(&self, id: Uuid, page: Page) -> Result<Vec<pages::Relation>> {
         self.search_status(id)?;
-        self.page("SELECT detail FROM search_relations WHERE search_id=?1 ORDER BY position LIMIT ?2 OFFSET ?3",
+        self.page("SELECT detail FROM search_relations WHERE search_id=?1 ORDER BY source_group, source_page, position LIMIT ?2 OFFSET ?3",
             params![id,page.limit,page.offset])
     }
 
@@ -575,16 +678,123 @@ impl Library {
     }
 }
 
+fn classify(
+    db: &Connection,
+    summary: &mut Summary,
+    original: &HashMap<Identifier, Uuid>,
+    before: &mut HashMap<Uuid, super::Paper>,
+    result: &mut SearchResult,
+    evidence: &Evidence,
+    conflict: Option<IdentityConflict>,
+) -> rusqlite::Result<()> {
+    let ids = evidence.with_publication(|record| record.identifiers());
+    let current = if let Some(conflict) = conflict {
+        RecordMatch::Conflict(conflict)
+    } else {
+        resolve(db, evidence)?
+    };
+    let stale = std::iter::once(evidence)
+        .chain(&evidence.linked_preprints)
+        .flat_map(|e| e.with_publication(|r| r.identifiers()))
+        .filter_map(|key| original.get(&key))
+        .any(|id| !matches!(&current,RecordMatch::Matched(p) if *id==p.paper_id));
+    let mut paper = None;
+    match current {
+        RecordMatch::Matched(_) | RecordMatch::Unmatched(_) if stale => {
+            result.conflict = Some(IdentityConflict {
+                reason: super::ConflictReason::TargetMismatch,
+                owners: ids
+                    .iter()
+                    .map(|key| Ok((key.clone(), super::owner(db, key)?)))
+                    .collect::<rusqlite::Result<_>>()?,
+            });
+        }
+        RecordMatch::Matched(p) => paper = Some(p),
+        RecordMatch::Conflict(conflict) => result.conflict = Some(conflict),
+        _ => (),
+    }
+    let (candidate, first, conflict) = discover(
+        db,
+        summary.session_id,
+        result.result_id,
+        &ids,
+        paper.as_ref().map(|p| p.paper_id),
+        result.conflict.is_none().then_some(evidence),
+        None,
+    )?;
+    result.conflict = result.conflict.take().or(conflict);
+    if result.conflict.is_none() && !ids.is_empty() {
+        summary.confirmed += 1;
+        if let Some(paper) = paper {
+            if unresolved_doi(evidence, result.problem) {
+                // A native key may already match. Don't install aliases while the DOI is disputed.
+                result.paper_id = Some(paper.paper_id);
+            } else {
+                match evidence.apply_to(db, &paper)? {
+                    super::Admission::Conflict(c) => {
+                        result.conflict = Some(c);
+                        summary.confirmed -= 1;
+                    }
+                    super::Admission::InsufficientEvidence => (),
+                    _ => {
+                        result.paper_id = Some(paper.paper_id);
+                        before.entry(paper.paper_id).or_insert(paper);
+                    }
+                }
+            }
+        }
+    }
+    result.candidate_id = Some(candidate);
+    result.first = first;
+    summary.new_candidates += u64::from(first);
+
+    Ok(())
+}
+
+mod interval;
+
+// Check the union of declarations against the live owners before any
+// revision can add an alias. Actual writes always use individual observations.
+pub(super) fn revision_conflict(
+    db: &Connection,
+    record: &Evidence,
+    targets: impl IntoIterator<Item = String>,
+) -> rusqlite::Result<Option<IdentityConflict>> {
+    let mut combined = record.clone();
+    combined.published_dois = targets.into_iter().collect();
+    match resolve(db, &combined)? {
+        RecordMatch::Conflict(conflict) => Ok(Some(conflict)),
+        _ => Ok(None),
+    }
+}
+
 fn save_page(
     db: &Connection,
     summary: &mut Summary,
     page: &pages::Page,
-    original: &HashMap<String, Uuid>,
-    relations: &mut [openalex::Relation],
+    original: &HashMap<Identifier, Uuid>,
+    relations: &mut [pages::RelationRow<'_>],
+    mut revisions: Option<&mut interval::Revisions>,
 ) -> rusqlite::Result<HashMap<Uuid, super::Paper>> {
     let mut before = HashMap::new();
-    for (index, row) in page.rows.iter().enumerate() {
+    let plain = relations.is_empty();
+    let rows = page
+        .rows
+        .iter()
+        .filter(|_| plain)
+        .map(|row| (row, None))
+        .chain(
+            relations
+                .iter_mut()
+                .filter_map(|(relation, row)| Some(((*row)?, Some(relation)))),
+        );
+    for (index, (row, link)) in rows.enumerate() {
         let mut result = SearchResult {
+            relation: link.as_ref().map(|r| RelationPosition {
+                group: r.group,
+                page: r.page,
+                index: r.index,
+            }),
             work_id: row.work_id.clone(),
             result_id: Uuid::new_v4(),
             search_id: summary.search_id,
@@ -599,64 +809,47 @@ fn save_page(
             doi: row.doi.clone(),
             problem: row.problem,
         };
-        if let Some(relation) = relations.get_mut(index) {
-            relation.result_id = Some(result.result_id);
+        if let Some(relation) = link {
+            if let pages::RelationEvidence::EuropePmc(citation) = &mut relation.native {
+                citation.verification_results.push(result.result_id);
+                if relation.problem.is_none() {
+                    relation.result_id = Some(result.result_id);
+                }
+            } else {
+                relation.result_id = Some(result.result_id);
+            }
         } else {
             summary.retrieved += 1;
+            if let Some(included) = &mut summary.included {
+                *included += 1;
+            }
         }
         if let Some(evidence) = &row.evidence {
             summary.valid += 1;
-            let ids = evidence.with_publication(|record| record.identifiers());
-            let current = resolve(db, evidence)?;
-            let stale = std::iter::once(evidence)
-                .chain(&evidence.linked_preprints)
-                .filter_map(|e| e.doi.as_ref().and_then(|doi| original.get(doi)))
-                .any(|id| !matches!(&current,RecordMatch::Matched(p) if *id==p.paper_id));
-            let mut paper = None;
-            match current {
-                RecordMatch::Matched(_) | RecordMatch::Unmatched(_) if stale => {
-                    result.conflict = Some(IdentityConflict {
-                        reason: super::ConflictReason::TargetMismatch,
-                        owners: ids
-                            .iter()
-                            .map(|key| Ok((key.clone(), super::owner(db, key)?)))
-                            .collect::<rusqlite::Result<_>>()?,
-                    });
-                }
-                RecordMatch::Matched(p) => paper = Some(p),
-                RecordMatch::Conflict(conflict) => result.conflict = Some(conflict),
-                _ => (),
-            }
-            let (candidate, first, conflict) = discover(
-                db,
-                summary.session_id,
-                result.result_id,
-                &ids,
-                paper.as_ref().map(|p| p.paper_id),
-                result.conflict.is_none().then_some(evidence),
-                None,
-            )?;
-            result.conflict = result.conflict.or(conflict);
-            if result.conflict.is_none() && !ids.is_empty() {
-                summary.confirmed += 1;
-                if let Some(paper) = paper {
-                    match evidence.apply_to(db, &paper)? {
-                        super::Admission::Conflict(c) => {
-                            result.conflict = Some(c);
-                            summary.confirmed -= 1;
-                        }
-                        super::Admission::InsufficientEvidence => (),
-                        _ => {
-                            result.paper_id = Some(paper.paper_id);
-                            before.entry(paper.paper_id).or_insert(paper);
-                        }
-                    }
-                }
-            }
-            result.candidate_id = Some(candidate);
             result.title = evidence.title.clone();
-            result.first = first;
-            summary.new_candidates += u64::from(first);
+            if let Some(revisions) = revisions.as_deref_mut() {
+                revisions.retain(result.result_id, evidence);
+            } else {
+                let conflict = if evidence.discovery.rxiv.is_some() && page.rows.len() > 1 {
+                    let targets = page
+                        .rows
+                        .iter()
+                        .filter_map(|r| r.evidence.as_ref())
+                        .flat_map(|r| r.published_dois.iter().cloned());
+                    revision_conflict(db, evidence, targets)?
+                } else {
+                    None
+                };
+                classify(
+                    db,
+                    summary,
+                    original,
+                    &mut before,
+                    &mut result,
+                    evidence,
+                    conflict,
+                )?;
+            }
         }
         db.execute(
             "INSERT INTO search_results
@@ -673,12 +866,30 @@ fn save_page(
             ],
         )?;
     }
-    for relation in relations {
-        db.execute(
-            "INSERT OR REPLACE INTO search_relations (search_id,position,detail) VALUES (?1,?2,?3)",
-            params![summary.search_id, relation.index as i64, encode(relation)?],
+    if !plain {
+        for (relation, row) in relations {
+            db.execute(
+                "INSERT OR REPLACE INTO search_relations
+                  (search_id,source_group,source_page,position,resolved,detail) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![summary.search_id, relation.group as i64, relation.page as i64, relation.index as i64,
+                        relation.result_id.is_some() && row.is_some_and(|r| r.evidence.is_some()), encode(relation)?],
+            )?;
+        }
+        (summary.relations, summary.unresolved_relations) = db.query_row(
+            "SELECT count(*),count(*) FILTER (WHERE NOT resolved) FROM search_relations WHERE search_id=?1",
+            [summary.search_id], |r| Ok((r.get::<_,i64>(0)? as u64, r.get::<_,i64>(1)? as u64))
         )?;
+        if let Some(n) = &mut summary.included {
+            *n = summary.relations;
+        } else {
+            summary.retrieved = summary.relations;
+        }
     }
+    update_counts(db, summary)?;
+    Ok(before)
+}
+
+fn update_counts(db: &Connection, summary: &mut Summary) -> rusqlite::Result<()> {
     (summary.matched_papers, summary.distinct_candidates) = db.query_row(
         "SELECT count(DISTINCT paper_id), count(DISTINCT candidate_id)
          FROM search_results WHERE search_id=?1",
@@ -689,7 +900,7 @@ fn save_page(
         "UPDATE searches SET summary=?2 WHERE search_id=?1",
         params![summary.search_id, encode(summary)?],
     )?;
-    Ok(before)
+    Ok(())
 }
 
 fn discover(
@@ -702,7 +913,8 @@ fn discover(
     verified: Option<Uuid>,
 ) -> rusqlite::Result<(Uuid, bool, Option<IdentityConflict>)> {
     let mut related = verified.into_iter().collect::<Vec<_>>();
-    for key in ids {
+    let mut primary = verified;
+    for (index, key) in ids.iter().enumerate() {
         if let Some(id) = db
             .query_row(
                 "SELECT current_id FROM candidate_identities
@@ -713,6 +925,9 @@ fn discover(
             )
             .optional()?
         {
+            if index == 0 {
+                primary = Some(id);
+            }
             related.push(id);
         }
     }
@@ -750,6 +965,12 @@ fn discover(
             }
         }
     }
+    // Preserve the conflicting occurrence for review without joining
+    // decisions or installing any of the disputed aliases.
+    let disputed = record.is_none() || conflict.is_some();
+    if disputed {
+        related = primary.into_iter().collect();
+    }
     related.sort_unstable();
     related.dedup();
     let mut id = related.first().copied().unwrap_or_else(Uuid::new_v4);
@@ -765,16 +986,25 @@ fn discover(
         params![id,session,encode(&Decision::Pending)?,result],
     )?;
     }
-    for key in ids {
+    let keys = if disputed {
+        ids.first().map_or(&[][..], std::slice::from_ref)
+    } else {
+        ids
+    };
+    for key in keys {
         db.execute(
             "INSERT OR IGNORE INTO candidate_identities (session_id,identity,candidate_id) VALUES (?1,?2,?3)",
             params![session, key, id],
         )?;
     }
     if let Some(e) = record
+        && !disputed
         && !ids.is_empty()
     {
         screening::index_versions(db, session, id, e)?;
+        if let Some(citation) = e.with_publication(super::pmlr::Citation::from) {
+            citation.store(db, None, Some(id))?;
+        }
     }
     if let Some(paper) = paper_id
         && conflict.is_none()
@@ -800,8 +1030,20 @@ fn resolve(db: &Connection, evidence: &Evidence) -> rusqlite::Result<RecordMatch
     Ok(matched)
 }
 
-const CANDIDATE: &str = "SELECT c.session_id,c.candidate_id,c.decision,c.latest_result,coalesce(v.evidence,r.evidence)
+const CANDIDATE: &str = "SELECT c.session_id,c.candidate_id,c.decision,c.latest_result,coalesce(v.evidence,r.evidence),r.summary
     FROM candidates c JOIN search_results r ON c.latest_result=r.result_id LEFT JOIN candidate_verifications v ON v.result_id=r.result_id";
+
+fn unresolved_doi(evidence: &Evidence, problem: Option<pages::Problem>) -> bool {
+    evidence.source.provider == "europe_pmc"
+        && matches!(
+            problem,
+            Some(
+                pages::Problem::UnconfirmedDoi
+                    | pages::Problem::AmbiguousDoi
+                    | pages::Problem::Duplicate
+            )
+        )
+}
 
 fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
     let evidence: Evidence = decode(row, 4)?;
@@ -812,7 +1054,36 @@ fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
         RecordMatch::Matched(p) => (MatchStatus::Matched, Some(p.paper_id), None),
         RecordMatch::Conflict(c) => (MatchStatus::Conflict, None, Some(c)),
     };
+    let result: SearchResult = decode(row, 5)?;
+    let problems = match result.problem {
+        Some(problem)
+            if let Some(position) = &result.relation
+                && unresolved_doi(&evidence, result.problem) =>
+        {
+            let fact: pages::Relation = db.query_row(
+                "SELECT detail FROM search_relations WHERE search_id=?1 AND source_group=?2 AND source_page=?3 AND position=?4",
+                params![result.search_id,position.group as i64,position.page as i64,position.index as i64],
+                |r|decode(r,0)
+            )?;
+            vec![fact.problem.unwrap_or(problem)]
+        }
+        Some(problem) if unresolved_doi(&evidence, result.problem) => {
+            let group: pages::Group = db.query_row(
+                "SELECT progress FROM search_groups WHERE search_id=?1 AND position=?2",
+                params![result.search_id, result.group as i64],
+                |r| decode(r, 0),
+            )?;
+            if group.problems.is_empty() {
+                vec![problem]
+            } else {
+                group.problems
+            }
+        }
+        Some(problem) => vec![problem],
+        None => vec![],
+    };
     Ok(Candidate {
+        problems,
         match_status,
         session_id: row.get(0)?,
         candidate_id: row.get(1)?,
@@ -841,19 +1112,43 @@ fn save_group(
 }
 
 pub(crate) enum Plan {
+    EuropePmcRelations(europe_pmc::Relations),
+    EuropePmc(europe_pmc::Exact),
     Keyword(openalex::KeywordPlan),
+    EuropePmcKeyword(europe_pmc::KeywordPlan),
+    ArxivKeyword(arxiv::KeywordPlan),
+    RxivInterval(rxiv::Interval),
+    Rxiv(rxiv::Exact),
+    Arxiv(arxiv::Exact),
+    Pmlr(pmlr::Exact),
+    PubmedRelations(pubmed::Relations),
+    Pubmed(pubmed::Exact),
+    PubmedKeyword(pubmed::KeywordPlan),
     Crossref(crossref::Exact),
     OpenAlex(openalex::Exact),
     Relations(openalex::Relations),
+    OpenCitations(opencitations::Relations),
 }
 
 impl Plan {
-    fn dois(&self) -> Box<dyn Iterator<Item = &String> + '_> {
+    fn identities(&self) -> Box<dyn Iterator<Item = Identifier> + '_> {
         match self {
-            Self::Keyword(_) => Box::new(std::iter::empty()),
-            Self::Crossref(q) => Box::new(q.groups().flatten()),
-            Self::OpenAlex(q) => Box::new(q.dois()),
-            Self::Relations(_) => Box::new(std::iter::empty()),
+            Self::Rxiv(q) => Box::new(q.identities()),
+            Self::Arxiv(q) => Box::new(q.identities()),
+            Self::Pubmed(q) => Box::new(q.identities()),
+            Self::EuropePmc(q) => Box::new(q.identities()),
+            Self::Pmlr(q) => Box::new(q.identities()),
+            Self::RxivInterval(_)
+            | Self::PubmedRelations(_)
+            | Self::PubmedKeyword(_)
+            | Self::Keyword(_)
+            | Self::ArxivKeyword(_)
+            | Self::EuropePmcKeyword(_) => Box::new(std::iter::empty()),
+            Self::Crossref(q) => Box::new(q.groups().flatten().cloned().map(Identifier::Doi)),
+            Self::OpenAlex(q) => Box::new(q.dois().cloned().map(Identifier::Doi)),
+            Self::Relations(_) | Self::OpenCitations(_) | Self::EuropePmcRelations(_) => {
+                Box::new(std::iter::empty())
+            }
         }
     }
 }
@@ -861,16 +1156,36 @@ impl Plan {
 impl Query {
     fn kind(&self) -> &'static str {
         match self {
-            Self::OpenAlexKeyword(_) => "keyword",
-            Self::OpenAlexCitation { .. } => "citation",
-            Self::OpenAlexRelated { .. } => "related",
+            Self::RxivInterval(_) => "interval",
+            Self::OpenAlexKeyword(_)
+            | Self::ArxivKeyword(_)
+            | Self::EuropePmcKeyword(_)
+            | Self::PubmedKeyword(_) => "keyword",
+            Self::OpenAlexCitation { .. }
+            | Self::OpenCitationsCitation { .. }
+            | Self::PubmedCitation { .. }
+            | Self::EuropePmcCitation { .. } => "citation",
+            Self::OpenAlexRelated { .. } | Self::PubmedRelated { .. } => "related",
             _ => "exact",
         }
     }
 
     fn provider(&self) -> &'static str {
         match self {
+            Self::RxivInterval(q) => q.server.name(),
+            Self::RxivExact { server, .. } => server.name(),
+            Self::ArxivExact { .. } | Self::ArxivKeyword(_) => "arxiv",
+            Self::EuropePmcKeyword(_)
+            | Self::EuropePmcCitation { .. }
+            | Self::EuropePmcDoiExact { .. }
+            | Self::EuropePmcExact { .. } => "europe_pmc",
+            Self::PubmedRelated { .. }
+            | Self::PubmedCitation { .. }
+            | Self::PubmedExact { .. }
+            | Self::PubmedKeyword(_) => "pubmed",
+            Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
+            Self::OpenCitationsCitation { .. } => "opencitations",
             Self::OpenAlexKeyword(_)
             | Self::OpenAlexExact { .. }
             | Self::OpenAlexCitation { .. }
@@ -883,10 +1198,38 @@ impl Query {
             Self::OpenAlexKeyword(q) => {
                 return q.plan(scope).map(Plan::Keyword);
             }
+            Self::EuropePmcKeyword(q) => return q.plan(scope).map(Plan::EuropePmcKeyword),
+            Self::PubmedKeyword(q) => return q.plan(scope).map(Plan::PubmedKeyword),
+            Self::ArxivKeyword(q) => return q.plan().map(Plan::ArxivKeyword),
+            Self::RxivInterval(q) => return q.checked().map(Plan::RxivInterval),
+            Self::RxivExact { server, doi } => rxiv::Exact::new(*server, doi).map(Plan::Rxiv),
+            Self::ArxivExact { id } => arxiv::Exact::new(id).map(Plan::Arxiv),
+            Self::EuropePmcCitation {
+                seed,
+                direction,
+                limit,
+            } => europe_pmc::Relations::new(seed, *direction, *limit).map(Plan::EuropePmcRelations),
+            Self::EuropePmcDoiExact { doi } => europe_pmc::Exact::by_doi(doi).map(Plan::EuropePmc),
+            Self::PubmedCitation {
+                pmid,
+                direction,
+                limit,
+            } => pubmed::Relations::new(pmid, Some(*direction), *limit).map(Plan::PubmedRelations),
+            Self::PubmedRelated { pmid, limit } => {
+                pubmed::Relations::new(pmid, None, *limit).map(Plan::PubmedRelations)
+            }
+            Self::PubmedExact { pmid, doi } => pubmed::Exact::new(pmid, doi).map(Plan::Pubmed),
+            Self::EuropePmcExact { key } => europe_pmc::Exact::new(key).map(Plan::EuropePmc),
+            Self::PmlrExact { article } => pmlr::Exact::new(article).map(Plan::Pmlr),
             Self::CrossrefExact { doi } => crossref::Exact::new(doi).map(Plan::Crossref),
             Self::OpenAlexExact { work_id, doi } => {
                 openalex::Exact::new(work_id, doi).map(Plan::OpenAlex)
             }
+            Self::OpenCitationsCitation {
+                seed,
+                direction,
+                limit,
+            } => opencitations::Relations::new(seed, *direction, *limit).map(Plan::OpenCitations),
             Self::OpenAlexCitation {
                 seed,
                 direction,
@@ -898,7 +1241,16 @@ impl Query {
         }
         .map_err(|_| Error {
             kind: ErrorKind::InvalidQuery,
-            message: if matches!(
+            message: if matches!(self, Self::EuropePmcCitation { .. }) {
+                "请提供有效的 Europe PMC 来源键或 PMID，限量必须为正数".into()
+            } else if matches!(self, Self::OpenCitationsCitation { .. }) {
+                "请提供有效的 DOI、PMID 或 br/数字 格式的 OMID，限量必须为正数".into()
+            } else if matches!(
+                self,
+                Self::PubmedCitation { .. } | Self::PubmedRelated { .. }
+            ) {
+                "请提供一个有效 PMID，限量必须为正数".into()
+            } else if matches!(
                 self,
                 Self::OpenAlexCitation { .. } | Self::OpenAlexRelated { .. }
             ) {
@@ -924,7 +1276,7 @@ pub(crate) struct Execution<'a> {
     db: Connection,
     pub(crate) summary: Summary,
     exact: Plan,
-    original: HashMap<String, Uuid>,
+    original: HashMap<Identifier, Uuid>,
 }
 
 impl Execution<'_> {
@@ -971,7 +1323,7 @@ impl Execution<'_> {
         db: &mut Connection,
         summary: &mut Summary,
         exact: Plan,
-        original: HashMap<String, Uuid>,
+        original: HashMap<Identifier, Uuid>,
         client: &Coordinator,
         wait: Wait,
     ) -> Result<()> {
@@ -1001,59 +1353,89 @@ impl Execution<'_> {
             }
         };
         let mut handoffs = tokio::task::JoinSet::new();
+        let mut deliver =
+            |tx: rusqlite::Transaction<'_>, before: HashMap<Uuid, super::Paper>| -> Result<()> {
+                let mut pending = vec![];
+                for (id, prior) in before {
+                    let after = super::read_paper(&tx, id).map_err(|e| library.problem(e))?;
+                    if let Some(item) = library.record_increment(&tx, Some(&prior), &after)? {
+                        pending.push(item);
+                    }
+                }
+                tx.commit().map_err(|e| library.problem(e))?;
+                // Keep delivery alive even when the session disappears on a later page.
+                if !pending.is_empty() {
+                    let lib = Library {
+                        path: library.path.clone(),
+                    };
+                    handoffs.spawn(async move {
+                        let mut failure = None;
+                        for item in pending {
+                            let id = item.completion_id;
+                            if lib.handoff(item).await.is_err() {
+                                failure.get_or_insert(id);
+                            }
+                        }
+                        failure
+                    });
+                }
+                Ok(())
+            };
+        let mut revisions =
+            matches!(exact, Plan::RxivInterval(_)).then(interval::Revisions::default);
         let mut commit = |page: &pages::Page,
                           group: &pages::Group,
-                          relations: &mut [openalex::Relation]| {
+                          relations: &mut [pages::RelationRow<'_>]| {
             let tx =
                 rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
                     .map_err(|e| library.problem(e))?;
             check(&tx)?;
-            if !relations.is_empty() {
-                summary.retrieved = group.retrieved;
-                summary.limited = group.limited;
+            if !relations.is_empty() || summary.included.is_some() {
+                summary.limited |= group.limited;
             }
-            let before = save_page(&tx, summary, page, &original, relations)
+            if !relations.is_empty() && summary.included.is_some() {
+                summary.retrieved = group.retrieved;
+            }
+            let before = save_page(&tx, summary, page, &original, relations, revisions.as_mut())
                 .map_err(|e| library.problem(e))?;
             save_group(&tx, search_id, page.group, group).map_err(|e| library.problem(e))?;
-            let mut pending = vec![];
-            for (id, prior) in before {
-                let after = super::read_paper(&tx, id).map_err(|e| library.problem(e))?;
-                if let Some(item) = library.record_increment(&tx, Some(&prior), &after)? {
-                    pending.push(item);
-                }
-            }
-            tx.commit().map_err(|e| library.problem(e))?;
-            // Keep delivery alive even when the session disappears on a later page.
-            if !pending.is_empty() {
-                let lib = Library {
-                    path: library.path.clone(),
-                };
-                handoffs.spawn(async move {
-                    let mut failure = None;
-                    for item in pending {
-                        let id = item.completion_id;
-                        if lib.handoff(item).await.is_err() {
-                            failure.get_or_insert(id);
-                        }
-                    }
-                    failure
-                });
-            }
-            Ok(())
+            deliver(tx, before)
         };
         let fetch = async {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::EuropePmcKeyword(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::ArxivKeyword(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::RxivInterval(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::Rxiv(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::Arxiv(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::PubmedKeyword(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::PubmedRelations(q) => q.fetch(client, wait, &mut commit).await,
+                Plan::Pubmed(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::EuropePmc(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::Pmlr(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Crossref(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::OpenAlex(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::EuropePmcRelations(q) => q.fetch(client, wait, &mut commit).await,
+                Plan::OpenCitations(q) => q.fetch(client, wait, &mut commit).await,
                 Plan::Relations(q) => q.fetch(client, wait, &mut commit).await,
             }
         };
-        let groups = tokio::select! {
+        let mut groups = tokio::select! {
             error = watch_deletion => Err(error),
             fetched = fetch => fetched,
         };
+        if let (Some(revisions), Ok(groups)) = (revisions, &mut groups) {
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| library.problem(e))?;
+            check(&tx)?;
+            let before = revisions
+                .classify(&tx, summary, &original, &mut groups[0])
+                .map_err(|e| library.problem(e))?;
+            deliver(tx, before)?;
+        }
         while let Some(done) = handoffs.join_next().await {
             if let Some(id) = done.map_err(|e| library.problem(e))? {
                 summary.first_delivery_problem.get_or_insert(id);
@@ -1071,8 +1453,10 @@ impl Execution<'_> {
         } else if summary.first_problem.is_none() {
             State::Completed
         } else if summary.valid > 0
-            || (matches!(summary.kind.as_str(), "citation" | "related" | "keyword")
-                && summary.retrieved > 0)
+            || (matches!(
+                summary.kind.as_str(),
+                "citation" | "related" | "keyword" | "interval"
+            ) && summary.retrieved > 0)
             || groups
                 .iter()
                 .any(|g| g.observed_at > 0 && g.problems.is_empty())
@@ -1090,9 +1474,8 @@ impl Execution<'_> {
         library.update_summary(&tx, summary)?;
         for (position, group) in groups.iter().enumerate() {
             for empty in group.empty_coverage() {
-                if let super::LookupTarget::Direct(key @ Identifier::Doi(doi)) =
-                    &empty.lookup.target
-                    && let Some(id) = original.get(doi)
+                if let super::LookupTarget::Direct(key) = &empty.lookup.target
+                    && let Some(id) = original.get(key)
                     && super::owner(&tx, key).map_err(|e| library.problem(e))? == Some(*id)
                 {
                     let paper = super::read_paper(&tx, *id).map_err(|e| library.problem(e))?;

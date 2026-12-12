@@ -16,8 +16,11 @@ pub enum Provider {
 
 #[derive(Clone, clap::ValueEnum)]
 pub enum Setting {
+    NcbiKey,
     #[value(name = "openalex-key")]
     OpenAlexKey,
+    #[value(name = "opencitations-token")]
+    OpenCitationsToken,
     CrossrefKey,
     CrossrefMailto,
 }
@@ -25,7 +28,9 @@ pub enum Setting {
 impl From<Setting> for Field {
     fn from(value: Setting) -> Self {
         match value {
+            Setting::NcbiKey => Self::NcbiKey,
             Setting::OpenAlexKey => Self::OpenAlexKey,
+            Setting::OpenCitationsToken => Self::OpenCitationsToken,
             Setting::CrossrefKey => Self::CrossrefKey,
             Setting::CrossrefMailto => Self::CrossrefMailto,
         }

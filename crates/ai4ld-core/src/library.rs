@@ -16,7 +16,7 @@ mod deletion;
 pub use deletion::*;
 mod metadata;
 pub use metadata::*;
-mod pmlr;
+pub(crate) mod pmlr;
 pub use pmlr::*;
 mod preprint;
 pub use preprint::*;
@@ -59,7 +59,7 @@ pub struct Publication<'a> {
     pub published_dois: &'a [&'a str],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Identifier {
     Doi(String),
@@ -235,7 +235,16 @@ impl Library {
     }
 
     fn reader(&self) -> Result<Option<Connection>> {
-        self.open_existing(OpenFlags::SQLITE_OPEN_READ_ONLY)
+        // With macOS system SQLite, a concurrent READ_ONLY transaction can
+        // make BEGIN IMMEDIATE on another connection fail with IOERR_LOCK
+        // (EBADF). Use the same open mode without CREATE and forbid writes
+        // on this connection. SQLite still opens read-only files read-only.
+        let db = self.open_existing(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        if let Some(db) = &db {
+            db.pragma_update(None, "query_only", true)
+                .map_err(|e| self.problem(e))?;
+        }
+        Ok(db)
     }
 
     fn open_existing(&self, flags: OpenFlags) -> Result<Option<Connection>> {
@@ -375,9 +384,19 @@ fn admit_record(
     target: Option<Uuid>,
 ) -> rusqlite::Result<Admission> {
     let proof = pmlr::verify(db, record)?;
-    match resolve(db, ids.clone(), record, proof.as_ref(), target)? {
-        RecordMatch::CluesOnly => Ok(Admission::InsufficientEvidence),
-        RecordMatch::Conflict(conflict) => Ok(Admission::Conflict(conflict)),
+    admit_checked(db, record, ids, target, proof)
+}
+
+fn admit_checked(
+    db: &Connection,
+    record: Publication<'_>,
+    ids: Vec<Identifier>,
+    target: Option<Uuid>,
+    proof: Option<ConferenceMatch>,
+) -> rusqlite::Result<Admission> {
+    let result = match resolve(db, ids.clone(), record, proof.as_ref(), target)? {
+        RecordMatch::CluesOnly => Admission::InsufficientEvidence,
+        RecordMatch::Conflict(conflict) => Admission::Conflict(conflict),
         RecordMatch::Matched(mut paper) => {
             let preprint = record.preprint_evidence().is_some()
                 || ids.iter().any(|id| paper.preprint_of(id).is_some());
@@ -414,9 +433,9 @@ fn admit_record(
             add_identifiers(db, paper.paper_id, &added)?;
             paper.direct_identifiers.extend_from_slice(&added);
             if promoted {
-                Ok(Admission::Promoted { paper, added })
+                Admission::Promoted { paper, added }
             } else {
-                Ok(Admission::Supplemented { paper, added })
+                Admission::Supplemented { paper, added }
             }
         }
         RecordMatch::Unmatched(ids) => {
@@ -448,9 +467,20 @@ fn admit_record(
                 metadata::supplement(db, &mut paper, record, None)?;
             }
             paper.direct_identifiers = ids;
-            Ok(Admission::Created(paper))
+            Admission::Created(paper)
+        }
+    };
+
+    if let Some(citation) = pmlr::Citation::from(record) {
+        match &result {
+            Admission::Created(p)
+            | Admission::Supplemented { paper: p, .. }
+            | Admission::Promoted { paper: p, .. }
+            | Admission::Reused(p) => citation.store(db, Some(p.paper_id), None)?,
+            _ => (),
         }
     }
+    Ok(result)
 }
 
 fn add_identifiers(db: &Connection, id: Uuid, ids: &[Identifier]) -> rusqlite::Result<()> {
@@ -512,6 +542,13 @@ fn owner(db: &Connection, identity: &Identifier) -> rusqlite::Result<Option<Uuid
 }
 
 fn incompatible(a: &Identifier, b: &Identifier) -> bool {
+    if let (Identifier::EuropePmc(x), Identifier::EuropePmc(y)) = (a, b) {
+        // Only matching direct evidence can reach this check. MED and PMC
+        // identify different sources, each with its own accession space.
+        return x != y
+            && !preprint::is_ppr(a)
+            && x.split_once(':').map(|v| v.0) == y.split_once(':').map(|v| v.0);
+    }
     let platform_id = |id: &Identifier| {
         matches!(
             id,
@@ -519,12 +556,11 @@ fn incompatible(a: &Identifier, b: &Identifier) -> bool {
         )
     };
     a != b
-        && !(preprint::is_ppr(a) && preprint::is_ppr(b))
         && ((platform_id(a) && platform_id(b))
             || std::mem::discriminant(a) == std::mem::discriminant(b))
 }
 
-fn inconsistent(ids: &[Identifier]) -> bool {
+pub(crate) fn inconsistent(ids: &[Identifier]) -> bool {
     ids.iter()
         .enumerate()
         .any(|(i, a)| ids[..i].iter().any(|b| incompatible(a, b)))
@@ -542,7 +578,7 @@ fn unmatched(mut ids: Vec<Identifier>, record: Publication<'_>) -> RecordMatch {
             && (draft.is_some() || !targets.is_empty()))
     {
         ConflictReason::IncompatibleVersion
-    } else if draft.is_some() && targets.len() > 1 {
+    } else if draft.is_some() && inconsistent(&targets) {
         ConflictReason::CompetingPublication
     } else if inconsistent(&ids) {
         ConflictReason::IncompatibleIdentifier
@@ -637,6 +673,22 @@ fn resolve(
         }));
     }
     let paper = read_paper(db, id)?;
+    if let Some(binding) = proof.or(paper.bibliography.conference_match.as_ref())
+        && ((!binding.compatible(record.arxiv_claims) && ids.contains(&binding.arxiv))
+            || paper
+                .preprint_of(&binding.arxiv)
+                .is_some_and(|draft| !binding.compatible(&draft.arxiv_claims))
+            || paper
+                .bibliography
+                .has_preprints
+                .iter()
+                .any(|hint| hint.value != binding.arxiv))
+    {
+        return Ok(RecordMatch::Conflict(IdentityConflict {
+            reason: ConflictReason::CompetingPublication,
+            owners,
+        }));
+    }
     let matched_draft = paper
         .preprints
         .iter()
@@ -666,7 +718,17 @@ fn resolve(
         let preprint = reverse.contains(key) || (ids.contains(key) && incoming_preprint);
         toward_preprint != preprint
     });
+    let conflicting_revision = matched_draft.zip(draft.as_ref()).is_some_and(|(old, new)| {
+        new.revisions.iter().any(|v| {
+            preprint::is_ppr(&v.record)
+                && old
+                    .revisions
+                    .iter()
+                    .any(|other| v.record == other.record && v.version != other.version)
+        })
+    });
     if incompatible_role
+        || conflicting_revision
         || (formal_type_missing && proof.is_none())
         || (!incoming_preprint && !targets.is_empty())
         || !paper.verified_pmlr_links(&ids, proof)
@@ -687,21 +749,35 @@ fn resolve(
             owners,
         }));
     }
-    let unconfirmed_formal = !incoming_preprint && !current_preprint && !formal_hit;
+    let unconfirmed_formal = !incoming_preprint
+        && !current_preprint
+        && !formal_hit
+        && !proof.is_some_and(|p| {
+            ids.contains(&p.article)
+                && !formal_ids
+                    .iter()
+                    .any(|k| matches!(k, Identifier::Doi(_) | Identifier::Pmlr(_)))
+                && p.confirms_existing(&paper)
+        });
     let mut declared = targets;
-    for doi in paper.preprints.iter().flat_map(|p| &p.published_dois) {
+    for doi in paper.preprints.iter().flat_map(Preprint::declarations) {
         if !declared.contains(doi) {
             declared.push(doi.clone());
         }
     }
-    let competing = declared.len() > 1
-        || declared.iter().any(|key| {
-            if incoming_preprint && current_preprint {
-                ids.contains(key)
-            } else {
-                !formal_ids.contains(&key) && (incoming_preprint || !ids.contains(key))
-            }
-        });
+    // The article may report only one of a declaration's identifiers.
+    // Compare like namespaces and require an actual common identifier.
+    let article = formal_ids
+        .iter()
+        .copied()
+        .chain(ids.iter().filter(|_| !incoming_preprint));
+    let competing = inconsistent(&declared)
+        || declared
+            .iter()
+            .any(|key| article.clone().any(|id| incompatible(key, id)))
+        || (!declared.is_empty()
+            && (!incoming_preprint || !current_preprint)
+            && !article.clone().any(|id| declared.contains(id)));
     if unconfirmed_formal || competing {
         for key in declared {
             if !owners.iter().any(|(saved, _)| saved == &key) {
@@ -719,6 +795,14 @@ fn resolve(
             owners,
         }));
     }
+    // A DOI alone cannot identify a PPR revision. Require a shared
+    // accession, including members from either native version list.
+    let unrelated_ppr = ids.iter().any(preprint::is_ppr)
+        && matched_draft.is_some_and(|d| {
+            !d.direct_identifiers
+                .iter()
+                .any(|id| preprint::is_ppr(id) && ids.contains(id))
+        });
     let before = owners.len();
     for saved in &paper.direct_identifiers {
         if (draft.is_some() && matched_draft.is_none() && !current_preprint)
@@ -726,7 +810,13 @@ fn resolve(
         {
             continue;
         }
-        if !ids.contains(saved) && ids.iter().any(|claim| incompatible(claim, saved)) {
+        if !ids.contains(saved)
+            && ((unrelated_ppr && preprint::is_ppr(saved))
+                || ids.iter().any(|claim| {
+                    incompatible(claim, saved)
+                        && !matched_draft.is_some_and(|d| d.distinct_revision(saved, claim, record))
+                }))
+        {
             owners.push((saved.clone(), Some(id)));
         }
     }
@@ -865,7 +955,7 @@ fn normalize_wos(input: &str) -> Option<Identifier> {
     Some(Identifier::Wos(value))
 }
 
-fn normalize_europe_pmc(input: &str) -> Option<Identifier> {
+pub(crate) fn normalize_europe_pmc(input: &str) -> Option<Identifier> {
     let (source, key) = input.trim().split_once(':')?;
     if [source, key]
         .iter()

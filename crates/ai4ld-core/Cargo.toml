@@ -21,10 +21,14 @@ regex = { version = "1", default-features = false, features = ["std", "unicode-p
 caseless = "0.2"
 unicode-normalization = "0.1"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
+form_urlencoded = "1"
 httpdate = "1"
 bytes = "1"
 tokio-util = "0.7"
 quick-xml = { version = "0.42.0", features = ["escape-html"] }
+scraper = { version = "0.29.0", default-features = false }
+serde_bibtex = "0.7.1"
+roxmltree = "0.21"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

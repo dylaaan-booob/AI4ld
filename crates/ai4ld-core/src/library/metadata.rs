@@ -294,7 +294,13 @@ impl Bibliography {
         true
     }
 
-    pub(super) fn merge(&mut self, title: &str, version: &Identifier, record: Publication<'_>) {
+    pub(super) fn merge(
+        &mut self,
+        title: &str,
+        version: &Identifier,
+        record: Publication<'_>,
+        current: bool,
+    ) {
         let source = record.source;
         // A bare re-selection is not another Provider observation.
         if let Some(raw) = record.doi.and_then(super::doi_spelling)
@@ -319,10 +325,11 @@ impl Bibliography {
                 }
             }
         }
-        if self.title_source.is_none() && text(record.title) == Some(title) {
+        if current && self.title_source.is_none() && text(record.title) == Some(title) {
             self.title_source = source.cloned();
         }
-        if self.authors.is_none()
+        if current
+            && self.authors.is_none()
             && !record.authors.is_empty()
             && record.authors.iter().all(|s| !s.trim().is_empty())
         {
@@ -332,15 +339,24 @@ impl Bibliography {
             });
         }
         let meta = record.metadata;
-        fill(&mut self.abstract_text, meta.abstract_text, source);
+        if current {
+            fill(&mut self.abstract_text, meta.abstract_text, source);
+        }
         if let Some(source) = source {
             for event in meta.dates.iter().filter(|event| event.date.valid()) {
-                if !self.dates.iter().any(|d| {
+                if let Some(saved) = self.dates.iter_mut().find(|d| {
                     d.version == *version
                         && d.event == *event
                         && d.source.provider == source.provider
                         && d.source.record_id == source.record_id
                 }) {
+                    // Only native revision dates use observation time to resolve
+                    // corrections. Repeated ordinary publication facts are idempotent.
+                    if event.native && matches!(event.kind, EventKind::Posted | EventKind::Revised)
+                    {
+                        saved.source.observed_at = saved.source.observed_at.max(source.observed_at);
+                    }
+                } else {
                     self.dates.push(DateFact {
                         event: event.clone(),
                         version: version.clone(),
@@ -366,8 +382,7 @@ impl Bibliography {
                 source: source.cloned(),
             });
         }
-        union(&mut self.keywords, terms(meta.keywords), source);
-        union(&mut self.subjects, terms(meta.subjects), source);
+
         union(
             &mut self.has_preprints,
             record.preprint_targets().into_iter(),
@@ -388,6 +403,11 @@ impl Bibliography {
                 },
             );
         }
+        if !current {
+            return;
+        }
+        union(&mut self.keywords, terms(meta.keywords), source);
+        union(&mut self.subjects, terms(meta.subjects), source);
         if self.compatible_venue(record) {
             if let Some(value) = meta.publication_type {
                 self.publication_type.get_or_insert_with(|| Fact {
@@ -437,7 +457,7 @@ pub(super) fn supplement(
     if let Some(proof) = proof {
         book.conference_match.get_or_insert(proof);
     }
-    book.merge(&paper.title, &paper.primary_identity, record);
+    book.merge(&paper.title, &paper.primary_identity, record, true);
     if paper.bibliography == book {
         return Ok(false);
     }

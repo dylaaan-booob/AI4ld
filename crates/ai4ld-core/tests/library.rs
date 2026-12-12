@@ -576,3 +576,33 @@ fn shared_openalex_work_and_source_clues_do_not_own_or_merge_publications() {
         assert!(library.lookup(key).unwrap().is_none());
     }
 }
+
+#[test]
+fn local_queries_preserve_read_only_library_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = tempfile::tempdir().unwrap();
+    let library = Library::in_app_dir(app.path());
+    let Admission::Created(paper) = library
+        .admit(Publication {
+            title: Some("Read only"),
+            doi: Some("10.1234/test"),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let db = app.path().join("library.sqlite");
+    let original = std::fs::read(&db).unwrap();
+    for mode in [0o600, 0o400] {
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(mode)).unwrap();
+        let reopened = Library::in_app_dir(app.path());
+        assert_eq!(reopened.get("10.1234/test").unwrap(), paper);
+        assert_eq!(
+            reopened.delete_preview(paper.paper_id).unwrap().paper_id,
+            paper.paper_id
+        );
+        assert_eq!(std::fs::read(&db).unwrap(), original);
+        assert_eq!(app.path().read_dir().unwrap().count(), 1);
+    }
+}

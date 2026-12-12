@@ -474,3 +474,330 @@ async fn stalled_connection_retries_within_the_original_budget_and_remains_cance
     );
     assert!(Instant::now() < deadline + Duration::from_secs(1));
 }
+
+#[tokio::test(start_paused = true)]
+async fn opencitations_uses_native_auth_and_one_ip_lane_even_after_token_changes() {
+    let app = tempfile::tempdir().unwrap();
+    let (c, mut wire) = controlled(app.path());
+    access::update_in(
+        app.path(),
+        Field::CrossrefMailto,
+        Some("a@example.org".into()),
+    )
+    .unwrap();
+    access::update_in(app.path(), Field::OpenAlexKey, Some("other".into())).unwrap();
+    let mut last = None;
+    for key in [None, Some("first"), Some("second")] {
+        access::update_in(app.path(), Field::OpenCitationsToken, key.map(String::from)).unwrap();
+        let (done, ()) = tokio::join!(
+            c.execute(
+                Request::OpenCitations(
+                    opencitations::Direction::References,
+                    "omid:br/06101801781".into()
+                ),
+                Wait::default()
+            ),
+            async {
+                let (req, reply) = wire.recv().await.unwrap();
+                assert_eq!(
+                    req.url().as_str(),
+                    "https://api.opencitations.net/index/v2/references/omid:br%2F06101801781"
+                );
+                assert_eq!(
+                    req.headers()
+                        .get("authorization")
+                        .map(|v| v.to_str().unwrap()),
+                    key
+                );
+                assert!(!req.headers().contains_key("crossref-api-key"));
+                if key.is_some() {
+                    assert!(req.headers()["authorization"].is_sensitive());
+                }
+                if let Some(prev) = last {
+                    assert!(Instant::now().duration_since(prev) >= Duration::from_secs(1) / 3);
+                }
+                last = Some(Instant::now());
+                reply.send(Ok(response(200, b"[]"))).unwrap();
+            }
+        );
+        assert_eq!(done.unwrap().status, 200);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn opencitations_retry_after_survives_restart_and_keeps_crossref_available() {
+    use opencitations::Direction;
+    let app = tempfile::tempdir().unwrap();
+    let (c, mut wire) = controlled(app.path());
+    let request = |direction| Request::OpenCitations(direction, "pmid:33817056".into());
+    let (out, ()) = tokio::join!(
+        c.execute(request(Direction::References), Wait::default()),
+        async {
+            let mut result = response(429, b"rate limit");
+            result.headers.insert("retry-after", "120".parse().unwrap());
+            wire.recv().await.unwrap().1.send(Ok(result)).unwrap();
+        }
+    );
+    assert_eq!(out, Err(Failure::ServiceLimit));
+    drop(c);
+    let (c, mut wire) = controlled(app.path());
+    access::update_in(app.path(), Field::OpenCitationsToken, Some("new".into())).unwrap();
+    assert_eq!(
+        c.execute(request(Direction::Citations), Wait::default())
+            .await,
+        Err(Failure::ServiceLimit)
+    );
+    let (out, ()) = tokio::join!(c.execute(doi("example"), Wait::default()), async {
+        let (req, reply) = wire.recv().await.unwrap();
+        assert_eq!(req.url().host_str(), Some("api.crossref.org"));
+        assert!(!req.headers().contains_key("authorization"));
+        reply.send(Ok(response(200, b"{}"))).unwrap();
+    });
+    assert!(out.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn incoming_relations_keep_native_page_and_result_links_across_cursors() {
+    use crate::library::{
+        Library,
+        search::{Page, Query},
+    };
+    let app = tempfile::tempdir().unwrap();
+    access::update_in(app.path(), Field::OpenAlexKey, Some("fixture-only".into())).unwrap();
+    let (client, mut wire) = controlled(app.path());
+    let lib = Library::in_app_dir(app.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = uuid::Uuid::new_v4();
+    let query = Query::OpenAlexCitation {
+        seed: pages::TargetKey::WorkId("W1".into()),
+        direction: openalex::Citation::Cites,
+        limit: None,
+    };
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            for body in [
+                br#"{"id":"https://openalex.org/W1"}"#.as_slice(),
+                br#"{"meta":{"count":2,"next_cursor":"next"},"results":[{"id":"https://openalex.org/W2","title":"Two","doi":"10.1234/two","referenced_works":["https://openalex.org/W1"]}]}"#,
+                br#"{"meta":{"count":2},"results":[{"id":"https://openalex.org/W3","title":"Three","doi":"10.1234/three","referenced_works":["https://openalex.org/W1"]}]}"#,
+            ]{
+                wire.recv().await.unwrap().1.send(Ok(response(200,body))).unwrap();
+            }
+        }
+    );
+    assert_eq!(done.unwrap().relations, 2);
+    let rows = lib.search_relations(id, Page::default()).unwrap();
+    for (i, title) in ["Two", "Three"].into_iter().enumerate() {
+        assert_eq!(
+            (rows[i].group, rows[i].page, rows[i].index),
+            (0, i, i as u64)
+        );
+        let result = lib.search_result(rows[i].result_id.unwrap()).unwrap();
+        assert_eq!(result.result.title.as_deref(), Some(title));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_exact_shares_only_identical_targets_and_serializes_every_revision() {
+    let app = tempfile::tempdir().unwrap();
+    access::update_in(app.path(), Field::CrossrefKey, Some("private".into())).unwrap();
+    let (c, mut wire) = controlled(app.path());
+    let run = |key: &str, wait| {
+        let c = c.clone();
+        let query = Request::ArxivExact(key.into());
+        tokio::spawn(async move { c.execute(query, wait).await })
+    };
+    let wait = Wait::default();
+    let old = run("1706.03762v1", wait.clone());
+    let (request, reply) = wire.recv().await.unwrap();
+    assert_eq!(
+        request.url().as_str(),
+        "https://export.arxiv.org/api/query?id_list=1706.03762v1"
+    );
+    assert!(!request.headers().contains_key("crossref-api-key"));
+    let subscriber = run("1706.03762v1", Wait::default());
+    let timeout_wait = Wait {
+        deadline: Some(Instant::now() + Duration::from_secs(1)),
+        ..Default::default()
+    };
+    let expiring = run("1706.03762v1", timeout_wait);
+    let latest = run("1706.03762", Wait::default());
+    assert_eq!(expiring.await.unwrap(), Err(Failure::BudgetExhausted));
+    wait.cancel.cancel();
+    assert_eq!(old.await.unwrap(), Err(Failure::Cancelled));
+    assert!(timeout(Duration::from_secs(4), wire.recv()).await.is_err());
+    reply.send(Ok(response(200, b"v1"))).unwrap();
+    assert_eq!(subscriber.await.unwrap().unwrap().body, "v1");
+    let (request, reply) = wire.recv().await.unwrap();
+    let start = Instant::now();
+    assert_eq!(request.url().query(), Some("id_list=1706.03762"));
+    reply.send(Ok(response(200, b"v7"))).unwrap();
+    assert_eq!(latest.await.unwrap().unwrap().body, "v7");
+    let next = run("1706.03762v2", Wait::default());
+    let (_, reply) = wire.recv().await.unwrap();
+    assert!(start.elapsed() >= Duration::from_secs(3));
+    reply.send(Ok(response(200, b"v2"))).unwrap();
+    assert_eq!(next.await.unwrap().unwrap().body, "v2");
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_keyword_has_no_credentials_and_never_shares_an_inflight_feed() {
+    let app = tempfile::tempdir().unwrap();
+    let (c, mut wire) = controlled(app.path());
+    let invalid = Request::ArxivKeyword(vec![("api_key".into(), "bad".into())]);
+    assert_eq!(
+        timeout(Duration::from_secs(1), c.execute(invalid, Wait::default())).await,
+        Ok(Err(Failure::InvalidRequest))
+    );
+    let launch = || {
+        let c = c.clone();
+        let request = Request::ArxivKeyword(vec![("search_query".into(), "cat:cs.LG".into())]);
+        tokio::spawn(async move { c.execute(request, Wait::default()).await })
+    };
+    let first = launch();
+    let (_, reply) = wire.recv().await.unwrap();
+    let second = launch();
+    assert!(timeout(Duration::from_secs(4), wire.recv()).await.is_err());
+    reply.send(Ok(response(200, b"first"))).unwrap();
+    assert_eq!(first.await.unwrap().unwrap().body, "first");
+    let (_, reply) = timeout(Duration::from_secs(1), wire.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    reply.send(Ok(response(200, b"second"))).unwrap();
+    assert_eq!(second.await.unwrap().unwrap().body, "second");
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_form_exact_shares_only_equivalent_requests_and_keeps_subscribers_independent() {
+    let app = tempfile::tempdir().unwrap();
+    let (c, mut wire) = controlled(app.path());
+    let query = |id: &str| Request::Pubmed(pubmed::Utility::Fetch(id.to_owned()));
+    let cancel = Wait::default();
+    access::update_in(app.path(), Field::NcbiKey, Some("fixture+one".into())).unwrap();
+    let (a, b, d, ()) = tokio::join!(
+        c.execute(query("1"), cancel.clone()),
+        c.execute(query("1"), Wait::default()),
+        c.execute(query("2"), Wait::default()),
+        async {
+            let mut replies = Vec::new();
+            for _ in 0..2 {
+                let (req, tx) = wire.recv().await.unwrap();
+                assert_eq!(req.method(), "POST");
+                assert_eq!(
+                    req.url().as_str(),
+                    "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+                );
+                assert_eq!(
+                    req.headers()["content-type"],
+                    "application/x-www-form-urlencoded"
+                );
+                let body = std::str::from_utf8(req.body().unwrap().as_bytes().unwrap()).unwrap();
+                assert!(body.contains("api_key=fixture%2Bone"));
+                replies.push((body.contains("id=1"), tx));
+            }
+            cancel.cancel.cancel();
+            access::update_in(app.path(), Field::NcbiKey, Some("fixture-two".into())).unwrap();
+            let (other, ()) = tokio::join!(c.execute(query("1"), Wait::default()), async {
+                let (req, tx) = wire.recv().await.unwrap();
+                assert!(
+                    std::str::from_utf8(req.body().unwrap().as_bytes().unwrap())
+                        .unwrap()
+                        .contains("api_key=fixture-two")
+                );
+                tx.send(Ok(response(302, b""))).unwrap();
+            });
+            assert_eq!(other, Err(Failure::Http(302)));
+            for (one, tx) in replies {
+                tx.send(Ok(response(200, if one { b"1" } else { b"2" })))
+                    .unwrap();
+            }
+        }
+    );
+    assert_eq!(a, Err(Failure::Cancelled));
+    assert_eq!(b.unwrap().body, "1");
+    assert_eq!(d.unwrap().body, "2");
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_keyed_traffic_counts_towards_anonymous_ip_limit_and_persists_cooldown() {
+    let app = tempfile::tempdir().unwrap();
+    let (c, mut wire) = controlled(app.path());
+    let query = || Request::Pubmed(pubmed::Utility::Fetch("31452104".into()));
+    let start = Instant::now();
+    for i in 0..4 {
+        let keyed = i < 3;
+        access::update_in(app.path(), Field::NcbiKey, keyed.then(|| "fixture".into())).unwrap();
+        let (result, ()) = tokio::join!(c.execute(query(), Wait::default()), async {
+            let (req, tx) = wire.recv().await.unwrap();
+            let mut reply = response(200, b"");
+            if keyed {
+                assert!((100 * i..=103 * i).contains(&start.elapsed().as_millis()));
+            } else {
+                assert_eq!(req.method(), "GET");
+                assert!(!req.url().as_str().contains("api_key"));
+                assert!(start.elapsed().as_millis() >= 1000);
+                reply.response.status = 429;
+                reply.headers.insert("retry-after", "120".parse().unwrap());
+            }
+            tx.send(Ok(reply)).unwrap();
+        });
+        if !keyed {
+            assert_eq!(result, Err(Failure::ServiceLimit));
+        }
+    }
+    let (c, _wire) = controlled(app.path());
+    assert_eq!(
+        c.execute(query(), Wait::default()).await,
+        Err(Failure::ServiceLimit)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn rxiv_servers_share_pacing_and_retry_after_but_not_responses() {
+    use rxiv::Server::{Biorxiv, Medrxiv};
+    let app = tempfile::tempdir().unwrap();
+    let (c, mut wire) = controlled(app.path());
+    let query = |server| Request::RxivExact(server, "10.1101/339747".into());
+    let run = |server, wait| {
+        let c = c.clone();
+        tokio::spawn(async move { c.execute(query(server), wait).await })
+    };
+    let wait = Wait::default();
+    let cancelled = run(Biorxiv, wait.clone());
+    let (bio, answer) = wire.recv().await.unwrap();
+    let start = Instant::now();
+    let other = run(Biorxiv, Wait::default());
+    let different = run(Medrxiv, Wait::default());
+    assert!(
+        timeout(Duration::from_millis(200), wire.recv())
+            .await
+            .is_err()
+    );
+    wait.cancel.cancel();
+    assert_eq!(cancelled.await.unwrap(), Err(Failure::Cancelled));
+    assert_eq!(bio.url().path(), "/details/biorxiv/10.1101/339747/na/json");
+    answer.send(Ok(response(200, b"bio"))).unwrap();
+    assert_eq!(other.await.unwrap().unwrap().body, "bio");
+    let (med, answer) = wire.recv().await.unwrap();
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert_eq!(med.url().path(), "/details/medrxiv/10.1101/339747/na/json");
+    let mut result = response(429, b"rate limit");
+    result.headers.insert("retry-after", "120".parse().unwrap());
+    answer.send(Ok(result)).unwrap();
+    assert_eq!(different.await.unwrap(), Err(Failure::ServiceLimit));
+    drop(c);
+    let (c, _wire) = controlled(app.path());
+    let range = rxiv::Interval {
+        server: Biorxiv,
+        from: "2025-01-01".into(),
+        to: "2025-02-01".into(),
+        category: None,
+        limit: None,
+    };
+    assert_eq!(
+        c.execute(Request::RxivInterval(range, 0), Wait::default())
+            .await,
+        Err(Failure::ServiceLimit)
+    );
+}

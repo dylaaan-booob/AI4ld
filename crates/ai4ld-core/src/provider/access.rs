@@ -9,6 +9,8 @@ use std::{
 
 #[derive(Clone, Copy)]
 pub enum Field {
+    NcbiKey,
+    OpenCitationsToken,
     OpenAlexKey,
     CrossrefKey,
     CrossrefMailto,
@@ -16,6 +18,8 @@ pub enum Field {
 
 #[derive(Serialize)]
 pub struct Access {
+    pub ncbi_key: bool,
+    pub opencitations_token: bool,
     pub openalex_key: bool,
     pub crossref_key: bool,
     pub crossref_mailto: Option<String>,
@@ -24,6 +28,8 @@ pub struct Access {
 // Never format credentials or include parsing errors in external diagnostics.
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Credentials {
+    pub ncbi_key: Option<String>,
+    pub opencitations_token: Option<String>,
     pub openalex_key: Option<String>,
     pub crossref_key: Option<String>,
     pub crossref_mailto: Option<String>,
@@ -75,6 +81,8 @@ fn path(app: &Path, create: bool) -> Result<PathBuf> {
 impl Credentials {
     fn view(self) -> Access {
         Access {
+            ncbi_key: self.ncbi_key.is_some(),
+            opencitations_token: self.opencitations_token.is_some(),
             openalex_key: self.openalex_key.is_some(),
             crossref_key: self.crossref_key.is_some(),
             crossref_mailto: self.crossref_mailto,
@@ -83,6 +91,8 @@ impl Credentials {
 
     fn validate(&self) -> Result<()> {
         for key in [
+            &self.ncbi_key,
+            &self.opencitations_token,
             &self.openalex_key,
             &self.crossref_key,
             &self.crossref_mailto,
@@ -134,6 +144,8 @@ pub(super) fn update_in(app: &Path, field: Field, value: Option<String>) -> Resu
     let _lock = storage::write_lock(&path).map_err(|_| failure())?;
     let mut current = Credentials::read(app)?;
     let entry = match field {
+        Field::NcbiKey => &mut current.ncbi_key,
+        Field::OpenCitationsToken => &mut current.opencitations_token,
         Field::OpenAlexKey => &mut current.openalex_key,
         Field::CrossrefKey => &mut current.crossref_key,
         Field::CrossrefMailto => &mut current.crossref_mailto,

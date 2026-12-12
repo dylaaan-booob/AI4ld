@@ -24,13 +24,17 @@ ai4ld config set research-dir "$HOME/科研 项目/文献"
 
 ```sh
 ai4ld config provider show
+ai4ld config provider set ncbi-key < "$HOME/private/ncbi-key"
+ai4ld config provider set opencitations-token < "$HOME/private/opencitations-token"
 ai4ld config provider set openalex-key < "$HOME/private/openalex-key"
 ai4ld config provider set crossref-mailto < "$HOME/private/crossref-mailto"
 ai4ld config provider clear openalex-key
 ```
 
-示例中的输入文件由用户自行保管。也可以从密码管理器通过管道提供一行值，避免把密钥写入命令或 shell 历史。命令拒绝终端直接输入、空值和多行输入。重复设置会替换对应值，清除用 `clear`。成功时返回整组配置的当前状态，例如 `{"openalex_key":true,"crossref_key":false,"crossref_mailto":"researcher@example.org"}`。两个密钥字段仅表示是否已设置，不能证明服务接受密钥。
+示例中的输入文件由用户自行保管。也可以从密码管理器通过管道提供一行值，避免把密钥写入命令或 shell 历史。命令拒绝终端直接输入、空值和多行输入。重复设置会替换对应值，清除用 `clear`。成功时返回整组配置的当前状态，例如 `{"ncbi_key":true,"opencitations_token":true,"openalex_key":true,"crossref_key":false,"crossref_mailto":"researcher@example.org"}`。密钥和 Token 字段仅表示是否已设置，不能证明服务接受凭据。
 
+- [NCBI E-utilities](https://ncbiinsights.ncbi.nlm.nih.gov/2017/11/02/new-api-keys-for-the-e-utilities/) 的匿名访问按同一 IP 每秒 3 次控制，同一 IP 带 Key 的访问也计入该窗口。带 Key 请求本身按同一 Key 默认每秒 10 次控制。执行服务协调本机各次查询和补全，其他机器或程序的请求也可能占用配额。带 Key 请求只用表单 POST，不跟随重定向。
+- [OpenCitations Index v2](https://api.opencitations.net/index/v2) 支持匿名访问。可选的 [Access Token](https://opencitations.net/accesstoken/) 通过 `authorization` 请求头原样发送。每 IP 每分钟最多 180 次请求，执行服务内的所有调查共享请求间隔和冷却，切换 Token 不改变此限制。同一公网 IP 下其他程序的请求也会占用配额。
 - [OpenAlex](https://help.openalex.org/api/authentication/) 的 `openalex-key` 通过 Authorization 请求头发送。未设置时可用基础查询，游标的后续页需要密钥。
 - [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication/) 默认使用 Public 池。配置 `crossref-mailto` 后向服务传递联系邮箱，使用 Polite 池。Metadata Plus 用户可设置 `crossref-key`，密钥通过专用请求头发送，优先于邮箱。清除密钥后恢复已配置的邮箱或匿名访问。
 
@@ -168,12 +172,84 @@ ai4ld search keyword "$session_id" --provider openalex --scope preprint --search
 
 `search keyword --limit N` 限制跨页、跨组取得的原始行数，重复和范围复核未通过的行都占用名额。前组可能用完全部名额，后组完全未查。`limited: true` 表示由此提前停止，结果不保证是全范围排序的前 N 篇。`search results --limit` 只调节显示页长。省略取得量会继续[游标分页](https://help.openalex.org/api/paging/)，续页需要 Key。若遇访问限制、超时、游标无进展、总数变化或取消，可在 `groups[].problems` 查看原因。已保存的页仍可查阅。
 
+## bioRxiv 与 medRxiv
+
+```sh
+ai4ld config sources set --biorxiv cell_biology --medrxiv "cardiovascular medicine"
+ai4ld search interval "$session_id" --provider biorxiv --from 2025-03-21 --to 2025-03-28 --category cell_biology --limit 2 --background
+ai4ld search wait "$search_id"
+ai4ld search show "$search_id"
+ai4ld search exact "$session_id" --provider medrxiv --doi 10.1101/2020.09.09.20191205
+ai4ld search exact "$session_id" --provider biorxiv --doi 10.1101/339747 10.1101/2025.03.20.644333
+```
+
+两站使用[共同的 details 接口](https://api.biorxiv.org/)，无需凭据。执行服务对同一主机串行请求，按本地策略间隔至少一秒，共享限流冷却。每次查询由 `--provider` 指定平台，不提供任意文本 Keyword。默认同步，`--background` 返回的 `search_id` 可用于等待和回读。
+
+`interval` 必须指定起止日期，含首尾，按平台实际发布日取得首版和后续修订。用 `config sources show` 查看分平台保存的关注类别。检索时可用 `--category` 显式选一个已保存或临时类别，空格可写成下划线。省略时不限类别。原始参数见 `query`，实际区间和类别见 `groups[].filter`，后续配置变更不改变该次范围。
+
+`--limit` 截取原始行，重复、无效和范围外行都占名额。上游按页返回，`retrieved` 包括末页超出剩余额度的行，`included` 表示从起点按顺序纳入的原始行数，`valid` 仅计已核实的记录。例如总数 77、首批返回 30、限量 2 时，`retrieved` 为 30，`included` 为 2，`limited` 为真。未指定限量时按实际页长继续。已取得的有效页逐页保存。分页异常、无进展或取消时，按已纳入范围结算并保留局限。不同页可能含同一 DOI 的不同修订，因此在区间取数结束后统一核对声明、关联候选和更新已有文献。
+
+`exact` 接受指定平台的一个或多个自身 DOI（`10.1101/` 或 `10.64898/`，不附修订号），按首次出现顺序去重。每项核对平台、DOI 和正整数修订号，保留各次修订及其入口。原生响应未提供总数时，`groups[].total` 为 `null`。首版 `date` 提供首次公开证据，后续修订不证明首发。当前书目取最新已核实修订，新版缺项不借旧版。原始类别和正式声明见 `discovery.rxiv`，`published` 中的正式 DOI 归目标记录所有。多次修订指向竞争目标时不分配归属。
+
+## arXiv Keyword
+
+```sh
+ai4ld config sources set --arxiv cs.LG cs.CL physics.data-an
+ai4ld search keyword "$session_id" --provider arxiv --category cs.LG --limit 2
+ai4ld search keyword "$session_id" --provider arxiv --from 2024-01-01 --to 2024-01-01 --background
+ai4ld search keyword "$session_id" --provider arxiv --search 'ti:"neural nets" OR (au:Vaswani ANDNOT abs:survey)' --category cs.LG --from 2017-06-01 --to 2017-06-30 --sort-by submittedDate --sort-order descending --limit 20
+```
+
+arXiv 只检索预印本，使用[公开 Atom API](https://info.arxiv.org/help/api/user-manual.html)，无需凭据。至少给出原生表达式、一个类别或提交日期的任一边界。可用 `config sources show` 查看保存的类别，用 `--category` 显式指定已保存或临时选取的类别。省略时不增加类别条件。期刊和会议范围不适用。
+
+`--search` 接受字段、引号、括号和大写 AND、OR、ANDNOT。CLI 将整段表达式放在括号内，与 `cat:` 和 `submittedDate` 取交集。日期按 GMT 从下界的 00:00 到上界的 23:59，含首尾两天。只指定一端时，缺少的下界用 1991-01-01，上界用 9999-12-31。`--sort-by` 可选 `relevance`、`lastUpdatedDate`、`submittedDate`，`--sort-order` 可选 `ascending` 或 `descending`。省略的参数交由上游决定。
+
+默认同步等待，`--background` 在服务接管后返回。Keyword 和 Exact、补全共享单连接及至少三秒的请求间隔。用 `search show` 查看原条件、`groups[].filter` 对应的实际表达式、上游总量 `total` 和原始取得量 `retrieved`。每页至多 1000 条，按实际条数推进。`--limit` 按上游顺序跨页计数，重复、类别不符及标识异常的条目也占名额。`search results --limit` 只限制展示页长。
+
+用户限量提前停止时返回 `limited: true`。未设限量时持续翻页，直至取完或遇到限制。超出 30000 条的原生窗口会报告 `native_window`。遇到重复页、空页无进展、起点不符或总量变化时，检查 `groups[].problems` 和已保存的结果。总量变化后 `total` 为 null。分页元数据矛盾的响应仍计入原始取得量，该页不生成候选。
+
+用 `search result` 回读当时的修订、类别和声明，按编号在同一调查中发起 Exact 可继续核实。Keyword 的有效条目只确认实际返回的修订。选入后，尚未覆盖最新版时会按裸号补查。补全不增加调查历史。
+
+## PubMed 期刊检索
+
+```sh
+ai4ld search keyword "$session_id" --provider pubmed --search '"lung cancer"[ti] OR "Neoplasms"[MeSH Terms]' --from 2024-01-01 --to 2024-12-31
+ai4ld search keyword "$session_id" --provider pubmed --search 'cancer[ti]' --issn 0028-0836 --limit 2 --background
+ai4ld search show "$search_id"
+```
+
+`--search` 必填。词组、字段、布尔和 MeSH 条件作为完整操作数，与期刊和可选的出版日期 `[dp]` 取交集。日期含首尾两天，单边范围缺省端用 0001-01-01 或 9999-12-31。可省略 `--scope journal`。省略 `--issn` 使用提交时关注的 ISSN 和 eISSN。显式列表完全替换原范围，空范围记为 `empty_scope: true`，不发请求。原始查询和生效范围分别见 `query`、`effective_scope`。默认匿名访问，可经标准输入用 `config provider set ncbi-key` 配置。
+
+按配置或传入顺序每组最多 100 个期刊号。ESearch 建立 History 后，每批最多 100 个 PMID，通过 WebEnv 和 query_key 取回 EFetch 书目。按 PMID 核对批次、恢复原生顺序并检查实际期刊，不能核实的项保留位置和问题。选入后，合格记录覆盖对应 PMID 的 EFetch 和 Summary。默认同步，省略取得上限时继续到取完或遇到限制。`--limit` 跨页、跨组按原始 PMID 位置计数，重复、缺失和范围不符均占名额。已提交批次的位置数见 `retrieved`，有效书目数和候选数分别见 `valid` 和 `distinct_candidates`。
+
+[NCBI 的窗口说明](https://ncbiinsights.ncbi.nlm.nih.gov/2022/11/22/updated-pubmed-eutilities-live/)提到 10,000 条，实测 ESearch 会把该请求调整为 9,999 条。仍需更多记录时按出版日期分段，先查较早区间，段内沿用原生顺序。分段顺序见 `groups`，每组的 `filter` 是实际查询式。父组先列出，`total` 为父查询给出的总量，父样本不计入取得量。随后列出子区间及其批次结局 `targets`。不同日期段和期刊组可能重叠，各组总数不能相加。完整分段的 PMID 去重数量与父总量或父样本不符时，父组报告 `total_changed` 并撤销该总量。
+
+`limited` 表示显式限量截断，`observed_at: 0` 表示未访问。单日仍超窗时取窗口内记录并报告 `native_window`。遇到 `missing_history`、`entrez_error`、`entrez_warning` 或批次缺失时，通过 `groups[].problems` 和 `search results` 复核受影响区间及已提交成果。存在这些问题时不能推断已取得全量。
+
+## Europe PMC Keyword
+
+```sh
+ai4ld search keyword "$session_id" --provider europe-pmc --scope journal --issn 0028-0836 --search 'TITLE:cancer OR ABSTRACT:tumour' --from 2024-01-01 --to 2024-12-31 --limit 20
+ai4ld search keyword "$session_id" --provider europe-pmc --scope preprint --search 'TITLE:cancer' --limit 2 --background
+```
+
+使用公开 REST 的 core 记录，无需凭据。必须指定范围。期刊检索按提交时配置的 ISSN 和 eISSN 查询，显式 `--issn` 列表全部替换配置。实际列表为空时记录 `empty_scope: true`，不发请求。每组最多 100 个期刊号，逐条核实期刊及出版角色。预印本固定使用 `SRC:PPR`，不接受 `--issn`，也不读取期刊配置。可单独按范围检索。原生表达式用括号整体保留，和范围及可选的 [FIRST_PDATE](https://europepmc.org/doc/EBI_Europe_PMC_Web_Service_Reference.pdf#page=56) 取交集。起止日期均含当日，未指定的一端用 `*`。上游可能估算不完整的日期。
+
+默认同步，按组内原生顺序从 `cursorMark=*` 逐页读取。省略 `--limit` 时继续至取完或遇到限制。显式上限按跨页、跨组的原始行计数，重复和范围外记录同样占名额。`search show` 保留原始 `query`、提交时的 `effective_scope` 和各组实际表达式 `filter`。各组可能重叠，`total` 不能相加。未访问组的 `observed_at` 为 0。总量变化或超出预期数量时撤销该组总量，异常页不写入候选。游标停滞、异常响应或取消时保留已提交页，按 `groups[].problems` 复核未完成部分。
+
+`search result` 回读当时的原始证据，`search candidate` 查看当前筛选决定，`library show` 查看已有 Paper 吸收的增量。可靠 core 记录可按来源键选入并满足对应键的查证，无需另跑 DOI Exact。
+
 ## 精查与接续调查
 
-`ai4ld search guide` 在本地列出可用查询、必填参数、范围与限制。以下示例使用同一调查的 UUID。每次 `exact` 都向执行服务提交新的检索，默认同步等待，即使该 DOI 在以前的检索中已经命中。等价的在途请求可以共用一次网络访问。
+`ai4ld search guide` 在本地列出可用查询、必填参数、范围与限制。以下示例使用同一调查的 UUID。每次 `exact` 都向执行服务提交新的检索，默认同步等待，即使该目标在以前的检索中已经命中。等价的在途请求可以共用一次网络访问。
 
 ```sh
 ai4ld search guide
+ai4ld search exact "$session_id" --provider pubmed --pmid 31452104 35361970 --doi 10.1007/978-1-4939-9752-7_10
+ai4ld search exact "$session_id" --provider europe-pmc --key MED:31452104 PPR:PPR97325
+ai4ld search exact "$session_id" --provider europe-pmc --doi 10.26434/chemrxiv.5901226.v3
+ai4ld search exact "$session_id" --provider arxiv --id 1706.03762v1 cond-mat/0207270v1 1706.03762
+ai4ld search exact "$session_id" --provider pmlr --article pmlr-v300-hirose26a https://proceedings.mlr.press/v80/chen18h.html
 ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373
 ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373 10.1038/nature14539
 ai4ld search exact "$session_id" --provider openalex --work-id W2146292423 W2741809807
@@ -182,6 +258,28 @@ ai4ld search exact "$session_id" --provider openalex --work-id W2146292423 --doi
 ai4ld search history "$session_id"
 ai4ld search show "$search_id"
 ```
+
+PubMed Exact 接受一个或多个 PMID、PubMed 文章 URL 或 DOI，不套用期刊范围。先处理 PMID，再处理 DOI，各自按首次出现顺序去重。PMID 每组最多 100 项，直接 EFetch 并按实际 PMID 还原顺序。上游不提供可信总量时 `total` 为 null。DOI 各自用带引号的 `[aid]` 查询 ESearch。用 ESummary 核实唯一正式记录自身的 DOI，缺少直接 DOI 或类型不明确时继续查 EFetch。此时 `total` 和 `retrieved` 指 ESearch 的总量和取回的 PMID 数，不能据此推断已核实的条数。
+
+`search show` 的 `groups[].targets` 按 PMID 或 DOI 给出结局。缺失、重复、应用错误、查询被改写、身份矛盾或多个竞争正式结果均不证明查无结果。原样精确短语的明确零命中可记为空。用 `search result` 查看各次证据。完整记录区分自身 ArticleIdList、有效 ELocationID、作者关键词、MeSH 主题与限定词、摘要段落、日期及参考文献。参考文献和关联版本的标识不归当前文章。参考文献不触发后续查询。明确的 PreprintOf 和 PreprintIn 声明可用于核对版本归属。
+
+arXiv Exact 使用[原生 Atom API](https://info.arxiv.org/help/api/user-manual.html) 的 `id_list`，无需凭据，不套用期刊或类别范围。`--id` 接受新旧编号、带 `arXiv:` 前缀的编号和 `https://arxiv.org/abs/…` 链接。裸号取最新版，附 `vN` 则精查第 N 次修订。按首次出现顺序去重，每组最多 10 项，同一编号的不同目标分别请求。执行服务按[使用条款](https://info.arxiv.org/help/api/tou.html)共享单连接，间隔至少三秒。上游仍可能限流。
+
+用 `search show` 核对 `targets[].arxiv` 和逐项状态，用 `search result` 核对当时返回的 `source.record_id`、`discovery.version`、落地页及 PDF 入口。`discovery.arxiv` 保留同次修订的类别、题名、署名、comment 和 journal_ref 等声明。遇到 `revision_mismatch`，`target` 是组内从 0 开始的目标下标，`returned` 是实际修订号或 null。错版、异常分页、未经确认的 404 或应用错误均不能确认查无结果。
+
+Europe PMC Exact 通过[公开 REST 服务](https://europepmc.org/RestfulWebService)逐项查询 `core`，无需凭据，不应用期刊范围。每次选择 `--key` 或 `--doi`。用 `--key` 给出一个或多个 `source:id`，来源转大写，记录号区分大小写。MED 接数字 PMID，PMC 接带 PMC 前缀的数字编号，PPR 接带 PPR 前缀的数字编号。检索与补全共享本地单连接、每秒一次的访问节奏。
+
+按首次出现顺序为每个规范键发一次查询。用 `search show` 查看 `targets[].europe_pmc` 和逐项结局。仅接受与目标的来源、记录号及 MED 的 PMID 或 PMC 的 PMCID 一致的记录。零命中且结果数组为空才能确认查无结果。非预期 HTTP 响应、应用错误、数量或身份矛盾均不形成空覆盖。
+
+用 `--doi` 给出一个或多个 DOI。原始输入保留在 `query.doi`。规范化去重后，每个 `targets[].doi` 单独一组，按首次出现顺序执行，不限制取得量。用 `cursorMark` 翻页，核对 `hitCount`、游标进展、来源键和记录自身 DOI。仅唯一命中且 DOI 归记录自身时确认 DOI 覆盖。
+
+若预印本和正式记录报告同一 DOI，或声明表明该 DOI 属于另一版本，组内报告 `ambiguous_doi`。可独立确认的原生记录按页保留，允许分别选入。首个未查完的结果可能显示 `unconfirmed_doi`。用 `search show` 和 `search candidate` 的 `problems` 查看最终争议、重复、总量变化、游标停滞或中断原因。未确认的 DOI 不分配给候选，不形成 DOI 覆盖。搜索期间不会据此给已有 Paper 补入部分别名。
+
+`search result` 中的 `discovery.europe_pmc` 保留原生 DOI 拼写、关联编号、出版类型、声明和版本列表。`Preprint in` 指向预印本，`Preprint of` 指向正式发表。声明所指编号归目标所有。PPR 记录中的关联 PMID、PMCID 不能确认自身身份。只有原生 PPR 的版本列表中合格的 PPR 成员可以补入兄弟键。仅有新版编号时仍保留已有书目。查得新版书目后，旧版缺失或多出的字段不会拼入新版。首发日期及更正依据见 `library show` 的 `timeline`、`bibliography.dates` 和各修订的 `firstPublishDate` 证据。
+
+PMLR Exact 使用[出版方公开文章页](https://proceedings.mlr.press/v300/hirose26a.html)，无需凭据，不套用期刊范围。只接受 `--article`，可混合完整的 BibTeX 键和规范文章 URL，按区分大小写的文章键去重并依次访问。每篇一组，`targets[].pmlr` 给出规范键，`total` 未知。检索、选入核验与补全共享单个并发请求和每秒一次的本地访问节奏。
+
+核验会比对文章地址、BibTeX 键、出版者、卷、题名、作者顺序、会议及可得的 DOI。核验通过的文章没有 DOI 也可独立收录。`citation_publication_date` 提供出版日期，会议举行日期不作替代。仅保存归属明确的落地页和 PDF 入口。页面矛盾、非预期 HTML、访问失败和未经核实的 404 都保留为失败，未完成项可重试。
 
 Crossref Exact 将输入中的 DOI 规范化并按首次出现顺序去重。任一 DOI 无效时整条查询在联网前报 `invalid_query`。精查不限制出版来源。执行服务按请求大小和原生过滤能力分组，依次读完各组，核对每条记录本身的 DOI。返回顺序可以与输入顺序不同。
 
@@ -198,6 +296,8 @@ Select 可一次收录这些已确认的记录。若 Library 已有其中一版�
 | 字段 | 含义 |
 |---|---|
 | `retrieved` | 各组实际取得的原始行数，包含异常行 |
+| `relations` | 保存的原始关系条目数，包括重复、缺标识和异常项 |
+| `unresolved_relations` | 尚未关联到可信书目结果的条目数，包含只提供关系的查询 |
 | `valid` | 通过目标核对并保留书目证据的行数 |
 | `confirmed` | 有可靠身份且未发现归属冲突的行数 |
 | `matched_papers` | 命中已有文献的不同 UUID 数 |
@@ -237,7 +337,7 @@ ai4ld search candidate "$first"
 
 `match_status` 表示当前匹配情况，取值为 `clues_only`、`unmatched`、`matched` 或 `conflict`。当前匹配的 UUID 见 `paper_id`。删除文献后，历史选入及旧引用仍指向原 UUID。读取和重新发现不会重建文献。再次明确选入时，按当前库中情况复用或新建，旧笔记和旧引用不会迁移。
 
-`select` 在提交每一项时重新核对候选和当前文献库。仅有 OpenAlex Work 线索时，由执行服务按需精查并核对出版位置。内部查证不增加检索历史，也不替代 PMLR 官方核验。新建文献须有可靠直接标识和可用题名。若一项包含多条合格预印本，按首次发现顺序收录，保留各自的书目。
+`select` 在提交每一项时重新核对候选和当前文献库。缺少可靠直接身份的 OpenAlex 会议候选，如果所选会议位置带有 PMLR 文章 URL，执行服务在选入时查证官方文章页，比对规范化题名、会议和已有的完整有序作者。无需另行提交 Exact，Work 顶层的预印本 DOI 不能充当会议论文的标识。其他 OpenAlex Work 线索仍按需精查并核对出版位置。核验结果可从 `search candidate` 读取，`search result` 保留发现时的证据，内部查证不增加检索历史。新建文献须有可靠直接标识和可用题名。若一项包含多条合格预印本，按首次发现顺序收录，保留各自的书目。
 
 命令成功时返回 JSON 数组，即使部分候选未选入也退出 0。请逐项读取 `outcome`。
 
@@ -248,6 +348,55 @@ ai4ld search candidate "$first"
 批量筛选遇到本地存储故障时，命令退出 1，stdout 为空。stderr 保留此前的交付警告，错误诊断含 `session_id`。若在逐项处理期间失败，`failed_id` 标明失败的请求 ID，`settled` 列出此前已结算的回执。
 
 首次收录或后续选入、检索带来新增适用目标时，文献变更和补全责任同时保存。选入回执中的 `completion_id` 和 `delivery` 表示本次补全和交付情况，无新增责任时为空。若同批晋升归并前后分别产生了补全责任，后续交付列在同一回执的 `additional_deliveries` 中。接管成功后即可取得文献 UUID，无需等补全结束。交付受阻或无法确认时保留已收录结果并给出警告。检索概要的 `first_delivery_problem` 给出首项交付问题的补全 ID。用 `completion history "$paper_id"` 查看各次结局，必要时用 `library complete "$paper_id"` 接续。单纯重选和其他联网操作不会重放遗留任务。整体删除调查会停止后续筛选和在途查证，已经提交的文献、笔记和补全继续保留。
+
+### 用 PubMed 追踪引用与相似文献
+
+```sh
+ai4ld search citation "$session_id" --provider pubmed --pmid 35361970 --direction references --limit 2
+ai4ld search citation "$session_id" --provider pubmed --pmid 35361970 --direction citations --limit 2
+ai4ld search related "$session_id" --provider pubmed --pmid 35361970 --limit 2
+ai4ld search relations "$search_id"
+ai4ld search results "$search_id"
+```
+
+每次指定一个 PMID，不限期刊。默认同步，可用 `--background`。匿名访问或从标准输入运行 `config provider set ncbi-key`，带 Key 时使用表单 POST。ELink 与 EFetch 共用 Entrez 的访问节奏和冷却。
+
+`references` 查种子引用的文献（`pubmed_pubmed_refs`），`citations` 查引用种子的文献（`pubmed_pubmed_citedin`）。`related` 沿用 `pubmed_pubmed` 的推荐顺序。相似性不证明引用或版本关系。这些关系本身不创建 Paper，也不触发补全。
+
+`retrieved` 是 ELink 剔除自指后返回的关系数。默认纳入整份列表。`--limit` 按原始顺序截取，重复、缺少 PMID 和查证失败的条目都占名额。`limited` 表示显式截取，`included` 和 `relations` 记录实际纳入数。`groups[].total` 仅描述本次可见列表。参考文献和相似文献达到 [NCBI 公布的关联上限](https://www.ncbi.nlm.nih.gov/entrez/query/static/entrezlinks.html)（分别为 5000 和 500，含自指），或施引文献达到 5000 条风险阈值时，报告 `possibly_truncated` 并将总量留空。
+
+先保存关系，再按每批至多 100 条关系去重请求 EFetch。用 `search relations` 查看原始位置 `index`、种子 `seed`、端点 `pmid` 和问题。自指会使位置不连续。核实的书目按出现顺序进入 `search results`，每次出现通过 `result_id` 和 `relation` 对应原始关系。有效文献行数 `valid` 可多于候选数。缺失项保留在关系中，后续可按 PMID 主动精查。
+
+### 用 Europe PMC 查证引用端点
+
+```sh
+ai4ld search citation "$session_id" --provider europe-pmc --pmid 31452104 --direction references --limit 2
+ai4ld search citation "$session_id" --provider europe-pmc --key MED:31452104 --direction citations --background
+ai4ld search relations "$search_id" --offset 0 --limit 10
+ai4ld search results "$search_id"
+```
+
+用一个来源键或对应 MED 的 PMID 查参考文献（`references`）或施引文献（`citations`）。公开 REST 无需凭据，不限期刊，与 Europe PMC Exact 和补全共享访问节奏。默认同步取完。检索的 `--limit` 按上游关系顺序截取，重复、未匹配和缺少标识的行都占名额。整轮保持相同页长，`retrieved` 包括末页超额行，`included` 和 `relations` 只算截取范围。读取时的 `--limit` 只控制展示。
+
+`search relations` 先保存原始行 `raw`、种子、方向及位置。`page_number` 是从 1 开始的请求页码，`page` 和页内 `index` 从 0 开始。核对响应种子、方向、页码、页长或总量失败时保留前页。优先按合格来源键核实 core，缺键或 `match=N` 时可按 DOI 查证。每条关系的 `verification_results` 列出查得的文献结果 ID，结果的 `relation` 指回原位置。只有唯一确认的端点才有 `result_id`。查证失败或 DOI 归属有争议时计入 `unresolved_relations`，可独立核实的记录仍可筛选，不分配争议 DOI。一条原始关系可以对应多条有效结果，核验不占关系限量。引用本身不建库，也不递归检索。
+
+### 用 OpenCitations 追踪引用两端
+
+每次用 DOI、PMID 或 OMID 指定一项种子，支持 `--background`，不应用关注来源。OMID 使用 `br/` 加数字，保留前导零。`references` 检查种子是否位于 `citing` 端，列出种子引用的文献。`citations` 检查种子是否位于 `cited` 端，列出引用种子的文献。
+
+```sh
+ai4ld search citation "$session_id" --provider opencitations --doi 10.7717/peerj-cs.421 --direction references --limit 3
+ai4ld search citation "$session_id" --provider opencitations --pmid 33817056 --direction citations
+ai4ld search citation "$session_id" --provider opencitations --omid br/06101801781 --direction references
+ai4ld search show "$search_id"
+ai4ld search relations "$search_id" --offset 0 --limit 20
+```
+
+Index 一次返回整个数组。`groups[].total` 记录原始数组长度，未取得有效响应时为 `null`。`--limit` 按原生次序截取，默认不限。`retrieved` 记录实际保留的条目数，`limited` 表示有后续条目被截去。关系的 `group`、`page` 和 `index` 从 0 起，展示分页不改变原位置。重复 OCI、错误种子、缺失端点、缺失 OCI 或异常项会占用名额，见 `problem`。种子错位的条目不能证明该方向的引用。
+
+`oci` 标识引用本身。`citing` 和 `cited` 分别保留原文 `raw` 与有序 `identifiers`，同一端可有多个 DOI。`creation` 和 `timespan` 保留服务给出的日期精度与间隔。`journal_sc` 和 `author_sc` 分别表示期刊和作者自引，`false` 表示明确否定，`null` 表示未知。
+
+有效空数组和仅有关系的检索均可完成。OpenCitations 不自动查证端点，文献结果和新增候选数均为零，也不触发入库或补全。若在被引端看到 `10.7717/peerj-cs.163`，可主动执行 `ai4ld search exact "$session_id" --provider crossref --doi 10.7717/peerj-cs.163`。这次查证有独立的 `search_id`，原检索的关系和未解析数保持不变。
 
 ### 沿 OpenAlex 引用链或相似性继续检索
 
@@ -335,13 +484,29 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 | arXiv | `2301.01001`、`arxiv:math.AG/0101234v2` | 新旧编号、arxiv.org 的 `/abs/` 链接或相应的 DataCite DOI（如 `10.48550/arXiv.2301.01001`） |
 | bioRxiv、medRxiv | `biorxiv:10.1101/123456v2`、`medrxiv:10.64898/2025.12.07.123456` | 平台前缀和原生 DOI，末尾可带修订号。预印本自身的 DOI 也可按 DOI 查询 |
 
-查询带修订号的标识会定位整篇文献。详情的 `preprints` 按收录顺序列出各条预印本记录。每条记录有自己的 `primary_identity`、`direct_identifiers`、`title`、`bibliography` 和已知修订（`revisions`）。预印本自身的 DOI 属于其直接标识，包括 arXiv 的 DataCite DOI。明确标为预印本时，可先凭 DOI 确认身份，平台标识和修订只在取得相应证据后补入。bioRxiv 与 medRxiv 的修订按平台区分。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一条预印本记录。
+查询带修订号的标识会定位整篇文献。详情的 `preprints` 按收录顺序列出各条预印本记录。每条记录有自己的 `primary_identity`、`direct_identifiers`、`title`、`bibliography` 和已知修订（`revisions`）。预印本自身的 DOI 属于其直接标识，包括 arXiv 的 DataCite DOI。明确标为预印本时，可先凭 DOI 确认身份，平台标识和修订只在取得相应证据后补入。bioRxiv 与 medRxiv 的修订按平台区分。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一条预印本记录。不同修订可能各有 DOI。只有原生列表能确认同一预印本的不同修订，各版又直接给出自身 DOI 且无其他冲突时，才同时保留这些 DOI。在 `revisions[].doi` 查看对应修订。不会按后缀推造标识。
 
-预印本声明的正式版 DOI 见 `published_dois`，正式版声明的预印本见 `bibliography.has_preprints`。声明本身不占用目标标识。多条有可靠直接身份的预印本明确指向同一正式 DOI 且没有冲突时，即可共用 UUID 和笔记，正式记录取得前仍不能用该 DOI 查询。共同发表不能证明预印本互为修订或内容相同。若存在竞争声明、版本冲突或多个已有 UUID，文献库保留原有归属。
+Europe PMC 的 `Preprint of` 指明正式目标，`Preprint in` 指向预印本。PPR 的版本列表中出现 MED 或 PMC 键时，只有明确的发表声明指向该键，才用列表补充正式目标的证据。根据题名和第一作者相似性推断的链接只作线索，其原始 note 仍在 `discovery.europe_pmc.comments`。
+
+预印本声明的正式版 DOI 见 `published_dois`，正式 PMID 和 PMCID 见 `published_ids`，正式版声明的预印本见 `bibliography.has_preprints`。声明本身不占用目标标识。多条有可靠直接身份的预印本明确指向同一正式 DOI、PMID 或 PMCID 且没有冲突时，即可共用 UUID 和笔记，正式记录取得前仍不能用声明中的标识定位文献。共同发表不能证明预印本互为修订或内容相同。若存在竞争声明、版本冲突或多个已有 UUID，文献库保留原有归属。
+
+一条声明可同时给出正式 DOI 和 PMID。同一条 Europe PMC 记录中彼此独立、尚无共同标识的声明在 `discovery.europe_pmc.separate_targets` 中分组保留，核实前不据此归并。若不同声明各自只给其中一项，在同一调查或文献库中有相同来源身份或规范化题名等配对线索时，选入前可按 PMID 定向请求 PubMed EFetch。内部核验不新增 Search。`publication.status` 为 `verified` 表示查回正式记录且自身 DOI 相同，`distinct` 表示两篇预印本对应的正式 DOI 不同。`unresolved` 的 `reason` 区分查询不可用（`efetch_unavailable`）、缺少自身 DOI（`missing_article_doi`）、缺少正式出版角色（`missing_article_role`）和核验未完成（`verification_incomplete`）。关系未决时合格记录可独立收录，日后可能发生 UUID 冲突。角色矛盾或多个已有 UUID 时不自动合并。
+
+arXiv 各修订定位同一预印本。`bibliography_revision` 标明当前书目所据的修订。新版书目缺少的摘要或完整作者不会从旧版补入，单独出现的较高版本号和晚到的旧版也不会替换当前书目。`published` 提供首发证据，`updated` 对应实际返回的修订。新版更正首发日期后会重新计算时间线，旧依据标记为 `corrected_by_source`。不会按编号推造 DataCite DOI，也不会仅凭首发日期补入 v1。
 
 仅有预印本时，`list` 和 `show` 采用首次收录的合格记录作为当前书目，题名、作者、摘要、主要身份和出版日期都取自这条记录。其他记录的可靠证据可以改变首次公开日期。取得正式版且版本声明、双方身份与出版类型均核实后，当前书目改用正式版，原 UUID 和笔记保持不变。正式版先收录时适用相同的归属规则。加上 `--abstract` 可查看各版本已有的摘要。
 
-出版方确认的无 DOI 的 PMLR 文章可单独收录。文章链接可用于查询，单凭托管位置无法确认身份。关联 arXiv 时，文献库核对原生会议与年份声明（`preprints[].arxiv_claims`），并要求官方卷中规范化题名和完整有序作者唯一匹配且指向该文章。若已通过其他来源关联 arXiv，后到的 PMLR 文章键也须与该预印本的题名和作者逐项核验。核验通过后，`bibliography.conference_match` 记录双方身份、会议、年份和卷地址。声明矛盾或匹配不唯一时仍可查询已确认的正式记录。
+出版方确认的无 DOI PMLR 文章可以单独收录。选入时，OpenAlex 会议位置或文章相关材料中的明确 arXiv 线索可触发原生精查。没有跨站链接时，也可根据同一调查或文献库内的规范化题名、完整有序作者及会议年份声明查已知卷。内部核验沿用两家服务的访问节奏，不遍历其他卷或修订，也不增加 Search。可依次执行以下命令，候选 ID 取自两次查询结果。
+
+```sh
+ai4ld search exact "$session" --provider pmlr --article pmlr-v300-hirose26a
+ai4ld search exact "$session" --provider arxiv --id 2604.07191
+ai4ld search select "$session" "$article_candidate" "$preprint_candidate"
+```
+
+只有官方文章、完整卷的规范地址、会议和年份均经核对，且卷内规范化题名和完整有序作者唯一命中该文，才能采用同一次 arXiv 修订中的题名、作者和 `comment` 或 `journal_ref` 声明确认关系。完整且无冲突的旧修订仍可作证，不覆盖新版书目。已关联 arXiv 的正式记录补入 PMLR 键也要核验。成功时 `conference.status` 为 `verified`，两条记录共享 UUID 和笔记。`library show` 的 `bibliography.conference_match` 保留双方身份、所据修订、题名、作者、声明、会议、年份和卷地址。
+
+`conference.status` 为 `unresolved` 时，本次明确选入的合格记录仍可独立收录。`reason` 区分原生查询不可用（`arxiv_unavailable`）、证据不足（`insufficient_evidence`）、卷访问失败（`volume_unavailable`）、卷内容无法确认（`volume_not_confirmed`）及核验未完成（`verification_incomplete`）。`uuid_conflict_possible` 提醒双方独立收录后可能发生 UUID 冲突。可重新选入以查证未决关系。相互竞争的正式目标或多个已有 UUID 导致 `outcome.conflict`，保留原归属和笔记。
 
 题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
 
@@ -356,13 +521,25 @@ ai4ld library refresh "$paper_id" --doi 10.1038/nature12373
 ai4ld library refresh "$paper_id" --reverse 10.3390/su16177745 --wait
 ai4ld library refresh "$paper_id" --openalex-doi 10.7717/peerj.4375
 ai4ld library refresh "$paper_id" --work-id W2741809807
+ai4ld library refresh "$paper_id" --arxiv 1706.03762 --wait
+ai4ld library refresh "$paper_id" --pmlr pmlr-v300-hirose26a --wait
 ai4ld completion history "$paper_id" --limit 20 --offset 0
 ai4ld completion status "$completion_id"
 ai4ld completion wait "$completion_id"
 ai4ld completion cancel "$completion_id"
 ```
 
-`complete` 按出版记录补缺。根据自身 DOI 向适用的 Crossref 或 OpenAlex 查证。正式版 `has-preprint` 指向 arXiv DataCite DOI 时，`relations` 保留规范化 DOI，`has_preprints` 保留 arXiv 身份。声明本身不占用该身份，也不会把平台标识提交给 Crossref。该预印本的 DOI 经核实成为直接标识后，可按 DOI 向 OpenAlex 查 Work，自动补全跳过该 DataCite DOI 的 Crossref 精查。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
+Europe PMC 对已确认的正式 PMID 查询 MED core，按明确声明查证 PPR。反查的 `reverse` 覆盖归正式记录和该 PMID，预印本的书目及 `core` 覆盖归预印本自身。确认零命中只关闭所查用途的缺口。缺少可用关系字段时反查为 `partial` 并报告 `missing_relation_fields`，失败或不完整的刷新仍保留旧覆盖。已关联预印本时默认不穷尽反查，仍可执行 `library refresh "$paper_id" --europe-pmc-reverse 31012313 --wait`。
+
+Europe PMC 按来源键补全。已取回的完整 PPR core 满足对应键的查证，新增兄弟键另行补查。OpenAlex 的 PMCID 线索须有同一出版记录的 DOI 等独立标识可核对，查得的记录交叉核对一致才可补入身份。单独执行 `library refresh "$paper_id" --europe-pmc MED:31452104 --wait` 可强制重查适用键。失败时保留原有可靠覆盖和其他已核实成果。
+
+`complete` 按出版记录补缺。PMLR 正式出版记录按文章键查证。合格的 Exact 或选入核验可满足该目标，缺少摘要或 DOI 不会重复触发查证。根据自身 DOI 向适用的 Crossref 或 OpenAlex 查证。正式版 `has-preprint` 指向 arXiv DataCite DOI 时，`relations` 保留规范化 DOI，`has_preprints` 保留 arXiv 身份。声明本身不占用该身份，也不会把平台标识提交给 Crossref。该预印本的 DOI 经核实成为直接标识后，可按 DOI 向 OpenAlex 查 Work，自动补全跳过该 DataCite DOI 的 Crossref 精查。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
+
+仅共享 DOI 前缀不能区分 bioRxiv 和 medRxiv。已有原生身份，或预印本自身的来源和文章入口能指明所属平台时，自动补查未覆盖的原生 DOI。区间查询只说明当次命中的修订。合格的 DOI Exact 可满足全修订查证，明确的 `no posts found` 和空列表可以确认该平台查无结果。未核实的空响应、404、失败或取消不关闭缺口。新确认的正式 DOI 可继续触发 Crossref 查证。
+
+PubMed 的 `confirm_doi`、`summary` 和 `efetch` 分别记录正式 DOI 核实、指定 PMID 的概要和完整取回。已确认 PMID 可直接补查 EFetch。期刊正式记录仍缺摘要且没有已确认 PMID 时才自动按 DOI 查证。OpenAlex Work 的 PMID 线索可在已有摘要时触发 EFetch，须以同一出版记录的 DOI 或 PMCID 独立核实才写入。合格 EFetch 同时满足 Summary，反向仍需完整取回。DOI 核实时如已取得完整记录，不重复请求。额外满足的能力见 `attempts[].satisfied`。
+
+选入指定 arXiv 修订后，仅在裸号尚无可靠覆盖时自动查证最新版。原生查询按编号分别记录裸号 `exact` 和指定修订 `exact:vN` 的覆盖。字段缺口见 `discovery.gaps`，查证成功后仍可能缺少摘要。正式记录明确声明的 arXiv 身份也会触发原生查证。OpenAlex 的 Work、预印本 DOI 和 arXiv 的原生查证各自判断覆盖。原生记录新增的正式 DOI 声明可继续触发 Crossref 查证。
 
 正式版尚未关联预印本时，补全会用 Crossref 的 [relation.type 和 relation.object 过滤](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/)反查正式 DOI。每条结果都须有指向目标 DOI 的 `is-preprint-of`，还要核实预印本自身 DOI、类型和当前归属。正式版的 `has-preprint` 和预印本的 `is-preprint-of` 可触发对所指 DOI 的定向精查。精查与反查各自记录覆盖。已经关联预印本后仍接受新声明，默认不再主动反查。
 
@@ -376,6 +553,14 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 | `--reverse` | Crossref 正式 DOI 反查 |
 | `--openalex-doi` | OpenAlex 按自身 DOI 查 Work |
 | `--work-id` | OpenAlex 按已关联的 Work ID 精查 |
+| `--biorxiv`、`--medrxiv` | 按已确认或有可靠线索的平台刷新预印本自身 DOI 的全部修订 |
+| `--arxiv` | arXiv 裸号刷新最新版，附 `vN` 重查已有对应精查覆盖的修订 |
+| `--pubmed-doi` | 查证符合条件或曾经查证的期刊正式 DOI |
+| `--pubmed-pmid` | EFetch 已确认的 PMID 或有独立核对依据的 Work 线索 |
+| `--pubmed-summary` | 按已确认的 PMID 刷新 ESummary |
+| `--europe-pmc-reverse` | 按已确认的正式 PMID 反查预印本 |
+| `--europe-pmc` | 按已知来源键或具备独立核对依据的 PMC 线索刷新 Europe PMC core |
+| `--pmlr` | PMLR 按已确认的文章键或规范文章 URL 精查 |
 
 普通读取、修改笔记和重启均不发起补全。每批写入时重新核实原 UUID 和记录归属。指定刷新只强制查询所选目标，执行期间新增的适用目标按补缺规则继续处理。已删除的文献即使以相同 DOI 重新收录，也不会接收原补全的迟到证据。内部查证不会在调查中新增 Search。
 

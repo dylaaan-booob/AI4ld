@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<!DOCTYPE PubmedArticleSet PUBLIC "-//NLM//DTD PubMedArticle, 1st January 2025//EN" "https://dtd.nlm.nih.gov/ncbi/pubmed/out/pubmed_250101.dtd">
+<PubmedArticleSet>
+ <PubmedArticle>
+  <MedlineCitation>
+   <PMID Version="1">123</PMID>
+   <Article>
+    <Journal><ISSN IssnType="Electronic">1940-6029</ISSN><JournalIssue><Volume>8</Volume><Issue>3</Issue><PubDate><Year>2023</Year><Month>Mar</Month></PubDate></JournalIssue><Title>Example</Title></Journal>
+    <ArticleTitle>Testing <i>markers</i></ArticleTitle>
+    <Pagination><MedlinePgn>12-14</MedlinePgn></Pagination>
+    <ELocationID EIdType="doi" ValidYN="Y">10.1234/Example</ELocationID>
+    <ELocationID EIdType="doi" ValidYN="N">10.1234/Bad</ELocationID>
+    <Abstract><AbstractText Label="Results">A &amp; B</AbstractText></Abstract>
+    <AuthorList CompleteYN="Y"><Author><LastName>Stone</LastName><ForeName>Lucy</ForeName></Author><Author><CollectiveName>Team</CollectiveName></Author></AuthorList>
+    <PublicationTypeList><PublicationType>Journal Article</PublicationType></PublicationTypeList>
+    <ArticleDate DateType="Electronic"><Year>2023</Year><Month>1</Month><Day>10</Day></ArticleDate>
+   </Article>
+   <MedlineJournalInfo><ISSNLinking>1064-3745</ISSNLinking></MedlineJournalInfo>
+   <MeshHeadingList><MeshHeading><DescriptorName UI="D012984" MajorTopicYN="Y">Software</DescriptorName><QualifierName UI="Q000737" MajorTopicYN="N">chemistry</QualifierName></MeshHeading></MeshHeadingList>
+   <KeywordList><Keyword>Method</Keyword></KeywordList>
+  </MedlineCitation>
+  <PubmedData>
+   <History><PubMedPubDate PubStatus="accepted"><Year>2022</Year><Month>12</Month><Day>4</Day></PubMedPubDate></History>
+   <ArticleIdList><ArticleId IdType="pubmed">123</ArticleId><ArticleId IdType="pmc">PMC567</ArticleId></ArticleIdList>
+   <ReferenceList><Reference><Citation>Related</Citation><ArticleIdList><ArticleId IdType="pubmed">345</ArticleId><ArticleId IdType="doi">10.1234/ref</ArticleId></ArticleIdList></Reference></ReferenceList>
+  </PubmedData>
+ </PubmedArticle>
+</PubmedArticleSet>
