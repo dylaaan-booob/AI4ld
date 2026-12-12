@@ -483,7 +483,7 @@ Commands:
   session     管理本机跨项目的文献调查
   keyword     按指定出版范围检索 OpenAlex Works
   exact       精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
-  citation    查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
+  citation    查询 OpenAlex 或 OpenCitations 引用关系。OpenCitations 仅记录关系，端点可另行精查
   related     查询 OpenAlex 相关 Works，仅表示相似性
   relations   按原始顺序读取关系、原始参考条目和未解析端点
   status      查看本次检索进度或最终结局
@@ -729,9 +729,9 @@ Options:
 ## `ai4ld search citation`
 
 ```text
-查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
+查询 OpenAlex 或 OpenCitations 引用关系。OpenCitations 仅记录关系，端点可另行精查
 
-Usage: ai4ld search citation [OPTIONS] --provider <PROVIDER> --direction <DIRECTION> <SESSION_ID>
+Usage: ai4ld search citation [OPTIONS] --provider <PROVIDER> --direction <DIRECTION> <--doi <DOI>|--work-id <WORK_ID>|--pmid <PMID>|--omid <OMID>> <SESSION_ID>
 
 Arguments:
   <SESSION_ID>
@@ -744,13 +744,19 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: openalex]
+          [possible values: openalex, opencitations]
+
+      --pmid <PMID>
+          OpenCitations 种子 PMID
+
+      --omid <OMID>
+          OpenCitations 种子 OMID，格式为 br/数字
 
       --doi <DOI>
           种子自身的 DOI
 
       --work-id <WORK_ID>
-          种子 Work ID 或 OpenAlex Work URL
+          仅 OpenAlex，种子 Work ID 或 Work URL
 
       --limit <LIMIT>
           最多取得的原始关系数，默认不限
@@ -760,9 +766,11 @@ Options:
 
       --direction <DIRECTION>
           Possible values:
-          - referenced-works: 种子引用的 Works
-          - cites:            引用种子的 Works
-          - raw-references:   参考条目原文及提供方链接，不生成候选
+          - references:       OpenCitations 出向参考文献
+          - citations:        OpenCitations 入向施引文献
+          - referenced-works: OpenAlex 种子引用的 Works
+          - cites:            OpenAlex 引用种子的 Works
+          - raw-references:   OpenAlex 参考条目原文及提供方链接，不生成候选
 
   -h, --help
           Print help (see a summary with '-h')
@@ -773,7 +781,7 @@ Options:
 ```text
 查询 OpenAlex 相关 Works，仅表示相似性
 
-Usage: ai4ld search related [OPTIONS] --provider <PROVIDER> <SESSION_ID>
+Usage: ai4ld search related [OPTIONS] --provider <PROVIDER> <--doi <DOI>|--work-id <WORK_ID>> <SESSION_ID>
 
 Arguments:
   <SESSION_ID>
@@ -792,7 +800,7 @@ Options:
           种子自身的 DOI
 
       --work-id <WORK_ID>
-          种子 Work ID 或 OpenAlex Work URL
+          仅 OpenAlex，种子 Work ID 或 Work URL
 
       --limit <LIMIT>
           最多取得的原始关系数，默认不限
@@ -1650,7 +1658,7 @@ Usage: ai4ld config provider set [OPTIONS] <FIELD>
 
 Arguments:
   <FIELD>
-          [possible values: openalex-key, crossref-key, crossref-mailto]
+          [possible values: openalex-key, opencitations-token, crossref-key, crossref-mailto]
 
 Options:
   -C, --directory <DIR>
@@ -1671,7 +1679,7 @@ Usage: ai4ld config provider clear [OPTIONS] <FIELD>
 
 Arguments:
   <FIELD>
-          [possible values: openalex-key, crossref-key, crossref-mailto]
+          [possible values: openalex-key, opencitations-token, crossref-key, crossref-mailto]
 
 Options:
   -C, --directory <DIR>

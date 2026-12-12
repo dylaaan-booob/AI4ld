@@ -350,3 +350,42 @@ fn stable_url(raw: &str) -> Option<reqwest::Url> {
     }
     Some(url)
 }
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn opencitations_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    before_response: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    use crate::library::{Library, search::Query};
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (client, mut requests) = fixture::controlled(app);
+            let lib = Library::in_app_dir(app);
+            let query = Query::OpenCitationsCitation {
+                seed: opencitations::Seed::Doi("10.7717/peerj-cs.421".into()),
+                direction: opencitations::Direction::References,
+                limit: None,
+            };
+            let (done, ()) = tokio::join!(
+                lib.execute_search(
+                    session,
+                    uuid::Uuid::new_v4(),
+                    query,
+                    &client,
+                    Wait::default()
+                ),
+                async move {
+                    let (_, reply) = requests.recv().await.unwrap();
+                    before_response();
+                    let _ =
+                        reply.send(Ok(fixture::response(200, opencitations::REFERENCES_SAMPLE)));
+                }
+            );
+            done
+        })
+}

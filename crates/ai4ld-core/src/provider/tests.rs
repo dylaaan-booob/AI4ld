@@ -555,3 +555,44 @@ async fn opencitations_retry_after_survives_restart_and_keeps_crossref_available
     });
     assert!(out.is_ok());
 }
+
+#[tokio::test(start_paused = true)]
+async fn incoming_relations_keep_native_page_and_result_links_across_cursors() {
+    use crate::library::{
+        Library,
+        search::{Page, Query},
+    };
+    let app = tempfile::tempdir().unwrap();
+    access::update_in(app.path(), Field::OpenAlexKey, Some("fixture-only".into())).unwrap();
+    let (client, mut wire) = controlled(app.path());
+    let lib = Library::in_app_dir(app.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = uuid::Uuid::new_v4();
+    let query = Query::OpenAlexCitation {
+        seed: pages::TargetKey::WorkId("W1".into()),
+        direction: openalex::Citation::Cites,
+        limit: None,
+    };
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            for body in [
+                br#"{"id":"https://openalex.org/W1"}"#.as_slice(),
+                br#"{"meta":{"count":2,"next_cursor":"next"},"results":[{"id":"https://openalex.org/W2","title":"Two","doi":"10.1234/two","referenced_works":["https://openalex.org/W1"]}]}"#,
+                br#"{"meta":{"count":2},"results":[{"id":"https://openalex.org/W3","title":"Three","doi":"10.1234/three","referenced_works":["https://openalex.org/W1"]}]}"#,
+            ]{
+                wire.recv().await.unwrap().1.send(Ok(response(200,body))).unwrap();
+            }
+        }
+    );
+    assert_eq!(done.unwrap().relations, 2);
+    let rows = lib.search_relations(id, Page::default()).unwrap();
+    for (i, title) in ["Two", "Three"].into_iter().enumerate() {
+        assert_eq!(
+            (rows[i].group, rows[i].page, rows[i].index),
+            (0, i, i as u64)
+        );
+        let result = lib.search_result(rows[i].result_id.unwrap()).unwrap();
+        assert_eq!(result.result.title.as_deref(), Some(title));
+    }
+}

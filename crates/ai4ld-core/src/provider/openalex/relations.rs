@@ -10,18 +10,13 @@ pub enum Citation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Relation {
-    pub index: u64,
+pub struct Endpoints {
     pub seed_work_id: String,
     pub seed_doi: Option<String>,
-    pub direction: String,
-    pub basis: String,
     pub work_id: Option<String>,
     pub doi: Option<String>,
     pub raw_reference_string: Option<String>,
     pub raw_doi: Option<String>,
-    pub problem: Option<Problem>,
-    pub result_id: Option<uuid::Uuid>,
 }
 
 pub(crate) struct Relations {
@@ -29,8 +24,6 @@ pub(crate) struct Relations {
     direction: Option<Citation>,
     limit: Option<u64>,
 }
-
-type Emit<'a> = dyn FnMut(&Page, &Group, &mut [Relation]) -> crate::Result<()> + 'a;
 
 impl Relations {
     pub(crate) fn new(
@@ -57,7 +50,7 @@ impl Relations {
         &self,
         client: &Coordinator,
         wait: Wait,
-        emit: &mut Emit<'_>,
+        emit: &mut EmitRelations<'_>,
     ) -> crate::Result<Vec<Group>> {
         let target = match &self.seed {
             TargetKey::WorkId(id) => id.to_owned(),
@@ -140,23 +133,30 @@ impl Relations {
                         if work_id.is_none() && !group.problems.contains(&Problem::MissingWork) {
                             group.problems.push(Problem::MissingWork);
                         }
-                        Relation {
-                            index: i as u64,
-                            seed_work_id: id.clone(),
-                            seed_doi: top.clone(),
-                            direction: direction.into(),
-                            basis: basis.into(),
-                            problem: Some(if work_id.is_some() {
-                                Problem::UnresolvedWork
-                            } else {
-                                Problem::MissingWork
-                            }),
-                            work_id,
-                            doi: None,
-                            raw_reference_string: None,
-                            raw_doi: None,
-                            result_id: None,
-                        }
+                        (
+                            Relation {
+                                group: 0,
+                                page: 0,
+                                index: i as u64,
+                                direction: direction.into(),
+                                basis: basis.into(),
+                                problem: Some(if work_id.is_some() {
+                                    Problem::UnresolvedWork
+                                } else {
+                                    Problem::MissingWork
+                                }),
+                                result_id: None,
+                                native: RelationEvidence::OpenAlex(Endpoints {
+                                    seed_work_id: id.clone(),
+                                    seed_doi: top.clone(),
+                                    work_id,
+                                    doi: None,
+                                    raw_reference_string: None,
+                                    raw_doi: None,
+                                }),
+                            },
+                            None,
+                        )
                     })
                     .collect();
                 let mut page = Page {
@@ -170,7 +170,13 @@ impl Relations {
                 // Publish every slot first. Resolution can be interrupted or fail independently.
                 emit(&page, &group, &mut relations)?;
                 for (index, batch) in relations.chunks_mut(100).enumerate() {
-                    let ids: Vec<_> = batch.iter().filter_map(|r| r.work_id.clone()).collect();
+                    let ids: Vec<_> = batch
+                        .iter()
+                        .filter_map(|(r, _)| match &r.native {
+                            RelationEvidence::OpenAlex(e) => e.work_id.clone(),
+                            _ => None,
+                        })
+                        .collect();
                     if ids.is_empty() {
                         continue;
                     }
@@ -212,18 +218,18 @@ impl Relations {
                         }
                     }
                     page.index = index;
-                    page.rows.clear();
                     let mut linked = Vec::new();
-                    let mut unresolved = Vec::new();
-                    for relation in batch {
-                        let Some(w) = &relation.work_id else {
+                    for (relation, _) in batch {
+                        let RelationEvidence::OpenAlex(endpoint) = &mut relation.native else {
                             continue;
                         };
-                        if let Some(row) = resolved.get(w) {
-                            relation.doi = row.doi.clone();
+                        let Some(w) = &endpoint.work_id else {
+                            continue;
+                        };
+                        let row = resolved.get(w);
+                        if let Some(row) = row {
+                            endpoint.doi = row.doi.clone();
                             relation.problem = row.problem;
-                            linked.push(relation.clone());
-                            page.rows.push(row.clone());
                         } else {
                             relation.problem = missing.get(w).copied();
                             if missing.get(w) == Some(&Problem::UnresolvedWork)
@@ -231,10 +237,9 @@ impl Relations {
                             {
                                 group.problems.push(Problem::UnresolvedWork);
                             }
-                            unresolved.push(relation.clone());
                         }
+                        linked.push((relation.clone(), row));
                     }
-                    linked.extend(unresolved);
                     emit(&page, &group, &mut linked)?;
                 }
                 Ok(vec![group])
@@ -275,21 +280,28 @@ impl Relations {
                         } else {
                             work_id.is_none().then_some(Problem::MissingWork)
                         };
-                        Relation {
-                            index: i as u64,
-                            seed_work_id: id.clone(),
-                            seed_doi: top.clone(),
-                            direction: "outgoing".into(),
-                            basis: "raw_references".into(),
-                            work_id,
-                            doi: None,
-                            raw_reference_string: entry["raw_reference_string"]
-                                .as_str()
-                                .map(str::to_owned),
-                            raw_doi: entry["raw_doi"].as_str().map(str::to_owned),
-                            problem,
-                            result_id: None,
-                        }
+                        (
+                            Relation {
+                                group: 0,
+                                page: 0,
+                                index: i as u64,
+                                direction: "outgoing".into(),
+                                basis: "raw_references".into(),
+                                problem,
+                                result_id: None,
+                                native: RelationEvidence::OpenAlex(Endpoints {
+                                    seed_work_id: id.clone(),
+                                    seed_doi: top.clone(),
+                                    work_id,
+                                    doi: None,
+                                    raw_reference_string: entry["raw_reference_string"]
+                                        .as_str()
+                                        .map(str::to_owned),
+                                    raw_doi: entry["raw_doi"].as_str().map(str::to_owned),
+                                }),
+                            },
+                            None,
+                        )
                     })
                     .collect();
                 emit(
@@ -335,18 +347,27 @@ impl Relations {
                             .rows
                             .iter()
                             .enumerate()
-                            .map(|(i, row)| Relation {
-                                index: offset + i as u64,
-                                seed_work_id: id.clone(),
-                                seed_doi: top.clone(),
-                                direction: "incoming".into(),
-                                basis: "cites".into(),
-                                work_id: row.work_id.clone(),
-                                doi: row.doi.clone(),
-                                raw_reference_string: None,
-                                raw_doi: None,
-                                problem: row.problem,
-                                result_id: None,
+                            .map(|(i, row)| {
+                                (
+                                    Relation {
+                                        group: page.group,
+                                        page: page.index,
+                                        index: offset + i as u64,
+                                        direction: "incoming".into(),
+                                        basis: "cites".into(),
+                                        problem: row.problem,
+                                        result_id: None,
+                                        native: RelationEvidence::OpenAlex(Endpoints {
+                                            seed_work_id: id.clone(),
+                                            seed_doi: top.clone(),
+                                            work_id: row.work_id.clone(),
+                                            doi: row.doi.clone(),
+                                            raw_reference_string: None,
+                                            raw_doi: None,
+                                        }),
+                                    },
+                                    Some(row),
+                                )
                             })
                             .collect();
                         emit(page, group, &mut relations)

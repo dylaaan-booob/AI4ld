@@ -24,13 +24,15 @@ ai4ld config set research-dir "$HOME/科研 项目/文献"
 
 ```sh
 ai4ld config provider show
+ai4ld config provider set opencitations-token < "$HOME/private/opencitations-token"
 ai4ld config provider set openalex-key < "$HOME/private/openalex-key"
 ai4ld config provider set crossref-mailto < "$HOME/private/crossref-mailto"
 ai4ld config provider clear openalex-key
 ```
 
-示例中的输入文件由用户自行保管。也可以从密码管理器通过管道提供一行值，避免把密钥写入命令或 shell 历史。命令拒绝终端直接输入、空值和多行输入。重复设置会替换对应值，清除用 `clear`。成功时返回整组配置的当前状态，例如 `{"openalex_key":true,"crossref_key":false,"crossref_mailto":"researcher@example.org"}`。两个密钥字段仅表示是否已设置，不能证明服务接受密钥。
+示例中的输入文件由用户自行保管。也可以从密码管理器通过管道提供一行值，避免把密钥写入命令或 shell 历史。命令拒绝终端直接输入、空值和多行输入。重复设置会替换对应值，清除用 `clear`。成功时返回整组配置的当前状态，例如 `{"opencitations_token":true,"openalex_key":true,"crossref_key":false,"crossref_mailto":"researcher@example.org"}`。密钥和 Token 字段仅表示是否已设置，不能证明服务接受凭据。
 
+- [OpenCitations Index v2](https://api.opencitations.net/index/v2) 支持匿名访问。可选的 [Access Token](https://opencitations.net/accesstoken/) 通过 `authorization` 请求头原样发送。每 IP 每分钟最多 180 次请求，执行服务内的所有调查共享请求间隔和冷却，切换 Token 不改变此限制。同一公网 IP 下其他程序的请求也会占用配额。
 - [OpenAlex](https://help.openalex.org/api/authentication/) 的 `openalex-key` 通过 Authorization 请求头发送。未设置时可用基础查询，游标的后续页需要密钥。
 - [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication/) 默认使用 Public 池。配置 `crossref-mailto` 后向服务传递联系邮箱，使用 Polite 池。Metadata Plus 用户可设置 `crossref-key`，密钥通过专用请求头发送，优先于邮箱。清除密钥后恢复已配置的邮箱或匿名访问。
 
@@ -198,6 +200,8 @@ Select 可一次收录这些已确认的记录。若 Library 已有其中一版�
 | 字段 | 含义 |
 |---|---|
 | `retrieved` | 各组实际取得的原始行数，包含异常行 |
+| `relations` | 保存的原始关系条目数，包括重复、缺标识和异常项 |
+| `unresolved_relations` | 尚未关联到可信书目结果的条目数，包含只提供关系的查询 |
 | `valid` | 通过目标核对并保留书目证据的行数 |
 | `confirmed` | 有可靠身份且未发现归属冲突的行数 |
 | `matched_papers` | 命中已有文献的不同 UUID 数 |
@@ -248,6 +252,24 @@ ai4ld search candidate "$first"
 批量筛选遇到本地存储故障时，命令退出 1，stdout 为空。stderr 保留此前的交付警告，错误诊断含 `session_id`。若在逐项处理期间失败，`failed_id` 标明失败的请求 ID，`settled` 列出此前已结算的回执。
 
 首次收录或后续选入、检索带来新增适用目标时，文献变更和补全责任同时保存。选入回执中的 `completion_id` 和 `delivery` 表示本次补全和交付情况，无新增责任时为空。若同批晋升归并前后分别产生了补全责任，后续交付列在同一回执的 `additional_deliveries` 中。接管成功后即可取得文献 UUID，无需等补全结束。交付受阻或无法确认时保留已收录结果并给出警告。检索概要的 `first_delivery_problem` 给出首项交付问题的补全 ID。用 `completion history "$paper_id"` 查看各次结局，必要时用 `library complete "$paper_id"` 接续。单纯重选和其他联网操作不会重放遗留任务。整体删除调查会停止后续筛选和在途查证，已经提交的文献、笔记和补全继续保留。
+
+### 用 OpenCitations 追踪引用两端
+
+每次用 DOI、PMID 或 OMID 指定一项种子，支持 `--background`，不应用关注来源。OMID 使用 `br/` 加数字，保留前导零。`references` 检查种子是否位于 `citing` 端，列出种子引用的文献。`citations` 检查种子是否位于 `cited` 端，列出引用种子的文献。
+
+```sh
+ai4ld search citation "$session_id" --provider opencitations --doi 10.7717/peerj-cs.421 --direction references --limit 3
+ai4ld search citation "$session_id" --provider opencitations --pmid 33817056 --direction citations
+ai4ld search citation "$session_id" --provider opencitations --omid br/06101801781 --direction references
+ai4ld search show "$search_id"
+ai4ld search relations "$search_id" --offset 0 --limit 20
+```
+
+Index 一次返回整个数组。`groups[].total` 记录原始数组长度，未取得有效响应时为 `null`。`--limit` 按原生次序截取，默认不限。`retrieved` 记录实际保留的条目数，`limited` 表示有后续条目被截去。关系的 `group`、`page` 和 `index` 从 0 起，展示分页不改变原位置。重复 OCI、错误种子、缺失端点、缺失 OCI 或异常项会占用名额，见 `problem`。种子错位的条目不能证明该方向的引用。
+
+`oci` 标识引用本身。`citing` 和 `cited` 分别保留原文 `raw` 与有序 `identifiers`，同一端可有多个 DOI。`creation` 和 `timespan` 保留服务给出的日期精度与间隔。`journal_sc` 和 `author_sc` 分别表示期刊和作者自引，`false` 表示明确否定，`null` 表示未知。
+
+有效空数组和仅有关系的检索均可完成。OpenCitations 不自动查证端点，文献结果和新增候选数均为零，也不触发入库或补全。若在被引端看到 `10.7717/peerj-cs.163`，可主动执行 `ai4ld search exact "$session_id" --provider crossref --doi 10.7717/peerj-cs.163`。这次查证有独立的 `search_id`，原检索的关系和未解析数保持不变。
 
 ### 沿 OpenAlex 引用链或相似性继续检索
 

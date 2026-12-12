@@ -1,6 +1,6 @@
 use crate::{print_result, print_value};
 use ai4ld_core::library::search::{Decision, Page, Query};
-use ai4ld_core::provider::{openalex::Citation, pages::TargetKey};
+use ai4ld_core::provider::{openalex::Citation, opencitations, pages::TargetKey};
 use ai4ld_core::{library::Library, resolve_directory};
 use clap::Subcommand;
 use std::{path::Path, process::ExitCode};
@@ -29,15 +29,30 @@ pub enum Search {
         #[arg(long)]
         background: bool,
     },
-    /// 查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
+    /// 查询 OpenAlex 或 OpenCitations 引用关系。OpenCitations 仅记录关系，端点可另行精查
+    #[command(group = clap::ArgGroup::new("seed").required(true).args(["doi","work_id","pmid","omid"]))]
     Citation {
+        #[arg(long, value_parser=["openalex","opencitations"])]
+        provider: String,
+        /// OpenCitations 种子 PMID
+        #[arg(long)]
+        pmid: Option<String>,
+        /// OpenCitations 种子 OMID，格式为 br/数字
+        #[arg(long)]
+        omid: Option<String>,
         #[command(flatten)]
         options: RelationOptions,
         #[arg(long, value_enum)]
         direction: Direction,
     },
     /// 查询 OpenAlex 相关 Works，仅表示相似性
-    Related(RelationOptions),
+    #[command(group = clap::ArgGroup::new("seed").required(true).args(["doi","work_id"]))]
+    Related {
+        #[arg(long, value_parser=["openalex"])]
+        provider: String,
+        #[command(flatten)]
+        options: RelationOptions,
+    },
     /// 按原始顺序读取关系、原始参考条目和未解析端点
     Relations {
         search_id: Uuid,
@@ -149,23 +164,25 @@ pub enum Provider {
 
 #[derive(Clone, clap::ValueEnum)]
 pub enum Direction {
-    /// 种子引用的 Works
+    /// OpenCitations 出向参考文献
+    References,
+    /// OpenCitations 入向施引文献
+    Citations,
+    /// OpenAlex 种子引用的 Works
     ReferencedWorks,
-    /// 引用种子的 Works
+    /// OpenAlex 引用种子的 Works
     Cites,
-    /// 参考条目原文及提供方链接，不生成候选
+    /// OpenAlex 参考条目原文及提供方链接，不生成候选
     RawReferences,
 }
 
 #[derive(clap::Args)]
 pub struct RelationOptions {
     session_id: Uuid,
-    #[arg(long, value_parser=["openalex"])]
-    provider: String,
     /// 种子自身的 DOI
-    #[arg(long, required_unless_present = "work_id", conflicts_with = "work_id")]
+    #[arg(long)]
     doi: Option<String>,
-    /// 种子 Work ID 或 OpenAlex Work URL
+    /// 仅 OpenAlex，种子 Work ID 或 Work URL
     #[arg(long)]
     work_id: Option<String>,
     /// 最多取得的原始关系数，默认不限
@@ -177,10 +194,52 @@ pub struct RelationOptions {
 }
 
 impl RelationOptions {
-    fn seed(&self) -> TargetKey {
+    fn openalex_seed(&self) -> TargetKey {
         match &self.doi {
             Some(d) => TargetKey::Doi(d.clone()),
             None => TargetKey::WorkId(self.work_id.clone().unwrap()),
+        }
+    }
+
+    fn citation(
+        &self,
+        provider: &str,
+        direction: Direction,
+        pmid: Option<String>,
+        omid: Option<String>,
+    ) -> Query {
+        use clap::CommandFactory;
+        let invalid = || -> ! {
+            crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,
+            "OpenCitations 支持 references、citations 和 DOI、PMID 或 OMID。OpenAlex 支持 referenced-works、cites、raw-references 和 DOI 或 Work ID").exit()
+        };
+        let limit = self.limit;
+        match provider {
+            "openalex" if pmid.is_none() && omid.is_none() => Query::OpenAlexCitation {
+                seed: self.openalex_seed(),
+                limit,
+                direction: match direction {
+                    Direction::ReferencedWorks => Citation::ReferencedWorks,
+                    Direction::Cites => Citation::Cites,
+                    Direction::RawReferences => Citation::RawReferences,
+                    _ => invalid(),
+                },
+            },
+            "opencitations" => Query::OpenCitationsCitation {
+                seed: match (&self.doi, pmid, omid) {
+                    (Some(doi), _, _) => opencitations::Seed::Doi(doi.clone()),
+                    (_, Some(id), _) => opencitations::Seed::Pmid(id),
+                    (_, _, Some(id)) => opencitations::Seed::Omid(id),
+                    _ => invalid(),
+                },
+                direction: match direction {
+                    Direction::References => opencitations::Direction::References,
+                    Direction::Citations => opencitations::Direction::Citations,
+                    _ => invalid(),
+                },
+                limit,
+            },
+            _ => invalid(),
         }
     }
 }
@@ -317,6 +376,12 @@ impl Search {
                     "execution":"默认同步，不设限量。--limit 按原始关系计数，重复和未解析端点占用名额",
                     "limitations":"原始条目不生成候选。用 search relations 查看原文、标识和未解析原因。出向列表最多 5000 项，施引续页需要 Key"
                 },{
+                    "provider":"opencitations","kind":"citation","one_of":["doi","pmid","omid"],
+                    "usage":"search citation <SESSION_ID> --provider opencitations (--doi <DOI> | --pmid <PMID> | --omid br/<数字>) --direction <references|citations> [--limit N] [--background]",
+                    "scope":"references 查种子引用的对象，citations 查引用种子的对象。不限制出版来源。可从标准输入设置 config provider set opencitations-token",
+                    "execution":"默认同步，Index 整表返回。--limit 按原始顺序截取，重复、缺标识和未解析项也计数。匿名与带 Token 请求共享每 IP 每分钟 180 次限速",
+                    "limitations":"仅保存引用关系，不生成候选或自动查证。用 search relations 查看两端标识和问题，选定 DOI 可另发 search exact"
+                },{
                     "provider":"openalex","kind":"related","one_of":["work_id","doi"],
                     "usage":"search related <SESSION_ID> --provider openalex (--work-id <WORK_ID> | --doi <DOI>) [--limit <N>] [--background]",
                     "scope":"按单个种子读取 OpenAlex related_works，不限制出版来源",
@@ -341,19 +406,12 @@ impl Search {
                     ai4ld_core::run::search(session_id, query, background)
                 }))
             }
-            Self::Citation { options, direction } => print_result(library.and_then(|_| {
-                ai4ld_core::run::search(options.session_id,Query::OpenAlexCitation {
-                    seed: options.seed(),
-                    direction: match direction {
-                        Direction::ReferencedWorks => Citation::ReferencedWorks,
-                        Direction::Cites => Citation::Cites,
-                        Direction::RawReferences => Citation::RawReferences,
-                    },
-                    limit:options.limit,
-                }, options.background)
+            Self::Citation { options, direction,provider,pmid,omid } => print_result(library.and_then(|_| {
+                let query=options.citation(&provider,direction,pmid,omid);
+                ai4ld_core::run::search(options.session_id,query,options.background)
             })),
-            Self::Related(options) => print_result(library.and_then(|_| {
-                ai4ld_core::run::search(options.session_id, Query::OpenAlexRelated {seed:options.seed(),limit:options.limit}, options.background)
+            Self::Related {options,..} => print_result(library.and_then(|_| {
+                ai4ld_core::run::search(options.session_id, Query::OpenAlexRelated {seed:options.openalex_seed(),limit:options.limit}, options.background)
             })),
             Self::Relations {search_id,page} => print_value(library.and_then(|lib|lib.search_relations(search_id,page.into()))),
             Self::Status { search_id } => {

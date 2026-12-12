@@ -592,9 +592,12 @@ async fn cites_records_incoming_works_in_order_without_default_scope() {
     assert!(summary.limited);
     assert_eq!((summary.retrieved, summary.new_candidates), (1, 1));
     let rel = lib.search_relations(id, Page::default()).unwrap().remove(0);
-    assert_eq!(rel.seed_work_id, "W2741809807");
+    assert_eq!(openalex_endpoints(&rel).seed_work_id, "W2741809807");
     assert_eq!(rel.direction, "incoming");
-    assert_eq!(rel.work_id.as_deref(), Some("W3137875885"));
+    assert_eq!(
+        openalex_endpoints(&rel).work_id.as_deref(),
+        Some("W3137875885")
+    );
     let result = lib.search_result(rel.result_id.unwrap()).unwrap();
     assert_eq!(result.result.title.as_deref(), Some("Citing article"));
     assert_eq!(
@@ -641,15 +644,18 @@ async fn raw_references_preserve_unresolved_text_and_duplicate_links_after_resta
     let rows = again.search_relations(id, Page::default()).unwrap();
     assert_eq!(rows.len(), 3);
     assert_eq!(
-        rows[0].raw_reference_string.as_deref(),
+        openalex_endpoints(&rows[0]).raw_reference_string.as_deref(),
         Some("Unmatched text")
     );
     assert_eq!(rows[0].problem, Some(pages::Problem::MissingWork));
     assert_eq!(
-        rows[1].raw_doi.as_deref(),
+        openalex_endpoints(&rows[1]).raw_doi.as_deref(),
         Some("https://doi.org/10.1234/original")
     );
-    assert_eq!(rows[1].work_id, rows[2].work_id);
+    assert_eq!(
+        openalex_endpoints(&rows[1]).work_id,
+        openalex_endpoints(&rows[2]).work_id
+    );
     assert_eq!(rows[2].index, 2);
     assert!(rows.iter().all(|r| r.result_id.is_none()
         && r.direction == "outgoing"
@@ -713,7 +719,14 @@ async fn outgoing_resolution_keeps_original_slots_for_repeated_and_missing_targe
         (4, 3, 2)
     );
     let rows = lib.search_relations(id, Page::default()).unwrap();
-    assert_eq!(rows[1].work_id.as_deref(), Some("W2"));
+    let counts = serde_json::to_value(&summary).unwrap();
+    assert_eq!(counts["relations"], 4);
+    assert_eq!(counts["unresolved_relations"], 1);
+    let original = serde_json::to_value(&rows[3]).unwrap();
+    assert_eq!(original["group"], 0);
+    assert_eq!(original["page"], 0);
+    assert_eq!(original["index"], 3);
+    assert_eq!(openalex_endpoints(&rows[1]).work_id.as_deref(), Some("W2"));
     assert!(rows[1].result_id.is_none());
     assert_eq!(rows[1].problem, Some(pages::Problem::UnresolvedWork));
     let results = lib.search_results(id, false, Page::default()).unwrap();
@@ -764,7 +777,7 @@ async fn related_keeps_similarity_even_when_resolution_fails() {
         .remove(0);
     assert_eq!(rel.basis, "related_works");
     assert_eq!(rel.direction, "related");
-    assert_eq!(rel.work_id.as_deref(), Some("W3"));
+    assert_eq!(openalex_endpoints(&rel).work_id.as_deref(), Some("W3"));
     assert_eq!(
         rel.problem,
         Some(pages::Problem::Transport(
@@ -1484,4 +1497,270 @@ async fn local_search_failure_retains_committed_pages_and_its_cause() {
             .contains("rejected page")
     );
     assert!(status.finished_at_ms.is_some());
+}
+
+fn openalex_endpoints(relation: &pages::Relation) -> &openalex::Endpoints {
+    match &relation.native {
+        pages::RelationEvidence::OpenAlex(e) => e,
+        _ => panic!("expected OpenAlex endpoints"),
+    }
+}
+
+#[tokio::test]
+async fn opencitations_references_retain_both_endpoints_until_explicit_doi_lookup() {
+    use serde_json::{json, to_value};
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let query = serde_json::from_value(json!({
+        "kind": "opencitations_citation", "seed": {"doi":"doi:10.7717/PeerJ-CS.421"},
+        "direction":"references"
+    }))
+    .unwrap();
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            let (req, reply) = wire.recv().await.unwrap();
+            assert_eq!(
+                req.url().path(),
+                "/index/v2/references/doi:10.7717%2Fpeerj-cs.421"
+            );
+            // Index v2 response to 10.7717/peerj-cs.421, first row.
+            reply
+                .send(Ok(response(200, opencitations::REFERENCES_SAMPLE)))
+                .unwrap();
+        }
+    );
+    let summary = done.unwrap();
+    assert_eq!(summary.state, State::Completed);
+    assert_eq!(
+        (
+            summary.relations,
+            summary.unresolved_relations,
+            summary.valid,
+            summary.distinct_candidates
+        ),
+        (1, 1, 0, 0)
+    );
+    let lib = Library::in_app_dir(tmp.path());
+    assert!(lib.list().unwrap().is_empty());
+    assert!(
+        lib.search_results(id, false, Page::default())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(lib.candidates(session, Page::default()).unwrap().is_empty());
+    let history = || to_value(lib.search_relations(id, Page::default()).unwrap()).unwrap();
+    let before = history();
+    let r = &before[0];
+    assert_eq!(r["direction"], "outgoing");
+    assert_eq!(r["oci"], "06101801781-06101802023");
+    assert_eq!(
+        r["citing"]["identifiers"][2],
+        json!({"namespace":"openalex","value":"W3134956838"})
+    );
+    assert_eq!(
+        r["cited"]["identifiers"][2]["value"],
+        "10.7287/peerj.preprints.26727v1"
+    );
+    assert_eq!(r["creation"], "2021-03-10");
+    assert_eq!(r["timespan"], "P2Y5M21D");
+    assert_eq!(r["journal_sc"], true);
+    assert_eq!(r["author_sc"], false);
+    let doi = r["cited"]["identifiers"][3]["value"].as_str().unwrap();
+    let exact = Query::CrossrefExact {
+        doi: vec![doi.into()],
+    };
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, Uuid::new_v4(), exact, &client, Wait::default()),
+        async {
+            let (req, reply) = wire.recv().await.unwrap();
+            assert_eq!(req.url().path(), "/works/10.7717%2Fpeerj-cs.163");
+            reply.send(Ok(response(200,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.7717/peerj-cs.163","type":"journal-article","title":["Article"]}}"#))).unwrap();
+        }
+    );
+    assert_eq!(done.unwrap().new_candidates, 1);
+    assert_eq!(history(), before);
+    assert_eq!(
+        lib.search_history(session, Page::default()).unwrap().len(),
+        2
+    );
+    assert!(wire.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn opencitations_incoming_validates_seed_and_keeps_unresolved_slots_under_limit() {
+    use serde_json::{json, to_value};
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    for (seed, path) in [
+        (
+            json!({"doi":"10.7717/PeerJ-CS.421"}),
+            "doi:10.7717%2Fpeerj-cs.421",
+        ),
+        (json!({"pmid":"33817056"}), "pmid:33817056"),
+        (json!({"omid":"br/06101801781"}), "omid:br%2F06101801781"),
+    ] {
+        let id = Uuid::new_v4();
+        let query = serde_json::from_value(json!({
+            "kind":"opencitations_citation","direction":"citations", "seed":seed,"limit":5
+        }))
+        .unwrap();
+        let (done, ()) = tokio::join!(
+            lib.execute_search(session, id, query, &client, Wait::default()),
+            async {
+                let (req, reply) = wire.recv().await.unwrap();
+                assert_eq!(req.url().path(), format!("/index/v2/citations/{path}"));
+                reply.send(Ok(response(200,br#"[
+                  {"oci":"060264249-06101801781","citing":"omid:br/060264249 doi:10.48366/r109904","cited":"omid:br/06101801781 doi:10.7717/peerj-cs.421 pmid:33817056","creation":"2021","timespan":"P0Y","journal_sc":"","author_sc":"no"},
+                  {"oci":"060264249-06101801781","citing":"omid:br/060264249","cited":"omid:br/06101801781 doi:10.7717/peerj-cs.421 pmid:33817056"},
+                  {"oci":"06101801781-060264249","citing":"omid:br/06101801781 doi:10.7717/peerj-cs.421 pmid:33817056","cited":"omid:br/060264249"},
+                  {"oci":"0610123-06101801781","citing":"","cited":"omid:br/06101801781 doi:10.7717/peerj-cs.421 pmid:33817056"},
+                  null,
+                  {"oci":"06103952512-06101801781","citing":"omid:br/06103952512","cited":"omid:br/06101801781 doi:10.7717/peerj-cs.421 pmid:33817056"}
+                ]"#))).unwrap();
+            }
+        );
+        let summary = done.unwrap();
+        assert_eq!(summary.state, State::Partial);
+        assert_eq!(
+            (
+                summary.retrieved,
+                summary.relations,
+                summary.unresolved_relations,
+                summary.valid
+            ),
+            (5, 5, 5, 0)
+        );
+        assert!(summary.limited);
+        let detail = lib.search(id).unwrap();
+        assert_eq!(detail.groups[0].total, Some(6));
+        assert_eq!(to_value(detail.query).unwrap()["seed"], seed);
+        let rows = to_value(lib.search_relations(id, Page::default()).unwrap()).unwrap();
+        assert_eq!(rows[0]["direction"], "incoming");
+        assert_eq!(rows[0]["creation"], "2021");
+        assert_eq!(rows[0]["author_sc"], false);
+        assert!(rows[0]["journal_sc"].is_null());
+        assert_eq!(rows[1]["problem"], "duplicate");
+        assert_eq!(rows[2]["problem"], "unexpected_seed");
+        assert_eq!(rows[3]["problem"], "missing_endpoint");
+        assert_eq!(rows[4]["problem"], "invalid_response");
+        assert_eq!(
+            lib.search_relations(
+                id,
+                Page {
+                    offset: 4,
+                    limit: 1
+                }
+            )
+            .unwrap()[0]
+                .index,
+            4
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn opencitations_only_a_successful_array_can_confirm_an_empty_search() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    for (status, body) in [
+        (404, b"[]".as_slice()),
+        (200, br#"{"error":"unavailable"}"#),
+        (200, br#"[{"error":"invalid identifier"}]"#),
+        (200, b"<html>maintenance</html>"),
+        (200, b""),
+        (200, b"[1,null,{}]"),
+        (200, b"[]"),
+    ] {
+        let id = Uuid::new_v4();
+        let query = Query::OpenCitationsCitation {
+            seed: opencitations::Seed::Omid("br/06101801781".into()),
+            direction: opencitations::Direction::References,
+            limit: None,
+        };
+        let (done, ()) = tokio::join!(
+            lib.execute_search(session, id, query, &client, Wait::default()),
+            async {
+                if status == 200 && body == b"[]" {
+                    wire.recv()
+                        .await
+                        .unwrap()
+                        .1
+                        .send(Ok(response(503, b"down")))
+                        .unwrap();
+                }
+                wire.recv()
+                    .await
+                    .unwrap()
+                    .1
+                    .send(Ok(response(status, body)))
+                    .unwrap();
+            }
+        );
+        let summary = done.unwrap();
+        let group = &lib.search(id).unwrap().groups[0];
+        if status == 200 && body == b"[]" {
+            assert_eq!(summary.state, State::Completed);
+            assert_eq!(group.total, Some(0));
+        } else {
+            assert_eq!(summary.state, State::Failed);
+            assert_eq!(group.total, None);
+            assert!(summary.first_problem.is_some());
+        }
+        assert_eq!(summary.relations, 0);
+    }
+}
+
+#[tokio::test]
+async fn opencitations_outgoing_never_accepts_reversed_seeds_or_malformed_claims_as_verified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let query = Query::OpenCitationsCitation {
+        seed: opencitations::Seed::Pmid("33817056".into()),
+        direction: opencitations::Direction::References,
+        limit: None,
+    };
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            wire.recv()
+                .await
+                .unwrap()
+                .1
+                .send(Ok(response(
+                    200,
+                    br#"[
+                {"oci":"06101802023-06101801781","cited":"pmid:33817056","citing":"pmid:33816816"},
+                {"oci":"bad","citing":"pmid:33817056","cited":"pmid:33816816"},
+                {"citing":"pmid:33817056","cited":"pmid:33816816"},
+                {"oci":"06101801781-06101802023","citing":"pmid:33817056","cited":"pmid:33816816"},
+                {"error":"upstream unavailable"}
+            ]"#,
+                )))
+                .unwrap();
+        }
+    );
+    assert_eq!(done.unwrap().state, State::Partial);
+    use pages::Problem::*;
+    let rows = lib.search_relations(id, Page::default()).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.problem).collect::<Vec<_>>(),
+        [
+            Some(UnexpectedSeed),
+            Some(InvalidResponse),
+            Some(MissingOci),
+            None,
+            Some(InvalidResponse)
+        ]
+    );
 }

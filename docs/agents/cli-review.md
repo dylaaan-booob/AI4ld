@@ -19,11 +19,21 @@ scripts/review-cli "$sha" --case offline_select_shares_uuid_and_completion_acros
 ```
 
 - 省略参数或传 `--offline` 运行默认组。Cargo 会列出忽略的用例。
-- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex 或 Crossref。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
+- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref 或 OpenCitations。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
 - `--stress` 单独运行 Run ID 并发压力用例。在线和压力组均不进入默认 CI。
 - `--case` 按 libtest 完整名称精确运行，包括被忽略的用例。名称不存在时返回用法错误。指定联网或压力用例会实际运行它。
 
 按输出中的提交 SHA、测试目标和名称记录结果，区分通过、失败、忽略和未被选中的用例。测试失败后仍执行后续组，最终返回非零。脚本不重试。联网失败时保留原查询与原因，明确区分原用例复测和更换样本的对照结果。若另行使用获授权的访问配置，通过隔离 HOME 中的正式配置命令从标准输入设置，避免记录含邮箱的配置回执，结束后清理临时环境。
+
+### OpenCitations 验收
+
+```sh
+scripts/review-cli "$sha" --case opencitations_cli_validates_locally_and_cancels_or_deletes_inflight_searches \
+  --case offline_opencitations_reloads_relations_and_rejects_a_late_response_after_cli_deletion \
+  --case online_opencitations_native_seeds_and_explicit_crossref_followup
+```
+
+前两例离线。第一例使用预置服务冷却和真实 IPC 检查参数、取消及删除。第二例由受控传输交给 Search 写入关系，以真实 CLI 回读并在第二次响应到达前删除调查。在线例匿名查询 DOI `10.7717/peerj-cs.421`、PMID `33817056` 和 OMID `br/06101801781` 的两个方向，逐次取前三条，再主动向 Crossref 查证引用端点。上游顺序变化可能影响样本。Token 请求头、共享节奏与冷却恢复由 `cargo test --locked -p ai4ld-core --lib opencitations` 受控验证。
 
 ## 一次性复现
 

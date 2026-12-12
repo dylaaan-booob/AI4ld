@@ -58,9 +58,12 @@ CREATE TABLE IF NOT EXISTS candidate_versions (
 CREATE INDEX IF NOT EXISTS declarations_by_candidate ON candidate_versions(candidate_id);
 CREATE TABLE IF NOT EXISTS search_relations (
     search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    source_group INTEGER NOT NULL,
+    source_page INTEGER NOT NULL,
     position INTEGER NOT NULL,
+    resolved INTEGER NOT NULL,
     detail TEXT NOT NULL,
-    PRIMARY KEY(search_id,position)
+    PRIMARY KEY(search_id,source_group,source_page,position)
 );
 CREATE TABLE IF NOT EXISTS candidate_verifications (
     result_id BLOB PRIMARY KEY NOT NULL REFERENCES search_results(result_id) ON DELETE CASCADE,
