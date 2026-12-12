@@ -235,7 +235,16 @@ impl Library {
     }
 
     fn reader(&self) -> Result<Option<Connection>> {
-        self.open_existing(OpenFlags::SQLITE_OPEN_READ_ONLY)
+        // With macOS system SQLite, a concurrent READ_ONLY transaction can
+        // make BEGIN IMMEDIATE on another connection fail with IOERR_LOCK
+        // (EBADF). Use the same open mode without CREATE and forbid writes
+        // on this connection. SQLite still opens read-only files read-only.
+        let db = self.open_existing(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        if let Some(db) = &db {
+            db.pragma_update(None, "query_only", true)
+                .map_err(|e| self.problem(e))?;
+        }
+        Ok(db)
     }
 
     fn open_existing(&self, flags: OpenFlags) -> Result<Option<Connection>> {
