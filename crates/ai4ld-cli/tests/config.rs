@@ -296,3 +296,17 @@ fn source_lists_preserve_order_normalize_identifiers_and_replace_only_requested_
     assert_eq!(text(&s, GET), format!("{}\n", s.path("other").display()));
     assert!(fs::read_to_string(path).unwrap().contains("other = 42"));
 }
+
+#[test]
+fn updating_sources_preserves_unrelated_keys_in_the_same_table() {
+    let s = Sandbox::new();
+    let path = s.path(FILE);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "[sources]\nother = 42\n").unwrap();
+    let shown = s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
+    assert_eq!(
+        shown,
+        serde_json::json!({"issn":["0028-0836"],"conference":[]})
+    );
+    assert!(fs::read_to_string(path).unwrap().contains("other = 42"));
+}

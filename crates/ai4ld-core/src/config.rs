@@ -9,7 +9,7 @@ use std::{
 struct Settings {
     research_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sources: Option<Sources>,
+    sources: Option<SourceSettings>,
     #[serde(flatten)]
     other: toml::Table,
 }
@@ -146,6 +146,14 @@ pub(crate) fn check_research_dir(target: &Path) -> Result<()> {
     ))
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct SourceSettings {
+    #[serde(flatten)]
+    known: Sources,
+    #[serde(flatten)]
+    other: toml::Table,
+}
+
 #[derive(Default, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Sources {
@@ -191,7 +199,7 @@ impl Sources {
     }
 
     pub(crate) fn read(path: &Path) -> Result<Self> {
-        read(path)?.sources.unwrap_or_default().checked(path)
+        read(path)?.sources.unwrap_or_default().known.checked(path)
     }
 }
 
@@ -204,17 +212,17 @@ pub fn set_sources(issn: Option<Vec<String>>, conference: Option<Vec<String>>) -
     let error = || Error::new(ErrorKind::Config, "无法保存关注来源", &path);
     let _lock = storage::write_lock(&path).map_err(|e| error().because(e))?;
     let mut settings = read(&path)?;
-    let previous = settings.sources.take().unwrap_or_default();
+    let previous = &mut settings.sources.get_or_insert_default().known;
     let value = Sources {
         issn: issn.unwrap_or_else(|| previous.issn.clone()),
         conference: conference.unwrap_or_else(|| previous.conference.clone()),
     }
     .checked(&path)?;
-    if value == previous {
+    if value == *previous {
         return Ok(value);
     }
-    settings.sources = Some(value);
+    *previous = value;
     let contents = toml::to_string(&settings).map_err(|e| error().because(e))?;
     storage::publish(&path, contents.as_bytes()).map_err(|e| error().because(e))?;
-    Ok(settings.sources.unwrap())
+    Ok(settings.sources.unwrap().known)
 }

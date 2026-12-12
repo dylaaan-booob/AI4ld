@@ -43,6 +43,7 @@ fn invalid(message: &str) -> Error {
         cause: None,
         run_id: None,
         search_id: None,
+        completion_id: None,
     }
 }
 
