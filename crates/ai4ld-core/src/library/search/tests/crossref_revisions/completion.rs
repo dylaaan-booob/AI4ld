@@ -301,3 +301,56 @@ async fn automatic_completion_joins_two_preprints_only_after_the_common_revision
             .is_empty()
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn crossref_revision_hit_does_not_cover_a_native_sibling_or_fill_a_newer_abstract() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let row = search(&lib, s, &[late()]).await.remove(0);
+    let id = select(&lib, s, row.candidate_id.unwrap())
+        .await
+        .paper_id
+        .unwrap();
+    native(&lib, s, ppr(true)).await;
+    let (done, _) = probe(
+        &lib,
+        id,
+        refresh(EARLY),
+        &[(200, &hit(early())), (200, OA_EMPTY)],
+    )
+    .await;
+    assert_eq!(done.state, State::Completed, "{done:?}");
+    let p = lib.get(EARLY).unwrap();
+    assert!(p.bibliography.abstract_text.is_none());
+    assert_eq!(p.title, "Later");
+    let core = json!({"hitCount":1,"resultList":{"result":[ppr(false)]}}).to_string();
+    let (remaining, _) = probe(
+        &lib,
+        id,
+        Mode::Complete,
+        &[
+            (200, core.as_bytes()),
+            (403, b""),
+            (404, b"Resource not found."),
+            (200, OA_EMPTY),
+        ],
+    )
+    .await;
+    assert_eq!(remaining.state, State::Partial, "{remaining:?}");
+    for (attempt, key) in remaining.attempts.iter().zip([PPR1, "PPR:PPR97290"]) {
+        assert_eq!(attempt.target.provider, "europe_pmc");
+        assert_eq!(attempt.target.purpose, "core");
+        assert_eq!(
+            attempt.target.key,
+            LookupTarget::Direct(Identifier::EuropePmc(key.into()))
+        );
+    }
+    assert_eq!(remaining.attempts[0].status, LookupStatus::Matched);
+    assert_eq!(remaining.attempts[1].status, LookupStatus::Failed);
+    let p = lib.get(PPR1).unwrap();
+    assert_eq!(p.paper_id, id);
+    assert_eq!(p.preprints[0].revisions.len(), 3);
+    assert_eq!(p.title, "Later");
+    assert!(p.bibliography.abstract_text.is_none());
+}
