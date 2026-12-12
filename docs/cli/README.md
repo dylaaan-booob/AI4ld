@@ -176,6 +176,7 @@ ai4ld search keyword "$session_id" --provider openalex --scope preprint --search
 
 ```sh
 ai4ld search guide
+ai4ld search exact "$session_id" --provider arxiv --id 1706.03762v1 cond-mat/0207270v1 1706.03762
 ai4ld search exact "$session_id" --provider pmlr --article pmlr-v300-hirose26a https://proceedings.mlr.press/v80/chen18h.html
 ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373
 ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373 10.1038/nature14539
@@ -185,6 +186,10 @@ ai4ld search exact "$session_id" --provider openalex --work-id W2146292423 --doi
 ai4ld search history "$session_id"
 ai4ld search show "$search_id"
 ```
+
+arXiv Exact 使用[原生 Atom API](https://info.arxiv.org/help/api/user-manual.html) 的 `id_list`，无需凭据，不套用期刊或类别范围。`--id` 接受新旧编号、带 `arXiv:` 前缀的编号和 `https://arxiv.org/abs/…` 链接。裸号取最新版，附 `vN` 则精查第 N 次修订。按首次出现顺序去重，每组最多 10 项，同一编号的不同目标分别请求。执行服务按[使用条款](https://info.arxiv.org/help/api/tou.html)共享单连接，间隔至少三秒。上游仍可能限流。
+
+用 `search show` 核对 `targets[].arxiv` 和逐项状态，用 `search result` 核对当时返回的 `source.record_id`、`discovery.version`、落地页及 PDF 入口。`discovery.arxiv` 保留同次修订的类别、题名、署名、comment 和 journal_ref 等声明。遇到 `revision_mismatch`，`target` 是组内从 0 开始的目标下标，`returned` 是实际修订号或 null。错版、异常分页、未经确认的 404 或应用错误均不能确认查无结果。
 
 PMLR Exact 使用[出版方公开文章页](https://proceedings.mlr.press/v300/hirose26a.html)，无需凭据，不套用期刊范围。只接受 `--article`，可混合完整的 BibTeX 键和规范文章 URL，按区分大小写的文章键去重并依次访问。每篇一组，`targets[].pmlr` 给出规范键，`total` 未知。检索、选入核验与补全共享单个并发请求和每秒一次的本地访问节奏。
 
@@ -366,6 +371,8 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 
 预印本声明的正式版 DOI 见 `published_dois`，正式版声明的预印本见 `bibliography.has_preprints`。声明本身不占用目标标识。多条有可靠直接身份的预印本明确指向同一正式 DOI 且没有冲突时，即可共用 UUID 和笔记，正式记录取得前仍不能用该 DOI 查询。共同发表不能证明预印本互为修订或内容相同。若存在竞争声明、版本冲突或多个已有 UUID，文献库保留原有归属。
 
+arXiv 各修订定位同一预印本。`bibliography_revision` 标明当前书目所据的修订。新版书目缺少的摘要或完整作者不会从旧版补入，单独出现的较高版本号和晚到的旧版也不会替换当前书目。`published` 提供首发证据，`updated` 对应实际返回的修订。新版更正首发日期后会重新计算时间线，旧依据标记为 `corrected_by_source`。不会按编号推造 DataCite DOI，也不会仅凭首发日期补入 v1。
+
 仅有预印本时，`list` 和 `show` 采用首次收录的合格记录作为当前书目，题名、作者、摘要、主要身份和出版日期都取自这条记录。其他记录的可靠证据可以改变首次公开日期。取得正式版且版本声明、双方身份与出版类型均核实后，当前书目改用正式版，原 UUID 和笔记保持不变。正式版先收录时适用相同的归属规则。加上 `--abstract` 可查看各版本已有的摘要。
 
 出版方确认的无 DOI 的 PMLR 文章可单独收录。文章链接可用于查询，单凭托管位置无法确认身份。关联 arXiv 时，文献库核对原生会议与年份声明（`preprints[].arxiv_claims`），并要求官方卷中规范化题名和完整有序作者唯一匹配且指向该文章。若已通过其他来源关联 arXiv，后到的 PMLR 文章键也须与该预印本的题名和作者逐项核验。核验通过后，`bibliography.conference_match` 记录双方身份、会议、年份和卷地址。声明矛盾或匹配不唯一时仍可查询已确认的正式记录。
@@ -383,6 +390,7 @@ ai4ld library refresh "$paper_id" --doi 10.1038/nature12373
 ai4ld library refresh "$paper_id" --reverse 10.3390/su16177745 --wait
 ai4ld library refresh "$paper_id" --openalex-doi 10.7717/peerj.4375
 ai4ld library refresh "$paper_id" --work-id W2741809807
+ai4ld library refresh "$paper_id" --arxiv 1706.03762 --wait
 ai4ld library refresh "$paper_id" --pmlr pmlr-v300-hirose26a --wait
 ai4ld completion history "$paper_id" --limit 20 --offset 0
 ai4ld completion status "$completion_id"
@@ -391,6 +399,8 @@ ai4ld completion cancel "$completion_id"
 ```
 
 `complete` 按出版记录补缺。PMLR 正式出版记录按文章键查证。合格的 Exact 或选入核验可满足该目标，缺少摘要或 DOI 不会重复触发查证。根据自身 DOI 向适用的 Crossref 或 OpenAlex 查证。正式版 `has-preprint` 指向 arXiv DataCite DOI 时，`relations` 保留规范化 DOI，`has_preprints` 保留 arXiv 身份。声明本身不占用该身份，也不会把平台标识提交给 Crossref。该预印本的 DOI 经核实成为直接标识后，可按 DOI 向 OpenAlex 查 Work，自动补全跳过该 DataCite DOI 的 Crossref 精查。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
+
+选入指定 arXiv 修订后，仅在裸号尚无可靠覆盖时自动查证最新版。原生查询按编号分别记录裸号 `exact` 和指定修订 `exact:vN` 的覆盖。字段缺口见 `discovery.gaps`，查证成功后仍可能缺少摘要。正式记录明确声明的 arXiv 身份也会触发原生查证。OpenAlex 的 Work、预印本 DOI 和 arXiv 的原生查证各自判断覆盖。原生记录新增的正式 DOI 声明可继续触发 Crossref 查证。
 
 正式版尚未关联预印本时，补全会用 Crossref 的 [relation.type 和 relation.object 过滤](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/)反查正式 DOI。每条结果都须有指向目标 DOI 的 `is-preprint-of`，还要核实预印本自身 DOI、类型和当前归属。正式版的 `has-preprint` 和预印本的 `is-preprint-of` 可触发对所指 DOI 的定向精查。精查与反查各自记录覆盖。已经关联预印本后仍接受新声明，默认不再主动反查。
 
@@ -404,6 +414,7 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 | `--reverse` | Crossref 正式 DOI 反查 |
 | `--openalex-doi` | OpenAlex 按自身 DOI 查 Work |
 | `--work-id` | OpenAlex 按已关联的 Work ID 精查 |
+| `--arxiv` | arXiv 裸号刷新最新版，附 `vN` 重查已有对应精查覆盖的修订 |
 | `--pmlr` | PMLR 按已确认的文章键或规范文章 URL 精查 |
 
 普通读取、修改笔记和重启均不发起补全。每批写入时重新核实原 UUID 和记录归属。指定刷新只强制查询所选目标，执行期间新增的适用目标按补缺规则继续处理。已删除的文献即使以相同 DOI 重新收录，也不会接收原补全的迟到证据。内部查证不会在调查中新增 Search。

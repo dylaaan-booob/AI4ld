@@ -19,11 +19,21 @@ scripts/review-cli "$sha" --case offline_select_shares_uuid_and_completion_acros
 ```
 
 - 省略参数或传 `--offline` 运行默认组。Cargo 会列出忽略的用例。
-- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref、OpenCitations 或 PMLR。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
+- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref、OpenCitations、arXiv 或 PMLR。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
 - `--stress` 单独运行 Run ID 并发压力用例。在线和压力组均不进入默认 CI。
 - `--case` 按 libtest 完整名称精确运行，包括被忽略的用例。名称不存在时返回用法错误。指定联网或压力用例会实际运行它。
 
 按输出中的提交 SHA、测试目标和名称记录结果，区分通过、失败、忽略和未被选中的用例。测试失败后仍执行后续组，最终返回非零。脚本不重试。联网失败时保留原查询与原因，明确区分原用例复测和更换样本的对照结果。若另行使用获授权的访问配置，通过隔离 HOME 中的正式配置命令从标准输入设置，避免记录含邮箱的配置回执，结束后清理临时环境。
+
+### arXiv 验收
+
+```sh
+scripts/review-cli "$sha" --case arxiv_exact_guide_and_local_validation_distinguish_revisions \
+  --case offline_arxiv_revision_select_refresh_and_history_across_processes \
+  --case online_arxiv_latest_select_then_verify_v1
+```
+
+前两例离线。跨目录用例由受控 Atom 写入候选，在隔离 HOME 预置服务冷却，验证真实 CLI 的选入、补全交付、指定修订刷新及失败结局。在线例通过公开 API 按裸号查 `1706.03762`，选入后再精查 `1706.03762v1`。运行期间避免并发使用 arXiv 旧版 API。限流时记录原样本和已完成步骤。执行 `cargo test --locked -p ai4ld-core --lib arxiv` 可核对受控的修订匹配、晋升、日期更正、单连接限速及请求共享。
 
 ### OpenCitations 验收
 

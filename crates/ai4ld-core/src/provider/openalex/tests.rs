@@ -622,20 +622,21 @@ async fn completing_a_preprint_promotes_once_and_covers_its_doi_separately_from_
     let (client, mut wire) = controlled(tmp.path());
     let task = lib.execute_completion(p.paper_id, Mode::Complete, &client, Wait::default());
     let (done, ()) = tokio::join!(task, async {
-        for body in [NUMPY,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1109/mcse.2011.37","type":"journal-article"}}"#,NUMPY]{
+        for body in [NUMPY,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1109/mcse.2011.37","type":"journal-article"}}"#,NUMPY,crate::provider::arxiv::EMPTY]{
             let (_,reply)=wire.recv().await.unwrap(); reply.send(Ok(response(200,body))).unwrap();
         }
     });
     let done = done.unwrap();
     assert_eq!(done.state, State::Completed);
-    assert_eq!(done.attempts.len(), 3);
+    assert_eq!(done.attempts.len(), 4);
+    assert_eq!(done.attempts[3].target.provider, "arxiv");
     assert_eq!(
         done.attempts[0].satisfied[0].version,
         Identifier::Doi(journal.into())
     );
     let paper = lib.get(journal).unwrap();
     assert_eq!(paper.paper_id, p.paper_id);
-    assert_eq!(paper.preprints[0].bibliography.coverage.len(), 1);
+    assert_eq!(paper.preprints[0].bibliography.coverage.len(), 2);
     assert_eq!(paper.bibliography.coverage.len(), 3);
     drop(wire);
     assert!(

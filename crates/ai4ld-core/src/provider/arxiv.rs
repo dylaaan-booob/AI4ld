@@ -4,6 +4,10 @@ use crate::library::*;
 use roxmltree::{Document, Node};
 use std::{collections::HashSet, time::SystemTime};
 
+#[cfg(test)]
+pub(crate) const EMPTY:&[u8]=br#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:os="http://a9.com/-/spec/opensearch/1.1/">
+  <os:totalResults>0</os:totalResults><os:startIndex>0</os:startIndex><os:itemsPerPage>10</os:itemsPerPage></feed>"#;
+
 const ATOM: &str = "http://www.w3.org/2005/Atom";
 const OS: &str = "http://a9.com/-/spec/opensearch/1.1/";
 
@@ -16,6 +20,12 @@ pub(crate) struct Key {
 impl Key {
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         let (id, revision) = arxiv_id(raw)?;
+        let number = id.rsplit('/').next()?;
+        if !id.starts_with(|c: char| c.is_ascii_alphanumeric())
+            || !(1..=12).contains(&number.get(2..4)?.parse::<u8>().ok()?)
+        {
+            return None;
+        }
         Some(Self {
             id: id.into(),
             revision,
@@ -27,16 +37,17 @@ impl Key {
             None => self.id.clone(),
         }
     }
-    fn identity(&self) -> Identifier {
+    pub(crate) fn identity(&self) -> Identifier {
         Identifier::Arxiv(self.id.clone())
+    }
+    pub(crate) fn purpose(&self) -> String {
+        self.revision
+            .map_or_else(|| "exact".into(), |v| format!("exact:v{v}"))
     }
     pub(crate) fn lookup(&self, status: LookupStatus) -> Lookup {
         Lookup {
             target: LookupTarget::Direct(self.identity()),
-            purpose: match self.revision {
-                Some(v) => format!("exact:v{v}"),
-                None => "exact".into(),
-            },
+            purpose: self.purpose(),
             status,
         }
     }
@@ -192,7 +203,10 @@ fn exact(root: Node<'_, '_>, keys: &[Key], group: &mut Group) -> Result<Vec<Row>
                 .position(|k| k.id == actual.id)
                 .ok_or(Problem::OutOfScope)?;
             if actual.revision.is_none() || (keys[pos].revision.is_some() && keys[pos] != *actual) {
-                return Err(Problem::RevisionMismatch);
+                return Err(Problem::RevisionMismatch {
+                    target: pos,
+                    returned: actual.revision,
+                });
             }
             if ids.iter().flatten().filter(|k| k.id == actual.id).count() != 1 {
                 return Err(Problem::Duplicate);
@@ -247,10 +261,12 @@ fn date(node: Node<'_, '_>, label: &str, revision: Option<u32>) -> Option<Public
     }
     let first = label == "published";
     Some(PublicationEvent {
-        kind: if first {
-            EventKind::Posted
-        } else {
-            EventKind::Revised
+        kind: match (first, revision) {
+            (true, _) => EventKind::Posted,
+            // An observed v1 has no preceding revision. Its updated time
+            // cannot contradict a later correction of the same posting.
+            (false, Some(1)) => EventKind::SourceDate,
+            _ => EventKind::Revised,
         },
         date,
         raw,

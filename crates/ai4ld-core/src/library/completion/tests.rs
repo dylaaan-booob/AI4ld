@@ -801,10 +801,12 @@ async fn a_native_preprint_identity_is_not_a_crossref_doi_target() {
             (200, REVERSE_EMPTY),
             (200, REVERSE_EMPTY),
             (200, OA_EMPTY),
+            (200, arxiv::EMPTY),
         ],
     )
     .await;
     assert_eq!(done.state, State::Completed);
+    assert_eq!(done.attempts.last().unwrap().target.provider, "arxiv");
     assert_eq!(
         lib.get("10.1234/a").unwrap().bibliography.has_preprints[0].value,
         Identifier::Arxiv("2301.01001".into())
@@ -825,8 +827,15 @@ async fn a_native_preprint_identity_is_not_a_crossref_doi_target() {
     .unwrap();
     assert_eq!(lib.get("arxiv:2301.01001").unwrap().paper_id, paper);
     assert_eq!(lib.get(doi).unwrap().paper_id, paper);
-    let (next, _) = probe(&lib, paper, Mode::Complete, &[(200, OA_EMPTY)]).await;
-    assert_eq!(next.attempts.len(), 1);
+    let (next, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(200, OA_EMPTY), (200, arxiv::EMPTY)],
+    )
+    .await;
+    assert_eq!(next.attempts.len(), 2);
+    assert_eq!(next.attempts[1].target.provider, "arxiv");
     assert_eq!(next.attempts[0].target.provider, "openalex");
     assert_eq!(
         next.attempts[0].target.key,

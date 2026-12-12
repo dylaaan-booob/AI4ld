@@ -305,6 +305,9 @@ Options:
       --pmlr <ARTICLE>...
           用 PMLR 文章键或规范文章 URL 刷新已确认的正式出版记录
 
+      --arxiv <ID>...
+          用 arXiv 裸号刷新最新版，或附 vN 重查已精查的修订
+
       --work-id <WORK_ID>...
           精查已关联的 OpenAlex Work
 
@@ -485,7 +488,7 @@ Commands:
   guide       查看各提供方可用的查询条件、范围和限制
   session     管理本机跨项目的文献调查
   keyword     按指定出版范围检索 OpenAlex Works
-  exact       精查一个或多个 DOI、OpenAlex Work ID 或 PMLR 文章，不应用关注来源范围
+  exact       精查一个或多个 DOI、OpenAlex Work ID、arXiv 预印本或 PMLR 文章，不应用关注来源范围
   citation    查询 OpenAlex 或 OpenCitations 引用关系。OpenCitations 仅记录关系，端点可另行精查
   related     查询 OpenAlex 相关 Works，仅表示相似性
   relations   按原始顺序读取关系、原始参考条目和未解析端点
@@ -699,7 +702,7 @@ Options:
 ## `ai4ld search exact`
 
 ```text
-精查一个或多个 DOI、OpenAlex Work ID 或 PMLR 文章，不应用关注来源范围
+精查一个或多个 DOI、OpenAlex Work ID、arXiv 预印本或 PMLR 文章，不应用关注来源范围
 
 Usage: ai4ld search exact [OPTIONS] --provider <PROVIDER> <SESSION_ID>
 
@@ -714,7 +717,10 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: pmlr, crossref, openalex]
+          [possible values: arxiv, pmlr, crossref, openalex]
+
+      --id <ID>...
+          仅 arXiv，接受新旧编号、arXiv: 前缀或摘要页 URL。裸号取最新版，附 vN 指定修订
 
       --article <ARTICLE>...
           仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a

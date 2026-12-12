@@ -94,6 +94,9 @@ enum Library {
         /// 用 PMLR 文章键或规范文章 URL 刷新已确认的正式出版记录
         #[arg(long,num_args=1..,value_name="ARTICLE")]
         pmlr: Vec<String>,
+        /// 用 arXiv 裸号刷新最新版，或附 vN 重查已精查的修订
+        #[arg(long,num_args=1..,value_name="ID")]
+        arxiv: Vec<String>,
         /// 精查已关联的 OpenAlex Work
         #[arg(long,num_args=1..)]
         work_id: Vec<String>,
@@ -253,6 +256,7 @@ fn main() -> ExitCode {
                     reverse,
                     openalex_doi,
                     pmlr,
+                    arxiv,
                     work_id,
                     wait,
                 } => print_value(library.and_then(|_| {
@@ -264,6 +268,7 @@ fn main() -> ExitCode {
                                 reverse,
                                 openalex_doi,
                                 pmlr,
+                                arxiv,
                                 work_id,
                             },
                         ),

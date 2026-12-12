@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, crossref, openalex, pmlr},
+    provider::{Coordinator, Wait, arxiv, crossref, openalex, pmlr},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,8 @@ pub struct Refresh {
     pub work_id: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pmlr: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arxiv: Vec<String>,
 }
 
 impl Refresh {
@@ -61,7 +63,7 @@ impl Refresh {
             .chain(&self.openalex_doi)
     }
 
-    fn selectors(&self) -> impl Iterator<Item = (&str, &str, Option<LookupTarget>)> {
+    fn selectors(&self) -> impl Iterator<Item = (&str, String, Option<LookupTarget>)> {
         [
             ("crossref", "exact", &self.doi),
             ("crossref", "reverse", &self.reverse),
@@ -72,22 +74,32 @@ impl Refresh {
             keys.iter().map(move |key| {
                 (
                     provider,
-                    purpose,
+                    purpose.into(),
                     super::normalize_doi(key).map(LookupTarget::Direct),
                 )
             })
         })
+        .chain(self.arxiv.iter().map(|raw| {
+            let Some(key) = arxiv::Key::parse(raw) else {
+                return ("arxiv", String::new(), None);
+            };
+            (
+                "arxiv",
+                key.purpose(),
+                Some(LookupTarget::Direct(key.identity())),
+            )
+        }))
         .chain(self.pmlr.iter().map(|key| {
             (
                 "pmlr",
-                "exact",
+                "exact".into(),
                 super::pmlr::lookup(key.trim()).map(LookupTarget::Direct),
             )
         }))
         .chain(self.work_id.iter().map(|id| {
             (
                 "openalex",
-                "exact",
+                "exact".into(),
                 openalex::work_id(id).map(LookupTarget::OpenAlex),
             )
         }))
@@ -108,7 +120,7 @@ impl Target {
         self.purpose != "reverse" || paper.preprints.is_empty()
     }
 
-    fn selected(&self, (provider, purpose, key): (&str, &str, Option<LookupTarget>)) -> bool {
+    fn selected(&self, (provider, purpose, key): (&str, String, Option<LookupTarget>)) -> bool {
         self.provider == provider && self.purpose == purpose && key.as_ref() == Some(&self.key)
     }
 }
@@ -283,6 +295,45 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
                     LookupTarget::OpenAlex(work),
                 );
             }
+        }
+    }
+    for draft in &p.preprints {
+        for key in &draft.direct_identifiers {
+            if matches!(key, Identifier::Arxiv(_)) {
+                add(
+                    &draft.primary_identity,
+                    &draft.bibliography,
+                    "arxiv",
+                    "exact",
+                    LookupTarget::Direct(key.clone()),
+                );
+                for c in &draft.bibliography.coverage {
+                    if c.source.provider == "arxiv"
+                        && c.lookup.purpose.starts_with("exact:v")
+                        && c.lookup.target == LookupTarget::Direct(key.clone())
+                    {
+                        add(
+                            &draft.primary_identity,
+                            &draft.bibliography,
+                            "arxiv",
+                            &c.lookup.purpose,
+                            c.lookup.target.clone(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for link in &p.bibliography.has_preprints {
+        if matches!(link.value, Identifier::Arxiv(_)) && !p.direct_identifiers.contains(&link.value)
+        {
+            add(
+                &p.primary_identity,
+                &p.bibliography,
+                "arxiv",
+                "exact",
+                LookupTarget::Direct(link.value.clone()),
+            );
         }
     }
     targets
@@ -664,6 +715,13 @@ impl Library {
                 Ok(())
             };
             let groups = match &target.key {
+                LookupTarget::Direct(Identifier::Arxiv(key)) => {
+                    let revision = target.purpose.strip_prefix("exact:").unwrap_or_default();
+                    arxiv::Exact::new(&[format!("{key}{revision}")])
+                        .map_err(|_| self.problem("无效 arXiv 编号"))?
+                        .fetch_progress(client, wait.clone(), |page, _| collect(page))
+                        .await?
+                }
                 LookupTarget::Direct(Identifier::Pmlr(key)) => {
                     pmlr::Exact::new(std::slice::from_ref(key))
                         .map_err(|_| self.problem("无效 PMLR 文章键"))?
@@ -806,6 +864,7 @@ impl Library {
                             provider: group.provider.clone(),
                             record_id: match &attempt.target.key {
                                 LookupTarget::Direct(Identifier::Doi(d))
+                                | LookupTarget::Direct(Identifier::Arxiv(d))
                                 | LookupTarget::Direct(Identifier::Pmlr(d))
                                 | LookupTarget::OpenAlex(d) => d.clone(),
                                 _ => unreachable!(),

@@ -136,6 +136,15 @@ async fn arxiv_rejects_wrong_versions_and_unverified_absence() {
         assert_eq!(result.summary.state, State::Failed, "{invalid}");
         assert_eq!(result.groups[0].targets[0].status, LookupStatus::Failed);
         assert_eq!(result.summary.valid, 0);
+        if invalid.contains("1706.03762v7") {
+            assert_eq!(
+                result.summary.first_problem,
+                Some(pages::Problem::RevisionMismatch {
+                    target: 0,
+                    returned: Some(7)
+                })
+            );
+        }
     }
     let missing = exact(&lib, session, &[key], &[(key, feed("", 0))]).await;
     assert_eq!(missing.groups[0].targets[0].status, LookupStatus::Empty);
@@ -334,5 +343,267 @@ async fn arxiv_corrects_first_public_without_using_revision_time_as_first_postin
             .assessments
             .iter()
             .any(|a| a.first_public == crate::library::DateUse::ContradictedByRevision)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_selection_from_v1_follows_the_latest_declaration_and_promotes_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+
+    use crate::library::completion::Mode;
+    let v1 = "1706.03762v1";
+    let first = exact(
+        &lib,
+        session,
+        &[v1],
+        &[(v1, feed(&entry(v1, "Earlier", ""), 1))],
+    )
+    .await;
+    let row = lib
+        .search_results(first.summary.search_id, false, Page::default())
+        .unwrap()
+        .remove(0);
+    let receipt = lib
+        .screen(session, Decision::Selected, &[row.candidate_id.unwrap()])
+        .await
+        .unwrap();
+    let id = receipt.value[0].paper_id.unwrap();
+    let recorded = lib
+        .completion_status(
+            receipt.value[0]
+                .completion_id
+                .expect("latest lookup needed"),
+        )
+        .unwrap();
+    assert_eq!(recorded.current.unwrap().provider, "arxiv");
+    lib.save_note(id, &lib.read_note(id).unwrap(), "mine")
+        .unwrap();
+    let latest = feed(
+        &entry("1706.03762v7", "Later", "<ax:doi>10.1234/Journal</ax:doi>"),
+        1,
+    );
+    let (client, mut wire) = controlled(tmp.path());
+    let task = lib.execute_completion(id, Mode::Complete, &client, Wait::default());
+    let (done, ()) = tokio::join!(task, async {
+        let (req, reply) = wire.recv().await.unwrap();
+        assert_eq!(req.url().query(), Some("id_list=1706.03762"));
+        reply.send(Ok(response(200, latest.as_bytes()))).unwrap();
+        let (req, reply) = wire.recv().await.unwrap();
+        assert_eq!(req.url().host_str(), Some("api.crossref.org"));
+        assert!(lib.lookup("10.1234/journal").unwrap().is_none());
+        reply.send(Ok(response(200,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/Journal","type":"journal-article","title":["Publication"]}}"#))).unwrap();
+        let (req, reply) = wire.recv().await.unwrap();
+        assert_eq!(req.url().host_str(), Some("api.openalex.org"));
+        reply
+            .send(Ok(response(200, br#"{"meta":{"count":0},"results":[]}"#)))
+            .unwrap();
+    });
+    let summary = done.unwrap();
+    assert_eq!(summary.state, State::Completed);
+    assert_eq!(summary.attempts.len(), 3);
+    let p = lib.get("10.1234/journal").unwrap();
+    assert_eq!(p.paper_id, id);
+    assert_eq!(p.title, "Publication");
+    assert_eq!(p.preprints[0].title.as_deref(), Some("Later"));
+    assert_eq!(p.preprints[0].bibliography.coverage.len(), 2);
+    assert_eq!(lib.read_note(id).unwrap().markdown, "mine");
+    assert_eq!(
+        lib.search_result(row.result_id)
+            .unwrap()
+            .evidence
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Earlier")
+    );
+    assert!(
+        lib.execute_completion(id, Mode::Complete, &client, Wait::default())
+            .await
+            .unwrap()
+            .attempts
+            .is_empty()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_refresh_rechecks_only_the_requested_purpose_and_chases_new_publication() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+
+    use crate::library::completion::{Mode, Refresh};
+    let v1 = "1706.03762v1";
+    let native = entry(v1, "Original", "<ax:doi>10.48550/arXiv.1706.03762</ax:doi>");
+    exact(&lib, session, &[v1], &[(v1, feed(&native, 1))]).await;
+    let c = lib.candidates(session, Page::default()).unwrap()[0].candidate_id;
+    let id = lib
+        .screen(session, Decision::Selected, &[c])
+        .await
+        .unwrap()
+        .value[0]
+        .paper_id
+        .unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let mode = |id: &str| {
+        Mode::Refresh(Refresh {
+            arxiv: vec![id.into()],
+            ..Default::default()
+        })
+    };
+    let (done, ()) = tokio::join!(
+        lib.execute_completion(id, mode(v1), &client, Wait::default()),
+        async {
+            let (req, reply) = wire.recv().await.unwrap();
+            assert_eq!(req.url().query(), Some("id_list=1706.03762v1"));
+            reply
+                .send(Ok(response(
+                    200,
+                    feed(&entry("1706.03762v7", "Bad", ""), 1).as_bytes(),
+                )))
+                .unwrap();
+        }
+    );
+    assert_eq!(done.unwrap().state, State::Failed);
+    let old = lib.get(v1).unwrap();
+    assert_eq!(old.bibliography.coverage[0].lookup.purpose, "exact:v1");
+    assert_eq!(old.title, "Original");
+    let (done, ()) = tokio::join!(
+        lib.execute_completion(id, mode("1706.03762"), &client, Wait::default()),
+        async {
+            let (req, reply) = wire.recv().await.unwrap();
+            assert_eq!(req.url().query(), Some("id_list=1706.03762"));
+            reply
+                .send(Ok(response(
+                    200,
+                    feed(
+                        &entry("1706.03762v7", "Later", "<ax:doi>10.1234/pub</ax:doi>"),
+                        1,
+                    )
+                    .as_bytes(),
+                )))
+                .unwrap();
+            let (req, reply) = wire.recv().await.unwrap();
+            assert_eq!(req.url().host_str(), Some("api.crossref.org"));
+            reply
+                .send(Ok(response(404, b"Resource not found.")))
+                .unwrap();
+        }
+    );
+    let done = done.unwrap();
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(done.attempts.len(), 2);
+    assert_eq!(done.attempts[1].status, LookupStatus::Empty);
+    assert_eq!(lib.get(v1).unwrap().title, "Later");
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_late_results_cannot_follow_a_reassigned_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+
+    use crate::library::{Admission, NativePreprint, Publication};
+    let id = "1706.03762";
+    let seed = Publication {
+        preprint: Some(NativePreprint::Arxiv(id)),
+        title: Some("Original"),
+        ..Default::default()
+    };
+    let Admission::Created(p) = lib.admit(seed).unwrap() else {
+        panic!()
+    };
+    for atom in [feed(&entry("1706.03762v7", "Late", ""), 1), feed("", 0)] {
+        let (client, mut wire) = controlled(tmp.path());
+        let search = Uuid::new_v4();
+        let query = Query::ArxivExact {
+            id: vec![id.into()],
+        };
+        let owner = lib.get(id).unwrap().paper_id;
+        let (done, created) = tokio::join!(
+            lib.execute_search(session, search, query, &client, Wait::default()),
+            async {
+                let (_, reply) = wire.recv().await.unwrap();
+                lib.delete(owner, lib.delete_preview(owner).unwrap().revision)
+                    .unwrap();
+                let Admission::Created(replacement) = lib.admit(seed).unwrap() else {
+                    panic!()
+                };
+                reply.send(Ok(response(200, atom.as_bytes()))).unwrap();
+                replacement
+            }
+        );
+        done.unwrap();
+        assert_ne!(p.paper_id, created.paper_id);
+        assert_eq!(lib.get(id).unwrap(), created);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_official_record_first_checks_competing_claims_and_preserves_representative() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+
+    use crate::library::{Admission, Metadata, Publication, PublicationType};
+    let formal = Publication {
+        doi: Some("10.1234/pub"),
+        title: Some("Publication"),
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Journal),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let Admission::Created(paper) = lib.admit(formal).unwrap() else {
+        panic!()
+    };
+    lib.save_note(
+        paper.paper_id,
+        &lib.read_note(paper.paper_id).unwrap(),
+        "original",
+    )
+    .unwrap();
+    for id in ["1706.03762", "1706.03763"] {
+        let draft = entry(&format!("{id}v2"), "Draft", "<ax:doi>10.1234/Pub</ax:doi>");
+        let result = exact(&lib, session, &[id], &[(id, feed(&draft, 1))]).await;
+        assert_eq!(result.summary.matched_papers, 1);
+        assert_eq!(lib.get(id).unwrap().paper_id, paper.paper_id);
+    }
+    let current = lib.get("10.1234/pub").unwrap();
+    assert_eq!(current.title, "Publication");
+    assert_eq!(current.preprints.len(), 2);
+    let id = "1706.03762";
+    let rival = entry("1706.03762v3", "Rival", "<ax:doi>10.1234/rival</ax:doi>");
+    let result = exact(&lib, session, &[id], &[(id, feed(&rival, 1))]).await;
+    let row = lib
+        .search_results(result.summary.search_id, false, Page::default())
+        .unwrap()
+        .remove(0);
+    assert!(row.conflict.is_some());
+    assert_eq!(lib.get(id).unwrap(), current);
+    assert_eq!(lib.read_note(paper.paper_id).unwrap().markdown, "original");
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_corrected_first_posting_replaces_earlier_v1_dates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+
+    let id = "1706.03762";
+    let original =
+        entry("1706.03762v1", "Draft", "").replace("2023-08-02T00:41:18Z", "2017-06-12T17:57:34Z");
+    exact(&lib, session, &[id], &[(id, feed(&original, 1))]).await;
+    let candidate = lib.candidates(session, Page::default()).unwrap()[0].candidate_id;
+    lib.screen(session, Decision::Selected, &[candidate])
+        .await
+        .unwrap();
+    let corrected = entry("1706.03762v2", "Draft", "").replace("2017-06-12", "2017-06-18");
+    exact(&lib, session, &[id], &[(id, feed(&corrected, 1))]).await;
+    assert_eq!(
+        lib.get(id).unwrap().timeline().first_public,
+        Some(EventDate::Day(2017, 6, 18))
     );
 }

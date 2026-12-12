@@ -109,7 +109,10 @@ pub enum Problem {
     UnresolvedWork,
     PossiblyTruncated,
     OutOfScope,
-    RevisionMismatch,
+    RevisionMismatch {
+        target: usize,
+        returned: Option<u32>,
+    },
 }
 
 impl Group {

@@ -15,16 +15,19 @@ pub enum Search {
     Session(Session),
     /// 按指定出版范围检索 OpenAlex Works
     Keyword(Box<KeywordArgs>),
-    /// 精查一个或多个 DOI、OpenAlex Work ID 或 PMLR 文章，不应用关注来源范围
+    /// 精查一个或多个 DOI、OpenAlex Work ID、arXiv 预印本或 PMLR 文章，不应用关注来源范围
     Exact {
         session_id: Uuid,
         #[arg(long, value_enum)]
         provider: Provider,
+        /// 仅 arXiv，接受新旧编号、arXiv: 前缀或摘要页 URL。裸号取最新版，附 vN 指定修订
+        #[arg(long,num_args=1..,conflicts_with_all=["doi","work_id","article"])]
+        id: Vec<String>,
         /// 仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a
         #[arg(long,num_args=1..,conflicts_with_all=["doi","work_id"])]
         article: Vec<String>,
         /// Crossref 或 OpenAlex 的 DOI
-        #[arg(long,required_unless_present_any=["work_id","article"],num_args=1..)]
+        #[arg(long,required_unless_present_any=["work_id","article","id"],num_args=1..)]
         doi: Vec<String>,
         /// 仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
         #[arg(long,num_args=1..)]
@@ -161,6 +164,7 @@ pub enum Session {
 
 #[derive(Clone, clap::ValueEnum)]
 pub enum Provider {
+    Arxiv,
     Pmlr,
     Crossref,
     #[value(name = "openalex")]
@@ -393,6 +397,12 @@ impl Search {
                     "execution":"默认同步，取得全部推荐。--limit 按原始顺序限制关系数，用 search relations 核对端点",
                     "limitations":"最多 10 个相似 Work。相似性不能证明引用或版本关系"
                 },{
+                    "provider":"arxiv","kind":"exact","required":["id"],
+                    "usage":"search exact <SESSION_ID> --provider arxiv --id <ID>... [--background]",
+                    "scope":"新旧编号、arXiv: 前缀或摘要页 URL。裸号取最新版，附 vN 指定修订，分开去重。不限期刊或类别",
+                    "execution":"公开 Atom，无需凭据。默认同步。每组至多 10 项，同一编号不同目标分组，单连接且请求间隔至少三秒",
+                    "limitations":"修订不符不能确认命中或查无结果。选入后按需补查最新版。原始证据见 search result，当前书目见 library show"
+                },{
                     "provider":"pmlr","kind":"exact","required":["article"],
                     "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",
                     "scope":"接受 PMLR 文章键或规范文章 URL，按首次出现顺序去重，不限制出版来源",
@@ -404,9 +414,18 @@ impl Search {
             Self::Keyword(args) => print_result(library.and_then(|_| args.execute())),
             Self::Exact {
                 session_id,
-                provider, work_id, doi, article, background,
+                provider, work_id, doi, article, id, background,
             } => {
                 let query = match provider {
+                    Provider::Arxiv if !id.is_empty()=>Query::ArxivExact{id},
+                    Provider::Arxiv => {
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "arXiv 仅支持 --id").exit()
+                    }
+                    _ if !id.is_empty()=>{
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "--id 仅适用于 arXiv").exit()
+                    }
                     Provider::Pmlr if !article.is_empty()=>Query::PmlrExact{article},
                     Provider::Pmlr => {
                         use clap::CommandFactory;
