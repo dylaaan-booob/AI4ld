@@ -14,6 +14,7 @@ Commands:
   project   管理科研项目
   worktree  管理当前科研项目的工作树
   library   访问本机跨项目共享的文献库
+  search    检索文献与管理调查
   run       独立托管本地程序并查询结果
   config    管理用户全局配置
   help      Print this message or the help of the given subcommand(s)
@@ -398,6 +399,130 @@ Options:
       --authorized-revision <REVISION>
           研究者授权所依据的 delete-preview 结果中的 revision
 
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search`
+
+```text
+检索文献与管理调查
+
+Usage: ai4ld search [OPTIONS] <COMMAND>
+
+Commands:
+  session  管理本机跨项目的文献调查
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search session`
+
+```text
+管理本机跨项目的文献调查
+
+Usage: ai4ld search session [OPTIONS] <COMMAND>
+
+Commands:
+  create  创建文献调查并返回调查 UUID
+  list    按创建时间从新到旧列出文献调查
+  show    按 UUID 读取文献调查
+  delete  整体删除调查，保留共享文献和笔记
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search session create`
+
+```text
+创建文献调查并返回调查 UUID
+
+Usage: ai4ld search session create [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --context <TEXT>
+          简短的研究背景
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search session list`
+
+```text
+按创建时间从新到旧列出文献调查
+
+Usage: ai4ld search session list [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search session show`
+
+```text
+按 UUID 读取文献调查
+
+Usage: ai4ld search session show [OPTIONS] <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search session delete`
+
+```text
+整体删除调查，保留共享文献和笔记
+
+Usage: ai4ld search session delete [OPTIONS] <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录
 

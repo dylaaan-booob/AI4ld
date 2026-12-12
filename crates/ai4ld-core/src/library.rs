@@ -10,6 +10,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod session;
+pub use session::SearchSession;
 mod deletion;
 pub use deletion::*;
 mod metadata;
@@ -282,13 +284,24 @@ impl Library {
             return Ok(Admission::InsufficientEvidence);
         }
         let mut db = if title.is_some() {
-            fs::create_dir_all(self.path.parent().unwrap()).map_err(|e| self.problem(e))?;
-            Connection::open(&self.path).map_err(|e| self.problem(e))?
+            self.writer()?
         } else if let Some(db) = self.open_existing(OpenFlags::SQLITE_OPEN_READ_WRITE)? {
             db
         } else {
             return Ok(Admission::InsufficientEvidence);
         };
+        let tx = self.initialize(&mut db)?;
+        let result = admit_record(&tx, record, ids, None).map_err(|e| self.problem(e))?;
+        tx.commit().map_err(|e| self.problem(e))?;
+        Ok(result)
+    }
+
+    fn writer(&self) -> Result<Connection> {
+        fs::create_dir_all(self.path.parent().unwrap()).map_err(|e| self.problem(e))?;
+        Connection::open(&self.path).map_err(|e| self.problem(e))
+    }
+
+    fn initialize<'a>(&self, db: &'a mut Connection) -> Result<rusqlite::Transaction<'a>> {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| self.problem(e))?;
@@ -323,12 +336,14 @@ impl Library {
                 family TEXT NOT NULL,
                 evidence TEXT NOT NULL,
                 PRIMARY KEY (paper_id, family)
+            );
+            CREATE TABLE IF NOT EXISTS search_sessions (
+                session_id BLOB PRIMARY KEY NOT NULL,
+                context TEXT
             );",
         )
         .map_err(|e| self.problem(e))?;
-        let result = admit_record(&tx, record, ids, None).map_err(|e| self.problem(e))?;
-        tx.commit().map_err(|e| self.problem(e))?;
-        Ok(result)
+        Ok(tx)
     }
 }
 
