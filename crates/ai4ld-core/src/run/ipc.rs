@@ -4,6 +4,7 @@ use crate::{
     library::{
         Library, completion,
         search::{Delivery, Query, State as SearchState, Summary},
+        sources::{SourceLookup, SourceReceipt, SourceResults},
     },
     provider::{CancellationToken, Coordinator, Wait},
     storage,
@@ -34,7 +35,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 9;
+const VERSION: u8 = 10;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 const MAX_FRAME: usize = 4 * 1024 * 1024;
@@ -191,6 +192,7 @@ enum Request {
     Start(Box<Submission>),
     Search { search_id: Uuid, background: bool },
     CancelSearch(Uuid),
+    LookupSources(SourceLookup),
     Verify { session: Uuid, id: Uuid },
     Completion(Uuid),
     CancelCompletion(Uuid),
@@ -238,6 +240,7 @@ async fn request_socket(request: Request) -> io::Result<UnixStream> {
     let start_service = matches!(
         request,
         Request::Start(_)
+            | Request::LookupSources(_)
             | Request::Search { .. }
             | Request::Completion(_)
             | Request::Verify { .. }
@@ -319,6 +322,22 @@ async fn handle(
                 }
             };
             searches.lock().await.remove(&search_id);
+            return timeout(HANDSHAKE, send(&mut socket, &reply?)).await?;
+        }
+        Request::LookupSources(lookup) => {
+            let wait = Wait::default();
+            let cancel = wait.cancel.clone();
+            let mut task = tokio::task::spawn_blocking(move || {
+                let lib = Library::local()?;
+                let client = Coordinator::local()
+                    .map_err(|_| source_error(ErrorKind::Runtime, "无法创建 Provider 客户端"))?;
+                tokio::runtime::Handle::current()
+                    .block_on(lib.source_receipt(&lookup, &client, wait))
+            });
+            let reply = tokio::select! {
+                done=&mut task=>done,
+                _=socket.read_u8()=>{cancel.cancel();task.await},
+            };
             return timeout(HANDSHAKE, send(&mut socket, &reply?)).await?;
         }
         Request::Verify { session, id } => {
@@ -497,6 +516,39 @@ pub async fn serve() -> io::Result<()> {
             }
         }
     }
+}
+
+fn source_error(kind: ErrorKind, message: &str) -> Error {
+    Error {
+        kind,
+        message: message.into(),
+        path: None,
+        cause: None,
+        run_id: None,
+        completion_id: None,
+        search_id: None,
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn lookup_sources(lookup: SourceLookup) -> Result<Report<SourceResults>> {
+    let lookup = lookup.checked()?;
+    let socket_error = |e| source_error(ErrorKind::Runtime, "无法确认来源查找结果").because(e);
+    let mut socket = request_socket(Request::LookupSources(lookup))
+        .await
+        .map_err(socket_error)?;
+    let receipt: Result<SourceReceipt> = receive(&mut socket).await.map_err(socket_error)?;
+    let value = Library::local()?.read_sources(receipt?)?;
+    let mut warnings = vec![];
+    if let Some(problem) = value.report.problems.first() {
+        let error = source_error(ErrorKind::SearchFailed, "未能完整查证出版来源")
+            .because(serde_json::to_string(problem).unwrap());
+        if value.sources.is_empty() {
+            return Err(error);
+        }
+        warnings.push(error);
+    }
+    Ok(Report { value, warnings })
 }
 
 fn search_error(id: Uuid, kind: ErrorKind, message: &str) -> Error {

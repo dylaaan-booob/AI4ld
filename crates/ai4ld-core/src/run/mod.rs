@@ -19,8 +19,8 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 pub use files::{Association, Current, FilePlan, ManagedCopy, Phase, attach};
 pub(crate) use ipc::verify;
 pub use ipc::{
-    SERVICE_MODE, cancel_completion, cancel_search, complete, deliver_completion, search, serve,
-    wait_completion, wait_search,
+    SERVICE_MODE, cancel_completion, cancel_search, complete, deliver_completion, lookup_sources,
+    search, serve, wait_completion, wait_search,
 };
 pub use logs::{LogStatus, LogStream, Logs, read_log};
 pub use snapshot::{Snapshot, snapshot};

@@ -1026,3 +1026,5 @@ pub use evidence::*;
 
 pub mod completion;
 pub mod search;
+
+pub mod sources;

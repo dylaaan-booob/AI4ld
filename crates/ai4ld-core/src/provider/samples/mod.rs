@@ -153,3 +153,19 @@ fn verify_first(app: &std::path::Path, session: uuid::Uuid, path: &str, body: &[
             assert_eq!(done.unwrap(), None);
         });
 }
+
+pub fn source_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    lookup: crate::library::sources::SourceLookup,
+    body: &[u8],
+    before_response: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    delayed_sample(
+        app,
+        session,
+        crate::library::search::Query::SourceLookup(lookup),
+        body,
+        before_response,
+    )
+}

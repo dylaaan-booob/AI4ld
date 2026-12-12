@@ -137,3 +137,25 @@ CREATE TABLE IF NOT EXISTS publication_checks (
     result_id BLOB PRIMARY KEY NOT NULL REFERENCES search_results(result_id) ON DELETE CASCADE,
     evidence TEXT NOT NULL
 );
+
+-- Immutable source descriptions are independent of sessions and subscriptions.
+CREATE TABLE IF NOT EXISTS source_facts (
+    fact_id INTEGER PRIMARY KEY,
+    source_id TEXT NOT NULL,
+    description TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    UNIQUE(source_id, description)
+);
+CREATE TABLE IF NOT EXISTS source_keys (
+    lookup TEXT NOT NULL,
+    fact_id INTEGER NOT NULL REFERENCES source_facts(fact_id),
+    PRIMARY KEY(lookup,fact_id)
+);
+
+-- Non-bibliographic rows have no link to screening or the Library.
+CREATE TABLE IF NOT EXISTS discovery_results (
+    search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    detail TEXT NOT NULL,
+    PRIMARY KEY(search_id,position)
+);

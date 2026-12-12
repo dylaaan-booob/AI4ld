@@ -1,4 +1,5 @@
 //! An active Search commits each accepted page independently of its final outcome.
+use super::sources::{SourceLookup, SourceReport};
 use super::{Evidence, Identifier, IdentityConflict, Library, RecordMatch};
 use crate::{
     Error, ErrorKind, Result,
@@ -13,6 +14,7 @@ use std::{collections::HashMap, fs, os::unix::fs::OpenOptionsExt};
 use uuid::Uuid;
 
 mod conference;
+mod discovery;
 pub(super) mod publication;
 mod screening;
 pub use conference::ConferenceOutcome;
@@ -26,6 +28,7 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    SourceLookup(SourceLookup),
     PubmedRelated {
         pmid: String,
         limit: Option<u64>,
@@ -131,6 +134,8 @@ impl ExecutionProblem {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_lookup: Option<SourceReport>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty_scope: bool,
     pub delivery: Delivery,
@@ -337,6 +342,7 @@ impl Library {
         db.pragma_update(None, "foreign_keys", true)
             .map_err(|e| self.problem(e))?;
         let summary = Summary {
+            source_lookup: None,
             delivery: Delivery::Recorded,
             execution_problem: None,
             session_id,
@@ -1146,6 +1152,7 @@ fn save_group(
 }
 
 pub(crate) enum Plan {
+    SourceLookup(SourceLookup),
     EuropePmcRelations(europe_pmc::Relations),
     EuropePmc(europe_pmc::Exact),
     Keyword(openalex::KeywordPlan),
@@ -1172,7 +1179,8 @@ impl Plan {
             Self::Pubmed(q) => Box::new(q.identities()),
             Self::EuropePmc(q) => Box::new(q.identities()),
             Self::Pmlr(q) => Box::new(q.identities()),
-            Self::RxivInterval(_)
+            Self::SourceLookup(_)
+            | Self::RxivInterval(_)
             | Self::PubmedRelations(_)
             | Self::PubmedKeyword(_)
             | Self::Keyword(_)
@@ -1190,6 +1198,7 @@ impl Plan {
 impl Query {
     fn kind(&self) -> &'static str {
         match self {
+            Self::SourceLookup(_) => "source_lookup",
             Self::RxivInterval(_) => "interval",
             Self::OpenAlexKeyword(_)
             | Self::ArxivKeyword(_)
@@ -1220,7 +1229,8 @@ impl Query {
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
             Self::OpenCitationsCitation { .. } => "opencitations",
-            Self::OpenAlexKeyword(_)
+            Self::SourceLookup(_)
+            | Self::OpenAlexKeyword(_)
             | Self::OpenAlexExact { .. }
             | Self::OpenAlexCitation { .. }
             | Self::OpenAlexRelated { .. } => "openalex",
@@ -1229,6 +1239,7 @@ impl Query {
 
     fn validate(&self, scope: Option<&openalex::Scope>) -> Result<Plan> {
         match self {
+            Self::SourceLookup(q) => return q.checked().map(Plan::SourceLookup),
             Self::OpenAlexKeyword(q) => {
                 return q.plan(scope).map(Plan::Keyword);
             }
@@ -1323,16 +1334,25 @@ impl Execution<'_> {
             exact,
             original,
         } = self;
-        let result = Self::execute_pages(
-            library,
-            &mut db,
-            &mut summary,
-            exact,
-            original,
-            client,
-            wait,
-        )
-        .await;
+        let result = match exact {
+            Plan::SourceLookup(q) => {
+                library
+                    .execute_source_search(&mut db, &mut summary, q, client, wait)
+                    .await
+            }
+            _ => {
+                Self::execute_pages(
+                    library,
+                    &mut db,
+                    &mut summary,
+                    exact,
+                    original,
+                    client,
+                    wait,
+                )
+                .await
+            }
+        };
         if let Err(error) = &result
             && error.kind == ErrorKind::LibraryStore
         {
@@ -1438,6 +1458,7 @@ impl Execution<'_> {
         let fetch = async {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
+                Plan::SourceLookup(_) => unreachable!("non-bibliographic result"),
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::EuropePmcKeyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::ArxivKeyword(q) => q.fetch_progress(client, wait, emit).await,
