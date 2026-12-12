@@ -2140,3 +2140,221 @@ fn online_rxiv_biorxiv_interval_and_medrxiv_exact() {
         }
     }
 }
+
+#[test]
+fn pubmed_keyword_guide_validation_and_empty_scopes_are_local() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let args = [
+        "search",
+        "keyword",
+        id,
+        "--provider",
+        "pubmed",
+        "--search",
+        "cancer[ti]",
+    ];
+    let guide = s.json(".", &["search", "guide"]);
+    let q = guide
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["provider"] == "pubmed" && q["kind"] == "keyword")
+        .unwrap();
+    let help = String::from_utf8(s.cli(".", &["search", "keyword", "--help"]).stdout).unwrap();
+    for term in ["PubMed", "MeSH", "[dp]", "9999"] {
+        assert!(q.to_string().contains(term) && help.contains(term));
+    }
+    for arg in [
+        &["--scope", "preprint"][..],
+        &["--topic-id", "T1"],
+        &["--category", "cs.LG"],
+        &["--sort", "relevance"],
+    ] {
+        s.expect_exit(".", &[&args[..], arg].concat(), 2);
+    }
+    for extra in [
+        &["--search", "a) OR (b"][..],
+        &["--search", "abc AND"],
+        &["--search", "x[ti"],
+        &["--search", " "],
+        &["--search", "x", "--from", "2025-02-29"],
+        &[
+            "--search",
+            "x",
+            "--to",
+            "2024-01-01",
+            "--from",
+            "2025-01-01",
+        ],
+        &["--search", "x", "--issn", "bad"],
+    ] {
+        s.failure(".", &[&args[..5], extra].concat(), "invalid_query");
+    }
+    assert_eq!(s.json(".", &["search", "history", id]), json!([]));
+    let empty = s.json(".", &args);
+    s.json(".", &["config", "sources", "set", "--issn", "1476-4687"]);
+    let explicit = s.json(".", &[&args[..], &["--issn"]].concat());
+    for summary in [empty, explicit] {
+        assert_eq!(summary["empty_scope"], true);
+        let detail = s.json(
+            "Research/study/main",
+            &["search", "show", summary["search_id"].as_str().unwrap()],
+        );
+        assert_eq!(
+            detail["effective_scope"],
+            json!({"scope":"journal","issn":[]})
+        );
+        assert_eq!(detail["groups"], json!([]));
+    }
+}
+
+#[test]
+fn offline_pubmed_keyword_scope_pages_and_selection_survive_reopen() {
+    let s = RunSandbox::new();
+    let project = "Research/study/main";
+    let app = s.path("Library/Application Support/AI4ld");
+    let created = s.json(project, &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    s.json(
+        ".",
+        &[
+            "config",
+            "sources",
+            "set",
+            "--issn",
+            "1064-3745",
+            "1940-6029",
+        ],
+    );
+    let uid = session.parse().unwrap();
+    let search = ai4ld_core::provider::pubmed_keyword_sample(&app, uid).to_string();
+    s.json(".", &["config", "sources", "set", "--issn", "1476-4687"]);
+    let detail = s.json(project, &["search", "show", &search]);
+    assert_eq!(detail["state"], "partial");
+    assert!(detail["query"]["issn"].is_null());
+    assert_eq!(
+        detail["effective_scope"]["issn"],
+        json!(["1064-3745", "1940-6029"])
+    );
+    assert_eq!(detail["groups"][0]["problems"], json!(["missing_pmid"]));
+    assert_eq!(detail["retrieved"], 2);
+    let rows = s.json(".", &["search", "results", &search]);
+    assert_eq!(rows[0]["problem"], "missing_pmid");
+    let id = rows[1]["candidate_id"].as_str().unwrap();
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+    let cooldowns = json!({
+        "ncbi-service": deadline,
+        "crossref-service": deadline,
+        "openalex-service": deadline,
+        "europe-pmc-service": deadline,
+    });
+    fs::write(app.join("provider-cooldowns.json"), cooldowns.to_string()).unwrap();
+    let job = s.json(
+        project,
+        &[
+            "search",
+            "keyword",
+            session,
+            "--provider",
+            "pubmed",
+            "--search",
+            "markers[ti]",
+            "--issn",
+            "00280836",
+            "--background",
+        ],
+    );
+    let sid = job["search_id"].as_str().unwrap();
+    assert_eq!(s.json(".", &["search", "wait", sid])["state"], "failed");
+    let failed = s.json(".", &["search", "show", sid]);
+    assert_eq!(failed["effective_scope"]["issn"], json!(["0028-0836"]));
+    assert_eq!(
+        failed["first_problem"],
+        json!({"transport":"service_limit"})
+    );
+    let receipt = s.json(project, &["search", "select", session, id]);
+    let paper = &receipt[0]["paper_id"];
+    assert!(paper.is_string());
+    let done = s.json(
+        ".",
+        &[
+            "completion",
+            "wait",
+            receipt[0]["completion_id"].as_str().unwrap(),
+        ],
+    );
+    assert!(
+        done["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["target"]["provider"] != "pubmed")
+    );
+    s.wait_for_exit();
+    assert_eq!(
+        s.json(".", &["library", "show", "pmid:123"])["paper_id"],
+        *paper
+    );
+    let another = s.json(".", &["search", "session", "create"]);
+    let another = another["session_id"].as_str().unwrap();
+    fs::remove_file(app.join("provider-cooldowns.json")).unwrap();
+    ai4ld_core::provider::pubmed_sample(&app, another.parse().unwrap());
+    let candidates = s.json(project, &["search", "candidates", another]);
+    assert_eq!(candidates[0]["paper_id"], *paper);
+    assert_eq!(s.json(".", &["search", "show", &search]), detail);
+}
+
+#[test]
+#[ignore = "requires public NCBI E-utilities access"]
+fn online_pubmed_keyword_nature_title_and_publication_date() {
+    let s = RunSandbox::new();
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
+    let start = s.json(
+        "Research/study/main",
+        &[
+            "search",
+            "keyword",
+            session,
+            "--provider",
+            "pubmed",
+            "--search",
+            "cancer[ti]",
+            "--from",
+            "2024-01-01",
+            "--to",
+            "2024-12-31",
+            "--limit",
+            "2",
+            "--background",
+        ],
+    );
+    let id = start["search_id"].as_str().unwrap();
+    let result = s.json(".", &["search", "wait", id]);
+    let detail = s.json(".", &["search", "show", id]);
+    assert_eq!(result["state"], "completed", "{detail}");
+    assert_eq!(result["valid"], 2, "{detail}");
+    assert_eq!(result["limited"], true);
+    assert!(detail["groups"][0]["total"].as_u64().unwrap() > 2);
+    let rows = s.json(".", &["search", "results", id]);
+    for (index, row) in rows.as_array().unwrap().iter().enumerate() {
+        let record = s.json(
+            ".",
+            &["search", "result", row["result_id"].as_str().unwrap()],
+        );
+        let evidence = &record["evidence"];
+        assert_eq!(
+            evidence["source"]["record_id"],
+            detail["groups"][0]["targets"][index]["pmid"]
+        );
+        assert!(
+            evidence["issns"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("0028-0836"))
+        );
+    }
+}

@@ -210,6 +210,22 @@ arXiv 只检索预印本，使用[公开 Atom API](https://info.arxiv.org/help/a
 
 用 `search result` 回读当时的修订、类别和声明，按编号在同一调查中发起 Exact 可继续核实。Keyword 的有效条目只确认实际返回的修订。选入后，尚未覆盖最新版时会按裸号补查。补全不增加调查历史。
 
+## PubMed 期刊检索
+
+```sh
+ai4ld search keyword "$session_id" --provider pubmed --search '"lung cancer"[ti] OR "Neoplasms"[MeSH Terms]' --from 2024-01-01 --to 2024-12-31
+ai4ld search keyword "$session_id" --provider pubmed --search 'cancer[ti]' --issn 0028-0836 --limit 2 --background
+ai4ld search show "$search_id"
+```
+
+`--search` 必填。词组、字段、布尔和 MeSH 条件作为完整操作数，与期刊和可选的出版日期 `[dp]` 取交集。日期含首尾两天，单边范围缺省端用 0001-01-01 或 9999-12-31。可省略 `--scope journal`。省略 `--issn` 使用提交时关注的 ISSN 和 eISSN。显式列表完全替换原范围，空范围记为 `empty_scope: true`，不发请求。原始查询和生效范围分别见 `query`、`effective_scope`。默认匿名访问，可经标准输入用 `config provider set ncbi-key` 配置。
+
+按配置或传入顺序每组最多 100 个期刊号。ESearch 建立 History 后，每批最多 100 个 PMID，通过 WebEnv 和 query_key 取回 EFetch 书目。按 PMID 核对批次、恢复原生顺序并检查实际期刊，不能核实的项保留位置和问题。选入后，合格记录覆盖对应 PMID 的 EFetch 和 Summary。默认同步，省略取得上限时继续到取完或遇到限制。`--limit` 跨页、跨组按原始 PMID 位置计数，重复、缺失和范围不符均占名额。已提交批次的位置数见 `retrieved`，有效书目数和候选数分别见 `valid` 和 `distinct_candidates`。
+
+[NCBI 的窗口说明](https://ncbiinsights.ncbi.nlm.nih.gov/2022/11/22/updated-pubmed-eutilities-live/)提到 10,000 条，实测 ESearch 会把该请求调整为 9,999 条。仍需更多记录时按出版日期分段，先查较早区间，段内沿用原生顺序。分段顺序见 `groups`，每组的 `filter` 是实际查询式。父组先列出，`total` 为父查询给出的总量，父样本不计入取得量。随后列出子区间及其批次结局 `targets`。不同日期段和期刊组可能重叠，各组总数不能相加。完整分段的 PMID 去重数量与父总量或父样本不符时，父组报告 `total_changed` 并撤销该总量。
+
+`limited` 表示显式限量截断，`observed_at: 0` 表示未访问。单日仍超窗时取窗口内记录并报告 `native_window`。遇到 `missing_history`、`entrez_error`、`entrez_warning` 或批次缺失时，通过 `groups[].problems` 和 `search results` 复核受影响区间及已提交成果。存在这些问题时不能推断已取得全量。
+
 ## 精查与接续调查
 
 `ai4ld search guide` 在本地列出可用查询、必填参数、范围与限制。以下示例使用同一调查的 UUID。每次 `exact` 都向执行服务提交新的检索，默认同步等待，即使该目标在以前的检索中已经命中。等价的在途请求可以共用一次网络访问。

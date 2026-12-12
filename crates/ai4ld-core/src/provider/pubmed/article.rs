@@ -249,7 +249,7 @@ fn article(node: Node, at: u64) -> Option<Evidence> {
     }
     Some(e)
 }
-type ArticleRow = (Option<String>, Option<Evidence>);
+pub(super) type ArticleRow = (Option<String>, Option<Evidence>);
 
 pub(super) fn parse(body: &[u8], at: u64) -> Result<Vec<ArticleRow>, Problem> {
     let xml = std::str::from_utf8(body).map_err(|_| Problem::InvalidResponse)?;

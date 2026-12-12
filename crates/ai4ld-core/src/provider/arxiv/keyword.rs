@@ -24,52 +24,6 @@ pub(crate) fn category(raw: &str) -> Option<String> {
     CATEGORY.is_match(raw).then(|| raw.to_owned())
 }
 
-// Preserve native field syntax. A closing delimiter must never end the
-// operand before its last token, even when the net bracket count is zero.
-fn valid_operand(text: &str) -> bool {
-    let mut depth = 0;
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut operand = false;
-    let mut word = String::new();
-    for c in text.chars().chain([' ']) {
-        if escaped {
-            escaped = false;
-            word.push(c);
-        } else if c == '\\' {
-            escaped = true;
-            word.push(c);
-        } else if c == '"' {
-            quoted = !quoted;
-            word.push(c);
-        } else if !quoted && (c.is_whitespace() || matches!(c, '(' | ')')) {
-            if !word.is_empty() {
-                if matches!(word.as_str(), "AND" | "OR" | "ANDNOT") {
-                    if !operand {
-                        return false;
-                    }
-                    operand = false;
-                } else {
-                    operand = true;
-                }
-                word.clear();
-            }
-            if c == '(' {
-                depth += 1;
-                operand = false;
-            } else if c == ')' {
-                if depth == 0 || !operand {
-                    return false;
-                }
-                depth -= 1;
-            }
-        } else {
-            word.push(c);
-        }
-    }
-    depth == 0 && !quoted && word.is_empty() && operand
-}
-
 impl Keyword {
     pub(crate) fn plan(&self) -> crate::Result<KeywordPlan> {
         use super::super::{invalid, valid_date};
@@ -87,7 +41,11 @@ impl Keyword {
         {
             return Err(invalid("请检查 arXiv 原生排序字段和方向"));
         }
-        if self.search.as_deref().is_some_and(|s| !valid_operand(s)) {
+        if self
+            .search
+            .as_deref()
+            .is_some_and(|s| !super::super::valid_operand(s, "ANDNOT"))
+        {
             return Err(invalid(
                 "请提供非空的 arXiv 表达式，检查布尔运算符、括号、引号与转义",
             ));

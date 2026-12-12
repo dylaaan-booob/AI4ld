@@ -5,6 +5,16 @@ pub enum Utility {
     Fetch(String),
     Summary(String),
     Doi(String),
+    Search {
+        term: String,
+        maximum: u64,
+    },
+    History {
+        environment: String,
+        key: String,
+        offset: usize,
+        size: usize,
+    },
 }
 
 impl Utility {
@@ -16,6 +26,8 @@ impl Utility {
         let (utility, format, param, value) = match self {
             Self::Summary(ids) => ("esummary", "json", "id", ids),
             Self::Doi(doi) => ("esearch", "json", "term", &format!("\"{doi}\"[aid]")),
+            Self::Search { term, .. } => ("esearch", "json", "term", term),
+            Self::History { environment, .. } => ("efetch", "xml", "WebEnv", environment),
             Self::Fetch(ids) => ("efetch", "xml", "id", ids),
         };
         let endpoint = format!("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/{utility}.fcgi");
@@ -26,6 +38,21 @@ impl Utility {
         if matches!(self, Self::Doi(_)) {
             form.append_pair("retmax", "9999")
                 .append_pair("retstart", "0");
+        }
+        match self {
+            Self::Search { maximum, .. } => {
+                form.append_pair("usehistory", "y")
+                    .append_pair("retstart", "0")
+                    .append_pair("retmax", &maximum.to_string());
+            }
+            Self::History {
+                key, offset, size, ..
+            } => {
+                form.append_pair("query_key", key)
+                    .append_pair("retstart", &offset.to_string())
+                    .append_pair("retmax", &size.to_string());
+            }
+            _ => (),
         }
         if let Some(key) = key {
             form.append_pair("api_key", key);
@@ -47,6 +74,9 @@ use super::{Coordinator, Request, Wait, pages::*};
 use crate::library::*;
 use std::time::SystemTime;
 mod article;
+mod keyword;
+pub use keyword::Keyword;
+pub(crate) use keyword::KeywordPlan;
 mod doi;
 pub(crate) use doi::target as doi_target;
 
@@ -238,77 +268,7 @@ impl Exact {
                 observed_at,
                 problems: vec![],
             };
-            let mut rows = vec![];
-            let mut verified = std::collections::HashMap::new();
-            match records {
-                Ok(records) => {
-                    group.retrieved = records.len() as u64;
-                    for (key, evidence) in records {
-                        let Some(key) = key.filter(|k| ids.contains(k)) else {
-                            group.problems.push(Problem::UnexpectedPmid);
-                            continue;
-                        };
-                        match verified.entry(key) {
-                            std::collections::hash_map::Entry::Vacant(slot) => {
-                                slot.insert(evidence.ok_or(Problem::InvalidResponse));
-                            }
-                            std::collections::hash_map::Entry::Occupied(mut slot) => {
-                                let _ = slot.insert(Err(Problem::Duplicate));
-                            }
-                        }
-                    }
-                }
-                Err(error) => group.problems.push(error),
-            }
-            // Resolve the entire batch before the first potential Library write.
-            let mut owner = std::collections::HashMap::new();
-            let mut disputed = std::collections::HashSet::new();
-            for (pmid, row) in &verified {
-                if let Ok(e) = row {
-                    for alias in e.doi.iter().chain(&e.discovery.pmcid) {
-                        if let Some(other) = owner.insert(alias, pmid) {
-                            disputed.insert(other.clone());
-                            disputed.insert(pmid.clone());
-                        }
-                    }
-                }
-            }
-            for pmid in disputed {
-                verified.insert(pmid, Err(Problem::ConflictingArticleIds));
-            }
-            let failure = group
-                .problems
-                .iter()
-                .copied()
-                .find(|p| *p != Problem::UnexpectedPmid);
-            for id in ids {
-                let status = match verified
-                    .remove(id)
-                    .unwrap_or(Err(failure.unwrap_or(Problem::MissingPmid)))
-                {
-                    Ok(evidence) => {
-                        rows.push(Row {
-                            work_id: None,
-                            problem: None,
-                            doi: evidence.doi.clone(),
-                            evidence: Some(evidence),
-                        });
-                        LookupStatus::Matched
-                    }
-                    Err(Problem::Transport(Failure::Cancelled)) => LookupStatus::Cancelled,
-                    Err(problem) => {
-                        if !group.problems.contains(&problem) {
-                            group.problems.push(problem)
-                        }
-                        LookupStatus::Failed
-                    }
-                };
-                group.targets.push(Target {
-                    key: TargetKey::Pmid(id.clone()),
-                    status,
-                    location_matches: vec![],
-                });
-            }
+            let rows = verify_batch(records, ids, &mut group, None);
             emit(
                 &Page {
                     group: groups.len(),
@@ -377,4 +337,103 @@ impl Exact {
         }
         Ok(groups)
     }
+}
+
+fn verify_batch(
+    records: Result<Vec<article::ArticleRow>, Problem>,
+    ids: &[String],
+    group: &mut Group,
+    journals: Option<&[String]>,
+) -> Vec<Row> {
+    let mut rows = vec![];
+    let mut verified = std::collections::HashMap::new();
+    let failure = records.as_ref().err().copied();
+    match records {
+        Ok(records) => {
+            group.retrieved += if journals.is_some() {
+                ids.len()
+            } else {
+                records.len()
+            } as u64;
+            for (key, evidence) in records {
+                let Some(key) = key.filter(|k| ids.contains(k)) else {
+                    group.problems.push(Problem::UnexpectedPmid);
+                    continue;
+                };
+                match verified.entry(key) {
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(evidence.ok_or(Problem::InvalidResponse));
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut slot) => {
+                        let _ = slot.insert(Err(Problem::Duplicate));
+                    }
+                }
+            }
+        }
+        Err(error) => group.problems.push(error),
+    }
+    // Resolve the entire batch before the first potential Library write.
+    let mut owner = std::collections::HashMap::new();
+    let mut disputed = std::collections::HashSet::new();
+    for (pmid, row) in &verified {
+        if let Ok(e) = row {
+            for alias in e.doi.iter().chain(&e.discovery.pmcid) {
+                if let Some(other) = owner.insert(alias, pmid) {
+                    disputed.insert(other.clone());
+                    disputed.insert(pmid.clone());
+                }
+            }
+        }
+    }
+    for pmid in disputed {
+        verified.insert(pmid, Err(Problem::ConflictingArticleIds));
+    }
+    for id in ids {
+        let row = verified
+            .remove(id)
+            .unwrap_or(Err(failure.unwrap_or(Problem::MissingPmid)))
+            .and_then(|e| {
+                if let Some(scope) = journals
+                    && (e.publication_type != Some(PublicationType::Journal)
+                        || !e.issns.iter().any(|s| scope.contains(s)))
+                {
+                    return Err(Problem::OutOfScope);
+                }
+                Ok(e)
+            });
+        if journals.is_some()
+            && let Err(problem) = &row
+        {
+            rows.push(Row {
+                work_id: None,
+                doi: None,
+                evidence: None,
+                problem: Some(*problem),
+            });
+        }
+        let status = match row {
+            Ok(evidence) => {
+                rows.push(Row {
+                    work_id: None,
+                    problem: None,
+                    doi: evidence.doi.clone(),
+                    evidence: Some(evidence),
+                });
+                LookupStatus::Matched
+            }
+            Err(Problem::Transport(Failure::Cancelled)) => LookupStatus::Cancelled,
+            Err(problem) => {
+                if !group.problems.contains(&problem) {
+                    group.problems.push(problem)
+                }
+                LookupStatus::Failed
+            }
+        };
+        group.targets.push(Target {
+            key: TargetKey::Pmid(id.clone()),
+            status,
+            location_matches: vec![],
+        });
+    }
+    rows
 }

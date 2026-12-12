@@ -109,6 +109,7 @@ pub enum Problem {
     UnexpectedDoi,
     MissingDoi,
     MissingPmid,
+    MissingHistory,
     UnexpectedPmid,
     ConflictingArticleIds,
     EntrezError,
