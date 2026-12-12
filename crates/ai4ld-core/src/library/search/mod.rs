@@ -682,16 +682,31 @@ fn discover(
 ) -> rusqlite::Result<(Uuid, bool)> {
     let mut related = verified.into_iter().collect::<Vec<_>>();
     for key in ids {
-        if let Some(id)=db.query_row(
-            "SELECT current_id FROM candidate_identities JOIN candidates USING(candidate_id,session_id) WHERE session_id=?1 AND identity=?2",
-            params![session,key],|r|r.get(0)).optional()? {
+        if let Some(id) = db
+            .query_row(
+                "SELECT current_id FROM candidate_identities
+             JOIN candidates USING(candidate_id,session_id)
+             WHERE session_id=?1 AND identity=?2",
+                params![session, key],
+                |r| r.get(0),
+            )
+            .optional()?
+        {
             related.push(id);
         }
     }
-    if let Some(paper)=paper_id && let Some(id)=db.query_row(
-        "SELECT c.current_id FROM identities i JOIN candidate_identities k ON i.identity=k.identity
-        JOIN candidates c ON k.candidate_id=c.candidate_id WHERE k.session_id=?1 AND i.paper_id=?2 LIMIT 1",
-        params![session,paper],|r|r.get(0)).optional()? {
+    if let Some(paper) = paper_id
+        && let Some(id) = db
+            .query_row(
+                "SELECT c.current_id FROM identities i
+        JOIN candidate_identities k ON i.identity=k.identity
+        JOIN candidates c ON k.candidate_id=c.candidate_id
+        WHERE k.session_id=?1 AND i.paper_id=?2 LIMIT 1",
+                params![session, paper],
+                |r| r.get(0),
+            )
+            .optional()?
+    {
         related.push(id);
     }
     if let Some(e) = record

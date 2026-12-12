@@ -61,26 +61,38 @@ impl Library {
             if !seen.insert(id) {
                 continue;
             }
-            let verification=if decision==Decision::Selected && db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM candidates c WHERE c.session_id=?1 AND c.candidate_id=?2
-                  AND NOT EXISTS(SELECT 1 FROM candidates related JOIN candidate_identities k USING(candidate_id)
-                     WHERE related.current_id=c.current_id))",
-                [session,id],|r|r.get::<_,bool>(0)).map_err(|e|self.problem(e))? {
-                if Self::local().is_ok_and(|local| local.path==self.path) {
-                    match crate::run::verify(session,id).await {
-                        Ok(problem)=>problem.map(Outcome::VerificationFailed),
-                        Err(_)=>Some(Outcome::VerificationUnavailable),
-                    }
-                }else{Some(Outcome::VerificationUnavailable)}
-            }else{None};
+            let needs_verification = decision == Decision::Selected
+                && db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM candidates c
+                 WHERE c.session_id=?1 AND c.candidate_id=?2
+                 AND NOT EXISTS(SELECT 1 FROM candidates related
+                    JOIN candidate_identities k USING(candidate_id)
+                    WHERE related.current_id=c.current_id))",
+                        [session, id],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .map_err(|e| self.problem(e))?;
+            let verification = if !needs_verification {
+                None
+            } else if Self::local().is_ok_and(|local| local.path == self.path) {
+                match crate::run::verify(session, id).await {
+                    Ok(problem) => problem.map(Outcome::VerificationFailed),
+                    Err(_) => Some(Outcome::VerificationUnavailable),
+                }
+            } else {
+                Some(Outcome::VerificationUnavailable)
+            };
             let tx = db
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| self.problem(e))?;
-            let origin:Option<(Uuid,Uuid)> = tx
+            let origin: Option<(Uuid, Uuid)> = tx
                 .query_row(
-                    "SELECT c.current_id,c.latest_result FROM candidates o JOIN candidates c ON o.current_id=c.candidate_id WHERE o.session_id=?1 AND o.candidate_id=?2",
+                    "SELECT c.current_id,c.latest_result FROM candidates o
+                    JOIN candidates c ON o.current_id=c.candidate_id
+                    WHERE o.session_id=?1 AND o.candidate_id=?2",
                     [session, id],
-                    |r| Ok((r.get(0)?,r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .map_err(|e| self.problem(e))?;
@@ -202,11 +214,29 @@ impl Library {
 
     pub fn decision_history(&self, id: Uuid) -> Result<Vec<DecisionRecord>> {
         let db = self.reader()?.ok_or_else(|| self.missing_search(id))?;
-        db.prepare("SELECT d.candidate_id,requested_id,result_id,decided_at_ms,d.decision,d.paper_id,p.paper_id IS NOT NULL
-            FROM screening_decisions d JOIN candidates c ON d.candidate_id=c.candidate_id LEFT JOIN papers p ON p.paper_id=d.paper_id WHERE c.current_id=(SELECT current_id FROM candidates WHERE candidate_id=?1) ORDER BY d.rowid")
-            .and_then(|mut stmt|stmt.query_map([id],|r|Ok(DecisionRecord{
-                candidate_id:r.get(0)?,requested_id:r.get(1)?,result_id:r.get(2)?,decided_at_ms:r.get(3)?,decision:decode(r,4)?,paper_id:r.get(5)?,paper_exists:r.get(6)?
-            }))?.collect()).map_err(|e|self.problem(e))
+        db.prepare(
+            "SELECT d.candidate_id,requested_id,result_id,decided_at_ms,d.decision,
+                d.paper_id,p.paper_id IS NOT NULL FROM screening_decisions d
+             JOIN candidates c ON d.candidate_id=c.candidate_id
+             LEFT JOIN papers p ON p.paper_id=d.paper_id
+             WHERE c.current_id=(SELECT current_id FROM candidates WHERE candidate_id=?1)
+             ORDER BY d.rowid",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([id], |r| {
+                Ok(DecisionRecord {
+                    candidate_id: r.get(0)?,
+                    requested_id: r.get(1)?,
+                    result_id: r.get(2)?,
+                    decided_at_ms: r.get(3)?,
+                    decision: decode(r, 4)?,
+                    paper_id: r.get(5)?,
+                    paper_exists: r.get(6)?,
+                })
+            })?
+            .collect()
+        })
+        .map_err(|e| self.problem(e))
     }
 }
 
@@ -233,8 +263,12 @@ pub(in crate::library) fn merge_owned(db: &Connection, paper: Uuid) -> rusqlite:
 }
 
 pub(super) fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid> {
-    let mut stmt=db.prepare("SELECT c.candidate_id,c.decision,c.latest_result,r.rowid FROM candidates c
-        JOIN search_results r ON r.result_id=c.latest_result WHERE c.candidate_id IN (?1,?2) ORDER BY c.rowid")?;
+    let mut stmt = db.prepare(
+        "SELECT c.candidate_id,c.decision,c.latest_result,r.rowid
+        FROM candidates c
+        JOIN search_results r ON r.result_id=c.latest_result
+        WHERE c.candidate_id IN (?1,?2) ORDER BY c.rowid",
+    )?;
     let facts = stmt
         .query_map([a, b], |r| {
             Ok((
@@ -264,7 +298,9 @@ pub(super) fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid>
 
 pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Evidence>> {
     db.prepare(
-        "SELECT coalesce(v.evidence,r.evidence) FROM candidates c JOIN search_results r USING(candidate_id) LEFT JOIN candidate_verifications v USING(result_id)
+        "SELECT coalesce(v.evidence,r.evidence) FROM candidates c
+         JOIN search_results r USING(candidate_id)
+         LEFT JOIN candidate_verifications v USING(result_id)
                 WHERE c.current_id=?1 ORDER BY r.rowid",
     )?
     .query_map([id], |r| decode(r, 0))?
@@ -283,8 +319,11 @@ pub(super) fn versions(
     };
     let draft = kind == library::PublicationType::Preprint;
     let mut matches = vec![];
-    let mut stmt=db.prepare("SELECT DISTINCT c.current_id FROM candidate_versions v JOIN candidates c USING(candidate_id)
-        WHERE v.session_id=?1 AND v.target=?2 AND v.toward_preprint=?3")?;
+    let mut stmt = db.prepare(
+        "SELECT DISTINCT c.current_id FROM candidate_versions v
+        JOIN candidates c USING(candidate_id)
+        WHERE v.session_id=?1 AND v.target=?2 AND v.toward_preprint=?3",
+    )?;
     let mut declared = |key: &Identifier, preprint: bool| -> rusqlite::Result<()> {
         for id in stmt.query_map(params![session, key, preprint], |r| r.get(0))? {
             matches.push(id?);
@@ -307,10 +346,23 @@ pub(super) fn versions(
         }
     }
     for target in &targets {
-        if let Some(id)=db.query_row("SELECT current_id FROM candidate_identities JOIN candidates USING(candidate_id,session_id)
-            WHERE session_id=?1 AND identity=?2",params![session,target],|r|r.get(0)).optional()? {
-            let typed=evidence(db,id)?.iter().any(|e|e.publication_type.is_some_and(|k|(k==library::PublicationType::Preprint)!=draft));
-            if typed { matches.push(id); }
+        let candidate = db
+            .query_row(
+                "SELECT current_id FROM candidate_identities
+             JOIN candidates USING(candidate_id,session_id)
+             WHERE session_id=?1 AND identity=?2",
+                params![session, target],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = candidate {
+            let typed = evidence(db, id)?.iter().any(|e| {
+                e.publication_type
+                    .is_some_and(|kind| (kind == library::PublicationType::Preprint) != draft)
+            });
+            if typed {
+                matches.push(id);
+            }
         }
     }
     matches.sort_unstable();
@@ -457,7 +509,13 @@ pub(super) fn conflict(
 impl Library {
     pub fn candidate_evidence(&self, id: Uuid) -> Result<Evidence> {
         let db = self.reader()?.ok_or_else(|| self.missing_search(id))?;
-        db.query_row(&format!("{CANDIDATE} WHERE c.candidate_id=(SELECT current_id FROM candidates WHERE candidate_id=?1)"),[id],|r| decode(r,4)).optional().map_err(|e|self.problem(e))?.ok_or_else(||self.missing_search(id))
+        let sql = format!(
+            "{CANDIDATE} WHERE c.candidate_id=(SELECT current_id FROM candidates WHERE candidate_id=?1)"
+        );
+        db.query_row(&sql, [id], |r| decode(r, 4))
+            .optional()
+            .map_err(|e| self.problem(e))?
+            .ok_or_else(|| self.missing_search(id))
     }
 
     /// Only an unresolved discovery clue needs a Work lookup. A verified
@@ -515,9 +573,17 @@ impl Library {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| self.problem(e))?;
-        let unchanged=tx.execute("INSERT OR IGNORE INTO candidate_verifications(result_id,evidence)
-            SELECT latest_result,?4 FROM candidates WHERE session_id=?1 AND candidate_id=?2 AND current_id=candidate_id AND latest_result=?3",
-            params![session,current.candidate_id,current.latest_result,encode(&hit).map_err(|e|self.problem(e))?]).map_err(|e|self.problem(e))?;
+        let unchanged=tx.execute(
+            "INSERT OR IGNORE INTO candidate_verifications(result_id,evidence)
+             SELECT latest_result,?4 FROM candidates
+             WHERE session_id=?1 AND candidate_id=?2 AND current_id=candidate_id AND latest_result=?3",
+            params![
+                session,
+                current.candidate_id,
+                current.latest_result,
+                encode(&hit).map_err(|e|self.problem(e))?
+            ],
+        ).map_err(|e|self.problem(e))?;
         if unchanged == 1 {
             let ids = hit.with_publication(|r| r.identifiers());
             let matched = resolve(&tx, &hit).map_err(|e| self.problem(e))?;
