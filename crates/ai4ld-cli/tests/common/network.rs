@@ -16,6 +16,7 @@ pub fn cool_services(s: &RunSandbox, duration: Duration) {
         "arxiv-service",
         "crossref-service",
         "europe-pmc-service",
+        "mesh-service",
         "ncbi-service",
         "openalex-service",
         "opencitations-service",

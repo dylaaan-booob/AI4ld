@@ -992,3 +992,83 @@ async fn standalone_preprint_before_formal_discovery_remains_one_candidate() {
         Some("Initial draft")
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn verified_positions_compete_with_a_number_only_paper_after_the_session_is_gone() {
+    use crate::library::{completion::Mode, sources::SourceTarget};
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(dir.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let mut work: serde_json::Value = serde_json::from_slice(ARTICLE).unwrap();
+    for (id, key, doi) in [
+        ("S7407053284", "W1", "10.1234/a"),
+        ("S7407061930", "W2", "10.1234/b"),
+    ] {
+        let record = &mut work["results"][0];
+        record["id"] = serde_json::json!(key);
+        record["doi"] = serde_json::json!(doi);
+        record["locations"][0] = serde_json::json!({"id":format!("doi:{doi}"),"doi":doi,"version":"publishedVersion","source":{
+            "id":id,"type":"journal","display_name":"ZGD","issn":["2698-6752"]
+        }});
+        record["primary_location"] = record["locations"][0].clone();
+        lib.admit(Publication {
+            title: Some("Direct"),
+            doi: Some(doi),
+            ..Default::default()
+        })
+        .unwrap();
+        search(
+            &lib,
+            session,
+            query(&[key], &[]),
+            &[(200, &serde_json::to_vec(&work).unwrap())],
+        )
+        .await;
+    }
+    lib.delete_session(session).unwrap();
+    let known = lib
+        .known_sources(&SourceTarget::Issn("26986752".into()))
+        .unwrap();
+    assert_eq!(known.len(), 2);
+    assert_eq!(known[0].observation.record_id, "W1");
+    assert_eq!(known[1].observation.record_id, "W2");
+    for (doi, id) in [("10.1234/a", "S7407053284"), ("10.1234/b", "S7407061930")] {
+        let paper = lib.get(doi).unwrap();
+        assert_eq!(
+            paper
+                .bibliography
+                .source_attribution
+                .unwrap()
+                .source_id
+                .as_deref(),
+            Some(id)
+        );
+    }
+    let Admission::Created(other) = lib
+        .admit(Publication {
+            title: Some("Unresolved"),
+            wos: Some("WOS:1"),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Journal),
+                discovery: Some(&Discovery::default()),
+                issns: &["2698-6752"],
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let (client, mut wire) = controlled(dir.path());
+    let result = tokio::select! {
+        result = lib.execute_completion(other.paper_id,Mode::Complete,&client,Wait::default()) => result.unwrap(),
+        _ = wire.recv() => panic!("the shared number is already known"),
+    };
+    assert_eq!(result.state, State::Partial);
+    let book = lib.get("WOS:1").unwrap().bibliography;
+    assert!(book.coverage.is_empty());
+    let attribution = book.source_attribution.unwrap();
+    assert!(attribution.source_id.is_none());
+    assert_eq!(attribution.candidate_ids, ["S7407053284", "S7407061930"]);
+}

@@ -2,6 +2,7 @@
 //! Recording the next target or settling in that same transaction closes
 //! the gap between the final plan and a concurrent admission.
 mod medical;
+mod source;
 #[cfg(test)]
 pub(super) mod tests;
 use super::{
@@ -35,6 +36,8 @@ pub enum Problem {
     Conflict(super::IdentityConflict),
     InsufficientEvidence,
     MissingRelationFields,
+    AmbiguousSource,
+    SourceConflict,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -49,6 +52,8 @@ pub enum Mode {
 pub struct Refresh {
     #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
     pub pubmed_doi: Box<[String]>,
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub source_issn: Box<[String]>,
     #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
     pub pubmed_summary: Box<[String]>,
     #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
@@ -110,6 +115,13 @@ impl Refresh {
                 )
             })
         })
+        .chain(self.source_issn.iter().map(|number| {
+            (
+                "openalex",
+                "source".into(),
+                super::normalize_issn(number).map(LookupTarget::Issn),
+            )
+        }))
         .chain(self.pubmed_doi.iter().map(|key| {
             (
                 "pubmed",
@@ -220,6 +232,8 @@ pub struct Attempt {
     pub target: Target,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub satisfied: Vec<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_lookup: Option<Box<super::sources::SourceResults>>,
     pub status: LookupStatus,
     pub problem: Option<Problem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -565,6 +579,16 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
             );
         }
     }
+    for (version, bib) in p
+        .preprints
+        .iter()
+        .map(|d| (&d.primary_identity, &d.bibliography))
+        .chain((!p.is_preprint()).then_some((&p.primary_identity, &p.bibliography)))
+    {
+        for issn in bib.source_numbers() {
+            add(version, bib, "openalex", "source", LookupTarget::Issn(issn));
+        }
+    }
     targets
 }
 
@@ -902,6 +926,33 @@ impl Library {
                 Mode::Refresh(r) => Some(r),
                 _ => None,
             };
+            if let LookupTarget::Issn(number) = &target.key {
+                let lookup = super::sources::SourceLookup {
+                    target: super::sources::SourceTarget::Issn(number.clone()),
+                    limit: 100,
+                };
+                let result = match lookup
+                    .fetch_with_evidence(
+                        self,
+                        client,
+                        wait.clone(),
+                        refresh.is_none().then_some(&*db),
+                    )
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(error) if error.kind == ErrorKind::LibraryStore => return Err(error),
+                    Err(error) => super::sources::SourceResults::registry_error(error),
+                };
+                let tx = db
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|e| self.problem(e))?;
+                let attempt = self.apply_source(&tx, paper_id, target, &lookup, result)?;
+                summary.attempts.push(attempt);
+                next = self.advance(&tx, &mut summary, initial.as_deref(), &wait)?;
+                tx.commit().map_err(|e| self.problem(e))?;
+                continue;
+            }
             let spellings = || refresh.into_iter().flat_map(Refresh::spellings);
             let mut records: Vec<super::Evidence> = vec![];
             let mut disputed = std::collections::HashSet::new();
@@ -1036,6 +1087,7 @@ impl Library {
             let mut attempt = Attempt {
                 target,
                 satisfied: vec![],
+                source_lookup: None,
                 status: group.targets[0].status,
                 problem: group.problems.first().copied().map(Problem::Provider),
                 additional_problems: group
@@ -1219,32 +1271,55 @@ impl Library {
                     super::metadata::record_coverage(&tx, paper, versions, &coverage)
                         .map_err(|e| self.problem(e))?;
                 }
-                summary.attempts.push(attempt);
-                let paper = read_paper(&tx, paper_id).map_err(|e| self.problem(e))?;
-                next = summary.next(&paper, initial.as_deref());
             } else {
                 attempt.status = LookupStatus::Failed;
                 attempt.problem = Some(Problem::TargetLost);
-                summary.attempts.push(attempt);
-                next = None;
             }
-            if next.is_some() && wait.cancel.is_cancelled() {
-                summary.state = State::Cancelled;
-                summary.finished_at_ms = Some(now());
-                next = None;
-            } else if next.is_none()
-                || group.problems.contains(&crossref::Problem::Transport(
-                    crate::provider::Failure::BudgetExhausted,
-                ))
-            {
-                next = None;
-                summary.settle();
-            }
-            summary.current = next.clone();
-            self.save_completion(&tx, &summary)?;
+            summary.attempts.push(attempt);
+            next = self.advance(&tx, &mut summary, initial.as_deref(), &wait)?;
             tx.commit().map_err(|e| self.problem(e))?;
         }
         Ok(summary)
+    }
+
+    fn advance(
+        &self,
+        tx: &Connection,
+        summary: &mut Summary,
+        initial: Option<&[Target]>,
+        wait: &Wait,
+    ) -> Result<Option<Target>> {
+        let attempt = summary.attempts.last().unwrap();
+        let mut next = if matches!(attempt.problem, Some(Problem::TargetLost)) {
+            None
+        } else {
+            let paper = read_paper(tx, summary.paper_id).map_err(|e| self.problem(e))?;
+            summary.next(&paper, initial)
+        };
+        if next.is_some() && wait.cancel.is_cancelled() {
+            summary.state = State::Cancelled;
+            summary.finished_at_ms = Some(now());
+            next = None;
+        } else if next.is_none()
+            || attempt
+                .problem
+                .iter()
+                .chain(&attempt.additional_problems)
+                .any(|p| {
+                    matches!(
+                        p,
+                        Problem::Provider(crossref::Problem::Transport(
+                            crate::provider::Failure::BudgetExhausted
+                        ))
+                    )
+                })
+        {
+            next = None;
+            summary.settle();
+        }
+        summary.current = next.clone();
+        self.save_completion(tx, summary)?;
+        Ok(next)
     }
 
     fn save_completion(&self, db: &Connection, summary: &Summary) -> Result<()> {

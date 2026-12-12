@@ -1,5 +1,5 @@
 //! A term belongs to one vocabulary. A lookup never creates publication evidence.
-use super::{Coordinator, Wait, invalid, openalex, pages::Problem};
+use super::{Coordinator, Wait, invalid, mesh, openalex, pages::Problem};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 pub enum Vocabulary {
     Keyword,
     Topic,
+    Descriptor,
 }
 
 impl Vocabulary {
     pub fn provider(self) -> &'static str {
         match self {
             Self::Keyword | Self::Topic => "openalex",
+            Self::Descriptor => "mesh",
         }
     }
 }
@@ -49,6 +51,7 @@ pub struct Term {
 #[serde(tag = "provider", rename_all = "lowercase")]
 pub enum Details {
     OpenAlex(Box<openalex::vocabulary::Details>),
+    Mesh(Box<mesh::Details>),
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -75,11 +78,20 @@ impl Lookup {
             Target::Prefix(_) => (),
             Target::Id(_) if self.limit.is_some() => return Err(invalid("按标识查词不接受限量")),
             Target::Id(id) => {
-                *id = openalex::vocabulary::identifier(self.vocabulary, id)
-                    .ok_or_else(|| invalid("请提供与词表相符的词项标识或 URI"))?;
+                *id = match self.vocabulary {
+                    Vocabulary::Descriptor => mesh::identifier(id),
+                    Vocabulary::Keyword | Vocabulary::Topic => {
+                        openalex::vocabulary::identifier(self.vocabulary, id)
+                    }
+                }
+                .ok_or_else(|| invalid("请提供与词表相符的词项标识或 URI"))?;
             }
         }
-        if openalex::vocabulary::url(&checked).as_str().len() > openalex::MAX_URL {
+        if self.vocabulary == Vocabulary::Descriptor {
+            if self.limit.is_some_and(|n| n > 50) {
+                return Err(invalid("MeSH 前缀查询最多返回 50 个描述词"));
+            }
+        } else if openalex::vocabulary::url(&checked).as_str().len() > openalex::MAX_URL {
             return Err(invalid("词项查询超过 OpenAlex 请求长度上限"));
         }
         Ok(checked)
@@ -87,6 +99,7 @@ impl Lookup {
 
     pub(crate) async fn fetch(&self, client: &Coordinator, wait: Wait) -> Results {
         match self.vocabulary {
+            Vocabulary::Descriptor => mesh::fetch(self, client, wait).await,
             Vocabulary::Keyword | Vocabulary::Topic => {
                 openalex::vocabulary::fetch(self, client, wait).await
             }

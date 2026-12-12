@@ -1118,6 +1118,8 @@ async fn pubmed_missing_journal_abstract_discovers_pmid_then_fetches_only_the_mi
             (200, PUBMED_SUMMARY),
             (200, PUBMED_XML),
             (200, NO_MED),
+            (200, OA_EMPTY),
+            (200, OA_EMPTY),
         ],
     )
     .await;
@@ -1127,14 +1129,39 @@ async fn pubmed_missing_journal_abstract_discovers_pmid_then_fetches_only_the_mi
             .query_pairs()
             .any(|(k, v)| k == "term" && v == "\"10.1234/example\"[aid]")
     );
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), 6);
+    assert_eq!(
+        requests[4].query(),
+        Some("filter=issn%3A1064-3745&per_page=100")
+    );
+    assert_eq!(
+        requests[5].query(),
+        Some("filter=issn%3A1940-6029&per_page=100")
+    );
     assert_eq!(done.attempts[2].target.purpose, "reverse");
     assert_eq!(done.attempts[0].target.purpose, "confirm_doi");
     assert_eq!(done.attempts[0].satisfied[0].purpose, "summary");
     assert_eq!(done.attempts[1].target.purpose, "efetch");
     let paper = lib.get("pmid:123").unwrap();
     assert_eq!(paper.paper_id, p.paper_id);
-    assert_eq!(paper.bibliography.coverage.len(), 4);
+    assert_eq!(paper.bibliography.coverage.len(), 6);
+    assert_eq!(
+        paper
+            .bibliography
+            .coverage
+            .iter()
+            .filter(|c| c.lookup.purpose != "source")
+            .count(),
+        4
+    );
+    assert!(
+        paper
+            .bibliography
+            .coverage
+            .iter()
+            .filter(|c| c.lookup.purpose == "source")
+            .all(|c| c.lookup.status == LookupStatus::Empty)
+    );
     let sources = &paper.bibliography.publication_sources;
     assert_eq!(sources.len(), 2);
     assert_eq!(sources[0].source.as_ref().unwrap().record_id, "123");
@@ -1200,10 +1227,20 @@ async fn pubmed_checks_work_pmid_against_own_doi_even_with_abstract_and_keeps_co
             &lib,
             p.paper_id,
             mode,
-            &[(200, WORK_WITH_ID), (200, body), (200, NO_MED)],
+            &[
+                (200, WORK_WITH_ID),
+                (200, body),
+                (200, NO_MED),
+                (200, OA_EMPTY),
+                (200, OA_EMPTY),
+            ],
         )
         .await;
-        assert_eq!(requests.len(), if ok { 3 } else { 2 });
+        assert_eq!(requests.len(), if ok { 5 } else { 2 });
+        if ok {
+            assert_eq!(requests[3].path(), "/sources");
+            assert_eq!(requests[4].path(), "/sources");
+        }
         assert!(requests[1].path().ends_with("/efetch.fcgi"));
         assert_eq!(
             done.state,
@@ -1667,3 +1704,5 @@ async fn rxiv_refresh_checks_only_its_server_and_follows_new_publication() {
     assert_eq!(promoted.title, "A");
     assert_eq!(promoted.preprints[0].title.as_deref(), Some("Revised"));
 }
+
+mod source;

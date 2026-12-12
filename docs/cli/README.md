@@ -229,6 +229,25 @@ ai4ld search keyword "$session_id" --provider openalex --scope preprint --keywor
 
 词项数据来自 OpenAlex（[CC0、认证及访问限制](https://help.openalex.org/api/authentication/)）。与 Works 和 Sources 共享访问节奏、可选的 Bearer Key 和冷却。匿名查询共享所在网络的[可用额度](https://help.openalex.org/access/example-costs/)。
 
+## 查找 MeSH 描述词
+
+```sh
+ai4ld search concept "$session_id" --provider mesh --vocabulary descriptor --prefix Asthma --limit 5
+ai4ld search terms "$search_id"
+ai4ld search concept "$session_id" --provider mesh --vocabulary descriptor --id D001249
+ai4ld search terms "$search_id"
+ai4ld search show "$search_id"
+ai4ld search keyword "$session_id" --provider pubmed --search '"Asthma/blood"[MeSH Terms]' --issn 0028-0836 --limit 5
+```
+
+每次查词获得新的 `search_id`，可以用 `--background` 后台执行。[NLM Lookup](https://id.nlm.nih.gov/mesh/lookup) 按描述词名称前缀返回建议，采用[原生限量](https://id.nlm.nih.gov/mesh/swagger/swagger.json)（默认 10，范围 1–50）。`concept.total` 为 `null`，达到限量时 `limited: true` 提醒可能截断。按标识查询接受 D 加 6 位或 9 位数字，以及形如 `http://id.nlm.nih.gov/mesh/D001249` 的 HTTP 或 HTTPS URI。
+
+详情按[描述词](https://hhs.github.io/meshrdf/descriptors)和 Lookup 返回的标识核对。查阅 `terms` 中的首选词及其他词形、`aliases` 中的同义词、`tree_numbers` 中的树号、`broader` 和 `narrower` 中的上下位描述词、`related` 中的相关项和 `qualifiers` 中允许的限定词。范围说明 `scope_note` 来自 `preferred_concept` 对应的概念。未直接返回下位词时，按 `broaderDescriptor` [反查直接下位词](https://hhs.github.io/meshrdf/sparql-and-uri-requests)，达到 1,000 项时提示可能截断。附加查证失败时保留已核实的信息，缺项和原因分别见 `incomplete_fields` 与 `search show` 的 `concept.problems`。
+
+查词不增加候选，也不自动生成或扩展 PubMed 查询。自行选用词项并提交原生检索式后，用新的 `search_id` 查看当次 PubMed 检索。每条文献自身的标引见 `search result` 的 `evidence.discovery.mesh`。
+
+MeSH 数据由美国国家医学图书馆（U.S. National Library of Medicine, NLM）提供。历史结果和测试样本可能已过时，NLM 未对本应用作出认可。参见 [MeSH 使用条件](https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html)。AI4ld 匿名访问 `id.nlm.nih.gov`，本机按每秒一次、单请求并发协调，不使用 PubMed 的密钥或配额。NLM 的 [SPARQL 访问政策](https://hhs.github.io/meshrdf/acceptable-use-policy) 限制每个 IP 每分钟 500 次，超过后暂停服务 30 秒。MeSH 遇到 HTTP 429 至少冷却 30 秒，更长的 `Retry-After` 也会保留。
+
 ## OpenAlex Keyword
 
 ```sh
@@ -605,6 +624,8 @@ ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 - OpenAlex 位置见 `value.location`，其中 `index` 从 0 开始，`primary` 表示是否为主位置。若主位置未在返回的数组中找到，`index` 为 `null`。普通托管副本仅保留在发现线索中。PMLR 核实会议文章时，出版方事实与 OpenAlex 会议位置各自保留提供方和原生标识。Work 上另一预印本的 DOI 仍归该预印本。
 - `bibliography` 中的 `source_name`、`issn`、`issns`、`source_id` 和卷期页是当前书目采用的字段。存在竞争来源时，请逐项核对 `publication_sources`。共享号码不能消除来源冲突，不相容的卷期页不会拼到一起。
 
+有明确的 OpenAlex 来源 ID 或可靠号码时，`bibliography.source_attribution` 给出按本机当前证据核实的归属，各条预印本书目也分别判断。`basis` 为 `direct` 表示出版记录直接指明唯一来源，为 `issn` 表示所有号码都已完成查证，且只有一个相容来源。两种情况的 `source_id` 给出核实的 ID。若仍缺依据、只有空结果或存在竞争身份，`basis` 为 `unresolved`，`source_id` 为 `null`。`candidate_ids` 列出待核对或已确认的身份。新发现的竞争证据可以使原先按号码归属的文献转为未决。原始位置、卷期页、直接标识和既往查证记录仍保留。
+
 字段的 `source` 与题名的 `title_source` 标明各自依据。引用数 `citation_counts` 按提供方分别保留较新观测，数值可以下降。`coverage` 只记录对具体目标和用途的可靠命中（`matched`）或确认无结果（`empty`）。缺少记录时不能推断查无结果。CLI 查询只读取本地证据。
 
 `discovery` 按观测保留提供方的原始类型、版本、参考条目、未能完整解析的作者和链接线索。`gaps` 标明不完整的字段。`locations` 中的 `field` 和从 0 开始的 `index` 标识原位置，`target` 和 `version` 标明指向的记录和已知版本。PDF 和落地页链接只表示发现线索，不能证明已取得正文。
@@ -669,6 +690,7 @@ ai4ld library refresh "$paper_id" --doi 10.1038/nature12373
 ai4ld library refresh "$paper_id" --reverse 10.3390/su16177745 --wait
 ai4ld library refresh "$paper_id" --openalex-doi 10.7717/peerj.4375
 ai4ld library refresh "$paper_id" --work-id W2741809807
+ai4ld library refresh "$paper_id" --source-issn 1476-4687 --wait
 ai4ld library refresh "$paper_id" --arxiv 1706.03762 --wait
 ai4ld library refresh "$paper_id" --pmlr pmlr-v300-hirose26a --wait
 ai4ld completion history "$paper_id" --limit 20 --offset 0
@@ -676,6 +698,12 @@ ai4ld completion status "$completion_id"
 ai4ld completion wait "$completion_id"
 ai4ld completion cancel "$completion_id"
 ```
+
+具体出版记录有可靠 ISSN 或 eISSN，缺少明确的来源身份时，首次收录或取得新号码会自动按号查证。只有刊名时不触发查证。先核对已安装名录和本机证据，缺少可用结果才按号访问 OpenAlex。按名称、Source ID 或其他号码查到同一期刊，都不能证明本号码只有一家来源。查证独立于关注设置和调查历史。重选、普通回读和名录更新不会发起全库查证。
+
+在 `completion history` 或 `completion wait` 返回的 `attempts` 中，`target.version` 标识出版记录，`target.provider` 为 `openalex`，`target.purpose` 为 `source`，`target.key.issn` 是规范化的目标号码。`source_lookup` 保留当次来源、版次或观测时间，以及缺失和冲突依据。`route` 区分本机证据复用（`known`）、名录（`registry`）和在线查证（`online`）。有来源时，可从 `sources[].observation.record_id` 区分直接查得的 S 编号和提供出版位置的 W 编号。
+
+可靠命中或确认查无才形成对应记录和号码的 `coverage`。查证不完整、`ambiguous_source`、`source_conflict`、失败或取消时保留已有可靠覆盖。可用 `library complete` 补查缺口。指定 `--source-issn` 刷新时，优先重新读取本机名录，未安装或未命中时重新联网查证。即使另有直接来源 ID，也能刷新该记录此前已覆盖的号码。
 
 已收录的预印本用 `PreprintOf` 或 `Preprint of` 明确指出正式 PMID 或 PMCID 时，补全分别通过 PubMed EFetch 或 Europe PMC 的 PMC 来源键查证。正式版用 `PreprintIn` 或 `Preprint in` 指出预印本 PMID 时，补全也会用 EFetch 查证。普通关联编号、推测性匹配、引用和相似性关系不会触发这类补查。声明本身不授予标识。确认目标自身标识、出版角色和归属后，才晋升或补入预印本。Europe PMC 将几个目标分列在没有共同标识的声明里时，需要同一正式记录的自身标识分别印证每组声明。遇到竞争声明、角色冲突或多个 UUID 时，查看 `attempts[].problem` 中的冲突依据。
 
@@ -709,6 +737,7 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 | `--reverse` | Crossref 正式 DOI 反查 |
 | `--openalex-doi` | OpenAlex 按自身 DOI 查 Work |
 | `--work-id` | OpenAlex 按已关联的 Work ID 精查 |
+| `--source-issn` | OpenAlex 按该出版记录待核实或已有覆盖的 ISSN、eISSN 查来源 |
 | `--biorxiv`、`--medrxiv` | 按已确认或有可靠线索的平台刷新预印本自身 DOI 的全部修订 |
 | `--arxiv` | arXiv 裸号刷新最新版，附 `vN` 重查已有对应精查覆盖的修订 |
 | `--pubmed-doi` | 查证符合条件或曾经查证的期刊正式 DOI |

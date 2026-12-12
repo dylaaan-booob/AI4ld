@@ -234,7 +234,7 @@ Options:
 Usage: ai4ld library [OPTIONS] <COMMAND>
 
 Commands:
-  complete        查证当前缺少可靠覆盖的目标，默认在接管后返回
+  complete        查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
   refresh         强制刷新全部或指定目标，包括已有可靠覆盖的目标
   list            列出文献 UUID、题名和主要身份
   show            按 UUID、正式版或预印本的直接标识读取当前书目、各出版记录的来源与版本证据及出版时间线
@@ -256,7 +256,7 @@ Options:
 ## `ai4ld library complete`
 
 ```text
-查证当前缺少可靠覆盖的目标，默认在接管后返回
+查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
 
 Usage: ai4ld library complete [OPTIONS] <PAPER_ID>
 
@@ -302,6 +302,9 @@ Options:
 
       --openalex-doi <DOI>...
           用 OpenAlex 按 DOI 查 Work
+
+      --source-issn <ISSN>...
+          按出版记录的 ISSN 或 eISSN 重新查证 OpenAlex 来源，优先查本机名录
 
       --pubmed-doi <DOI>...
           用 PubMed 核实正式出版记录自身的 DOI
@@ -863,19 +866,21 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: openalex]
+          OpenAlex 支持 keyword 和 topic。MeSH 支持 descriptor，查词后自行编写 PubMed 原生表达式
+
+          [possible values: openalex, mesh]
 
       --vocabulary <VOCABULARY>
-          [possible values: keyword, topic]
+          [possible values: keyword, topic, descriptor]
 
       --prefix <PREFIX>
           查询自动补全建议
 
       --id <ID>
-          词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181
+          词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181 或 MeSH D001249
 
       --limit <LIMIT>
-          仅限前缀查询，按原生顺序截取前 N 项，默认保留全部返回的建议
+          仅限前缀查询，按原生顺序取前 N 项。OpenAlex 默认保留全部建议，MeSH 默认 10，最多 50
 
       --background
           执行服务接管后返回 search_id，默认同步等待
