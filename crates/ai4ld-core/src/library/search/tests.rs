@@ -871,3 +871,40 @@ async fn empty_relation_list_preserves_the_verified_seed_from_a_doi() {
             .is_empty()
     );
 }
+
+fn work_query() -> Query {
+    Query::OpenAlexExact {
+        work_id: vec!["W1".into()],
+        doi: vec![],
+    }
+}
+
+const WORK:&[u8]=br#"{"meta":{"count":1},"results":[{"id":"W1","title":"Article","doi":"10.1234/a","type":"article","authorships":[],"locations_count":1,"primary_location":{"id":"doi:10.1234/a","source":{"type":"journal"}},"locations":[{"id":"doi:10.1234/a","source":{"type":"journal"}}]}]}"#;
+
+#[tokio::test]
+async fn screening_keeps_admission_and_automatic_responsibility_when_no_executor_can_accept_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let id = records(&lib, s, work_query(), WORK).await[0]
+        .candidate_id
+        .unwrap();
+    let result = lib.screen(s, Decision::Selected, &[id]).await.unwrap();
+    let paper = result.value[0].paper_id.unwrap();
+    assert_eq!(result.warnings.len(), 1);
+    let completion = result.value[0].completion_id.unwrap();
+    assert_eq!(lib.candidate(id).unwrap().decision, Decision::Selected);
+    let again = lib.screen(s, Decision::Selected, &[id]).await.unwrap();
+    assert_eq!(again.value[0].paper_id, Some(paper));
+    assert!(again.value[0].completion_id.is_none());
+    lib.delete_session(s).unwrap();
+    let history = lib.completion_history(paper, Page::default()).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].completion_id, completion);
+    assert_eq!(
+        history[0].delivery,
+        crate::library::completion::Delivery::Blocked
+    );
+    assert!(history[0].delivery_cause.is_some());
+    assert_eq!(lib.get("10.1234/a").unwrap().paper_id, paper);
+}

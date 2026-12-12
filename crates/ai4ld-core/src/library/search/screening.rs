@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Report,
-    library::{self, Admission},
+    library::{self, Admission, completion},
 };
 use std::collections::HashSet;
 
@@ -26,6 +26,7 @@ pub struct Receipt {
     pub outcome: Outcome,
     pub paper_id: Option<Uuid>,
     pub completion_id: Option<Uuid>,
+    pub delivery: Option<completion::Delivery>,
 }
 
 #[derive(Debug, Serialize)]
@@ -50,6 +51,7 @@ impl Library {
         let mut db = self
             .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
             .ok_or_else(|| self.missing_session(session))?;
+        let mut warnings = vec![];
         let mut seen = HashSet::new();
         let mut value: Vec<Receipt> = vec![];
         for &id in requested {
@@ -73,7 +75,9 @@ impl Library {
                 outcome: Outcome::NotFound,
                 paper_id: None,
                 completion_id: None,
+                delivery: None,
             };
+            let mut pending = None;
             if let Some((current, result)) = origin {
                 if let Some(previous) = value.iter_mut().find(|r| r.candidate_id == Some(current)) {
                     previous.requested_ids.push(id);
@@ -83,8 +87,14 @@ impl Library {
                     Decision::Pending => Outcome::Pending,
                     Decision::Excluded => Outcome::Excluded,
                     Decision::Selected => {
-                        let outcome =
-                            admit(&tx, current, &mut receipt).map_err(|e| self.problem(e))?;
+                        let mut before = None;
+                        let outcome = admit(&tx, current, &mut receipt, &mut before)
+                            .map_err(|e| self.problem(e))?;
+                        if let Some(paper) = receipt.paper_id {
+                            let after =
+                                library::read_paper(&tx, paper).map_err(|e| self.problem(e))?;
+                            pending = self.record_increment(&tx, before.as_ref(), &after)?;
+                        }
                         if receipt.paper_id.is_none() {
                             receipt.outcome = outcome;
                             value.push(receipt);
@@ -108,12 +118,36 @@ impl Library {
                 }
             }
             tx.commit().map_err(|e| self.problem(e))?;
+            if let Some(pending) = pending {
+                let id = pending.completion_id;
+                receipt.completion_id = Some(id);
+                receipt.delivery = Some(match self.handoff(pending).await {
+                    Ok(()) => completion::Delivery::Accepted,
+                    Err(e) => {
+                        warnings.push(e);
+                        self.completion_status(id)
+                            .map(|s| s.delivery)
+                            .unwrap_or(completion::Delivery::Unconfirmed)
+                    }
+                });
+            }
             value.push(receipt);
         }
-        Ok(Report {
-            value,
-            warnings: vec![],
-        })
+        Ok(Report { value, warnings })
+    }
+
+    pub(super) async fn handoff(&self, pending: completion::Pending) -> Result<()> {
+        if Self::local().is_ok_and(|local| local.path == self.path) {
+            return crate::run::deliver_completion(pending).await.map(|_| ());
+        }
+        // The runtime only owns its application database. Never forward a UUID
+        // from another Library to the local user's execution service.
+        let id = pending.completion_id;
+        let reason = "执行服务无法接管其他文献库的补全";
+        self.reconcile_completion(id, Some((completion::Delivery::Blocked, reason.into())))?;
+        let mut error = Error::new(ErrorKind::Runtime, reason, &self.path);
+        error.completion_id = Some(Box::new(id));
+        Err(error)
     }
 
     pub fn decision_history(&self, id: Uuid) -> Result<Vec<DecisionRecord>> {
@@ -260,7 +294,12 @@ pub(super) fn index_versions(
     Ok(())
 }
 
-fn admit(db: &Connection, current: Uuid, receipt: &mut Receipt) -> rusqlite::Result<Outcome> {
+fn admit(
+    db: &Connection,
+    current: Uuid,
+    receipt: &mut Receipt,
+    before: &mut Option<library::Paper>,
+) -> rusqlite::Result<Outcome> {
     let records = evidence(db, current)?;
     if let Some(c) = conflict(db, &records)? {
         return Ok(Outcome::Conflict(c));
@@ -270,6 +309,7 @@ fn admit(db: &Connection, current: Uuid, receipt: &mut Receipt) -> rusqlite::Res
         match resolve(db, record)? {
             RecordMatch::Matched(p) => {
                 target = Some(p.paper_id);
+                *before = Some(p);
             }
             RecordMatch::Conflict(c) => return Ok(Outcome::Conflict(c)),
             _ => (),
