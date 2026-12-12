@@ -163,6 +163,8 @@ ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 
 `source_name`、`issn` 和 `source_id` 表示实际出版来源。字段的 `source` 与题名的 `title_source` 记录证据提供方、来源记录号和观测时间（`observed_at`，Unix 毫秒）。引用数 `citation_counts` 按提供方分别保留较新观测，数值可以下降。`coverage` 只记录对具体目标和用途的可靠命中（`matched`）或确认无结果（`empty`）。缺少记录时不能推断查无结果。CLI 查询只读取本地证据。
 
+同一出版来源的多个 ISSN 见 `issns`。`discovery` 按观测保留提供方的原始类型、版本、参考条目、未能完整解析的作者和链接线索。`gaps` 标明不完整的字段。`locations` 中的 `field` 和从 0 开始的 `index` 标识原位置，`target` 和 `version` 标明指向的记录和已知版本。PDF 和落地页链接只表示发现线索，不能证明已取得正文。
+
 `show` 的 `timeline` 根据已保存的事件计算两个日期。没有合格证据的日期为 `null`。
 
 - `publication_date` 是当前版本的书目日期。正式版采用出版或书目来源日期，仅有在线发表日期时采用该日期。晋升后不沿用预印本日期。

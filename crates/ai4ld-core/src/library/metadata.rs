@@ -74,7 +74,7 @@ pub enum EventDate {
 }
 
 impl EventDate {
-    fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         match self {
             Self::Year(y) => (1..=9999).contains(&y),
             Self::Month(y, m) => Self::Year(y).valid() && (1..=12).contains(&m),
@@ -127,6 +127,8 @@ pub struct DateFact {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Metadata<'a> {
+    pub issns: &'a [&'a str],
+    pub discovery: Option<&'a super::Discovery>,
     pub dates: &'a [PublicationEvent],
     /// Only actual probes performed for this observation. A record may have many unqueried aliases.
     pub lookups: &'a [Lookup],
@@ -151,6 +153,8 @@ pub struct Fact<T> {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bibliography {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discovery: Vec<Fact<super::Discovery>>,
     pub dates: Vec<DateFact>,
     pub coverage: Vec<Coverage>,
     pub keywords: Vec<Fact<String>>,
@@ -172,6 +176,8 @@ pub struct Bibliography {
     pub pages: Option<Fact<String>>,
     pub article_number: Option<Fact<String>>,
     pub issn: Option<Fact<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issns: Vec<Fact<String>>,
     pub source_id: Option<Fact<String>>,
 }
 
@@ -216,16 +222,26 @@ impl Bibliography {
     }
     fn compatible_venue(&self, record: Publication<'_>) -> bool {
         let mut shared_id = false;
-        for (saved, incoming) in [
-            (&self.source_id, record.source_id),
-            (&self.issn, record.issn),
-        ] {
-            if let (Some(old), Some(new)) = (saved, text(incoming)) {
-                if old.value != new {
-                    return false;
-                }
-                shared_id = true;
+        if let (Some(old), Some(new)) = (&self.source_id, text(record.source_id)) {
+            if old.value != new {
+                return false;
             }
+            shared_id = true;
+        }
+        if self.issn.is_some() && text(record.issn).is_some() {
+            let supplied = record
+                .issn
+                .into_iter()
+                .chain(record.metadata.issns.iter().copied());
+            if !self
+                .issn
+                .iter()
+                .chain(&self.issns)
+                .any(|old| supplied.clone().any(|new| new.trim() == old.value))
+            {
+                return false;
+            }
+            shared_id = true;
         }
         shared_id
             || match (&self.source_name, text(record.metadata.source_name)) {
@@ -255,21 +271,25 @@ impl Bibliography {
             {
                 continue;
             }
-            let old = self.coverage.iter_mut().find(|c| {
-                c.source.provider == source.provider
-                    && c.lookup.target == lookup.target
-                    && c.lookup.purpose == lookup.purpose
-            });
-            let completed = Coverage {
-                source: source.clone(),
+            self.retain_coverage(Coverage {
                 lookup: lookup.clone(),
-            };
-            match old {
-                Some(old) if source.observed_at > old.source.observed_at => *old = completed,
-                None => self.coverage.push(completed),
-                _ => {}
-            }
+                source: source.clone(),
+            });
         }
+    }
+
+    fn retain_coverage(&mut self, completed: Coverage) -> bool {
+        let old = self.coverage.iter_mut().find(|c| {
+            c.source.provider == completed.source.provider
+                && c.lookup.target == completed.lookup.target
+                && c.lookup.purpose == completed.lookup.purpose
+        });
+        match old {
+            Some(old) if completed.source.observed_at > old.source.observed_at => *old = completed,
+            None => self.coverage.push(completed),
+            _ => return false,
+        }
+        true
     }
 
     pub(super) fn merge(&mut self, title: &str, version: &Identifier, record: Publication<'_>) {
@@ -309,6 +329,18 @@ impl Bibliography {
         {
             self.cover(record, source);
         }
+        if let Some(discovery) = meta.discovery
+            && !self.discovery.iter().any(|saved| {
+                saved.value == *discovery
+                    && saved.source.as_ref().map(|o| (&o.provider, &o.record_id))
+                        == source.map(|o| (&o.provider, &o.record_id))
+            })
+        {
+            self.discovery.push(Fact {
+                value: discovery.clone(),
+                source: source.cloned(),
+            });
+        }
         union(&mut self.keywords, terms(meta.keywords), source);
         union(&mut self.subjects, terms(meta.subjects), source);
         union(
@@ -339,6 +371,7 @@ impl Bibliography {
                 });
             }
             fill(&mut self.issn, record.issn, source);
+            union(&mut self.issns, terms(meta.issns), source);
             fill(&mut self.source_id, record.source_id, source);
             fill(&mut self.source_name, meta.source_name, source);
             fill(&mut self.volume, meta.volume, source);
@@ -388,13 +421,85 @@ pub(super) fn supplement(
             db.execute("INSERT OR IGNORE INTO version_targets(target,paper_id,source,toward_preprint) VALUES (?1,?2,?3,1)",params![target,paper.paper_id,paper.primary_identity])?;
         }
     }
-    let data = serde_json::to_string(&book)
+    paper.bibliography = book;
+    save(db, paper)?;
+    Ok(true)
+}
+
+fn save(db: &Connection, paper: &Paper) -> rusqlite::Result<()> {
+    let data = serde_json::to_string(&paper.bibliography)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     db.execute(
         "INSERT INTO bibliographies(paper_id,version,payload) VALUES (?1,?2,?3)
          ON CONFLICT(paper_id,version) DO UPDATE SET payload=excluded.payload",
         params![paper.paper_id, paper.primary_identity, data],
     )?;
-    paper.bibliography = book;
-    Ok(true)
+    Ok(())
+}
+
+impl super::Library {
+    /// Apply a confirmed empty lookup to the current owner of the same direct
+    /// identity. No record, alias, version relation or title is synthesized.
+    pub fn record_empty(&self, target: Uuid, empty: &Coverage) -> crate::Result<super::Admission> {
+        use rusqlite::{OpenFlags, TransactionBehavior};
+        let mut db = self
+            .open_existing(OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.missing_paper(target))?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        let paper = super::read_paper(&tx, target)
+            .optional()
+            .map_err(|e| self.problem(e))?
+            .ok_or_else(|| self.missing_paper(target))?;
+        let result = apply_empty(&tx, paper, empty).map_err(|e| self.problem(e))?;
+        tx.commit().map_err(|e| self.problem(e))?;
+        Ok(result)
+    }
+}
+
+fn apply_empty(
+    db: &Connection,
+    mut paper: Paper,
+    empty: &Coverage,
+) -> rusqlite::Result<super::Admission> {
+    use super::{Admission, ConflictReason, IdentityConflict};
+    let LookupTarget::Direct(key) = &empty.lookup.target else {
+        return Ok(Admission::InsufficientEvidence);
+    };
+    if empty.lookup.status != LookupStatus::Empty || empty.lookup.purpose.trim().is_empty() {
+        return Ok(Admission::InsufficientEvidence);
+    }
+    if !paper.direct_identifiers.contains(key) {
+        return Ok(Admission::Conflict(IdentityConflict {
+            reason: ConflictReason::TargetMismatch,
+            owners: vec![(key.clone(), super::owner(db, key)?)],
+        }));
+    }
+    if let Some(draft) = paper
+        .preprints
+        .iter_mut()
+        .find(|d| d.direct_identifiers.contains(key))
+    {
+        if !draft.bibliography.retain_coverage(empty.clone()) {
+            return Ok(Admission::Reused(paper));
+        }
+        draft.save(db, paper.paper_id)?;
+        if draft.primary_identity == paper.primary_identity {
+            paper.bibliography = draft.bibliography.clone();
+        }
+    } else {
+        if !paper.bibliography.retain_coverage(empty.clone()) {
+            return Ok(Admission::Reused(paper));
+        }
+        save(db, &paper)?;
+    }
+    db.execute(
+        "UPDATE papers SET revision=?1 WHERE paper_id=?2",
+        params![Uuid::new_v4(), paper.paper_id],
+    )?;
+    Ok(Admission::Supplemented {
+        paper,
+        added: vec![],
+    })
 }

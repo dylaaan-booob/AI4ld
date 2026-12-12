@@ -814,7 +814,7 @@ fn read_paper(db: &Connection, paper_id: Uuid) -> rusqlite::Result<Paper> {
     })
 }
 
-fn normalize_doi(input: &str) -> Option<Identifier> {
+pub(crate) fn normalize_doi(input: &str) -> Option<Identifier> {
     static DOI: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:(?:https?://(?:dx\.)?doi\.org/|doi:)\s*)?(10\.\d{4,9}/\S+)$").unwrap()
     });
@@ -877,3 +877,6 @@ impl FromSql for Identifier {
         serde_json::from_str(value.as_str()?).map_err(|e| FromSqlError::Other(Box::new(e)))
     }
 }
+
+mod evidence;
+pub use evidence::*;

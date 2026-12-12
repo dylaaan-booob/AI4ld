@@ -266,5 +266,6 @@ pub(crate) mod fixture {
         }
     }
 }
+pub mod crossref;
 #[cfg(test)]
 mod tests;
