@@ -25,6 +25,9 @@ enum Commands {
     /// 管理当前科研项目的工作树
     #[command(subcommand)]
     Worktree(Worktree),
+    /// 管理用户全局配置
+    #[command(subcommand)]
+    Config(Config),
 }
 
 #[derive(Subcommand)]
@@ -33,9 +36,49 @@ enum Worktree {
     List,
 }
 
+#[derive(Subcommand)]
+enum Config {
+    /// 读取当前生效的配置
+    Get { key: ConfigKey },
+    /// 设置默认科研目录，按需创建目录并返回实际路径
+    Set {
+        key: ConfigKey,
+        /// 相对路径以本次调用的工作目录为基准
+        dir: PathBuf,
+    },
+}
+
+#[derive(Clone, clap::ValueEnum)]
+enum ConfigKey {
+    /// 新建项目的默认科研目录
+    ResearchDir,
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
+        Commands::Config(config) => {
+            let result =
+                core::resolve_directory(&cli.directory).and_then(|directory| match config {
+                    Config::Get {
+                        key: ConfigKey::ResearchDir,
+                    } => core::research_dir().map(|dir| dir.path),
+                    Config::Set {
+                        key: ConfigKey::ResearchDir,
+                        dir,
+                    } => core::set_research_dir(&directory, &dir),
+                });
+            match result {
+                Ok(path) => {
+                    println!("{}", path.display());
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    diagnose("error", &err);
+                    failure_status(&err.kind)
+                }
+            }
+        }
         Commands::Context => print_result(core::context(&cli.directory)),
         Commands::Worktree(Worktree::List) => print_result(core::list_worktrees(&cli.directory)),
     }
@@ -67,6 +110,8 @@ fn failure_status(kind: &core::ErrorKind) -> ExitCode {
 fn diagnose(level: &str, error: &core::Error) {
     use core::ErrorKind::*;
     let code = match error.kind {
+        ResearchDirInRepository => "research_dir_in_repository",
+        Config => "config_error",
         WorktreeUnavailable => "worktree_unavailable",
         InvalidDirectory => "invalid_directory",
         UserInterventionRequired => "user_intervention_required",

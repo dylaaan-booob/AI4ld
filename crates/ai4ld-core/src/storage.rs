@@ -6,9 +6,14 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+pub fn home_dir() -> io::Result<PathBuf> {
+    env::home_dir()
+        .ok_or_else(|| io::Error::other("无法定位用户主目录"))?
+        .canonicalize()
+}
+
 pub fn app_dir() -> io::Result<PathBuf> {
-    let home = env::home_dir().ok_or_else(|| io::Error::other("无法定位用户主目录"))?;
-    Ok(home.join("Library/Application Support/AI4ld"))
+    Ok(home_dir()?.join("Library/Application Support/AI4ld"))
 }
 
 // Keep the lock on a sibling, since publishing replaces the data inode.

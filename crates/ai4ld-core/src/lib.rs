@@ -1,8 +1,10 @@
+mod config;
 mod git;
 mod index;
 mod storage;
 mod workspace;
 
+pub use config::*;
 pub use workspace::*;
 
 use std::path::{Path, PathBuf};
@@ -17,6 +19,8 @@ pub struct Error {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ErrorKind {
+    Config,
+    ResearchDirInRepository,
     InvalidDirectory,
     UserInterventionRequired,
     IndexUpdateFailed,

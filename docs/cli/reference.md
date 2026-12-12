@@ -12,6 +12,7 @@ Usage: ai4ld [OPTIONS] <COMMAND>
 Commands:
   context   返回当前目录、科研项目、工作树和工作区笔记位置
   worktree  管理当前科研项目的工作树
+  config    管理用户全局配置
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -80,4 +81,73 @@ Options:
 
   -h, --help
           Print help
+```
+
+## `ai4ld config`
+
+```text
+管理用户全局配置
+
+Usage: ai4ld config [OPTIONS] <COMMAND>
+
+Commands:
+  get   读取当前生效的配置
+  set   设置默认科研目录，按需创建目录并返回实际路径
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config get`
+
+```text
+读取当前生效的配置
+
+Usage: ai4ld config get [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>
+          Possible values:
+          - research-dir: 新建项目的默认科研目录
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `ai4ld config set`
+
+```text
+设置默认科研目录，按需创建目录并返回实际路径
+
+Usage: ai4ld config set [OPTIONS] <KEY> <DIR>
+
+Arguments:
+  <KEY>
+          Possible values:
+          - research-dir: 新建项目的默认科研目录
+
+  <DIR>
+          相对路径以本次调用的工作目录为基准
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
