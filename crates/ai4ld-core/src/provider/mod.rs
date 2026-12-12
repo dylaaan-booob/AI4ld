@@ -39,7 +39,15 @@ pub enum Request {
     RxivInterval(rxiv::Interval, u64),
     RxivExact(rxiv::Server, String),
     Pubmed(pubmed::Utility),
-    EuropePmcExact { query: String, cursor: String },
+    EuropePmcKeyword {
+        query: String,
+        cursor: String,
+        size: u64,
+    },
+    EuropePmcExact {
+        query: String,
+        cursor: String,
+    },
     ArxivExact(String),
     ArxivKeyword(Vec<(String, String)>),
     PmlrArticle(String),
@@ -109,6 +117,7 @@ impl Coordinator {
         let access = match request {
             Request::RxivInterval(..)
             | Request::RxivExact(..)
+            | Request::EuropePmcKeyword { .. }
             | Request::EuropePmcExact { .. }
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
@@ -248,7 +257,9 @@ impl Shared {
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
         }
-        if let Request::EuropePmcExact { query, cursor } = request {
+        if let Request::EuropePmcExact { query, cursor }
+        | Request::EuropePmcKeyword { query, cursor, .. } = request
+        {
             let mut url =
                 Url::parse("https://www.ebi.ac.uk/europepmc/webservices/rest/search").unwrap();
             url.query_pairs_mut()
@@ -256,6 +267,10 @@ impl Shared {
                 .append_pair("cursorMark", cursor)
                 .append_pair("resultType", "core")
                 .append_pair("format", "json");
+            if let Request::EuropePmcKeyword { size, .. } = request {
+                url.query_pairs_mut()
+                    .append_pair("pageSize", &size.to_string());
+            }
             return self
                 .client
                 .get(url)
@@ -290,6 +305,7 @@ impl Shared {
         match request {
             Request::RxivInterval(..)
             | Request::RxivExact(..)
+            | Request::EuropePmcKeyword { .. }
             | Request::EuropePmcExact { .. }
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
@@ -440,7 +456,7 @@ fn search_sample(
 
 pub mod arxiv;
 pub mod crossref;
-pub(crate) mod europe_pmc;
+pub mod europe_pmc;
 pub mod openalex;
 pub mod opencitations;
 pub mod pages;

@@ -1204,3 +1204,77 @@ async fn a_matching_efetch_doi_without_a_publication_role_cannot_join_two_prepri
     assert!(lib.lookup("pmid:123").unwrap().is_none());
     assert_eq!(lib.candidate(b).unwrap().decision, Decision::Pending);
 }
+
+fn keyword(scope: openalex::Scope, limit: Option<u64>) -> Query {
+    Query::EuropePmcKeyword(Box::new(crate::provider::europe_pmc::Keyword {
+        scope,
+        search: Some(r#"TITLE:"stem cell" OR ABSTRACT:brain"#.into()),
+        from: Some("2024-02-29".into()),
+        to: Some("2024-03-01".into()),
+        limit,
+    }))
+}
+
+#[tokio::test(start_paused = true)]
+async fn keyword_journal_verifies_native_role_aliases_and_eissn_before_selection() {
+    use pages::Problem::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let q = keyword(
+        openalex::Scope::Journal {
+            issn: Some(vec!["10959203".into(), "0028-0836".into()]),
+        },
+        Some(5),
+    );
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, q, &client, Wait::default()),
+        async {
+            let (request, reply) = wire.recv().await.unwrap();
+            let p = request.url().query_pairs().collect::<HashMap<_, _>>();
+            assert_eq!(
+                p["query"],
+                r#"NOT SRC:PPR AND (ISSN:"1095-9203" OR ISSN:"0028-0836") AND (TITLE:"stem cell" OR ABSTRACT:brain) AND FIRST_PDATE:[2024-02-29 TO 2024-03-01]"#
+            );
+            assert_eq!(p["cursorMark"], "*");
+            assert_eq!(p["pageSize"], "5");
+            assert_eq!(p["resultType"], "core");
+            let journal =
+                json!({"journal":{"title":"Science","issn":"0036-8075","essn":"1095-9203"}});
+            let body = json!({"hitCount":12,"resultList":{"result":[
+                {"source":"MED","id":"10","journalInfo":journal,"title":"Article"},
+                {"source":"MED","id":"11","journalInfo":journal,"pubTypeList":{"pubType":["Preprint"]}},
+                {"source":"PPR","id":"PPR12","journalInfo":journal},
+                {"source":"MED","id":"13","pmid":"15","journalInfo":journal},
+                {"source":"MED","id":"14","journalIssn":"1064-3745"}
+            ]}});
+            reply
+                .send(Ok(response(200, body.to_string().as_bytes())))
+                .unwrap();
+        }
+    );
+    let done = done.unwrap();
+    assert_eq!(done.state, State::Partial);
+    assert!(done.limited);
+    assert_eq!(
+        (done.retrieved, done.valid, done.distinct_candidates),
+        (5, 1, 1)
+    );
+    let rows = lib.search_results(id, false, Page::default()).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.problem).collect::<Vec<_>>(),
+        [
+            None,
+            Some(OutOfScope),
+            Some(OutOfScope),
+            Some(InvalidResponse),
+            Some(OutOfScope)
+        ]
+    );
+    let paper = select(&lib, session).await;
+    let p = lib.get("MED:10").unwrap();
+    assert_eq!(paper, p.paper_id);
+    assert_eq!(p.bibliography.coverage[0].lookup.purpose, "core");
+}

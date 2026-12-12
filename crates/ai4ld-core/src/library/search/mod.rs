@@ -44,6 +44,7 @@ pub enum Query {
     },
     #[serde(rename = "openalex_keyword")]
     OpenAlexKeyword(Box<openalex::Keyword>),
+    EuropePmcKeyword(Box<europe_pmc::Keyword>),
     ArxivKeyword(Box<arxiv::Keyword>),
     RxivInterval(rxiv::Interval),
     RxivExact {
@@ -273,6 +274,9 @@ impl Library {
         query: Query,
     ) -> Result<tempfile::NamedTempFile> {
         let effective_scope = match &query {
+            Query::EuropePmcKeyword(q) => {
+                Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
+            }
             Query::OpenAlexKeyword(q) => {
                 Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
             }
@@ -1026,6 +1030,7 @@ fn save_group(
 pub(crate) enum Plan {
     EuropePmc(europe_pmc::Exact),
     Keyword(openalex::KeywordPlan),
+    EuropePmcKeyword(europe_pmc::KeywordPlan),
     ArxivKeyword(arxiv::KeywordPlan),
     RxivInterval(rxiv::Interval),
     Rxiv(rxiv::Exact),
@@ -1046,9 +1051,10 @@ impl Plan {
             Self::Pubmed(q) => Box::new(q.identities()),
             Self::EuropePmc(q) => Box::new(q.identities()),
             Self::Pmlr(q) => Box::new(q.identities()),
-            Self::RxivInterval(_) | Self::Keyword(_) | Self::ArxivKeyword(_) => {
-                Box::new(std::iter::empty())
-            }
+            Self::RxivInterval(_)
+            | Self::Keyword(_)
+            | Self::ArxivKeyword(_)
+            | Self::EuropePmcKeyword(_) => Box::new(std::iter::empty()),
             Self::Crossref(q) => Box::new(q.groups().flatten().cloned().map(Identifier::Doi)),
             Self::OpenAlex(q) => Box::new(q.dois().cloned().map(Identifier::Doi)),
             Self::Relations(_) | Self::OpenCitations(_) => Box::new(std::iter::empty()),
@@ -1060,7 +1066,9 @@ impl Query {
     fn kind(&self) -> &'static str {
         match self {
             Self::RxivInterval(_) => "interval",
-            Self::OpenAlexKeyword(_) | Self::ArxivKeyword(_) => "keyword",
+            Self::OpenAlexKeyword(_) | Self::ArxivKeyword(_) | Self::EuropePmcKeyword(_) => {
+                "keyword"
+            }
             Self::OpenAlexCitation { .. } | Self::OpenCitationsCitation { .. } => "citation",
             Self::OpenAlexRelated { .. } => "related",
             _ => "exact",
@@ -1073,7 +1081,9 @@ impl Query {
             Self::RxivExact { server, .. } => server.name(),
             Self::ArxivExact { .. } | Self::ArxivKeyword(_) => "arxiv",
             Self::PubmedExact { .. } => "pubmed",
-            Self::EuropePmcDoiExact { .. } | Self::EuropePmcExact { .. } => "europe_pmc",
+            Self::EuropePmcKeyword(_)
+            | Self::EuropePmcDoiExact { .. }
+            | Self::EuropePmcExact { .. } => "europe_pmc",
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
             Self::OpenCitationsCitation { .. } => "opencitations",
@@ -1089,6 +1099,7 @@ impl Query {
             Self::OpenAlexKeyword(q) => {
                 return q.plan(scope).map(Plan::Keyword);
             }
+            Self::EuropePmcKeyword(q) => return q.plan(scope).map(Plan::EuropePmcKeyword),
             Self::ArxivKeyword(q) => return q.plan().map(Plan::ArxivKeyword),
             Self::RxivInterval(q) => return q.checked().map(Plan::RxivInterval),
             Self::RxivExact { server, doi } => rxiv::Exact::new(*server, doi).map(Plan::Rxiv),
@@ -1271,6 +1282,7 @@ impl Execution<'_> {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::EuropePmcKeyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::ArxivKeyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::RxivInterval(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Rxiv(q) => q.fetch_progress(client, wait, emit).await,
