@@ -274,3 +274,9 @@ fn metadata_named_dot_git_in_another_location_is_not_a_main_worktree() {
     s.git("separate", &["config", "ai4ld.name", "project"]);
     s.failure("separate", &["context"], "unsupported_repository_layout");
 }
+
+#[test]
+fn filesystem_boundary_is_normal_end_of_repository_discovery() {
+    // macOS mounts devfs separately. Only query the mount point.
+    Sandbox::new().failure(".", &["-C", "/dev", "context"], "not_a_repository");
+}

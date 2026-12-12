@@ -325,3 +325,43 @@ fn unreadable_head_prevents_registration_before_writes() {
     assert_eq!(fs::read(s.path("study/.git/config")).unwrap(), config);
     assert!(!s.path("study/WORKSPACE.md").exists());
 }
+
+#[test]
+fn broken_inner_repository_never_redirects_changes_to_the_outer_project() {
+    let s = Sandbox::new();
+    s.git(".", &["init", "outer"]);
+    s.git("outer", &["config", "ai4ld.name", "outer"]);
+    s.git("outer", &["init", "inner"]);
+    fs::create_dir(s.path("outer/inner/sub")).unwrap();
+    fs::remove_file(s.path("outer/inner/.git/HEAD")).unwrap();
+    let config = fs::read(s.path("outer/.git/config")).unwrap();
+    for args in [
+        &["project", "unregister"][..],
+        &["project", "register", "."],
+    ] {
+        s.failure("outer/inner/sub", args, "unsupported_repository_layout");
+        assert_eq!(fs::read(s.path("outer/.git/config")).unwrap(), config);
+    }
+    assert!(!s.path("outer/WORKSPACE.md").exists());
+    assert!(!s.path("outer/inner/sub/.git").exists());
+}
+
+#[test]
+fn inaccessible_git_metadata_does_not_make_subdirectories_available_for_initialization() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    s.git(".", &["init", "main"]);
+    fs::create_dir(s.path("main/sub")).unwrap();
+    let objects = s.path("main/.git/objects");
+    let permissions = objects.metadata().unwrap().permissions();
+    fs::set_permissions(&objects, fs::Permissions::from_mode(0)).unwrap();
+    for args in [
+        &["project", "register", "main/sub"][..],
+        &["config", "set", "research-dir", "main/config"],
+    ] {
+        s.failure(".", args, "unsupported_repository_layout");
+    }
+    fs::set_permissions(&objects, permissions).unwrap();
+    assert!(!s.path("main/sub/.git").exists());
+    assert!(!s.path("main/config").exists());
+}

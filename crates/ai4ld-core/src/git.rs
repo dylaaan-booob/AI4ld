@@ -1,8 +1,36 @@
 use crate::{Error, ErrorKind, Result};
 use std::{
+    fs, io,
     path::Path,
     process::{Command, Output},
 };
+
+// Git can skip a damaged or inaccessible .git and discover an outer repo.
+pub fn check_boundaries<'a>(directories: impl Iterator<Item = &'a Path>) -> Result<()> {
+    for directory in directories {
+        let marker = directory.join(".git");
+        match fs::symlink_metadata(&marker) {
+            Ok(_) => {
+                return Err(Error::new(
+                    ErrorKind::UnsupportedRepositoryLayout,
+                    "已有 .git 入口，Git 无法识别有效工作树",
+                    &marker,
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(Error::io(&marker, e)),
+        }
+    }
+    Ok(())
+}
+
+pub fn in_repository(directory: &Path) -> Result<bool> {
+    if probe(directory)?.is_some() {
+        return Ok(true);
+    }
+    check_boundaries(directory.ancestors())?;
+    Ok(false)
+}
 
 fn command(cwd: &Path) -> Command {
     let mut command = Command::new("git");
@@ -59,9 +87,12 @@ pub fn probe(cwd: &Path) -> Result<Option<String>> {
         .output()
         .map_err(|e| Error::new(ErrorKind::Git, "无法运行 Git", cwd).because(e))?;
     if !out.status.success()
-        && out
+        && (out
             .stderr
             .starts_with(b"fatal: not a git repository (or any of the parent directories)")
+            || out
+                .stderr
+                .starts_with(b"fatal: not a git repository (or any parent up to mount point "))
     {
         return Ok(None);
     }

@@ -90,12 +90,20 @@ fn verify(common: &Path) -> Result<Option<Project>> {
         }
     }) {
         Err(e) if e.kind == ErrorKind::NotARepository => {
-            // Git can also report "not a repository" when HEAD is inaccessible.
-            let head = common.join("HEAD");
-            match fs::File::open(&head) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::io(&head, e)),
-                _ => Ok(None),
+            // Git tests access to HEAD, objects and refs during discovery.
+            // Traversing "." also checks directory search permission.
+            for entry in ["HEAD", "objects/.", "refs/."] {
+                let path = common.join(entry);
+                if let Err(e) = fs::File::open(&path)
+                    && !matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    )
+                {
+                    return Err(Error::io(&path, e));
+                }
             }
+            Ok(None)
         }
         Err(e) if e.kind == ErrorKind::ProjectNotRegistered => Ok(None),
         result => result,

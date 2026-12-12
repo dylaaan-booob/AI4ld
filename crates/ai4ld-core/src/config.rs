@@ -119,7 +119,7 @@ pub fn resolve_location(path: &Path) -> Result<PathBuf> {
 pub(crate) fn check_research_dir(target: &Path) -> Result<()> {
     for parent in target.ancestors() {
         if parent.try_exists().map_err(|e| Error::io(parent, e))? {
-            if git::probe(parent)?.is_some() {
+            if git::in_repository(parent)? {
                 return Err(Error::new(
                     ErrorKind::ResearchDirInRepository,
                     "默认科研目录不能位于 Git 仓库内",

@@ -352,3 +352,23 @@ fn unregister_stops_on_unwritable_shared_config_without_forgetting_identity() {
         "busy"
     );
 }
+
+#[test]
+fn inaccessible_git_data_is_not_proof_of_a_stale_project() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    known(&s, "main");
+    for entry in ["objects", "refs", "HEAD"] {
+        let path = s.path("main/.git").join(entry);
+        let original = path.metadata().unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        let out = s.cli(".", LIST);
+        fs::set_permissions(&path, original).unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"[]\n");
+        let warning: serde_json::Value =
+            serde_json::from_slice(&out.stderr).unwrap_or_else(|_| panic!("{entry}: {out:?}"));
+        assert_eq!(warning["code"], "project_unavailable");
+        assert_eq!(s.json(".", LIST)[0]["main_worktree"], json!(s.path("main")));
+    }
+}

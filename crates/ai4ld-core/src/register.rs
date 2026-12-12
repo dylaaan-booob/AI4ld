@@ -67,6 +67,7 @@ pub fn register_project(
         crate::Worktree::read(repo.root.clone())?;
         &repo.root
     } else {
+        crate::git::check_boundaries(target.ancestors())?;
         check_children(&target)?;
         WorkspaceNote::inspect(&target)?;
         initialize_repository(&target)?;
@@ -90,13 +91,6 @@ fn check_children(target: &Path) -> Result<()> {
     for entry in entries {
         let entry = entry.map_err(|e| Error::io(target, e))?;
         let child = entry.path();
-        if entry.file_name() == ".git" {
-            return Err(Error::new(
-                ErrorKind::UnsupportedRepositoryLayout,
-                "已有 .git 入口，Git 无法识别有效工作树",
-                &child,
-            ));
-        }
         if !entry
             .file_type()
             .map_err(|e| Error::io(&child, e))?

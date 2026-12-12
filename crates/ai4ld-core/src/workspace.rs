@@ -198,6 +198,7 @@ impl Repository {
         }
         let main = common.parent().unwrap();
         let root = PathBuf::from(git::text(directory, &["rev-parse", "--show-toplevel"])?);
+        git::check_boundaries(directory.ancestors().take_while(|p| *p != root))?;
         if root != main {
             let git_dir = git::text(&root, &["rev-parse", "--absolute-git-dir"])?;
             if Path::new(&git_dir) == common
@@ -207,7 +208,7 @@ impl Repository {
             }
         }
         if let Some(parent) = main.parent()
-            && git::probe(parent)?.is_some()
+            && git::in_repository(parent)?
         {
             return Err(Error::new(
                 NestedRepository,
