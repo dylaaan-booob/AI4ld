@@ -10,6 +10,7 @@ pub enum TargetKey {
     Doi(String),
     WorkId(String),
     Pmlr(String),
+    Pmid(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -104,10 +105,16 @@ pub enum Problem {
     UnexpectedSeed,
     MissingEndpoint,
     MissingOci,
+    CompetingPublication,
     UnexpectedDoi,
     AmbiguousDoi,
     UnconfirmedDoi,
     MissingDoi,
+    MissingPmid,
+    UnexpectedPmid,
+    ConflictingArticleIds,
+    EntrezError,
+    EntrezWarning,
     UnexpectedWork,
     MissingWork,
     UnresolvedWork,
@@ -136,12 +143,18 @@ impl Group {
                     TargetKey::Arxiv(value) => {
                         (super::arxiv::Key::parse(value)?.lookup(t.status), value)
                     }
-                    TargetKey::Doi(value) => (direct(Identifier::Doi(value.clone())), value),
+                    TargetKey::Doi(value) => {
+                        let mut lookup = direct(Identifier::Doi(value.clone()));
+                        if self.provider == "pubmed" {
+                            lookup.purpose = "confirm_doi".into();
+                        }
+                        (lookup, value)
+                    }
                     TargetKey::Pmlr(value) => (direct(Identifier::Pmlr(value.clone())), value),
                     TargetKey::EuropePmc(value) => {
                         (super::europe_pmc::lookup(value, t.status), value)
                     }
-                    TargetKey::WorkId(_) => return None,
+                    TargetKey::WorkId(_) | TargetKey::Pmid(_) => return None,
                 };
                 Some(Coverage {
                     source: Observation {

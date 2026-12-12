@@ -191,7 +191,7 @@ pub(super) fn arxiv(raw: &str) -> Option<Preprint> {
     ))
 }
 
-pub(super) fn rxiv(
+pub(crate) fn rxiv(
     platform: fn(String) -> Identifier,
     raw: &str,
     version: Option<&str>,
@@ -282,6 +282,11 @@ pub(super) fn supplement(
     record: Publication<'_>,
 ) -> rusqlite::Result<bool> {
     let incoming = record.preprint_evidence();
+    let rxiv_revision = incoming
+        .as_ref()
+        .and_then(|r| r.revisions.first())
+        .filter(|r| matches!(r.record, Identifier::Biorxiv(_) | Identifier::Medrxiv(_)))
+        .cloned();
     let saved = paper
         .preprints
         .iter_mut()
@@ -325,7 +330,7 @@ pub(super) fn supplement(
                 version: format!("v{}", v?),
             })
         }),
-        _ => None,
+        _ => rxiv_revision,
     };
     let has_book = record.title.is_some_and(|s| !s.trim().is_empty())
         || !record.authors.is_empty()

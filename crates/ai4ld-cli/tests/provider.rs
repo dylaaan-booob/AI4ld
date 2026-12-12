@@ -33,6 +33,7 @@ fn access_is_application_wide_private_and_survives_concurrent_updates() {
     assert_eq!(s.json(".", &show)["opencitations_token"], false);
     s.cli(".", &["config", "set", "research-dir", "Projects"]);
     std::thread::scope(|scope| {
+        scope.spawn(|| set(&s, "ncbi-key", "fixture-secret", 0));
         scope.spawn(|| set(&s, "opencitations-token", "secret-token", 0));
         scope.spawn(|| set(&s, "openalex-key", "secret", 0));
         scope.spawn(|| set(&s, "crossref-mailto", "a@example.org", 0));
@@ -57,7 +58,7 @@ fn access_is_application_wide_private_and_survives_concurrent_updates() {
     let settings = s.json("Projects", &show);
     assert_eq!(
         settings,
-        serde_json::json!({"opencitations_token":true,"openalex_key":true,"crossref_key":false,"crossref_mailto":"a@example.org"})
+        serde_json::json!({"ncbi_key":true,"opencitations_token":true,"openalex_key":true,"crossref_key":false,"crossref_mailto":"a@example.org"})
     );
     assert_eq!(
         set(&s, "openalex-key", "secret newline\nother", 1)["code"],
@@ -74,6 +75,10 @@ fn access_is_application_wide_private_and_survives_concurrent_updates() {
     );
     assert_eq!(
         s.json(".", &["config", "provider", "clear", "opencitations-token"])["opencitations_token"],
+        false
+    );
+    assert_eq!(
+        s.json(".", &["config", "provider", "clear", "ncbi-key"])["ncbi_key"],
         false
     );
     assert_eq!(s.json(".", &show)["crossref_key"], true);

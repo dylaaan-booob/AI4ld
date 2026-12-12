@@ -161,6 +161,10 @@ pub struct Sources {
     pub conference: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub arxiv: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub biorxiv: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub medrxiv: Vec<String>,
 }
 
 pub(crate) fn source_id(raw: &str) -> Option<String> {
@@ -194,6 +198,10 @@ impl Sources {
             issn: normalized(&self.issn, crate::library::normalize_issn).ok_or_else(|| {
                 Error::new(ErrorKind::Config, "需要有效的期刊 ISSN 或 eISSN", path)
             })?,
+            biorxiv: normalized(&self.biorxiv, crate::provider::rxiv::category)
+                .ok_or_else(|| Error::new(ErrorKind::Config, "需要有效的 bioRxiv 类别", path))?,
+            medrxiv: normalized(&self.medrxiv, crate::provider::rxiv::category)
+                .ok_or_else(|| Error::new(ErrorKind::Config, "需要有效的 medRxiv 类别", path))?,
             arxiv: normalized(&self.arxiv, crate::provider::arxiv::category).ok_or_else(|| {
                 Error::new(ErrorKind::Config, "需要有效的 arXiv 类别，例如 cs.LG", path)
             })?,
@@ -216,6 +224,8 @@ pub fn set_sources(
     issn: Option<Vec<String>>,
     conference: Option<Vec<String>>,
     arxiv: Option<Vec<String>>,
+    biorxiv: Option<Vec<String>>,
+    medrxiv: Option<Vec<String>>,
 ) -> Result<Sources> {
     let path = config_path()?;
     let error = || Error::new(ErrorKind::Config, "无法保存关注来源", &path);
@@ -224,6 +234,8 @@ pub fn set_sources(
     let previous = &mut settings.sources.get_or_insert_default().known;
     let value = Sources {
         issn: issn.unwrap_or_else(|| previous.issn.clone()),
+        biorxiv: biorxiv.unwrap_or_else(|| previous.biorxiv.clone()),
+        medrxiv: medrxiv.unwrap_or_else(|| previous.medrxiv.clone()),
         arxiv: arxiv.unwrap_or_else(|| previous.arxiv.clone()),
         conference: conference.unwrap_or_else(|| previous.conference.clone()),
     }

@@ -20,14 +20,17 @@ pub(super) struct Flights(Mutex<HashMap<Key, watch::Sender<Progress>>>);
 
 fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
     let exact = match request {
-        Request::OpenAlexReferences(_) | Request::OpenCitations(..) | Request::ArxivKeyword(_) => {
-            false
-        }
-        Request::EuropePmcExact { .. }
+        Request::RxivInterval(..)
+        | Request::OpenAlexReferences(_)
+        | Request::OpenCitations(..)
+        | Request::ArxivKeyword(_) => false,
+        Request::Pubmed(_)
+        | Request::EuropePmcExact { .. }
         | Request::OpenAlexWork(_)
         | Request::CrossrefDoi(_)
         | Request::PmlrArticle(_)
         | Request::PmlrVolume(_)
+        | Request::RxivExact(..)
         | Request::ArxivExact(_) => true,
         Request::OpenAlexWorks(params) | Request::CrossrefWorks(params) => {
             params.iter().any(|(name, value)| {
@@ -40,7 +43,13 @@ fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
     };
     exact.then(|| {
         let mut hash = Sha256::new();
+        hash.update(wire.method().as_str());
+        hash.update([0]);
         hash.update(wire.url().as_str());
+        if let Some(body) = wire.body().and_then(reqwest::Body::as_bytes) {
+            hash.update([0]);
+            hash.update(body);
+        }
         for name in ["authorization", "crossref-api-key"] {
             if let Some(value) = wire.headers().get(name) {
                 hash.update([0]);

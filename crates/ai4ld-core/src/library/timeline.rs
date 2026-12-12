@@ -145,10 +145,15 @@ fn assess(
                 .and_then(|f| f.value.europe_pmc.as_ref()?.number)?;
             return Some((("europe_pmc", Some(revision)), v));
         }
-        if fact.source.provider != "arxiv" || !fact.event.native {
+        if !fact.event.native {
             return None;
         }
-        let v = super::arxiv_id(&fact.source.record_id)?.1?;
+        let (provider, v) = match fact.source.provider.as_str() {
+            "arxiv" => ("arxiv", super::arxiv_id(&fact.source.record_id)?.1?),
+            "medrxiv" => ("medrxiv", fact.event.revision?),
+            "biorxiv" => ("biorxiv", fact.event.revision?),
+            _ => return None,
+        };
         let key = if first_posting(&fact.event) {
             None
         } else if later_revision(&fact.event) {
@@ -156,7 +161,7 @@ fn assess(
         } else {
             return None;
         };
-        Some((("arxiv", key), v))
+        Some(((provider, key), v))
     };
     let mut latest = std::collections::HashMap::new();
     for (i, fact) in facts.iter().enumerate() {

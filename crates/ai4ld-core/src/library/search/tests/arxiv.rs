@@ -393,7 +393,7 @@ async fn arxiv_selection_from_v1_follows_the_latest_declaration_and_promotes_in_
         let (req, reply) = wire.recv().await.unwrap();
         assert_eq!(req.url().host_str(), Some("api.crossref.org"));
         assert!(lib.lookup("10.1234/journal").unwrap().is_none());
-        reply.send(Ok(response(200,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/Journal","type":"journal-article","title":["Publication"]}}"#))).unwrap();
+        reply.send(Ok(response(200,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/Journal","type":"journal-article","title":["Publication"],"abstract":"Published abstract"}}"#))).unwrap();
         let (req, reply) = wire.recv().await.unwrap();
         assert_eq!(req.url().host_str(), Some("api.openalex.org"));
         reply

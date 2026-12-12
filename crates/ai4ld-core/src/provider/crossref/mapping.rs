@@ -254,6 +254,7 @@ fn discovery(item: &Value, doi: &str) -> Discovery {
         version: text(&item["version"]).map(str::to_owned),
         references: array(&item["reference"])
             .map(|reference| Reference {
+                pmid: None,
                 doi: text(&reference["DOI"]).and_then(super::doi),
                 text: text(&reference["unstructured"]).map(str::to_owned),
             })

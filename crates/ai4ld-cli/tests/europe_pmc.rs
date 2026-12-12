@@ -72,7 +72,7 @@ fn europe_pmc_exact_guide_and_invalid_keys_are_local() {
         "10.1234/X",
     ];
     s.failure(".", &[&base[..], &["invalid"]].concat(), "invalid_query");
-    for option in ["--work-id", "--key"] {
+    for option in ["--work-id", "--key", "--pmid"] {
         s.expect_exit(".", &[&base[..], &[option, "MED:12"]].concat(), 2);
     }
     assert_eq!(s.json(".", &["search", "history", session]), json!([]));

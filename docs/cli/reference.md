@@ -302,6 +302,15 @@ Options:
       --openalex-doi <DOI>...
           用 OpenAlex 按 DOI 查 Work
 
+      --pubmed-doi <DOI>...
+          用 PubMed 核实正式出版记录自身的 DOI
+
+      --pubmed-pmid <PMID>...
+          用 PubMed EFetch 按 PMID 刷新完整书目
+
+      --pubmed-summary <PMID>...
+          仅用 PubMed ESummary 更新指定 PMID 的概要
+
       --europe-pmc <KEY>...
           用 Europe PMC 来源键（如 MED:31452104）刷新 core
 
@@ -310,6 +319,12 @@ Options:
 
       --arxiv <ID>...
           用 arXiv 裸号刷新最新版，或附 vN 重查已精查的修订
+
+      --biorxiv <DOI>...
+          按已核实的 bioRxiv 平台线索和自身 DOI 刷新全部修订
+
+      --medrxiv <DOI>...
+          按已核实的 medRxiv 平台线索和自身 DOI 刷新全部修订
 
       --work-id <WORK_ID>...
           精查已关联的 OpenAlex Work
@@ -491,7 +506,8 @@ Commands:
   guide       查看各提供方可用的查询条件、范围和限制
   session     管理本机跨项目的文献调查
   keyword     按出版范围检索 OpenAlex Works，或按原生表达式、类别和提交日期检索 arXiv
-  exact       精查一个或多个 DOI、OpenAlex Work ID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
+  interval    按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
+  exact       精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
   citation    查询 OpenAlex 或 OpenCitations 引用关系。OpenCitations 仅记录关系，端点可另行精查
   related     查询 OpenAlex 相关 Works，仅表示相似性
   relations   按原始顺序读取关系、原始参考条目和未解析端点
@@ -717,10 +733,49 @@ Options:
           Print help
 ```
 
+## `ai4ld search interval`
+
+```text
+按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
+
+Usage: ai4ld search interval [OPTIONS] --provider <PROVIDER> --from <YYYY-MM-DD> --to <YYYY-MM-DD> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: biorxiv, medrxiv]
+
+      --from <YYYY-MM-DD>
+
+
+      --to <YYYY-MM-DD>
+
+
+      --category <CATEGORY>
+          单个原生类别，空格可以写成下划线。省略时检索全部类别
+
+      --limit <LIMIT>
+          按原始行截取。retrieved 包括末页超额行，included 为纳入的原始行数
+
+      --background
+          后台执行，接管后返回 search_id
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld search exact`
 
 ```text
-精查一个或多个 DOI、OpenAlex Work ID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
+精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
 
 Usage: ai4ld search exact [OPTIONS] --provider <PROVIDER> <SESSION_ID>
 
@@ -735,7 +790,7 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: europe-pmc, arxiv, pmlr, crossref, openalex]
+          [possible values: pubmed, europe-pmc, biorxiv, medrxiv, arxiv, pmlr, crossref, openalex]
 
       --id <ID>...
           仅 arXiv，接受新旧编号、arXiv: 前缀或摘要页 URL。裸号取最新版，附 vN 指定修订
@@ -746,8 +801,11 @@ Options:
       --article <ARTICLE>...
           仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a
 
+      --pmid <PMID>...
+          仅 PubMed，按 PMID 或 PubMed 文章 URL 直接 EFetch，与 DOI 分别去重
+
       --doi <DOI>...
-          Crossref、OpenAlex 或 Europe PMC 的 DOI。Europe PMC 逐项核对所有页，争议 DOI 不分配
+          Crossref、OpenAlex 或 Europe PMC 的 DOI。Europe PMC 逐项核对所有页，争议 DOI 不分配。PubMed 按 [aid] 核实唯一正式记录。bioRxiv、medRxiv 按自身 DOI 查全部修订
 
       --work-id <WORK_ID>...
           仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
@@ -1643,6 +1701,12 @@ Options:
       --arxiv [<ARXIV>...]
           arXiv 关注类别，例如 cs.LG。检索时用 --category 显式选择
 
+      --biorxiv [<BIORXIV>...]
+          bioRxiv 关注类别，例如 cell_biology。区间检索时用 --category 显式选择
+
+      --medrxiv [<MEDRXIV>...]
+          medRxiv 关注类别，例如 cardiovascular_medicine。区间检索时用 --category 显式选择
+
   -h, --help
           Print help
 ```
@@ -1696,7 +1760,7 @@ Usage: ai4ld config provider set [OPTIONS] <FIELD>
 
 Arguments:
   <FIELD>
-          [possible values: openalex-key, opencitations-token, crossref-key, crossref-mailto]
+          [possible values: ncbi-key, openalex-key, opencitations-token, crossref-key, crossref-mailto]
 
 Options:
   -C, --directory <DIR>
@@ -1717,7 +1781,7 @@ Usage: ai4ld config provider clear [OPTIONS] <FIELD>
 
 Arguments:
   <FIELD>
-          [possible values: openalex-key, opencitations-token, crossref-key, crossref-mailto]
+          [possible values: ncbi-key, openalex-key, opencitations-token, crossref-key, crossref-mailto]
 
 Options:
   -C, --directory <DIR>

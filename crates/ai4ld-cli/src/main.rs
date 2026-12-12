@@ -70,6 +70,50 @@ enum Completion {
     Wait { completion_id: uuid::Uuid },
 }
 
+#[derive(clap::Args)]
+struct RefreshArgs {
+    paper_id: uuid::Uuid,
+    /// 用 Crossref 精查指定 DOI
+    #[arg(long,num_args=1..)]
+    doi: Vec<String>,
+    /// 用 Crossref 反查指定正式 DOI 的预印本
+    #[arg(long,num_args=1..,value_name="DOI")]
+    reverse: Vec<String>,
+    /// 用 OpenAlex 按 DOI 查 Work
+    #[arg(long,num_args=1..,value_name="DOI")]
+    openalex_doi: Vec<String>,
+    /// 用 PubMed 核实正式出版记录自身的 DOI
+    #[arg(long,num_args=1..,value_name="DOI")]
+    pubmed_doi: Vec<String>,
+    /// 用 PubMed EFetch 按 PMID 刷新完整书目
+    #[arg(long,num_args=1..,value_name="PMID")]
+    pubmed_pmid: Vec<String>,
+    /// 仅用 PubMed ESummary 更新指定 PMID 的概要
+    #[arg(long,num_args=1..,value_name="PMID")]
+    pubmed_summary: Vec<String>,
+    /// 用 Europe PMC 来源键（如 MED:31452104）刷新 core
+    #[arg(long,num_args=1..,value_name="KEY")]
+    europe_pmc: Vec<String>,
+    /// 用 PMLR 文章键或规范文章 URL 刷新已确认的正式出版记录
+    #[arg(long,num_args=1..,value_name="ARTICLE")]
+    pmlr: Vec<String>,
+    /// 用 arXiv 裸号刷新最新版，或附 vN 重查已精查的修订
+    #[arg(long,num_args=1..,value_name="ID")]
+    arxiv: Vec<String>,
+    /// 按已核实的 bioRxiv 平台线索和自身 DOI 刷新全部修订
+    #[arg(long,num_args=1..,value_name="DOI")]
+    biorxiv: Vec<String>,
+    /// 按已核实的 medRxiv 平台线索和自身 DOI 刷新全部修订
+    #[arg(long,num_args=1..,value_name="DOI")]
+    medrxiv: Vec<String>,
+    /// 精查已关联的 OpenAlex Work
+    #[arg(long,num_args=1..)]
+    work_id: Vec<String>,
+    /// 同次等待补全结局
+    #[arg(long)]
+    wait: bool,
+}
+
 #[derive(Subcommand)]
 enum Library {
     /// 查证当前缺少可靠覆盖的目标，默认在接管后返回
@@ -80,33 +124,7 @@ enum Library {
         wait: bool,
     },
     /// 强制刷新全部或指定目标，包括已有可靠覆盖的目标
-    Refresh {
-        paper_id: uuid::Uuid,
-        /// 用 Crossref 精查指定 DOI
-        #[arg(long,num_args=1..)]
-        doi: Vec<String>,
-        /// 用 Crossref 反查指定正式 DOI 的预印本
-        #[arg(long,num_args=1..,value_name="DOI")]
-        reverse: Vec<String>,
-        /// 用 OpenAlex 按 DOI 查 Work
-        #[arg(long,num_args=1..,value_name="DOI")]
-        openalex_doi: Vec<String>,
-        /// 用 Europe PMC 来源键（如 MED:31452104）刷新 core
-        #[arg(long,num_args=1..,value_name="KEY")]
-        europe_pmc: Vec<String>,
-        /// 用 PMLR 文章键或规范文章 URL 刷新已确认的正式出版记录
-        #[arg(long,num_args=1..,value_name="ARTICLE")]
-        pmlr: Vec<String>,
-        /// 用 arXiv 裸号刷新最新版，或附 vN 重查已精查的修订
-        #[arg(long,num_args=1..,value_name="ID")]
-        arxiv: Vec<String>,
-        /// 精查已关联的 OpenAlex Work
-        #[arg(long,num_args=1..)]
-        work_id: Vec<String>,
-        /// 同次等待补全结局
-        #[arg(long)]
-        wait: bool,
-    },
+    Refresh(Box<RefreshArgs>),
     /// 列出文献 UUID、题名和主要身份
     List,
     /// 按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
@@ -188,7 +206,7 @@ enum Sources {
     /// 替换指定的列表，选项后不提供值表示清空该列表
     Set {
         /// 期刊的 ISSN 或 eISSN
-        #[arg(long,num_args=0..,required_unless_present_any=["conference","arxiv"])]
+        #[arg(long,num_args=0..,required_unless_present_any=["conference","arxiv","biorxiv","medrxiv"])]
         issn: Option<Vec<String>>,
         /// 会议的 OpenAlex Source ID
         #[arg(long,num_args=0..)]
@@ -196,6 +214,12 @@ enum Sources {
         /// arXiv 关注类别，例如 cs.LG。检索时用 --category 显式选择
         #[arg(long,num_args=0..)]
         arxiv: Option<Vec<String>>,
+        /// bioRxiv 关注类别，例如 cell_biology。区间检索时用 --category 显式选择
+        #[arg(long,num_args=0..)]
+        biorxiv: Option<Vec<String>>,
+        /// medRxiv 关注类别，例如 cardiovascular_medicine。区间检索时用 --category 显式选择
+        #[arg(long,num_args=0..)]
+        medrxiv: Option<Vec<String>>,
     },
 }
 
@@ -256,17 +280,23 @@ fn main() -> ExitCode {
                 Library::Complete { paper_id, wait } => print_value(library.and_then(|_| {
                     core::run::complete(paper_id, core::library::completion::Mode::Complete, wait)
                 })),
-                Library::Refresh {
-                    paper_id,
-                    doi,
-                    reverse,
-                    openalex_doi,
-                    europe_pmc,
-                    pmlr,
-                    arxiv,
-                    work_id,
-                    wait,
-                } => print_value(library.and_then(|_| {
+                Library::Refresh(args) => print_value(library.and_then(|_| {
+                    let RefreshArgs {
+                        paper_id,
+                        doi,
+                        reverse,
+                        openalex_doi,
+                        pubmed_doi,
+                        pubmed_pmid,
+                        pubmed_summary,
+                        europe_pmc,
+                        pmlr,
+                        arxiv,
+                        biorxiv,
+                        medrxiv,
+                        work_id,
+                        wait,
+                    } = *args;
                     core::run::complete(
                         paper_id,
                         core::library::completion::Mode::Refresh(
@@ -274,9 +304,16 @@ fn main() -> ExitCode {
                                 doi,
                                 reverse,
                                 openalex_doi,
+                                pubmed_doi: pubmed_doi.into(),
+                                pubmed_pmid: pubmed_pmid.into(),
+                                pubmed_summary: pubmed_summary.into(),
                                 europe_pmc,
                                 pmlr,
                                 arxiv,
+                                rxiv: Box::new(core::library::completion::RxivRefresh {
+                                    biorxiv,
+                                    medrxiv,
+                                }),
                                 work_id,
                             },
                         ),
@@ -360,8 +397,12 @@ fn main() -> ExitCode {
                     issn,
                     conference,
                     arxiv,
+                    biorxiv,
+                    medrxiv,
                 }) => {
-                    return print_value(core::set_sources(issn, conference, arxiv));
+                    return print_value(core::set_sources(
+                        issn, conference, arxiv, biorxiv, medrxiv,
+                    ));
                 }
                 Config::Provider(command) => return print_value(command.execute()),
                 Config::Get {
