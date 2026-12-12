@@ -373,6 +373,15 @@ pub(super) fn retain_bindings(db: &Connection, paper: Uuid, root: Uuid) -> rusql
           )))",
         params![paper, root],
     )?;
+    db.execute(
+        "WITH known AS (
+        SELECT k.identity FROM candidates c JOIN candidate_identities k USING(candidate_id)
+        JOIN identities i ON i.identity=k.identity AND i.paper_id=?1 WHERE c.current_id=?2)
+        INSERT OR IGNORE INTO revision_links(candidate_id,source,target,evidence)
+        SELECT ?2,source,target,evidence FROM revision_links
+        WHERE paper_id=?1 AND source IN known AND target IN known",
+        params![paper, root],
+    )?;
     Ok(())
 }
 
@@ -415,6 +424,7 @@ impl Evidence {
         match target {
             Identifier::Pmid(value) | Identifier::Pmcid(value) => {
                 let link = library::Relation {
+                    asserted_by: None,
                     kind: "PreprintOf".into(),
                     namespace: if matches!(target, Identifier::Pmid(_)) {
                         "pmid"
@@ -483,6 +493,7 @@ pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Eviden
             }
         }
     }
+    revisions::retained(db, id, &mut records)?;
     Ok(records)
 }
 
@@ -544,6 +555,9 @@ pub(super) fn versions(
             }
         }
     }
+    if draft {
+        matches.extend(revisions::peers(db, session, record)?);
+    }
     matches.sort_unstable();
     matches.dedup();
     Ok(matches)
@@ -595,6 +609,14 @@ fn admit(
     before: &mut Option<library::Paper>,
 ) -> rusqlite::Result<Outcome> {
     let mut records = evidence(db, current)?;
+    let session = db.query_row(
+        "SELECT session_id FROM candidates WHERE candidate_id=?1",
+        [current],
+        |r| r.get(0),
+    )?;
+    if let Some(c) = revisions::conflict(db, session, &records, &[])? {
+        return Ok(Outcome::Conflict(c));
+    }
     if let Some(c) = publication::verified(db, current, &mut records, receipt)? {
         return Ok(Outcome::Conflict(c));
     }
@@ -694,6 +716,7 @@ pub(super) fn conflict(
             }
             if kind == library::PublicationType::Preprint {
                 formal.extend(r.published_targets(&ids));
+                drafts.extend(r.revision_targets());
                 drafts.extend(ids);
             } else {
                 drafts.extend(r.preprint_targets());
@@ -718,7 +741,7 @@ pub(super) fn conflict(
         > 1
     {
         ConflictReason::MultipleOwners
-    } else if formal.iter().any(|k| drafts.contains(k)) {
+    } else if formal.iter().any(|k| drafts.contains(k)) || revisions::competing_numbers(records) {
         ConflictReason::IncompatibleVersion
     } else if library::inconsistent(&formal) {
         ConflictReason::CompetingPublication

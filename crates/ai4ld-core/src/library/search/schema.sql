@@ -56,6 +56,18 @@ CREATE TABLE IF NOT EXISTS candidate_versions (
     PRIMARY KEY(session_id,target,toward_preprint,candidate_id)
 );
 CREATE INDEX IF NOT EXISTS declarations_by_candidate ON candidate_versions(candidate_id);
+-- A revision declaration is a lookup clue, never an identity binding.
+CREATE TABLE IF NOT EXISTS revision_links (
+    paper_id BLOB REFERENCES papers(paper_id) ON DELETE CASCADE,
+    candidate_id BLOB REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    target TEXT NOT NULL,
+    evidence TEXT,
+    CHECK ((paper_id IS NULL) <> (candidate_id IS NULL)),
+    UNIQUE(paper_id,source,target),
+    UNIQUE(candidate_id,source,target)
+);
+CREATE INDEX IF NOT EXISTS revision_targets ON revision_links(target);
 CREATE TABLE IF NOT EXISTS search_relations (
     search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
     source_group INTEGER NOT NULL,

@@ -158,6 +158,7 @@ fn relations(item: &Value) -> Vec<Relation> {
                         id.to_owned()
                     };
                     relations.push(Relation {
+                        asserted_by: text(&edge["asserted-by"]).map(str::to_owned),
                         kind: name.clone(),
                         namespace: namespace.to_owned(),
                         target,
@@ -169,6 +170,7 @@ fn relations(item: &Value) -> Vec<Relation> {
     for entry in array(&item["reference"]) {
         if let Some(target) = text(&entry["DOI"]).and_then(super::doi) {
             relations.push(Relation {
+                asserted_by: None,
                 kind: "reference".into(),
                 namespace: "doi".into(),
                 target,
@@ -251,7 +253,9 @@ fn discovery(item: &Value, doi: &str) -> Discovery {
     let mut result = Discovery {
         raw_type: text(&item["type"]).map(str::to_owned),
         subtype: text(&item["subtype"]).map(str::to_owned),
-        version: text(&item["version"]).map(str::to_owned),
+        version: text(&item["version"])
+            .map(str::to_owned)
+            .or_else(|| item["version"].as_u64().map(|v| v.to_string())),
         references: array(&item["reference"])
             .map(|reference| Reference {
                 pmid: None,

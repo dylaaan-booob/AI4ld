@@ -640,17 +640,44 @@ fn resolve(
     for target in targets.iter().chain(&reverse).chain(conference_target) {
         owners.push((target.clone(), owner(db, target)?));
     }
+    let revisions = record.revision_targets();
+    let mut revision_role_conflict = false;
+    if publication_type.is_some() {
+        for key in &revisions {
+            let existing = owner(db, key)?;
+            if let Some(id) = existing
+                && read_paper(db, id)?.preprint_of(key).is_none()
+            {
+                revision_role_conflict = true;
+            }
+            owners.push((key.clone(), existing));
+        }
+        let mut incoming = db.prepare(
+            "SELECT source,paper_id FROM revision_links WHERE target=?1 AND paper_id IS NOT NULL",
+        )?;
+        for key in &ids {
+            for row in incoming.query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))? {
+                revision_role_conflict |= draft.is_none();
+                owners.push(row?);
+            }
+        }
+    }
     // Check both roles even for an unbound target. Two forward declarations
     // may share a formal DOI, but that DOI cannot itself be a preprint.
     let mut candidates =
         db.prepare("SELECT source,paper_id,toward_preprint FROM version_targets WHERE target=?1")?;
     let mut roles = vec![];
-    for key in ids.iter().chain(&targets).chain(&reverse) {
+    for key in ids.iter().chain(&targets).chain(&reverse).chain(&revisions) {
         for result in
             candidates.query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, bool>(2)?)))?
         {
             let (source, id, toward_preprint) = result?;
             if toward_preprint && read_paper(db, id)?.has_pmlr_identity() {
+                continue;
+            }
+            if revisions.contains(key) && !ids.contains(key) {
+                revision_role_conflict |= !toward_preprint;
+                // A shared, unbound preprint target cannot join two publications.
                 continue;
             }
             roles.push((key, toward_preprint));
@@ -659,6 +686,12 @@ fn resolve(
                 owners.push(candidate);
             }
         }
+    }
+    if revision_role_conflict || revisions.iter().any(|k| targets.contains(k)) {
+        return Ok(RecordMatch::Conflict(IdentityConflict {
+            reason: ConflictReason::IncompatibleVersion,
+            owners,
+        }));
     }
     let Some(id) = owners.iter().find_map(|(_, id)| *id) else {
         return Ok(unmatched(ids, record));
@@ -689,10 +722,9 @@ fn resolve(
             owners,
         }));
     }
-    let matched_draft = paper
-        .preprints
-        .iter()
-        .find(|f| f.direct_identifiers.iter().any(|k| ids.contains(k)));
+    let matched_draft = paper.preprints.iter().find(|f| {
+        f.direct_identifiers.iter().any(|k| ids.contains(k)) || f.linked_revision(&ids, record)
+    });
     let confirming_type = draft.is_some()
         && paper.preprints.is_empty()
         && paper.bibliography.publication_type.is_none()
@@ -729,6 +761,7 @@ fn resolve(
     });
     if incompatible_role
         || conflicting_revision
+        || matched_draft.is_some_and(|p| p.conflicting_number(record))
         || (formal_type_missing && proof.is_none())
         || (!incoming_preprint && !targets.is_empty())
         || !paper.verified_pmlr_links(&ids, proof)
@@ -814,7 +847,13 @@ fn resolve(
             && ((unrelated_ppr && preprint::is_ppr(saved))
                 || ids.iter().any(|claim| {
                     incompatible(claim, saved)
-                        && !matched_draft.is_some_and(|d| d.distinct_revision(saved, claim, record))
+                        && !matched_draft.is_some_and(|d| {
+                            d.distinct_revision(saved, claim, record)
+                                || (matches!(
+                                    (claim, saved),
+                                    (Identifier::Doi(_), Identifier::Doi(_))
+                                ) && d.linked_revision(&ids, record))
+                        })
                 }))
         {
             owners.push((saved.clone(), Some(id)));

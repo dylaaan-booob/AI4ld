@@ -23,6 +23,8 @@ pub enum PublicationType {
 /// A link to another record is not evidence of ownership or version equivalence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asserted_by: Option<String>,
     pub kind: String,
     pub namespace: String,
     pub target: String,
@@ -211,6 +213,23 @@ fn union<T: PartialEq>(
     }
 }
 
+fn observe<T: PartialEq + Clone>(
+    facts: &mut Vec<Fact<T>>,
+    value: &T,
+    source: Option<&Observation>,
+) {
+    if !facts.iter().any(|saved| {
+        saved.value == *value
+            && saved.source.as_ref().map(|o| (&o.provider, &o.record_id))
+                == source.map(|o| (&o.provider, &o.record_id))
+    }) {
+        facts.push(Fact {
+            value: value.clone(),
+            source: source.cloned(),
+        });
+    }
+}
+
 fn terms<'a>(values: &'a [&'a str]) -> impl Iterator<Item = String> + 'a {
     values
         .iter()
@@ -370,17 +389,8 @@ impl Bibliography {
         {
             self.cover(record, source);
         }
-        if let Some(discovery) = meta.discovery
-            && !self.discovery.iter().any(|saved| {
-                saved.value == *discovery
-                    && saved.source.as_ref().map(|o| (&o.provider, &o.record_id))
-                        == source.map(|o| (&o.provider, &o.record_id))
-            })
-        {
-            self.discovery.push(Fact {
-                value: discovery.clone(),
-                source: source.cloned(),
-            });
+        if let Some(discovery) = meta.discovery {
+            observe(&mut self.discovery, discovery, source);
         }
 
         union(
@@ -388,7 +398,17 @@ impl Bibliography {
             record.preprint_targets().into_iter(),
             source,
         );
-        union(&mut self.relations, meta.relations.iter().cloned(), source);
+        for relation in meta.relations {
+            if matches!(relation.kind.as_str(), "is-version-of" | "has-version") {
+                observe(&mut self.relations, relation, source);
+            } else {
+                union(
+                    &mut self.relations,
+                    std::iter::once(relation.clone()),
+                    source,
+                );
+            }
+        }
         if let (Some(count), Some(source)) = (meta.citation_count, source)
             && self
                 .citation_counts

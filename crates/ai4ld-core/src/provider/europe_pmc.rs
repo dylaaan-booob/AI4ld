@@ -312,6 +312,7 @@ fn medical_key(key: &str) -> Option<Relation> {
         _ => return None,
     };
     Some(Relation {
+        asserted_by: None,
         kind: "PreprintOf".into(),
         namespace: namespace.into(),
         target: target.into(),

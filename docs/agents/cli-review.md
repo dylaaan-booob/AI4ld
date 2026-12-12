@@ -119,6 +119,15 @@ fn duplicate_project_preserves_the_original() {
 
 工作目录检查只约束子进程的起始目录。写入文件、传入 `-C` 或指定 Git 目标时，也要让实际路径留在样本内。只运行可信的提交和用例。
 
+### Crossref 单向修订声明验收
+
+```sh
+scripts/review-cli "$sha" --case offline_crossref_revision_preserves_note_across_sessions \
+  --case online_crossref_chemrxiv_unilateral_revision
+```
+
+离线例以受控 Crossref 响应驱动 Search，跨目录和调查通过真实 CLI 检查选入、笔记、旧结果和 UUID。在线例匿名按 `10.26434/chemrxiv.5901226.v3`、`10.26434/chemrxiv.5901226.v1` 先后精查，核对 `has-version`、`asserted_by`、单一候选、书目和日期。两例均隔离选入后的联网补全，只核对交付和失败结算。执行 `cargo test --locked -p ai4ld-core --lib crossref_revisions` 可另核对两种方向与顺序、同批、历史候选、冲突和删除重收录。
+
 ### arXiv 与 PMLR 会议关系验收
 
 ```sh

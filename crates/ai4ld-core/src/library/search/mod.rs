@@ -421,6 +421,14 @@ impl Library {
         for key in exact.identities() {
             if let Some(owner) = super::owner(&tx, &key).map_err(|e| self.problem(e))? {
                 original.insert(key, owner);
+            } else if matches!(key, Identifier::Doi(_))
+                && let Some(id) = tx.query_row(
+                    "SELECT paper_id FROM revision_links WHERE target=?1 AND paper_id IS NOT NULL",
+                    [&key],
+                    |r| r.get(0),
+                ).optional().map_err(|e| self.problem(e))?
+            {
+                original.insert(key, id);
             }
         }
         summary.delivery = Delivery::Accepted;
@@ -744,6 +752,7 @@ fn classify(
             }
         }
     }
+    revisions::index(db, candidate, evidence)?;
     result.candidate_id = Some(candidate);
     result.first = first;
     summary.new_candidates += u64::from(first);
@@ -752,6 +761,7 @@ fn classify(
 }
 
 mod interval;
+mod revisions;
 
 // Check the union of declarations against the live owners before any
 // revision can add an alias. Actual writes always use individual observations.
@@ -837,6 +847,13 @@ fn save_page(
                         .filter_map(|r| r.evidence.as_ref())
                         .flat_map(|r| r.published_dois.iter().cloned());
                     revision_conflict(db, evidence, targets)?
+                } else if evidence.source.provider == "crossref" {
+                    revisions::conflict(
+                        db,
+                        summary.session_id,
+                        std::slice::from_ref(evidence),
+                        &page.rows,
+                    )?
                 } else {
                     None
                 };
@@ -1048,7 +1065,11 @@ fn unresolved_doi(evidence: &Evidence, problem: Option<pages::Problem>) -> bool 
 fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
     let evidence: Evidence = decode(row, 4)?;
     let records = screening::evidence(db, row.get(1)?)?;
-    let (match_status, paper_id, conflict) = match screening::resolve_set(db, &records)? {
+    let resolved = match revisions::conflict(db, row.get(0)?, &records, &[])? {
+        Some(c) => RecordMatch::Conflict(c),
+        None => screening::resolve_set(db, &records)?,
+    };
+    let (match_status, paper_id, conflict) = match resolved {
         RecordMatch::CluesOnly => (MatchStatus::CluesOnly, None, None),
         RecordMatch::Unmatched(_) => (MatchStatus::Unmatched, None, None),
         RecordMatch::Matched(p) => (MatchStatus::Matched, Some(p.paper_id), None),

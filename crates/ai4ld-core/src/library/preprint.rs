@@ -40,8 +40,10 @@ pub struct Preprint {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revision {
     pub record: Identifier,
+    /// Omitted when the provider identifies the release without a number.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub version: String,
-    /// Observed on the PPR record itself, never inferred from another DOI.
+    /// Observed on the record itself, never inferred from another DOI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doi: Option<String>,
 }
@@ -128,6 +130,30 @@ impl Publication<'_> {
             .into_iter()
             .partition(|id| matches!(id, Identifier::Doi(_)));
         Some(evidence)
+    }
+
+    pub(super) fn revision_number(self) -> Option<String> {
+        let source = self.source?;
+        (source.provider == "crossref"
+            && self.metadata.publication_type == Some(super::PublicationType::Preprint))
+        .then(|| version(self.metadata.discovery?.version.as_deref()?))?
+    }
+
+    pub(super) fn revision_targets(self) -> Vec<Identifier> {
+        let Some(doi) = self.doi.and_then(normalize_doi) else {
+            return vec![];
+        };
+        if self.metadata.publication_type != Some(super::PublicationType::Preprint) {
+            return vec![];
+        }
+        self.metadata
+            .relations
+            .iter()
+            .filter_map(|r| {
+                let (source, target) = r.revision(self.source?)?;
+                (source == doi).then_some(target)
+            })
+            .collect()
     }
 
     pub(super) fn published_targets(self, ids: &[Identifier]) -> Vec<Identifier> {
@@ -247,9 +273,191 @@ pub(crate) fn rxiv(
     Some(evidence)
 }
 
+fn version(raw: &str) -> Option<String> {
+    let n = raw.strip_prefix('v').unwrap_or(raw).parse::<u32>().ok()?;
+    (n > 0).then(|| format!("v{n}"))
+}
+
+impl super::Relation {
+    fn revision(&self, source: &super::Observation) -> Option<(Identifier, Identifier)> {
+        if source.provider != "crossref"
+            || self.namespace != "doi"
+            || !matches!(self.kind.as_str(), "is-version-of" | "has-version")
+        {
+            return None;
+        }
+        let source = normalize_doi(&source.record_id)?;
+        let target = normalize_doi(&self.target)?;
+        (source != target).then_some((source, target))
+    }
+}
+
 impl Preprint {
-    /// A second DOI needs two different, numbered PPR members of this
-    /// native family. Each accession must attest its own DOI.
+    pub(crate) fn revision_links(&self) -> impl Iterator<Item = (Identifier, Identifier)> + '_ {
+        self.bibliography.relations.iter().filter_map(|r| {
+            let (source, target) = r.value.revision(r.source.as_ref()?)?;
+            self.direct_identifiers
+                .contains(&source)
+                .then_some((source, target))
+        })
+    }
+
+    pub(super) fn linked_revision(&self, ids: &[Identifier], record: Publication<'_>) -> bool {
+        record.metadata.publication_type == Some(super::PublicationType::Preprint)
+            && (record
+                .revision_targets()
+                .iter()
+                .any(|target| self.direct_identifiers.contains(target))
+                || self
+                    .revision_links()
+                    .any(|(_, target)| ids.contains(&target)))
+    }
+
+    pub(super) fn conflicting_number(&self, record: Publication<'_>) -> bool {
+        let (Some(doi), Some(number)) = (record.doi, record.revision_number()) else {
+            return false;
+        };
+        let multiple = self
+            .direct_identifiers
+            .iter()
+            .any(|k| matches!(k, Identifier::Doi(d) if d != doi));
+        multiple
+            && self.bibliography.discovery.iter().any(|fact| {
+                let Some(source) = &fact.source else {
+                    return false;
+                };
+                source.provider == "crossref"
+                    && fact
+                        .value
+                        .version
+                        .as_deref()
+                        .and_then(version)
+                        .is_some_and(|n| (n == number) != (source.record_id == doi))
+            })
+    }
+
+    // A single DOI can describe an entire preprint (e.g. bioRxiv).
+    // Only distinct, verified releases give a DOI revision scope.
+    fn doi_revision(&mut self, record: Publication<'_>) -> Option<Revision> {
+        let Identifier::Doi(doi) = record.doi.and_then(normalize_doi)? else {
+            return None;
+        };
+        let mut dois = self
+            .direct_identifiers
+            .iter()
+            .filter_map(|id| match id {
+                Identifier::Doi(d) => Some(d),
+                _ => None,
+            })
+            .peekable();
+        let first = dois.next()?;
+        dois.peek()?;
+        for key in std::iter::once(first).chain(dois) {
+            let number = record
+                .source
+                .filter(|s| s.provider == "crossref" && s.record_id == *key)
+                .and_then(|_| record.revision_number())
+                .or_else(|| {
+                    self.bibliography.discovery.iter().find_map(|f| {
+                        let s = f.source.as_ref()?;
+                        if s.provider == "crossref" && s.record_id == *key {
+                            version(f.value.version.as_deref()?)
+                        } else {
+                            None
+                        }
+                    })
+                });
+            if let Some(rev) = self
+                .revisions
+                .iter_mut()
+                .find(|v| v.doi.as_ref() == Some(key))
+            {
+                if rev.version.is_empty()
+                    && let Some(version) = number
+                {
+                    rev.version = version;
+                    if self
+                        .bibliography_revision
+                        .as_ref()
+                        .is_some_and(|r| r.doi == rev.doi)
+                    {
+                        self.bibliography_revision = Some(rev.clone());
+                    }
+                }
+            } else {
+                self.revisions.push(Revision {
+                    record: Identifier::Doi(key.clone()),
+                    version: number.unwrap_or_default(),
+                    doi: Some(key.clone()),
+                });
+            }
+        }
+        if self.bibliography_revision.is_none() && self.title.is_some() {
+            self.bibliography_revision = self
+                .revisions
+                .iter()
+                .find(|v| v.doi.as_ref() == Some(first))
+                .cloned();
+        }
+        self.revisions
+            .iter()
+            .find(|v| v.doi.as_ref() == Some(&doi))
+            .cloned()
+    }
+
+    fn newer(&self, old: &Revision, new: &Revision, record: Publication<'_>) -> bool {
+        if !old.version.is_empty() && !new.version.is_empty() {
+            return (old.record == new.record
+                || (is_ppr(&old.record) && is_ppr(&new.record))
+                || matches!(
+                    (&old.record, &new.record),
+                    (Identifier::Doi(_), Identifier::Doi(_))
+                ))
+                && (old.version.len(), &old.version) < (new.version.len(), &new.version);
+        }
+        let (Some(prior), Some(next)) = (&old.doi, &new.doi) else {
+            return false;
+        };
+        if prior == next || new.version == "v1" {
+            return false;
+        }
+        let posted = |e: &super::PublicationEvent| {
+            e.kind == super::EventKind::Posted && e.native && e.date.valid()
+        };
+        let dates = |key: &str| {
+            self.bibliography
+                .dates
+                .iter()
+                .filter(|f| {
+                    f.source.provider == "crossref" && f.source.record_id == key && posted(&f.event)
+                })
+                .map(|f| f.event.date)
+                .collect::<Vec<_>>()
+        };
+        let previous = dates(prior);
+        let mut incoming = dates(next);
+        if record
+            .source
+            .is_some_and(|s| s.provider == "crossref" && &s.record_id == next)
+        {
+            incoming.extend(
+                record
+                    .metadata
+                    .dates
+                    .iter()
+                    .filter(|e| posted(e))
+                    .map(|e| e.date),
+            );
+        }
+        !previous.is_empty()
+            && !incoming.is_empty()
+            && previous
+                .iter()
+                .all(|a| incoming.iter().all(|&b| a.precedes(b)))
+    }
+
+    /// Already verified DOI aliases survive later lookups. To establish a
+    /// new alias via PPR, each numbered accession must attest its own DOI.
     pub(super) fn distinct_revision(
         &self,
         prior: &Identifier,
@@ -266,7 +474,9 @@ impl Preprint {
                     && self.revisions.iter().any(|b| {
                         b.doi.as_ref() == Some(new)
                             && a.record != b.record
-                            && a.version != b.version
+                            && (a.version.is_empty()
+                                || b.version.is_empty()
+                                || a.version != b.version)
                     })
             });
         }
@@ -337,6 +547,15 @@ impl Preprint {
     }
 
     pub(super) fn save(&self, db: &Connection, id: Uuid) -> rusqlite::Result<()> {
+        for fact in &self.bibliography.relations {
+            if let Some((source, target)) =
+                fact.source.as_ref().and_then(|s| fact.value.revision(s))
+                && self.direct_identifiers.contains(&source)
+            {
+                db.execute("INSERT OR IGNORE INTO revision_links(paper_id,source,target,evidence) VALUES (?1,?2,?3,?4)",
+                    params![id, source,target,super::search::encode(fact)?])?;
+            }
+        }
         for target in self.declarations() {
             if self.published_dois.is_empty()
                 || !self
@@ -392,10 +611,9 @@ pub(super) fn supplement(
         .and_then(|r| r.revisions.first())
         .filter(|r| matches!(r.record, Identifier::Biorxiv(_) | Identifier::Medrxiv(_)))
         .cloned();
-    let saved = paper
-        .preprints
-        .iter_mut()
-        .find(|p| p.direct_identifiers.iter().any(|id| ids.contains(id)));
+    let saved = paper.preprints.iter_mut().find(|p| {
+        p.direct_identifiers.iter().any(|id| ids.contains(id)) || p.linked_revision(ids, record)
+    });
     let (saved, mut changed) = if let Some(saved) = saved {
         let mut changed = extend(&mut saved.direct_identifiers, ids.iter().cloned());
         if let Some(incoming) = incoming {
@@ -470,17 +688,17 @@ pub(super) fn supplement(
                 version: format!("v{}", v?),
             })
         }),
-        _ => rxiv_revision,
+        _ => rxiv_revision.or_else(|| saved.doi_revision(record)),
     };
     let has_book = record.title.is_some_and(|s| !s.trim().is_empty())
         || !record.authors.is_empty()
         || record.metadata.abstract_text.is_some();
     if let Some(new) = &revision
         && has_book
-        && saved.bibliography_revision.as_ref().is_none_or(|old| {
-            (old.record == new.record || (is_ppr(&old.record) && is_ppr(&new.record)))
-                && (old.version.len(), &old.version) < (new.version.len(), &new.version)
-        })
+        && saved
+            .bibliography_revision
+            .as_ref()
+            .is_none_or(|old| saved.newer(old, new, record))
     {
         saved.bibliography_revision = revision.clone();
         saved.title = None;

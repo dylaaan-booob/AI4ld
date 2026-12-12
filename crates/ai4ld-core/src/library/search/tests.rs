@@ -1762,6 +1762,7 @@ async fn opencitations_outgoing_never_accepts_reversed_seeds_or_malformed_claims
     );
 }
 mod arxiv;
+mod crossref_revisions;
 mod europe_pmc;
 mod pubmed;
 mod rxiv;

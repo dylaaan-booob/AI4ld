@@ -283,6 +283,14 @@ PMLR Exact 使用[出版方公开文章页](https://proceedings.mlr.press/v300/h
 
 Crossref Exact 将输入中的 DOI 规范化并按首次出现顺序去重。任一 DOI 无效时整条查询在联网前报 `invalid_query`。精查不限制出版来源。执行服务按请求大小和原生过滤能力分组，依次读完各组，核对每条记录本身的 DOI。返回顺序可以与输入顺序不同。
 
+同一调查可一次或分次精查不同修订的 DOI。例如
+
+```sh
+ai4ld search exact "$session_id" --provider crossref --doi 10.26434/chemrxiv.5901226.v3 10.26434/chemrxiv.5901226.v1
+```
+
+用 `search result` 查看 `evidence.source.record_id` 和 `evidence.relations`。Crossref 的 `is-version-of` 与 `has-version` 均能提供修订声明。`kind` 和 `target` 记录实际方向与目标，有登记方时 `asserted_by` 保留 `subject` 或 `object`。一端声明即可，两端均须另有自身直接身份和预印本角色，且整组没有竞争声明或身份冲突。单独查到一端时，声明不占用另一端 DOI。普通引用、评论和补充材料关系不能确认修订。
+
 OpenAlex Exact 至少需要一个 Work ID 或 DOI。可同时使用两种标识，先查 Work ID，再查 DOI。Work ID 接受 `W` 加数字或 `https://openalex.org/W…`，忽略大小写。各类标识分别按首次出现顺序规范化并去重，查询不限制出版来源。[列表过滤](https://help.openalex.org/api/filtering/)按原生 OR 数量和编码后的请求长度分组，含过滤分隔符的 DOI 单独查询。续页需要 OpenAlex Key。返回的 Work ID 和顶层 DOI 分别与相应目标核对。
 
 [OpenAlex 的 DOI 过滤](https://help.openalex.org/data/works/dois/)也能匹配其他位置。若同一 Work 的正式出版位置和预印本位置都明确给出各自 DOI，并能核实两者的类型，检索会呈现正式版候选，保留 `evidence.linked_preprints` 和各自的位置依据。例如按 `10.48550/arxiv.1102.1523` 查询 W2146292423 时，候选使用正式版 DOI `10.1109/mcse.2011.37`。`location_matches` 列出命中的 Work ID 和原位置下标。成功核实的预印本 DOI 查询可以完成，缺少预印本独立书目不会使 Complete 重复该查询。正式版的题名、作者、日期或摘要不会填到预印本记录上。
@@ -484,7 +492,9 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 | arXiv | `2301.01001`、`arxiv:math.AG/0101234v2` | 新旧编号、arxiv.org 的 `/abs/` 链接或相应的 DataCite DOI（如 `10.48550/arXiv.2301.01001`） |
 | bioRxiv、medRxiv | `biorxiv:10.1101/123456v2`、`medrxiv:10.64898/2025.12.07.123456` | 平台前缀和原生 DOI，末尾可带修订号。预印本自身的 DOI 也可按 DOI 查询 |
 
-查询带修订号的标识会定位整篇文献。详情的 `preprints` 按收录顺序列出各条预印本记录。每条记录有自己的 `primary_identity`、`direct_identifiers`、`title`、`bibliography` 和已知修订（`revisions`）。预印本自身的 DOI 属于其直接标识，包括 arXiv 的 DataCite DOI。明确标为预印本时，可先凭 DOI 确认身份，平台标识和修订只在取得相应证据后补入。bioRxiv 与 medRxiv 的修订按平台区分。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一条预印本记录。不同修订可能各有 DOI。只有原生列表能确认同一预印本的不同修订，各版又直接给出自身 DOI 且无其他冲突时，才同时保留这些 DOI。在 `revisions[].doi` 查看对应修订。不会按后缀推造标识。
+查询带修订号的标识会定位整篇文献。详情的 `preprints` 按收录顺序列出各条预印本记录。每条记录有自己的 `primary_identity`、`direct_identifiers`、`title`、`bibliography` 和已知修订（`revisions`）。预印本自身的 DOI 属于其直接标识，包括 arXiv 的 DataCite DOI。明确标为预印本时，可先凭 DOI 确认身份，平台标识和修订只在取得相应证据后补入。bioRxiv 与 medRxiv 的修订按平台区分。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一条预印本记录。不同修订可能各有 DOI。Crossref 的修订声明与原生 PPR 版本列表均可独立证明修订关系。`revisions[].doi` 只列实际取得的自身 DOI，未知修订号时省略 `version`。各次发布的原文入口见 `bibliography.discovery[].value.locations`。
+
+`bibliography_revision` 标明当前书目所据修订。优先比较有依据的修订号，缺少可比较的编号时，若两次发布各自的 `posted` 日期范围不重叠且没有更强反证，可采用较晚修订的书目。新版缺项不从旧版补入。先后未明时保留首次取得的合格书目。关系方向和 DOI 后缀都不能证明先后。上述 ChemRxiv 两条记录分别有 2018-02-19 和 2019-03-28 的发布证据。只取得这两条未编号的 Crossref 记录时，书目来自较晚修订，`publication_date` 仍取该预印本记录较早的合格发布日期，`first_public` 缺少首发依据，值为 `null`。
 
 Europe PMC 的 `Preprint of` 指明正式目标，`Preprint in` 指向预印本。PPR 的版本列表中出现 MED 或 PMC 键时，只有明确的发表声明指向该键，才用列表补充正式目标的证据。根据题名和第一作者相似性推断的链接只作线索，其原始 note 仍在 `discovery.europe_pmc.comments`。
 
