@@ -514,6 +514,8 @@ fn diagnostic(level: &str, error: &core::Error) -> serde_json::Value {
         IndexReadFailed => "index_read_failed",
         IndexUpdateFailed => "index_update_failed",
         LibraryStore => "library_store_error",
+        InvalidRegistry => "invalid_registry",
+        UnsupportedRegistryFormat => "unsupported_registry_format",
         SearchInterrupted => "search_interrupted",
         SearchFailed => "search_failed",
         CompletionInterrupted => "completion_interrupted",
