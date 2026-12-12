@@ -780,6 +780,22 @@ async fn chemrxiv_revision_dois_require_native_membership_and_each_records_own_d
         )
         .await;
         assert_eq!(paper, lib.get(first).unwrap());
+        let old = "10.26434/chemrxiv.5901226.v1";
+        let rows = records(&lib, session(), Query::CrossrefExact {doi: vec![old.into()]},
+            br#"{"status":"ok","message-type":"work","message":{"DOI":"10.26434/chemrxiv.5901226.v1","title":["Original"],"abstract":"Old abstract","type":"posted-content","subtype":"preprint"}}"#).await;
+        assert!(rows[0].conflict.is_none(), "{:?}", rows[0].conflict);
+        let updated = lib.get(old).unwrap();
+        assert_eq!(updated.paper_id, id);
+        assert_eq!(updated.title, "PPR97325");
+        assert!(updated.bibliography.abstract_text.is_none());
+        assert!(
+            updated
+                .bibliography
+                .coverage
+                .iter()
+                .any(|c| c.source.provider == "crossref"
+                    && c.lookup.target == LookupTarget::Direct(Identifier::Doi(old.into())))
+        );
     }
 }
 

@@ -256,6 +256,20 @@ impl Preprint {
         claim: &Identifier,
         record: Publication<'_>,
     ) -> bool {
+        // A later non-native lookup need not repeat the native version
+        // list for DOI aliases already attested on two different revisions.
+        if record.preprint.is_none()
+            && let (Identifier::Doi(old), Identifier::Doi(new)) = (prior, claim)
+        {
+            return self.revisions.iter().any(|a| {
+                a.doi.as_ref() == Some(old)
+                    && self.revisions.iter().any(|b| {
+                        b.doi.as_ref() == Some(new)
+                            && a.record != b.record
+                            && a.version != b.version
+                    })
+            });
+        }
         let (
             Identifier::Doi(old),
             Identifier::Doi(_),
