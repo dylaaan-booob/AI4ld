@@ -1747,6 +1747,17 @@ fn pubmed_exact_guide_and_validation_are_local() {
     assert!(!s.path(".ai4ld").exists());
 }
 
+fn cool_pubmed_completion(app: &std::path::Path) {
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+    let cooldowns = json!({
+        "ncbi-service": deadline,
+        "crossref-service": deadline,
+        "openalex-service": deadline,
+        "europe-pmc-service": deadline,
+    });
+    fs::write(app.join("provider-cooldowns.json"), cooldowns.to_string()).unwrap();
+}
+
 #[test]
 fn offline_pubmed_selection_reload_and_targeted_refresh_via_ipc() {
     let s = RunSandbox::new();
@@ -1765,13 +1776,7 @@ fn offline_pubmed_selection_reload_and_targeted_refresh_via_ipc() {
         ],
     );
     let id = rows[0]["candidate_id"].as_str().unwrap();
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    fs::write(
-        app.join("provider-cooldowns.json"),
-        json!({"ncbi-service":deadline,"crossref-service":deadline,"openalex-service":deadline})
-            .to_string(),
-    )
-    .unwrap();
+    cool_pubmed_completion(&app);
     let receipt = s.json(project, &["search", "select", session, id]);
     let paper = receipt[0]["paper_id"].as_str().unwrap();
     assert_eq!(receipt[0]["delivery"], "accepted");
@@ -1790,6 +1795,16 @@ fn offline_pubmed_selection_reload_and_targeted_refresh_via_ipc() {
             .unwrap()
             .iter()
             .all(|a| a["target"]["provider"] != "pubmed")
+    );
+    let reverse = done["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["target"]["provider"] == "europe_pmc" && a["target"]["purpose"] == "reverse")
+        .unwrap();
+    assert_eq!(
+        reverse["problem"],
+        json!({"provider":{"transport":"service_limit"}})
     );
     for (flag, purpose) in [("--pubmed-pmid", "efetch"), ("--pubmed-summary", "summary")] {
         let refreshed = s.json(
@@ -2335,14 +2350,7 @@ fn offline_pubmed_keyword_scope_pages_and_selection_survive_reopen() {
     let rows = s.json(".", &["search", "results", &search]);
     assert_eq!(rows[0]["problem"], "missing_pmid");
     let id = rows[1]["candidate_id"].as_str().unwrap();
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    let cooldowns = json!({
-        "ncbi-service": deadline,
-        "crossref-service": deadline,
-        "openalex-service": deadline,
-        "europe-pmc-service": deadline,
-    });
-    fs::write(app.join("provider-cooldowns.json"), cooldowns.to_string()).unwrap();
+    cool_pubmed_completion(&app);
     let job = s.json(
         project,
         &[
@@ -3147,8 +3155,7 @@ fn offline_pubmed_elink_mixed_history_selection_and_late_efetch() {
         .to_string();
     let candidates = s.json(".", &["search", "candidates", session]);
     assert_eq!(candidates.as_array().unwrap().len(), 1);
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    fs::write(app.join("provider-cooldowns.json"),json!({"ncbi-service":deadline,"openalex-service":deadline,"crossref-service":deadline,"europe-pmc-service":deadline}).to_string()).unwrap();
+    cool_pubmed_completion(&app);
     let candidate = candidates[0]["candidate_id"].as_str().unwrap();
     let selected = s.json(project, &["search", "select", session, candidate]);
     let done = s.json(
