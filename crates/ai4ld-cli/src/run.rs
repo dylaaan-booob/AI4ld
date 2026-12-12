@@ -10,6 +10,9 @@ use std::{
 pub enum Run {
     /// 在注册工作树中启动程序，确认启动后返回 Run ID
     Start {
+        /// 预先保存的 UUID，省略时自动生成。失联后用原 ID 查询或重提，重新执行请换新 ID
+        #[arg(long, value_name = "UUID")]
+        run_id: Option<run::RunId>,
         /// 程序启动前采集普通文件，可重复指定
         #[arg(long, value_name = "FILE")]
         before: Vec<PathBuf>,
@@ -25,7 +28,7 @@ pub enum Run {
     },
     /// 按本次工作目录补充文件关联，记录补充时的内容
     Attach {
-        /// 提交时返回的运行标识
+        /// 提交前保存或提交时返回的运行标识
         run_id: String,
         /// 工作树内外的普通文件，原有记录保持不变
         file: PathBuf,
@@ -35,7 +38,7 @@ pub enum Run {
     },
     /// 按 Run ID 查询启动、运行和退出状态
     Status {
-        /// 提交时返回的运行标识
+        /// 提交前保存或提交时返回的运行标识
         run_id: String,
     },
     /// 按 Run ID 读取运行结果与启动时的工作空间信息
@@ -43,7 +46,7 @@ pub enum Run {
         /// 计算原路径当前的 SHA-256，与已记录的哈希比较
         #[arg(long)]
         verify: bool,
-        /// 提交时返回的运行标识
+        /// 提交前保存或提交时返回的运行标识
         run_id: String,
     },
 }
@@ -53,6 +56,7 @@ impl Run {
         match self {
             Self::Start {
                 mut command,
+                run_id,
                 before,
                 after,
                 defer_hash,
@@ -62,6 +66,7 @@ impl Run {
                     directory,
                     program,
                     command,
+                    run_id,
                     run::FilePlan {
                         before,
                         after,

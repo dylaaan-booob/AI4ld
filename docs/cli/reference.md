@@ -258,13 +258,16 @@ Arguments:
           PROGRAM [ARG…]，程序路径和原样参数。参数与输出会保存，标准输入为 EOF
 
 Options:
-      --before <FILE>
-          程序启动前采集普通文件，可重复指定
-
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+      --run-id <UUID>
+          预先保存的 UUID，省略时自动生成。失联后用原 ID 查询或重提，重新执行请换新 ID
+
+      --before <FILE>
+          程序启动前采集普通文件，可重复指定
 
       --after <FILE>
           主进程退出后采集普通文件，声明时可以不存在，可重复指定
@@ -285,7 +288,7 @@ Usage: ai4ld run attach [OPTIONS] <RUN_ID> <FILE>
 
 Arguments:
   <RUN_ID>
-          提交时返回的运行标识
+          提交前保存或提交时返回的运行标识
 
   <FILE>
           工作树内外的普通文件，原有记录保持不变
@@ -312,7 +315,7 @@ Usage: ai4ld run status [OPTIONS] <RUN_ID>
 
 Arguments:
   <RUN_ID>
-          提交时返回的运行标识
+          提交前保存或提交时返回的运行标识
 
 Options:
   -C, --directory <DIR>
@@ -333,7 +336,7 @@ Usage: ai4ld run result [OPTIONS] <RUN_ID>
 
 Arguments:
   <RUN_ID>
-          提交时返回的运行标识
+          提交前保存或提交时返回的运行标识
 
 Options:
   -C, --directory <DIR>
