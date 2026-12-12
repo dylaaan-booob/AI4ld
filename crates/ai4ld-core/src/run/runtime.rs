@@ -1,6 +1,6 @@
 use super::{
     Phase, Receipt, RunId, RunResult, RunWorkspace, State, Status, StopRequest, Submission,
-    ipc::ActiveRuns, now_ms, store,
+    ipc::ActiveRuns, now_ms, program, store,
 };
 use crate::{Error, ErrorKind, Report, Repository, Result, Worktree, git, resolve_directory};
 use std::{os::unix::process::ExitStatusExt, process::Stdio};
@@ -72,6 +72,7 @@ fn initial_record(request: &Submission) -> Result<RunResult> {
         files: vec![],
         directory: request.directory.clone(),
         workspace: None,
+        snapshot: None,
     })
 }
 
@@ -95,7 +96,6 @@ fn prepare(request: &Submission, record: &mut RunResult) -> Result<Report<()>> {
     if !changes.status.success() {
         return Err(git::failure(&worktree.path, &changes));
     }
-    record.program = directory.join(&request.program);
     record.directory = directory;
     record.workspace = Some(RunWorkspace {
         has_uncommitted_changes: !changes.stdout.is_empty(),
@@ -106,7 +106,14 @@ fn prepare(request: &Submission, record: &mut RunResult) -> Result<Report<()>> {
         project,
         worktree,
         git_common_dir: repo.common.clone(),
+        head_matches_disk: None,
+        head_available: None,
     });
+    let tracked_changes = changes
+        .stdout
+        .split(|b| *b == 0)
+        .any(|entry| !entry.is_empty() && !entry.starts_with(b"?? "));
+    record.prepare_snapshot(request.snapshot, tracked_changes)?;
     store::save(record)?;
     Ok(Report::discovered((), &repo.common, vec![]))
 }
@@ -125,7 +132,7 @@ pub(super) fn existing(status: Status) -> Result<Report<Receipt>> {
 }
 
 pub(super) fn launch(
-    request: Submission,
+    mut request: Submission,
     runs: &ActiveRuns,
     observer: watch::Receiver<()>,
     cancelled: &std::sync::atomic::AtomicBool,
@@ -169,10 +176,18 @@ pub(super) fn launch(
         check()?;
         report.warnings.extend(record.capture(Phase::Before));
         check()?;
+        let program = program::resolve(
+            &record.directory,
+            &request.program,
+            &mut request.environment,
+        );
+        check()?;
+        record.program = program?;
         // Once spawn is possible, even loss of the launch receipt cannot
         // justify reporting that the program never ran.
         record.status.state = State::Starting;
         store::save(&record)?;
+        check()?;
         spawn(&record, request.environment).map(|child| (child, report.warnings))
     }) {
         Ok(child) => child,
@@ -225,6 +240,7 @@ fn spawn(
         .current_dir(&record.directory)
         .env_clear()
         .envs(environment)
+        .env("PWD", &record.directory)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(stdout)

@@ -1,6 +1,8 @@
 mod files;
 mod ipc;
+mod program;
 mod runtime;
+mod snapshot;
 mod store;
 
 use crate::{Error, ErrorKind, Project, Report, Result, Worktree};
@@ -15,6 +17,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 
 pub use files::{Association, Current, FilePlan, ManagedCopy, Phase, attach};
 pub use ipc::{SERVICE_MODE, serve};
+pub use snapshot::{Snapshot, snapshot};
 pub use uuid::Uuid as RunId;
 
 #[derive(Serialize, Deserialize)]
@@ -23,6 +26,7 @@ struct Submission {
     directory: PathBuf,
     program: String,
     args: Vec<String>,
+    snapshot: bool,
     file_plan: FilePlan,
     environment: Vec<(OsString, OsString)>,
 }
@@ -116,6 +120,8 @@ pub struct RunResult {
     pub args: Vec<String>,
     pub file_plan: FilePlan,
     pub files: Vec<Association>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<Snapshot>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -125,6 +131,8 @@ pub struct RunWorkspace {
     pub has_uncommitted_changes: bool,
     pub has_untracked_files: bool,
     pub git_common_dir: PathBuf,
+    pub head_matches_disk: Option<bool>,
+    pub head_available: Option<bool>,
 }
 
 fn now_ms() -> u64 {
@@ -140,6 +148,7 @@ pub async fn start(
     program: String,
     args: Vec<String>,
     run_id: Option<RunId>,
+    snapshot: bool,
     file_plan: FilePlan,
     wait_for_exit: bool,
 ) -> Result<Report<Receipt>> {
@@ -152,6 +161,7 @@ pub async fn start(
         directory: location,
         program,
         args,
+        snapshot,
         file_plan,
         environment: env::vars_os().collect(),
     };
@@ -250,6 +260,7 @@ pub fn result(id: &str, verify: bool) -> Result<Report<RunResult>> {
             warnings.push(err);
         }
     }
+    value.inspect_snapshot();
     value.inspect_files(verify, &mut warnings);
     Ok(Report { value, warnings })
 }

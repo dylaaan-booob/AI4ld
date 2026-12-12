@@ -69,7 +69,8 @@ pub(super) fn save(record: &RunResult) -> Result<()> {
     let changed = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .and_then(|db| {
             db.execute(
-                "UPDATE runs SET record = ?2 WHERE run_id = ?1",
+                // Preserve a snapshot added by another client during execution.
+                "UPDATE runs SET record = json_insert(?2, '$.snapshot', json_extract(record, '$.snapshot')) WHERE run_id = ?1",
                 params![record.status.run_id, data],
             )
         })
@@ -154,4 +155,21 @@ pub(super) fn supplements(id: &str) -> Result<Vec<Association>> {
         })
         .map_err(|e| problem(&path, e))?;
     serde_json::from_str(&data).map_err(|e| problem(&path, e))
+}
+
+pub(super) fn save_snapshot(id: &str, snapshot: &super::Snapshot) -> Result<()> {
+    let path = root()?.join("runs.sqlite");
+    let data = serde_json::to_string(snapshot).map_err(|e| problem(&path, e))?;
+    let changed = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .and_then(|db| {
+            db.execute(
+                "UPDATE runs SET record = json_set(record, '$.snapshot', json(?2)) WHERE run_id = ?1",
+                params![id, data],
+            )
+        })
+        .map_err(|e| problem(&path, e))?;
+    if changed != 1 {
+        return Err(problem(&path, "运行记录缺失"));
+    }
+    Ok(())
 }

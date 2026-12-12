@@ -38,7 +38,7 @@ tokio::task_local! {
     pub(crate) static CALLER_ENV: Vec<(std::ffi::OsString, std::ffi::OsString)>;
 }
 
-fn command(cwd: &Path) -> Command {
+pub(crate) fn command(cwd: &Path) -> Command {
     let mut command = Command::new("git");
     let _ = CALLER_ENV.try_with(|vars| {
         command.env_clear().envs(vars.iter().map(|(k, v)| (k, v)));

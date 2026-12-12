@@ -230,13 +230,14 @@ Options:
 Usage: ai4ld run [OPTIONS] <COMMAND>
 
 Commands:
-  start   在注册工作树中启动程序，默认确认启动后返回 Run ID。Ctrl-C 可请求取消尚未完成的准备
-  attach  按本次工作目录补充文件关联，记录补充时的内容
-  stop    请求停止受控进程组，默认发送 SIGTERM，不自动升级。用 wait 确认实际结果
-  wait    等待退出和结算，无法继续确认时返回已知事实和不确定状态。Ctrl-C 只中断本次等待
-  status  按 Run ID 查询启动、运行和退出状态
-  result  按 Run ID 读取运行结果、启动时的工作空间信息和托管副本路径
-  help    Print this message or the help of the given subcommand(s)
+  start     在注册工作树中启动程序，默认确认启动后返回 Run ID。Ctrl-C 可请求取消尚未完成的准备
+  snapshot  在原仓库补留可证实与启动前跟踪内容一致的 Git 版本
+  attach    按本次工作目录补充文件关联，记录补充时的内容
+  stop      请求停止受控进程组，默认发送 SIGTERM，不自动升级。用 wait 确认实际结果
+  wait      等待退出和结算，无法继续确认时返回已知事实和不确定状态。Ctrl-C 只中断本次等待
+  status    按 Run ID 查询启动、运行和退出状态
+  result    按 Run ID 读取运行结果、启动时的工作空间信息和托管副本路径
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
@@ -257,7 +258,11 @@ Usage: ai4ld run start [OPTIONS] -- <COMMAND>...
 
 Arguments:
   <COMMAND>...
-          PROGRAM [ARG…]，程序路径和原样参数。参数与输出会保存，标准输入为 EOF
+          PROGRAM [ARG…]，相对路径以执行目录为准。裸名称先查本次 PATH，未命中时补查登录 Shell 环境
+
+          参数原样传递，标准输入为 EOF。管道和重定向需显式运行 Shell。
+
+          程序路径、参数和输出会保存，请通过环境、凭据存储或适当文件传递凭据。
 
 Options:
   -C, --directory <DIR>
@@ -270,6 +275,9 @@ Options:
 
       --run-id <UUID>
           预先保存的 UUID，省略时自动生成。失联后用原 ID 查询或重提，重新执行请换新 ID
+
+      --snapshot
+          启动前在原仓库按索引跟踪范围留存磁盘版本，失败时不启动程序
 
       --before <FILE>
           程序启动前采集普通文件，可重复指定
@@ -285,6 +293,27 @@ Options:
 
       --defer-hash
           对 --before 和 --after 只记录大小，托管副本始终计算哈希
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `ai4ld run snapshot`
+
+```text
+在原仓库补留可证实与启动前跟踪内容一致的 Git 版本
+
+Usage: ai4ld run snapshot [OPTIONS] <RUN_ID>
+
+Arguments:
+  <RUN_ID>
+          提交前保存或提交时返回的运行标识
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
 
   -h, --help
           Print help

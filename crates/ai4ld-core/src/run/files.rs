@@ -246,9 +246,9 @@ impl RunResult {
             );
             warnings.extend(file.warning(&self.status.run_id));
             self.files.push(file);
-            // A later observation can take arbitrarily long. The caller
-            // records the final one as part of the next state transition.
-            if index + 1 < count
+            // Publish before the next observation or program lookup can
+            // block. The final output is saved with the finished state.
+            if (matches!(phase, Phase::Before) || index + 1 < count)
                 && let Err(mut err) = store::save(self)
             {
                 err.run_id = Some(self.status.run_id.clone());
