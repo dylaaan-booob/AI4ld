@@ -56,6 +56,7 @@ impl Library {
         let mut warnings = vec![];
         let mut seen = HashSet::new();
         let mut value: Vec<Receipt> = vec![];
+        let mut handled: HashMap<Uuid, usize> = HashMap::new();
         for &id in requested {
             if !seen.insert(id) {
                 continue;
@@ -93,10 +94,25 @@ impl Library {
             };
             let mut pending = None;
             if let Some((current, result)) = origin {
-                if let Some(previous) = value.iter_mut().find(|r| r.candidate_id == Some(current)) {
-                    previous.requested_ids.push(id);
+                let previous = tx
+                    .prepare("SELECT candidate_id FROM candidates WHERE current_id=?1")
+                    .and_then(|mut stmt| {
+                        let mut aliases = stmt.query([current])?;
+                        while let Some(row) = aliases.next()? {
+                            let alias: Uuid = row.get(0)?;
+                            if let Some(&index) = handled.get(&alias) {
+                                return Ok(Some(index));
+                            }
+                        }
+                        Ok(None)
+                    })
+                    .map_err(|e| self.problem(e))?;
+                if let Some(index) = previous {
+                    value[index].candidate_id = Some(current);
+                    value[index].requested_ids.push(id);
                     continue;
                 }
+                handled.insert(current, value.len());
                 receipt.outcome = match decision {
                     Decision::Pending => Outcome::Pending,
                     Decision::Excluded => Outcome::Excluded,
@@ -121,19 +137,28 @@ impl Library {
                         outcome
                     }
                 };
-                if decision != Decision::Selected || receipt.paper_id.is_some() {
-                    let encoded = encode(&decision).map_err(|e| self.problem(e))?;
-                    tx.execute(
-                        "UPDATE candidates SET decision=?2 WHERE candidate_id=?1",
-                        params![current, encoded],
+                // The admission itself can promote and merge two previously
+                // independent candidates. The choice belongs to the new whole.
+                let current: Uuid = tx
+                    .query_row(
+                        "SELECT current_id FROM candidates WHERE candidate_id=?1",
+                        [current],
+                        |r| r.get(0),
                     )
                     .map_err(|e| self.problem(e))?;
-                    tx.execute(
-                        "INSERT INTO screening_decisions VALUES(?1,?2,?3,?4,?5,?6)",
-                        params![current, id, result, now() as i64, encoded, receipt.paper_id],
-                    )
-                    .map_err(|e| self.problem(e))?;
-                }
+                receipt.candidate_id = Some(current);
+                handled.insert(current, value.len());
+                let encoded = encode(&decision).map_err(|e| self.problem(e))?;
+                tx.execute(
+                    "UPDATE candidates SET decision=?2 WHERE candidate_id=?1",
+                    params![current, encoded],
+                )
+                .map_err(|e| self.problem(e))?;
+                tx.execute(
+                    "INSERT INTO screening_decisions VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![current, id, result, now() as i64, encoded, receipt.paper_id],
+                )
+                .map_err(|e| self.problem(e))?;
             }
             tx.commit().map_err(|e| self.problem(e))?;
             if let Some(pending) = pending {

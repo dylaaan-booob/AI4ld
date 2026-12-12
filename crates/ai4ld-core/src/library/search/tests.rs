@@ -1190,3 +1190,39 @@ async fn screening_distinguishes_unresolved_clues_from_unmatched_and_live_identi
         MatchStatus::CluesOnly
     );
 }
+
+#[tokio::test]
+async fn screening_promotion_can_merge_a_saved_batch_during_admission() {
+    use crate::library::{Metadata, Publication, PublicationType};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let rows=records(&lib,session,query(),br#"{"status":"ok","message-type":"work-list","message":{"items":[
+        {"DOI":"10.1234/a","title":["Unclassified"]},
+        {"DOI":"10.1234/b","title":["Final"],"type":"journal-article","relation":{"has-preprint":[{"id-type":"doi","id":"10.1234/a"}]}}
+    ],"total-results":2}}"#).await;
+    let a = rows[0].candidate_id.unwrap();
+    let b = rows[1].candidate_id.unwrap();
+    assert_ne!(a, b);
+    lib.admit(Publication {
+        title: Some("Draft"),
+        doi: Some("10.1234/a"),
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Preprint),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let result = lib
+        .screen(session, Decision::Selected, &[b, a])
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].requested_ids, [b, a]);
+    assert_eq!(result[0].candidate_id, Some(a));
+    assert_eq!(result[0].outcome, Outcome::Promoted);
+    assert_eq!(lib.candidate(b).unwrap().decision, Decision::Selected);
+    assert_eq!(lib.decision_history(b).unwrap().len(), 1);
+}
