@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/permissions.rs"]
+mod permissions;
 use common::Sandbox;
 use std::{fs, os::unix::fs::symlink};
 
@@ -144,19 +146,17 @@ fn explicit_default_is_saved_once_even_if_the_directory_later_disappears() {
 
 #[test]
 fn publish_failure_reports_the_existing_directory_and_preserves_the_old_config() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Sandbox::new();
     let before = text(&s, &["config", "set", "research-dir", "old"]);
     let config = s.path(FILE);
     let app = config.parent().unwrap();
-    let mode = app.metadata().unwrap().permissions();
-    fs::set_permissions(app, fs::Permissions::from_mode(0o555)).unwrap();
-    let output = s.cli(".", &["config", "set", "research-dir", "new/sub"]);
-    fs::set_permissions(app, mode).unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(output.stdout.is_empty());
-    let err: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(err["code"], "config_error");
+    let err = permissions::with_mode(app, 0o555, || {
+        s.failure(
+            ".",
+            &["config", "set", "research-dir", "new/sub"],
+            "config_error",
+        )
+    });
     assert_eq!(err["path"], serde_json::json!(config));
     assert!(s.path("new/sub").is_dir());
     assert!(
@@ -212,9 +212,7 @@ fn only_research_dir_is_supported_and_relative_paths_use_a_valid_directory() {
         &["config", "get", "other"],
         &["config", "set", "research-dir"],
     ] {
-        let out = s.cli(".", args);
-        assert_eq!(out.status.code(), Some(2));
-        assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+        s.expect_exit(".", args, 2);
     }
     s.failure(
         ".",
@@ -235,17 +233,17 @@ fn only_research_dir_is_supported_and_relative_paths_use_a_valid_directory() {
 
 #[test]
 fn unwritable_research_directory_cannot_replace_a_working_location() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Sandbox::new();
     let before = text(&s, &["config", "set", "research-dir", "safe"]);
     let locked = s.path("locked");
     fs::create_dir(&locked).unwrap();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
-    let error = s.failure(
-        ".",
-        &["config", "set", "research-dir", "locked"],
-        "io_error",
-    );
+    let error = permissions::with_mode(&locked, 0o555, || {
+        s.failure(
+            ".",
+            &["config", "set", "research-dir", "locked"],
+            "io_error",
+        )
+    });
     assert_eq!(error["path"], serde_json::json!(locked));
     assert_eq!(text(&s, GET), before);
 }

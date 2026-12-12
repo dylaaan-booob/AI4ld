@@ -257,9 +257,7 @@ fn clap_controls_help_version_and_usage_errors() {
         format!("ai4ld {}\n", env!("CARGO_PKG_VERSION"))
     );
     for args in [&["unexpected"][..], &["context", "--json"], &["-C"]] {
-        let out = s.cli(".", args);
-        assert_eq!(out.status.code(), Some(2));
-        assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+        s.expect_exit(".", args, 2);
     }
 }
 

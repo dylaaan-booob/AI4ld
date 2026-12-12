@@ -58,12 +58,11 @@ fn start_point_and_branch_are_independent_of_the_worktree_name() {
     let first = s.git(MAIN, &["rev-parse", "HEAD"]);
     s.git(MAIN, &["branch", "base"]);
     s.git(MAIN, &["commit", "--allow-empty", "-m", "next"]);
-    let conflict = s.cli(
+    let conflict = s.expect_exit(
         MAIN,
         &["worktree", "create", "x", "--branch", "b", "--detach"],
+        2,
     );
-    assert_eq!(conflict.status.code(), Some(2));
-    assert!(conflict.stdout.is_empty());
     assert!(
         String::from_utf8(conflict.stderr)
             .unwrap()

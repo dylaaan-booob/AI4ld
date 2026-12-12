@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/permissions.rs"]
+mod permissions;
 use common::Sandbox;
 use serde_json::json;
 use std::fs;
@@ -256,8 +258,7 @@ fn invalid_registration_targets_keep_their_repository_boundaries() {
         assert!(!s.path(target).join("WORKSPACE.md").exists());
     }
     assert_eq!(fs::read_dir(s.path("incomplete/.git")).unwrap().count(), 0);
-    let usage = s.cli(".", &["project", "register"]);
-    assert_eq!(usage.status.code(), Some(2));
+    s.expect_exit(".", &["project", "register"], 2);
 }
 
 #[test]
@@ -348,20 +349,18 @@ fn broken_inner_repository_never_redirects_changes_to_the_outer_project() {
 
 #[test]
 fn inaccessible_git_metadata_does_not_make_subdirectories_available_for_initialization() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Sandbox::new();
     s.git(".", &["init", "main"]);
     fs::create_dir(s.path("main/sub")).unwrap();
     let objects = s.path("main/.git/objects");
-    let permissions = objects.metadata().unwrap().permissions();
-    fs::set_permissions(&objects, fs::Permissions::from_mode(0o000)).unwrap();
-    for args in [
-        &["project", "register", "main/sub"][..],
-        &["config", "set", "research-dir", "main/config"],
-    ] {
-        s.failure(".", args, "unsupported_repository_layout");
-    }
-    fs::set_permissions(&objects, permissions).unwrap();
+    permissions::with_mode(&objects, 0o000, || {
+        for args in [
+            &["project", "register", "main/sub"][..],
+            &["config", "set", "research-dir", "main/config"],
+        ] {
+            s.failure(".", args, "unsupported_repository_layout");
+        }
+    });
     assert!(!s.path("main/sub/.git").exists());
     assert!(!s.path("main/config").exists());
 }

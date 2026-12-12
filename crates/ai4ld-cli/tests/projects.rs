@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/permissions.rs"]
+mod permissions;
 use common::Sandbox;
 use serde_json::json;
 use std::fs;
@@ -74,7 +76,6 @@ fn list_cleans_stale_locations_and_identifies_current_repositories_by_path() {
 
 #[test]
 fn unavailable_projects_are_warned_individually_and_reappear_after_repair() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Sandbox::new();
     for dir in ["a", "b", "c"] {
         known(&s, dir);
@@ -83,10 +84,7 @@ fn unavailable_projects_are_warned_individually_and_reappear_after_repair() {
     let original = fs::read(&config).unwrap();
     fs::write(&config, "[invalid").unwrap();
     let locked = s.path("b/.git");
-    let permissions = fs::metadata(&locked).unwrap().permissions();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-    let out = s.cli(".", LIST);
-    fs::set_permissions(&locked, permissions).unwrap();
+    let out = permissions::with_mode(&locked, 0o000, || s.cli(".", LIST));
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
@@ -162,12 +160,8 @@ fn cleanup_write_failure_preserves_the_verified_list_and_warns() {
     known(&s, "kept");
     fs::rename(s.path("gone"), s.path("moved")).unwrap();
     let before = fs::read(s.path(INDEX)).unwrap();
-    use std::os::unix::fs::PermissionsExt;
     let parent = s.path(INDEX).parent().unwrap().to_owned();
-    let permissions = fs::metadata(&parent).unwrap().permissions();
-    fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
-    let out = s.cli(".", LIST);
-    fs::set_permissions(&parent, permissions).unwrap();
+    let out = permissions::with_mode(&parent, 0o555, || s.cli(".", LIST));
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
@@ -312,14 +306,10 @@ fn index_failure_after_unregister_is_a_warning_and_next_list_cleans_up() {
 
 #[test]
 fn unreadable_shared_config_does_not_prove_that_a_project_is_unregistered() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Sandbox::new();
     known(&s, "main");
     let config = s.path("main/.git/config");
-    let permissions = fs::metadata(&config).unwrap().permissions();
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o000)).unwrap();
-    let out = s.cli(".", LIST);
-    fs::set_permissions(&config, permissions).unwrap();
+    let out = permissions::with_mode(&config, 0o000, || s.cli(".", LIST));
     assert!(out.status.success() && out.stdout == b"[]\n", "{out:?}");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&out.stderr).unwrap()["code"],
@@ -355,15 +345,11 @@ fn unregister_stops_on_unwritable_shared_config_without_forgetting_identity() {
 
 #[test]
 fn inaccessible_git_data_is_not_proof_of_a_stale_project() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Sandbox::new();
     known(&s, "main");
     for entry in ["objects", "refs", "HEAD"] {
         let path = s.path("main/.git").join(entry);
-        let original = path.metadata().unwrap().permissions();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-        let out = s.cli(".", LIST);
-        fs::set_permissions(&path, original).unwrap();
+        let out = permissions::with_mode(&path, 0o000, || s.cli(".", LIST));
         assert!(out.status.success(), "{out:?}");
         assert_eq!(out.stdout, b"[]\n");
         let warning: serde_json::Value =
