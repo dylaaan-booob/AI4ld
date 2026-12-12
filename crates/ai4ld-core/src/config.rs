@@ -8,6 +8,8 @@ use std::{
 #[derive(Default, Deserialize, Serialize)]
 struct Settings {
     research_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sources: Option<Sources>,
     #[serde(flatten)]
     other: toml::Table,
 }
@@ -141,4 +143,77 @@ pub(crate) fn check_research_dir(target: &Path) -> Result<()> {
         "无法定位已有父目录",
         target,
     ))
+}
+
+#[derive(Default, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Sources {
+    pub issn: Vec<String>,
+    pub conference: Vec<String>,
+}
+
+pub(crate) fn source_id(raw: &str) -> Option<String> {
+    let value = raw.trim().to_ascii_lowercase();
+    let n = value
+        .strip_prefix("https://openalex.org/")
+        .unwrap_or(&value)
+        .strip_prefix('s')?;
+    (!n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| format!("S{n}"))
+}
+
+pub(crate) fn normalized(
+    ids: &[String],
+    normalize: fn(&str) -> Option<String>,
+) -> Option<Vec<String>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = vec![];
+    for id in ids {
+        let id = normalize(id)?;
+        if seen.insert(id.clone()) {
+            out.push(id)
+        }
+    }
+    Some(out)
+}
+
+impl Sources {
+    fn checked(self, path: &Path) -> Result<Self> {
+        Ok(Self {
+            issn: normalized(&self.issn, crate::library::normalize_issn).ok_or_else(|| {
+                Error::new(ErrorKind::Config, "需要有效的期刊 ISSN 或 eISSN", path)
+            })?,
+            conference: normalized(&self.conference, source_id).ok_or_else(|| {
+                Error::new(ErrorKind::Config, "需要有效的会议 OpenAlex Source ID", path)
+            })?,
+        })
+    }
+
+    pub(crate) fn read(path: &Path) -> Result<Self> {
+        read(path)?.sources.unwrap_or_default().checked(path)
+    }
+}
+
+pub fn sources() -> Result<Sources> {
+    Sources::read(&config_path()?)
+}
+
+pub fn set_sources(issn: Option<Vec<String>>, conference: Option<Vec<String>>) -> Result<Sources> {
+    let path = config_path()?;
+    let error = || Error::new(ErrorKind::Config, "无法保存关注来源", &path);
+    let _lock = storage::write_lock(&path).map_err(|e| error().because(e))?;
+    let mut settings = read(&path)?;
+    let previous = settings.sources.take().unwrap_or_default();
+    let value = Sources {
+        issn: issn.unwrap_or_else(|| previous.issn.clone()),
+        conference: conference.unwrap_or_else(|| previous.conference.clone()),
+    }
+    .checked(&path)?;
+    if value == previous {
+        return Ok(value);
+    }
+    settings.sources = Some(value);
+    let contents = toml::to_string(&settings).map_err(|e| error().because(e))?;
+    storage::publish(&path, contents.as_bytes()).map_err(|e| error().because(e))?;
+    Ok(settings.sources.unwrap())
 }
