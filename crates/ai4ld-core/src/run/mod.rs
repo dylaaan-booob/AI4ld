@@ -1,3 +1,4 @@
+mod files;
 mod ipc;
 mod runtime;
 mod store;
@@ -11,6 +12,7 @@ use std::{
     time::SystemTime,
 };
 
+pub use files::{Association, Current, FilePlan, Phase, attach};
 pub use ipc::{SERVICE_MODE, serve};
 
 #[derive(Serialize, Deserialize)]
@@ -19,6 +21,7 @@ struct Submission {
     directory: PathBuf,
     program: String,
     args: Vec<String>,
+    file_plan: FilePlan,
     environment: Vec<(OsString, OsString)>,
 }
 
@@ -62,6 +65,8 @@ pub struct RunResult {
     pub git_common_dir: PathBuf,
     pub program: PathBuf,
     pub args: Vec<String>,
+    pub file_plan: FilePlan,
+    pub files: Vec<Association>,
 }
 
 fn now_ms() -> u64 {
@@ -71,7 +76,12 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-pub fn start(directory: &Path, program: String, args: Vec<String>) -> Result<Report<Receipt>> {
+pub fn start(
+    directory: &Path,
+    program: String,
+    args: Vec<String>,
+    file_plan: FilePlan,
+) -> Result<Report<Receipt>> {
     let run_id = uuid::Uuid::new_v4();
     let location = env::current_dir()
         .map_err(|e| Error::io(directory, e))?
@@ -81,6 +91,7 @@ pub fn start(directory: &Path, program: String, args: Vec<String>) -> Result<Rep
         directory: location,
         program,
         args,
+        file_plan,
         environment: env::vars_os().collect(),
     };
     ipc::submit(request)
@@ -99,11 +110,19 @@ pub fn start(directory: &Path, program: String, args: Vec<String>) -> Result<Rep
         })
 }
 
-pub fn result(id: &str) -> Result<Report<RunResult>> {
-    Ok(Report {
-        value: store::read(id)?,
-        warnings: vec![],
-    })
+pub fn result(id: &str, verify: bool) -> Result<Report<RunResult>> {
+    let mut value = store::read(id)?;
+    let mut warnings = vec![];
+    match store::supplements(&value.status.run_id) {
+        Ok(files) => value.files.extend(files),
+        Err(mut err) => {
+            err.message = "无法读取补充的文件关联".into();
+            err.run_id = Some(value.status.run_id.clone());
+            warnings.push(err);
+        }
+    }
+    value.inspect_files(verify, &mut warnings);
+    Ok(Report { value, warnings })
 }
 
 pub fn status(id: &str) -> Result<Report<Status>> {

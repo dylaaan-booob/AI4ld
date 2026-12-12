@@ -1,3 +1,4 @@
+use super::files::Phase;
 use super::{Receipt, RunResult, State, Status, Submission, now_ms, store};
 use crate::{Error, ErrorKind, Report, Repository, Result, Worktree, git, resolve_directory};
 use std::{os::unix::process::ExitStatusExt, process::Stdio};
@@ -49,6 +50,8 @@ fn prepare(request: &Submission) -> Result<Report<RunResult>> {
         },
         program: directory.join(&request.program),
         args: request.args.clone(),
+        file_plan: request.file_plan.clone(),
+        files: vec![],
         project,
         directory,
         worktree,
@@ -66,6 +69,7 @@ pub(super) fn launch(request: Submission) -> (Result<Report<Receipt>>, Option<Ru
         Ok(record) => record,
         Err(err) => return (Err(err), None),
     };
+    warnings.extend(record.capture(Phase::Before));
     let child = match spawn(&record, request.environment) {
         Ok(child) => child,
         Err(error) => {
@@ -130,7 +134,11 @@ impl Running {
             self.record.status.exit_code = exit.code();
             self.record.status.signal = exit.signal();
             self.record.status.state = State::Finished;
-            let _ = tokio::task::spawn_blocking(move || store::save(&self.record)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                self.record.capture(Phase::After);
+                store::save(&self.record)
+            })
+            .await;
         }
     }
 }
