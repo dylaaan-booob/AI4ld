@@ -416,8 +416,33 @@ Options:
 Usage: ai4ld search [OPTIONS] <COMMAND>
 
 Commands:
-  session  管理本机跨项目的文献调查
-  help     Print this message or the help of the given subcommand(s)
+  guide       查看各提供方可用的查询条件、范围和限制
+  session     管理本机跨项目的文献调查
+  exact       同步精查一个或多个 DOI，不应用关注来源范围
+  history     按发起顺序读取调查中的检索概要
+  show        读取检索条件、分组、原生总数和实际限制
+  results     按原生顺序读取检索结果
+  result      读取一次出现的书目证据
+  candidate   读取当前候选及最近一次发现的证据
+  candidates  按首次发现顺序读取当前候选
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search guide`
+
+```text
+查看各提供方可用的查询条件、范围和限制
+
+Usage: ai4ld search guide [OPTIONS]
 
 Options:
   -C, --directory <DIR>
@@ -527,6 +552,198 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search exact`
+
+```text
+同步精查一个或多个 DOI，不应用关注来源范围
+
+Usage: ai4ld search exact [OPTIONS] --provider <PROVIDER> --doi <DOI>... <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: crossref]
+
+      --doi <DOI>...
+
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search history`
+
+```text
+按发起顺序读取调查中的检索概要
+
+Usage: ai4ld search history [OPTIONS] <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search show`
+
+```text
+读取检索条件、分组、原生总数和实际限制
+
+Usage: ai4ld search show [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search results`
+
+```text
+按原生顺序读取检索结果
+
+Usage: ai4ld search results [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --first
+          只看本次首次发现的候选
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search result`
+
+```text
+读取一次出现的书目证据
+
+Usage: ai4ld search result [OPTIONS] <RESULT_ID>
+
+Arguments:
+  <RESULT_ID>
+
+
+Options:
+      --abstract
+          包含摘要
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search candidate`
+
+```text
+读取当前候选及最近一次发现的证据
+
+Usage: ai4ld search candidate [OPTIONS] <CANDIDATE_ID>
+
+Arguments:
+  <CANDIDATE_ID>
+
+
+Options:
+      --abstract
+          包含摘要
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search candidates`
+
+```text
+按首次发现顺序读取当前候选
+
+Usage: ai4ld search candidates [OPTIONS] <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
 
   -h, --help
           Print help

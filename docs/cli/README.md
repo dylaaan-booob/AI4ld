@@ -139,6 +139,47 @@ ai4ld search session show 3795fad7-3b1f-44ab-a55e-14d2c1c7c788
 
 如需整体清理一次调查，运行 `ai4ld search session delete <SESSION_ID>`。成功时返回 `session_id` 和 `"status":"deleted"`，保留其他调查、共享文献、笔记和科研文件。读取或删除不存在的调查时报告 `search_session_not_found` 并退出 1。UUID 格式无效时退出 2。
 
+## 精查与接续调查
+
+`ai4ld search guide` 在本地列出可用查询、必填参数、范围与限制。以下示例使用同一调查的 UUID。每次 `exact` 都向执行服务提交新的同步检索，即使该 DOI 在以前的检索中已经命中。等价的在途请求可以共用一次网络访问。
+
+```sh
+ai4ld search guide
+ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373
+ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373 10.1038/nature14539
+ai4ld search history "$session_id"
+ai4ld search show "$search_id"
+```
+
+Crossref Exact 将输入中的 DOI 规范化并按首次出现顺序去重。任一 DOI 无效时整条查询在联网前报 `invalid_query`。精查不限制出版来源。执行服务按请求大小和原生过滤能力分组，依次读完各组，核对每条记录本身的 DOI。返回顺序可以与输入顺序不同。
+
+同步命令返回一次检索的概要。用 `search_id` 读取 `show` 中的原始 `query`、各组生效的 `targets`、已知上游总数 `total`、实际取得量 `retrieved` 和限制 `problems`。目标的 `empty` 状态表示已确认无结果。未完成的分页不能证明未命中。时间为 Unix 毫秒。计数按整次检索累计。
+
+| 字段 | 含义 |
+|---|---|
+| `retrieved` | 各组实际取得的原始行数，包含异常行 |
+| `valid` | 通过目标核对并保留书目证据的行数 |
+| `confirmed` | 有可靠身份且未发现归属冲突的行数 |
+| `matched_papers` | 命中已有文献的不同 UUID 数 |
+| `distinct_candidates` | 本次结果涉及的不同候选数 |
+| `new_candidates` | 在这次检索中首次发现的候选数 |
+
+`completed` 包括查无结果。已取得可用结果但仍有局限时返回 `partial`，退出 0 并在 stderr 给出警告。全部失败或收到 Ctrl-C 后取消时，命令退出 1，stdout 为空，诊断提供 `search_id`。执行服务按页提交，取消保留已提交的结果。可在另一目录通过 `history` 和 `show` 核查 `running`、`failed`、`cancelled` 或其他已保存状态。读取失败结局本身可以成功。
+
+```sh
+ai4ld search results "$search_id" --offset 0 --limit 20
+ai4ld search results "$search_id" --first
+ai4ld search result "$result_id" --abstract
+ai4ld search candidates "$session_id"
+ai4ld search candidate "$candidate_id" --abstract
+```
+
+- `results` 保留当时每次出现的顺序、候选和 Paper 归属。组、页和页内位置从 0 开始。附加 `--first` 只列出本次首次发现的候选所对应的首条结果。异常行可带 `problem`，没有合格证据时不建立候选。
+- `candidates` 按首次发现顺序列出调查的当前候选、决定、书目概要和当前匹配的 Paper。新候选为 `pending`。已有 Paper 可以按原 UUID 吸收合格证据，单纯发现不会创建 Paper。文献删除后历史仍保留当时的 UUID。
+- `result` 查看当次证据，`candidate` 查看当前候选和最近一次命中的证据。二者按需加 `--abstract` 读取摘要。历史、结果和候选列表默认跳过 0 条，返回至多 50 条。`--offset` 和 `--limit` 只控制本次展示，不影响联网取得量。
+
+这些读取均不唤起执行服务。整体删除调查会撤回该调查的在途检索，并清除其历史和候选。其他调查、共享文献和笔记继续保留。
+
 ## 查询共享文献库
 
 本机所有项目共享同一份文献库，存放在 `~/Library/Application Support/AI4ld/library.sqlite`。研究者可在任意有效目录查询已收录的文献。相对的 `-C` 或 `--directory` 以进程当前目录为基准。查询无需项目索引、工作区笔记或执行服务。

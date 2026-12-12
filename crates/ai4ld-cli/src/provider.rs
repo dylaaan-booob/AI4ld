@@ -47,6 +47,7 @@ impl Provider {
                         cause: None,
                         path: None,
                         run_id: None,
+                        search_id: None,
                     });
                 }
                 if input.ends_with('\n') {

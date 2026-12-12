@@ -458,7 +458,7 @@ impl super::Library {
     }
 }
 
-fn apply_empty(
+pub(super) fn apply_empty(
     db: &Connection,
     mut paper: Paper,
     empty: &Coverage,

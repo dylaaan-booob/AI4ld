@@ -1,5 +1,13 @@
 use super::{Receipt, RunId, State, Status, Submission, runtime};
-use crate::{Report, Result, storage};
+use crate::{
+    Error, ErrorKind, Report, Result,
+    library::{
+        Library,
+        search::{Query, State as SearchState, Summary},
+    },
+    provider::{Coordinator, Wait},
+    storage,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::HashMap,
@@ -23,9 +31,10 @@ use tokio::{
     task::JoinSet,
     time::{sleep, timeout},
 };
+use uuid::Uuid;
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 const MAX_FRAME: usize = 4 * 1024 * 1024;
@@ -82,7 +91,7 @@ async fn send<T: Serialize>(socket: &mut UnixStream, value: &T) -> io::Result<()
     socket.write_all(&frame).await
 }
 
-async fn receive<T: DeserializeOwned>(socket: &mut UnixStream) -> io::Result<T> {
+async fn receive<T: DeserializeOwned>(socket: &mut (impl AsyncReadExt + Unpin)) -> io::Result<T> {
     let size = socket.read_u32().await? as usize;
     if size > MAX_FRAME {
         return Err(io::Error::other("本地消息过大"));
@@ -180,6 +189,11 @@ async fn connect(path: &Path, start_service: bool) -> io::Result<UnixStream> {
 #[derive(Serialize, Deserialize)]
 enum Request {
     Start(Box<Submission>),
+    Search {
+        session_id: Uuid,
+        search_id: Uuid,
+        query: Query,
+    },
     Wait(RunId),
     Stop(RunId, bool),
 }
@@ -221,7 +235,7 @@ pub(super) async fn stop(id: RunId, force: bool) -> io::Result<Result<Report<boo
 }
 
 async fn request_socket(request: Request) -> io::Result<UnixStream> {
-    let start_service = matches!(request, Request::Start(_));
+    let start_service = matches!(request, Request::Start(_) | Request::Search { .. });
     let mut socket = timeout(HANDSHAKE, connect(&socket_path()?, start_service)).await??;
     timeout(HANDSHAKE, send(&mut socket, &request)).await??;
     Ok(socket)
@@ -237,6 +251,28 @@ async fn handle(mut socket: UnixStream, runs: ActiveRuns) -> io::Result<()> {
     .await??;
     let request = match request {
         Request::Start(request) => request,
+        Request::Search {
+            session_id,
+            search_id,
+            query,
+        } => {
+            let wait = Wait::default();
+            let cancel = wait.cancel.clone();
+            // Keep parsing and SQLite off the service loop while sharing its network driver.
+            let mut task = tokio::task::spawn_blocking(move || {
+                let lib = Library::local()?;
+                let client = Coordinator::local().map_err(|_| {
+                    search_error(search_id, ErrorKind::Runtime, "无法创建 Provider 客户端")
+                })?;
+                tokio::runtime::Handle::current()
+                    .block_on(lib.execute_search(session_id, search_id, query, &client, wait))
+            });
+            let reply = tokio::select! {
+                done=&mut task=>done?,
+                _=socket.read_u8()=>{cancel.cancel();task.await?}
+            };
+            return timeout(HANDSHAKE, send(&mut socket, &reply)).await?;
+        }
         Request::Stop(id, force) => {
             let reply = runtime::stop(&runs, id, force).await;
             return timeout(HANDSHAKE, send(&mut socket, &reply)).await?;
@@ -353,4 +389,71 @@ pub async fn serve() -> io::Result<()> {
             }
         }
     }
+}
+
+fn search_error(id: Uuid, kind: ErrorKind, message: &str) -> Error {
+    Error {
+        kind,
+        message: message.into(),
+        path: None,
+        cause: None,
+        run_id: None,
+        search_id: Some(Box::new(id)),
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn search(session_id: Uuid, query: Query) -> Result<Report<Summary>> {
+    query.validate()?;
+    Library::local()?.session(session_id)?;
+    let search_id = Uuid::new_v4();
+    let runtime = |e: io::Error| {
+        search_error(
+            search_id,
+            ErrorKind::Runtime,
+            "无法确认检索结果，请按检索 ID 核查",
+        )
+        .because(e)
+    };
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .map_err(runtime)?;
+    let mut socket = request_socket(Request::Search {
+        session_id,
+        search_id,
+        query,
+    })
+    .await
+    .map_err(runtime)?;
+    let received = async {
+        let (mut read, mut write) = socket.split();
+        let receive = receive::<Result<Summary>>(&mut read);
+        tokio::pin!(receive);
+        tokio::select! {
+            result=&mut receive=>result,
+            _=interrupt.recv()=>{
+                let _=write.shutdown().await;
+                receive.await
+            }
+        }
+    }
+    .await
+    .map_err(runtime)?;
+    let value = received.map_err(|mut e| {
+        e.search_id = Some(Box::new(search_id));
+        e
+    })?;
+    let mut warnings = vec![];
+    if let Some(problem) = value.first_problem {
+        let mut error = search_error(
+            search_id,
+            ErrorKind::SearchFailed,
+            "检索未完成，请按检索 ID 查看分组和已保存结果",
+        );
+        error.cause = Some(serde_json::to_string(&problem).unwrap());
+        if matches!(value.state, SearchState::Failed | SearchState::Cancelled) {
+            return Err(error);
+        }
+        warnings.push(error);
+    }
+    Ok(Report { value, warnings })
 }

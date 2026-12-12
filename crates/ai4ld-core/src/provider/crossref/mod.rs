@@ -100,6 +100,16 @@ impl Exact {
         wait: Wait,
         mut emit: impl FnMut(&Page) -> crate::Result<()>,
     ) -> crate::Result<Vec<Group>> {
+        self.fetch_progress(client, wait, |page, _| emit(page))
+            .await
+    }
+
+    pub(crate) async fn fetch_progress(
+        &self,
+        client: &Coordinator,
+        wait: Wait,
+        mut emit: impl FnMut(&Page, &Group) -> crate::Result<()>,
+    ) -> crate::Result<Vec<Group>> {
         let mut groups = vec![];
         for (group, targets) in self.groups().enumerate() {
             let mut result = Group {
@@ -111,7 +121,7 @@ impl Exact {
                     .iter()
                     .map(|doi| Target {
                         doi: doi.clone(),
-                        status: LookupStatus::Failed,
+                        status: LookupStatus::Partial,
                     })
                     .collect(),
             };
@@ -165,14 +175,17 @@ impl Exact {
                 }
                 let rows: Vec<_> = items.iter().map(|item| result.verify(item)).collect();
                 let progress = rows.iter().any(|r| r.evidence.is_some());
-                emit(&Page {
-                    group,
-                    index,
-                    total,
-                    observed_at: result.observed_at,
-                    targets: targets.to_vec(),
-                    rows,
-                })?;
+                emit(
+                    &Page {
+                        group,
+                        index,
+                        total,
+                        observed_at: result.observed_at,
+                        targets: targets.to_vec(),
+                        rows,
+                    },
+                    &result,
+                )?;
                 if result.retrieved == total {
                     break;
                 }

@@ -27,6 +27,8 @@ pub struct Error {
     pub cause: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_id: Option<Box<uuid::Uuid>>,
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -45,6 +47,9 @@ pub enum ErrorKind {
     LibraryStore,
     PaperNotFound,
     SearchSessionNotFound,
+    SearchFailed,
+    SearchNotFound,
+    InvalidQuery,
     InvalidNoteBase,
     UnresolvedNoteConflict,
     NoteMergeFailed,
@@ -83,6 +88,7 @@ impl Error {
             path: Some(path.to_owned()),
             cause: None,
             run_id: None,
+            search_id: None,
         }
     }
 

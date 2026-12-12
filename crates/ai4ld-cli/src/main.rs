@@ -326,6 +326,9 @@ fn diagnose(level: &str, error: &core::Error) {
         IndexReadFailed => "index_read_failed",
         IndexUpdateFailed => "index_update_failed",
         LibraryStore => "library_store_error",
+        SearchFailed => "search_failed",
+        SearchNotFound => "search_not_found",
+        InvalidQuery => "invalid_query",
         SearchSessionNotFound => "search_session_not_found",
         PaperNotFound => "paper_not_found",
         InvalidNoteBase => "invalid_note_base",
@@ -361,6 +364,9 @@ fn diagnose(level: &str, error: &core::Error) {
     }
     if let Some(id) = &error.run_id {
         diagnostic["run_id"] = id.as_str().into();
+    }
+    if let Some(id) = &error.search_id {
+        diagnostic["search_id"] = id.to_string().into();
     }
     eprintln!("{diagnostic}");
 }

@@ -1,0 +1,38 @@
+CREATE TABLE IF NOT EXISTS searches (
+    search_id BLOB PRIMARY KEY NOT NULL,
+    session_id BLOB NOT NULL REFERENCES search_sessions(session_id) ON DELETE CASCADE,
+    summary TEXT NOT NULL,
+    query TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS search_groups (
+    search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    progress TEXT NOT NULL,
+    PRIMARY KEY(search_id,position)
+);
+CREATE INDEX IF NOT EXISTS session_searches ON searches(session_id);
+CREATE TABLE IF NOT EXISTS candidates (
+    candidate_id BLOB PRIMARY KEY NOT NULL,
+    session_id BLOB NOT NULL REFERENCES search_sessions(session_id) ON DELETE CASCADE,
+    decision TEXT NOT NULL,
+    latest_result BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS session_candidates ON candidates(session_id);
+CREATE TABLE IF NOT EXISTS candidate_identities (
+    session_id BLOB NOT NULL,
+    identity TEXT NOT NULL,
+    candidate_id BLOB NOT NULL REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+    PRIMARY KEY(session_id, identity)
+);
+CREATE INDEX IF NOT EXISTS candidate_keys ON candidate_identities(candidate_id);
+CREATE TABLE IF NOT EXISTS search_results (
+    result_id BLOB PRIMARY KEY NOT NULL,
+    search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    candidate_id BLOB REFERENCES candidates(candidate_id),
+    first INTEGER NOT NULL,
+    paper_id BLOB,
+    summary TEXT NOT NULL,
+    evidence TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS search_order ON search_results(search_id);
+CREATE INDEX IF NOT EXISTS candidate_occurrences ON search_results(candidate_id);

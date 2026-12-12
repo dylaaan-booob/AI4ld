@@ -17,7 +17,7 @@ use std::{
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 pub use files::{Association, Current, FilePlan, ManagedCopy, Phase, attach};
-pub use ipc::{SERVICE_MODE, serve};
+pub use ipc::{SERVICE_MODE, search, serve};
 pub use logs::{LogStatus, LogStream, Logs, read_log};
 pub use snapshot::{Snapshot, snapshot};
 pub use uuid::Uuid as RunId;
@@ -86,6 +86,7 @@ impl Status {
                     path: None,
                     cause: None,
                     run_id: Some(self.run_id.clone()),
+                    search_id: None,
                 });
                 State::StartFailed
             }
@@ -259,6 +260,7 @@ async fn wait_for(
             path: None,
             cause: None,
             run_id: Some(run_id.to_string()),
+            search_id: None,
         })
     };
     let mut latest = stored_outcome(store::read(&run_id.to_string())?);
@@ -284,6 +286,7 @@ pub fn stop(id: &str, force: bool) -> Result<Report<StopReceipt>> {
             path: None,
             cause: Some(err.to_string()),
             run_id: Some(id.to_string()),
+            search_id: None,
         })??;
         reply.value.accepted = accepted.value;
         reply.warnings = accepted.warnings;

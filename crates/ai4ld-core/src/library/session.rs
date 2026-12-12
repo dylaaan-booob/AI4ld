@@ -71,7 +71,7 @@ impl Library {
         Ok(())
     }
 
-    fn missing_session(&self, id: Uuid) -> Error {
+    pub(super) fn missing_session(&self, id: Uuid) -> Error {
         Error::new(
             ErrorKind::SearchSessionNotFound,
             "未找到文献调查",
