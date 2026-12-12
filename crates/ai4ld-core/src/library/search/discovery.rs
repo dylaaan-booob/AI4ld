@@ -268,6 +268,11 @@ impl Library {
                     aggregate.work_count = None;
                     global_problem = Some(pages::Problem::Duplicate);
                 }
+                if !plan.matches_groups(index, &groups) {
+                    page.problem = Some(pages::Problem::OutOfScope);
+                    aggregate.work_count = None;
+                    aggregate.verified = counts.len().saturating_sub(1);
+                }
                 summary.retrieved += page.groups_count.unwrap_or_default() as u64;
                 summary.valid += groups.len() as u64;
                 summary.limited |= page.limited || groups.iter().any(openalex::Bucket::truncated);

@@ -243,7 +243,13 @@ impl Grouping {
         page.limited = !self.all_groups
             && (page.next_cursor.is_some()
                 || groups.len() > limit
-                || (!boolean && groups.len() == limit));
+                || (!boolean && groups.len() == limit)
+                // A lone yes/no bucket at the page boundary can hide the
+                // other answer. Some booleans can also have an unknown bucket.
+                || (boolean && groups.len() == limit
+                    && (groups.len() < 2 || (self.include_unknown && groups.len() < 3)))
+                || (boolean && self.group_by[0].starts_with("has_")
+                    && groups.iter().try_fold(0_u64, |n,b| n.checked_add(b.count)) != Some(total)));
         groups.truncate(limit);
         Ok(groups)
     }
@@ -268,7 +274,8 @@ impl Grouping {
             .map(|(name, stat)| format!("{stat}_{}", name.replace('.', "_")));
         let mut keys = HashSet::new();
         let mut prior = None;
-        rows.iter()
+        let buckets = rows
+            .iter()
             .map(|row| {
                 let key = &row["key"];
                 let label = &row["key_display_name"];
@@ -330,7 +337,20 @@ impl Grouping {
                     groups,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(order @ ("key:asc" | "key:desc")) = self.group_sort.as_deref()
+            && buckets.windows(2).any(|pair| {
+                let cmp = pair[0].key_order(&pair[1]);
+                if order == "key:asc" {
+                    !cmp.is_lt()
+                } else {
+                    !cmp.is_gt()
+                }
+            })
+        {
+            return Err(Problem::InvalidResponse);
+        }
+        Ok(buckets)
     }
 }
 
@@ -363,16 +383,17 @@ impl Walk {
             if !self.keys.insert(row.key.clone()) {
                 return Err(Problem::Duplicate);
             }
+            if row.unknown && field_type(&row.field) != Some("number") {
+                continue;
+            }
             if let Some(last) = previous
-                && !last.unknown
-                && !row.unknown
                 && last.key_order(row) != std::cmp::Ordering::Less
             {
                 return Err(Problem::NoProgress);
             }
             previous = Some(row);
         }
-        self.last = rows.last().cloned();
+        self.last = previous.cloned();
         Ok(())
     }
 }

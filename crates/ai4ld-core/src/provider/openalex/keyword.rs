@@ -46,6 +46,7 @@ struct KeywordFilter {
 pub(crate) struct KeywordPlan {
     filters: Vec<KeywordFilter>,
     params: Vec<(String, String)>,
+    primary: Vec<String>,
     limit: Option<u64>,
 }
 
@@ -128,6 +129,7 @@ impl Keyword {
         }
         let mut plan = KeywordPlan {
             filters: vec![],
+            primary: vec![],
             params,
             limit: self.limit,
         };
@@ -147,6 +149,7 @@ impl Keyword {
             _ => return Err(invalid("缺少生效范围")),
         };
         self.groups(&mut plan, [sources, &keywords, &topics, &primary], 0)?;
+        plan.primary = primary;
         Ok(plan)
     }
 
@@ -255,6 +258,28 @@ impl Keyword {
 }
 
 impl KeywordPlan {
+    // Only single-valued keys must themselves match the corresponding
+    // filter. Other topics, ISSNs and publication positions can co-occur.
+    pub(crate) fn matches_groups(&self, index: usize, rows: &[Bucket]) -> bool {
+        let filter = &self.filters[index];
+        rows.iter().all(|row| {
+            let key = row.key.as_str().unwrap_or_default();
+            let matches = match (&filter.scope, row.field.as_str()) {
+                (_, "primary_topic.id") if !self.primary.is_empty() => topic_id(key)
+                    .is_some_and(|id| self.primary[filter.primary_topics.clone()].contains(&id)),
+                (
+                    Scope::Journal {
+                        source_id: Some(ids),
+                        ..
+                    },
+                    "primary_location.source.id",
+                ) => crate::source_id(key).is_some_and(|id| ids.contains(&id)),
+                _ => true,
+            };
+            matches && self.matches_groups(index, &row.groups)
+        })
+    }
+
     pub(crate) fn empty(&self) -> bool {
         self.filters.is_empty()
     }

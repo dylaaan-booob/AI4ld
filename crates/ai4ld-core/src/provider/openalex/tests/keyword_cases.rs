@@ -1438,3 +1438,125 @@ async fn group_never_promotes_a_short_page_with_an_unexpected_continuation_to_a_
             .limited
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn group_one_boolean_bucket_can_hide_the_global_winner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    let q = json!({"kind":"openalex_group","scope":"preprint","primary_topic_id":topics,"group_by":["has_doi"],"group_limit":1});
+    let mut parts = vec![
+        distributions(10, &[("true", 10)], None),
+        distributions(19, &[("false", 11)], None),
+    ];
+    for part in &mut parts {
+        part["meta"]["per_page"] = json!(1);
+    }
+    let (result, _) = run(&lib, q, parts, false).await;
+    let s = result.summary;
+    assert_eq!(s.first_problem, Some(Problem::PossiblyTruncated));
+    let a = s.aggregate.unwrap();
+    assert_eq!((a.work_count, a.groups_count), (Some(29), None));
+    assert!(
+        lib.search_groups(s.search_id, None, Default::default())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        lib.search_groups(s.search_id, Some(2), Default::default())
+            .unwrap()[0]
+            .count,
+        11
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_conflicting_primary_keys_invalidate_the_total_but_preserve_the_parts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    let journals = followed_journals(&lib, tmp.path(), 101).await;
+    for (q, key) in [
+        (
+            json!({"kind":"openalex_group","scope":"preprint","primary_topic_id":topics,"group_by":["primary_topic.id"]}),
+            "https://openalex.org/T1",
+        ),
+        (
+            json!({"kind":"openalex_group","scope":"journal","source_id":journals,"group_by":["primary_location.source.id"]}),
+            "https://openalex.org/S1",
+        ),
+    ] {
+        let (result, _) = run(
+            &lib,
+            q,
+            vec![
+                distributions(2, &[(key, 2)], None),
+                distributions(3, &[(key, 3)], None),
+            ],
+            false,
+        )
+        .await;
+        let s = result.summary;
+        assert_eq!(s.first_problem, Some(Problem::OutOfScope));
+        assert_eq!(s.state, State::Partial);
+        let a = s.aggregate.unwrap();
+        assert_eq!((a.work_count, a.groups_count), (None, None));
+        assert!(
+            lib.search_groups(s.search_id, None, Default::default())
+                .unwrap()
+                .is_empty()
+        );
+        for part in [1, 2] {
+            assert_eq!(
+                lib.search_groups(s.search_id, Some(part), Default::default())
+                    .unwrap()[0]
+                    .key,
+                key
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_native_key_sort_respects_numeric_order_and_direction() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    for (field, sort, keys, valid) in [
+        ("publication_year", "key:asc", ["2025", "2024"], false),
+        ("publication_year", "key:desc", ["2024", "2025"], false),
+        ("cited_by_count", "key:asc", ["9", "10"], true),
+        ("cited_by_count", "key:desc", ["10", "9"], true),
+    ] {
+        let q = json!({"kind":"openalex_group","scope":"preprint","group_by":[field],"group_sort":sort});
+        let (result, _) = run(
+            &lib,
+            q,
+            vec![distributions(7, &[(keys[0], 3), (keys[1], 4)], None)],
+            false,
+        )
+        .await;
+        assert_eq!(
+            result.summary.first_problem,
+            (!valid).then_some(Problem::InvalidResponse)
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_cursor_unknown_does_not_mask_a_reversed_year() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let q = json!({"kind":"openalex_group","scope":"preprint","group_by":["publication_year"],"all_groups":true,"include_unknown":true});
+    let (result, _) = run(
+        &lib,
+        q,
+        vec![
+            distributions(7, &[("2025", 3)], Some("next")),
+            distributions(7, &[("-111", 1), ("2024", 3)], None),
+        ],
+        true,
+    )
+    .await;
+    assert_eq!(result.summary.first_problem, Some(Problem::NoProgress));
+    assert_eq!(result.summary.state, State::Partial);
+}
