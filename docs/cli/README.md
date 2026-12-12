@@ -147,11 +147,20 @@ ai4ld search session show 3795fad7-3b1f-44ab-a55e-14d2c1c7c788
 ai4ld search guide
 ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373
 ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373 10.1038/nature14539
+ai4ld search exact "$session_id" --provider openalex --work-id W2146292423 W2741809807
+ai4ld search exact "$session_id" --provider openalex --doi 10.48550/arxiv.1102.1523
+ai4ld search exact "$session_id" --provider openalex --work-id W2146292423 --doi 10.1109/mcse.2011.37
 ai4ld search history "$session_id"
 ai4ld search show "$search_id"
 ```
 
 Crossref Exact 将输入中的 DOI 规范化并按首次出现顺序去重。任一 DOI 无效时整条查询在联网前报 `invalid_query`。精查不限制出版来源。执行服务按请求大小和原生过滤能力分组，依次读完各组，核对每条记录本身的 DOI。返回顺序可以与输入顺序不同。
+
+OpenAlex Exact 至少需要一个 Work ID 或 DOI。可同时使用两种标识，先查 Work ID，再查 DOI。Work ID 接受 `W` 加数字或 `https://openalex.org/W…`，忽略大小写。各类标识分别按首次出现顺序规范化并去重，查询不限制出版来源。[列表过滤](https://help.openalex.org/api/filtering/)按原生 OR 数量和编码后的请求长度分组，含过滤分隔符的 DOI 单独查询。续页需要 OpenAlex Key。返回的 Work ID 和顶层 DOI 分别与相应目标核对。
+
+[OpenAlex 的 DOI 过滤](https://help.openalex.org/data/works/dois/)也能匹配其他位置。以 W2146292423 为例，顶层是期刊 DOI，arXiv DOI 只在提交稿位置命中。仅有这种关联时，目标显示 `partial`，`location_matches` 列出 Work ID 与原位置下标，分组记录 `location_only`。同一行命中多个目标时优先展示直接命中的记录。仅有关联或返回有缺口时保留证据，不记完整覆盖。完整直接命中的响应可覆盖该 Work，按 DOI 查得时还覆盖实际核实的 DOI。
+
+用 `search result` 或 `search candidate` 查看 `evidence`。提供方记录号在 `source.record_id`，`discovery.openalex` 保留顶层 DOI、主位置与所选位置下标、各位置的标识、版本及来源。Work ID、Work 级 PMID 和 PMCID 仅作线索。缺少自身 DOI 的会议记录不能凭托管链接确认 PMLR 身份。`discovery.locations` 按原位置下标区分落地页与 PDF，`target` 为空时不能确定链接归属。预印本入口不能用作正式版 PDF。检索不下载材料。字段缺口见 `discovery.gaps`，不完整作者保留在 `partial_authors`。OpenAlex 日期按提供的精度保存，不证明首次公开。
 
 同步命令返回一次检索的概要。用 `search_id` 读取 `show` 中的原始 `query`、各组生效的 `targets`、已知上游总数 `total`、实际取得量 `retrieved` 和限制 `problems`。目标的 `empty` 状态表示已确认无结果。未完成的分页不能证明未命中。时间为 Unix 毫秒。计数按整次检索累计。
 

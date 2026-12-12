@@ -2,7 +2,7 @@
 use super::{Evidence, Identifier, IdentityConflict, Library, RecordMatch};
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, crossref},
+    provider::{Coordinator, Wait, crossref, openalex, pages},
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -17,7 +17,14 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
-    CrossrefExact { doi: Vec<String> },
+    CrossrefExact {
+        doi: Vec<String>,
+    },
+    #[serde(rename = "openalex_exact")]
+    OpenAlexExact {
+        work_id: Vec<String>,
+        doi: Vec<String>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -45,7 +52,7 @@ pub struct Summary {
     pub confirmed: u64,
     pub new_candidates: u64,
     pub valid: u64,
-    pub first_problem: Option<crossref::Problem>,
+    pub first_problem: Option<pages::Problem>,
 }
 
 #[derive(Debug, Serialize)]
@@ -53,7 +60,7 @@ pub struct Search {
     #[serde(flatten)]
     pub summary: Summary,
     pub query: Query,
-    pub groups: Vec<crossref::Group>,
+    pub groups: Vec<pages::Group>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -78,6 +85,8 @@ pub struct Candidate {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SearchResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_id: Option<String>,
     pub result_id: Uuid,
     pub paper_id: Option<Uuid>,
     pub conflict: Option<IdentityConflict>,
@@ -89,7 +98,7 @@ pub struct SearchResult {
     pub first: bool,
     pub title: Option<String>,
     pub doi: Option<String>,
-    pub problem: Option<crossref::Problem>,
+    pub problem: Option<pages::Problem>,
 }
 
 #[derive(Debug, Serialize)]
@@ -149,7 +158,7 @@ impl Library {
         let mut summary = Summary {
             session_id,
             search_id,
-            provider: "crossref".into(),
+            provider: query.provider().into(),
             kind: "exact".into(),
             state: State::Running,
             started_at_ms: now(),
@@ -181,7 +190,7 @@ impl Library {
             return Err(self.missing_session(session_id));
         }
         let mut original = HashMap::new();
-        for doi in exact.groups().flatten() {
+        for doi in exact.dois() {
             if let Some(owner) =
                 super::owner(&tx, &Identifier::Doi(doi.clone())).map_err(|e| self.problem(e))?
             {
@@ -213,7 +222,7 @@ impl Library {
                 }
             }
         };
-        let fetch = exact.fetch_progress(client, wait, |page, group| {
+        let emit = |page: &pages::Page, group: &pages::Group| {
             let tx =
                 rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
                     .map_err(|e| self.problem(e))?;
@@ -221,14 +230,20 @@ impl Library {
             save_page(&tx, &mut summary, page, &original).map_err(|e| self.problem(e))?;
             save_group(&tx, search_id, page.group, group).map_err(|e| self.problem(e))?;
             tx.commit().map_err(|e| self.problem(e))
-        });
+        };
+        let fetch = async {
+            match exact {
+                Plan::Crossref(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::OpenAlex(q) => q.fetch_progress(client, wait, emit).await,
+            }
+        };
         let groups = tokio::select! {
             error = watch_deletion => return Err(error),
             fetched = fetch => fetched?,
         };
         summary.first_problem = groups.iter().flat_map(|g| &g.problems).next().copied();
         summary.state = if groups.iter().any(|g| {
-            g.problems.contains(&crossref::Problem::Transport(
+            g.problems.contains(&pages::Problem::Transport(
                 crate::provider::Failure::Cancelled,
             ))
         }) {
@@ -382,11 +397,12 @@ impl Library {
 fn save_page(
     db: &Connection,
     summary: &mut Summary,
-    page: &crossref::Page,
+    page: &pages::Page,
     original: &HashMap<String, Uuid>,
 ) -> rusqlite::Result<()> {
     for (index, row) in page.rows.iter().enumerate() {
         let mut result = SearchResult {
+            work_id: row.work_id.clone(),
             result_id: Uuid::new_v4(),
             search_id: summary.search_id,
             group: page.group,
@@ -404,19 +420,25 @@ fn save_page(
         if let Some(evidence) = &row.evidence {
             summary.valid += 1;
             let ids = evidence.with_publication(|record| record.identifiers());
-            match resolve(db, evidence)? {
+            let original_owner = evidence.doi.as_ref().and_then(|doi| original.get(doi));
+            let current = resolve(db, evidence)?;
+            let stale = original_owner
+                .is_some_and(|id| !matches!(&current,RecordMatch::Matched(p) if *id==p.paper_id));
+            match current {
+                RecordMatch::Matched(_) | RecordMatch::Unmatched(_) if stale => {
+                    result.conflict = Some(IdentityConflict {
+                        reason: super::ConflictReason::TargetMismatch,
+                        owners: ids
+                            .iter()
+                            .map(|key| Ok((key.clone(), super::owner(db, key)?)))
+                            .collect::<rusqlite::Result<_>>()?,
+                    });
+                }
                 RecordMatch::Matched(paper) => {
                     result.paper_id = Some(paper.paper_id);
-                    if !evidence
-                        .doi
-                        .as_ref()
-                        .and_then(|doi| original.get(doi))
-                        .is_some_and(|id| *id != paper.paper_id)
-                    {
-                        evidence.with_publication(|record| {
-                            super::admit_record(db, record, ids.clone(), Some(paper.paper_id))
-                        })?;
-                    }
+                    evidence.with_publication(|record| {
+                        super::admit_record(db, record, ids.clone(), Some(paper.paper_id))
+                    })?;
                     summary.confirmed += 1;
                 }
                 RecordMatch::Unmatched(_) => summary.confirmed += 1,
@@ -549,7 +571,7 @@ fn save_group(
     db: &Connection,
     id: Uuid,
     position: usize,
-    group: &crossref::Group,
+    group: &pages::Group,
 ) -> rusqlite::Result<()> {
     db.execute(
         "INSERT OR REPLACE INTO search_groups VALUES(?1,?2,?3)",
@@ -558,17 +580,45 @@ fn save_group(
     Ok(())
 }
 
-impl Query {
-    pub(crate) fn validate(&self) -> Result<crossref::Exact> {
+pub(crate) enum Plan {
+    Crossref(crossref::Exact),
+    OpenAlex(openalex::Exact),
+}
+
+impl Plan {
+    fn dois(&self) -> Box<dyn Iterator<Item = &String> + '_> {
         match self {
-            Self::CrossrefExact { doi } => crossref::Exact::new(doi).map_err(|_| Error {
-                kind: ErrorKind::InvalidQuery,
-                message: "Crossref Exact 需要至少一个有效 DOI，所有目标均须有效".into(),
-                path: None,
-                cause: None,
-                run_id: None,
-                search_id: None,
-            }),
+            Self::Crossref(q) => Box::new(q.groups().flatten()),
+            Self::OpenAlex(q) => Box::new(q.dois()),
         }
+    }
+}
+
+impl Query {
+    fn provider(&self) -> &'static str {
+        match self {
+            Self::CrossrefExact { .. } => "crossref",
+            Self::OpenAlexExact { .. } => "openalex",
+        }
+    }
+
+    pub(crate) fn validate(&self) -> Result<Plan> {
+        match self {
+            Self::CrossrefExact { doi } => crossref::Exact::new(doi).map(Plan::Crossref),
+            Self::OpenAlexExact { work_id, doi } => {
+                openalex::Exact::new(work_id, doi).map(Plan::OpenAlex)
+            }
+        }
+        .map_err(|_| Error {
+            kind: ErrorKind::InvalidQuery,
+            message: format!(
+                "{} Exact 需要至少一个目标，所有标识均须有效",
+                self.provider()
+            ),
+            path: None,
+            cause: None,
+            run_id: None,
+            search_id: None,
+        })
     }
 }

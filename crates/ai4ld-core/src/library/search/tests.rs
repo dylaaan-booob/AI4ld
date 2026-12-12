@@ -143,7 +143,10 @@ async fn active_pages_survive_later_access_failure_and_keep_their_original_scope
     let record = lib.search(id).unwrap();
     assert_eq!(record.summary.state, State::Partial);
     assert_eq!(record.summary.retrieved, 1);
-    assert_eq!(record.groups[0].targets[0].doi, "10.1234/a");
+    assert_eq!(
+        record.groups[0].targets[0].key,
+        pages::TargetKey::Doi("10.1234/a".into())
+    );
     assert_eq!(
         record.groups[0].problems,
         [crossref::Problem::Transport(
