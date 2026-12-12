@@ -66,6 +66,16 @@ pub enum Delivery {
 pub enum ExecutionProblem {
     HandoffFailed,
     ExecutorLost,
+    LocalFailure(String),
+}
+
+impl ExecutionProblem {
+    pub(super) fn local(error: &Error) -> Self {
+        Self::LocalFailure(match &error.cause {
+            Some(cause) => format!("{}（{cause}）", error.message),
+            None => error.message.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -913,6 +923,44 @@ impl Execution<'_> {
             exact,
             original,
         } = self;
+        let result = Self::execute_pages(
+            library,
+            &mut db,
+            &mut summary,
+            exact,
+            original,
+            client,
+            wait,
+        )
+        .await;
+        if let Err(error) = &result
+            && error.kind == ErrorKind::LibraryStore
+        {
+            // A page may have mutated the in-memory summary before rollback.
+            // Publish only committed counts while still holding execution ownership.
+            let mut saved = library.read_summary(&db, summary.search_id)?;
+            saved.state = if saved.retrieved > 0 {
+                State::Partial
+            } else {
+                State::Failed
+            };
+            saved.execution_problem = Some(ExecutionProblem::local(error));
+            saved.first_delivery_problem = summary.first_delivery_problem;
+            saved.finished_at_ms = Some(now());
+            library.update_summary(&db, &saved)?;
+        }
+        result.map(|()| summary)
+    }
+
+    async fn execute_pages(
+        library: &Library,
+        db: &mut Connection,
+        summary: &mut Summary,
+        exact: Plan,
+        original: HashMap<String, Uuid>,
+        client: &Coordinator,
+        wait: Wait,
+    ) -> Result<()> {
         let (session_id, search_id) = (summary.session_id, summary.search_id);
         let check = |db: &Connection| {
             if db
@@ -933,7 +981,7 @@ impl Execution<'_> {
         let watch_deletion = async {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                if let Err(error) = check(&db) {
+                if let Err(error) = check(db) {
                     break error;
                 }
             }
@@ -943,14 +991,14 @@ impl Execution<'_> {
                           group: &pages::Group,
                           relations: &mut [openalex::Relation]| {
             let tx =
-                rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
+                rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
                     .map_err(|e| library.problem(e))?;
             check(&tx)?;
             if !relations.is_empty() {
                 summary.retrieved = group.retrieved;
                 summary.limited = group.limited;
             }
-            let before = save_page(&tx, &mut summary, page, &original, relations)
+            let before = save_page(&tx, summary, page, &original, relations)
                 .map_err(|e| library.problem(e))?;
             save_group(&tx, search_id, page.group, group).map_err(|e| library.problem(e))?;
             let mut pending = vec![];
@@ -1025,7 +1073,7 @@ impl Execution<'_> {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| library.problem(e))?;
         check(&tx)?;
-        library.update_summary(&tx, &summary)?;
+        library.update_summary(&tx, summary)?;
         for (position, group) in groups.iter().enumerate() {
             for empty in group.empty_coverage() {
                 if let super::LookupTarget::Direct(key @ Identifier::Doi(doi)) =
@@ -1041,6 +1089,6 @@ impl Execution<'_> {
             save_group(&tx, search_id, position, group).map_err(|e| library.problem(e))?;
         }
         tx.commit().map_err(|e| library.problem(e))?;
-        Ok(summary)
+        Ok(())
     }
 }

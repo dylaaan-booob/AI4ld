@@ -1443,3 +1443,45 @@ async fn a_later_store_failure_reports_settled_receipts_warnings_and_failed_id()
     assert_eq!(lib.candidate(b).unwrap().decision, Decision::Pending);
     assert!(lib.lookup("10.1234/b").unwrap().is_none());
 }
+
+#[tokio::test]
+async fn local_search_failure_retains_committed_pages_and_its_cause() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query(), &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply.send(Ok(response(200,br#"{"status":"ok","message-type":"work-list","message":{"items":[{"DOI":"10.1234/a"}],"total-results":2,"next-cursor":"next"}}"#))).unwrap();
+            let (_, reply) = wire.recv().await.unwrap();
+            Connection::open(&lib.path)
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER reject_page BEFORE INSERT ON search_results
+                 BEGIN SELECT RAISE(ABORT,'rejected page'); END;",
+                )
+                .unwrap();
+            reply.send(Ok(response(200,br#"{"status":"ok","message-type":"work-list","message":{"items":[{"DOI":"10.1234/b"}],"total-results":2}}"#))).unwrap();
+        }
+    );
+    assert!(done.is_err());
+    let status = Library::in_app_dir(tmp.path()).search_status(id).unwrap();
+    assert_eq!(status.state, State::Partial);
+    assert_eq!(status.retrieved, 1);
+    assert_eq!(
+        lib.search_results(id, false, Page::default())
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        serde_json::to_value(status.execution_problem).unwrap()["local_failure"]
+            .as_str()
+            .unwrap()
+            .contains("rejected page")
+    );
+    assert!(status.finished_at_ms.is_some());
+}
