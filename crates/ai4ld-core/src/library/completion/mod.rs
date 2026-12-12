@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, crossref},
+    provider::{Coordinator, Wait, crossref, openalex},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,61 @@ pub enum Problem {
 pub enum Mode {
     Complete,
     Automatic { excluded: Vec<Target> },
-    Refresh { doi: Vec<String> },
+    Refresh(Refresh),
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Refresh {
+    pub doi: Vec<String>,
+    pub openalex_doi: Vec<String>,
+    pub reverse: Vec<String>,
+    pub work_id: Vec<String>,
+}
+
+impl Refresh {
+    fn selectors(&self) -> impl Iterator<Item = (&str, &str, Option<LookupTarget>)> {
+        [
+            ("crossref", "exact", &self.doi),
+            ("crossref", "reverse", &self.reverse),
+            ("openalex", "exact", &self.openalex_doi),
+        ]
+        .into_iter()
+        .flat_map(|(provider, purpose, keys)| {
+            keys.iter().map(move |key| {
+                (
+                    provider,
+                    purpose,
+                    super::normalize_doi(key).map(LookupTarget::Direct),
+                )
+            })
+        })
+        .chain(self.work_id.iter().map(|id| {
+            (
+                "openalex",
+                "exact",
+                openalex::work_id(id).map(LookupTarget::OpenAlex),
+            )
+        }))
+    }
+}
+
+impl Target {
+    // A pending DOI can become a direct identity in this same round.
+    // A Work ID, in contrast, can be associated with multiple publications.
+    fn same_probe(&self, other: &Target) -> bool {
+        self.key == other.key
+            && self.provider == other.provider
+            && self.purpose == other.purpose
+            && (matches!(self.key, LookupTarget::Direct(_)) || self.version == other.version)
+    }
+
+    fn automatic(&self, paper: &Paper) -> bool {
+        self.purpose != "reverse" || paper.preprints.is_empty()
+    }
+
+    fn selected(&self, (provider, purpose, key): (&str, &str, Option<LookupTarget>)) -> bool {
+        self.provider == provider && self.purpose == purpose && key.as_ref() == Some(&self.key)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,8 +108,25 @@ pub struct Target {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Attempt {
     pub target: Target,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub satisfied: Vec<Target>,
     pub status: LookupStatus,
     pub problem: Option<Problem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_problems: Vec<Problem>,
+}
+
+impl Attempt {
+    fn reject(&mut self, problem: Problem) {
+        if !matches!(self.status, LookupStatus::Cancelled | LookupStatus::Partial) {
+            self.status = LookupStatus::Failed;
+        }
+        if self.problem.is_some() {
+            self.additional_problems.push(problem);
+        } else {
+            self.problem = Some(problem);
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -75,26 +146,111 @@ pub struct Summary {
 
 fn plan(p: &Paper) -> Vec<(Target, bool)> {
     let mut targets = Vec::new();
-    for key in &p.direct_identifiers {
-        if !matches!(key, Identifier::Doi(_)) {
-            continue;
-        }
-        let (version, bibliography) = match p.preprint_of(key) {
-            Some(draft) => (&draft.primary_identity, &draft.bibliography),
-            None => (&p.primary_identity, &p.bibliography),
-        };
+    let mut add = |version: &Identifier,
+                   bib: &super::Bibliography,
+                   provider: &str,
+                   purpose: &str,
+                   key: LookupTarget| {
         let target = Target {
             version: version.clone(),
-            provider: "crossref".into(),
-            key: LookupTarget::Direct(key.clone()),
-            purpose: "exact".into(),
+            provider: provider.into(),
+            key,
+            purpose: purpose.into(),
         };
-        let covered = bibliography.coverage.iter().any(|c| {
+        let covered = bib.coverage.iter().any(|c| {
             c.source.provider == target.provider
                 && c.lookup.target == target.key
                 && c.lookup.purpose == target.purpose
         });
-        targets.push((target, covered));
+        if !targets.contains(&(target.clone(), covered)) {
+            targets.push((target, covered));
+        }
+    };
+    for provider in ["crossref", "openalex"] {
+        for key in &p.direct_identifiers {
+            if !matches!(key, Identifier::Doi(_)) {
+                continue;
+            }
+            let (version, bib) = match p.preprint_of(key) {
+                Some(d) => (&d.primary_identity, &d.bibliography),
+                None => (&p.primary_identity, &p.bibliography),
+            };
+            add(
+                version,
+                bib,
+                provider,
+                "exact",
+                LookupTarget::Direct(key.clone()),
+            );
+        }
+        if provider == "crossref" {
+            if p.bibliography
+                .publication_type
+                .as_ref()
+                .is_some_and(|t| t.value != super::PublicationType::Preprint)
+            {
+                for key in &p.direct_identifiers {
+                    if matches!(key, Identifier::Doi(_)) && p.preprint_of(key).is_none() {
+                        add(
+                            &p.primary_identity,
+                            &p.bibliography,
+                            provider,
+                            "reverse",
+                            LookupTarget::Direct(key.clone()),
+                        );
+                    }
+                }
+            }
+            let mut declarations = vec![];
+            for (version, bib, doi) in p
+                .preprints
+                .iter()
+                .flat_map(|d| {
+                    d.published_dois
+                        .iter()
+                        .map(move |id| (&d.primary_identity, &d.bibliography, id))
+                })
+                .chain(
+                    p.bibliography
+                        .has_preprints
+                        .iter()
+                        .map(|f| (&p.primary_identity, &p.bibliography, &f.value)),
+                )
+            {
+                if !p.direct_identifiers.contains(doi) && !declarations.contains(doi) {
+                    add(
+                        version,
+                        bib,
+                        provider,
+                        "exact",
+                        LookupTarget::Direct(doi.clone()),
+                    );
+                    declarations.push(doi.clone());
+                }
+            }
+        }
+    }
+    for (version, bib) in p
+        .preprints
+        .iter()
+        .map(|d| (&d.primary_identity, &d.bibliography))
+        .chain((!p.is_preprint()).then_some((&p.primary_identity, &p.bibliography)))
+    {
+        for fact in &bib.discovery {
+            if let Some(source) = &fact.source
+                && !fact.value.location_only()
+                && source.provider == "openalex"
+                && let Some(work) = openalex::work_id(&source.record_id)
+            {
+                add(
+                    version,
+                    bib,
+                    "openalex",
+                    "exact",
+                    LookupTarget::OpenAlex(work),
+                );
+            }
+        }
     }
     targets
 }
@@ -115,27 +271,39 @@ impl Summary {
             State::Cancelled
         } else if good == self.attempts.len() {
             State::Completed
-        } else if good == 0 {
+        } else if good == 0
+            && !self
+                .attempts
+                .iter()
+                .any(|a| a.status == LookupStatus::Partial)
+        {
             State::Failed
         } else {
             State::Partial
         };
     }
 
-    fn next(&self, p: &Paper) -> Option<Target> {
+    fn next(&self, p: &Paper, initial: Option<&[Target]>) -> Option<Target> {
         plan(p).into_iter().find_map(|(target, covered)| {
             let wanted = match &self.mode {
-                Mode::Complete => !covered,
-                Mode::Automatic { excluded } => !covered && !excluded.contains(&target),
-                Mode::Refresh { doi } => {
-                    doi.is_empty()
-                        || doi.iter().any(|key| {
-                            super::normalize_doi(key).map(LookupTarget::Direct).as_ref()
-                                == Some(&target.key)
-                        })
+                Mode::Complete => !covered && target.automatic(p),
+                Mode::Automatic { excluded } => {
+                    !covered && target.automatic(p) && !excluded.contains(&target)
+                }
+                Mode::Refresh(refresh) => {
+                    refresh.selectors().next().is_none()
+                        || refresh.selectors().any(|s| target.selected(s))
+                        || (!covered
+                            && target.automatic(p)
+                            && initial.is_some_and(|ts| !ts.contains(&target)))
                 }
             };
-            (wanted && !self.attempts.iter().any(|a| a.target == target)).then_some(target)
+            (wanted
+                && !self
+                    .attempts
+                    .iter()
+                    .any(|a| a.target.same_probe(&target) || a.satisfied.contains(&target)))
+            .then_some(target)
         })
     }
 }
@@ -274,7 +442,7 @@ impl Library {
         let excluded: Vec<_> = before.into_iter().flat_map(plan).map(|(t, _)| t).collect();
         if !plan(after)
             .iter()
-            .any(|(t, covered)| !*covered && !excluded.contains(t))
+            .any(|(t, covered)| !*covered && t.automatic(after) && !excluded.contains(t))
         {
             return Ok(None);
         }
@@ -293,17 +461,18 @@ impl Library {
             .optional()
             .map_err(|e| self.problem(e))?
             .ok_or_else(|| self.missing_paper(paper_id))?;
-        if let Mode::Refresh { doi } = &mode
-            && doi.iter().any(|raw| {
-                !super::normalize_doi(raw)
-                    .is_some_and(|key| paper.direct_identifiers.contains(&key))
-            })
-        {
-            return Err(Error::new(
-                ErrorKind::InvalidQuery,
-                "刷新目标须为该文献的 DOI",
-                &self.path,
-            ));
+        if let Mode::Refresh(refresh) = &mode {
+            let targets = plan(&paper);
+            if refresh
+                .selectors()
+                .any(|s| !targets.iter().any(|(target, _)| target.selected(s.clone())))
+            {
+                return Err(Error::new(
+                    ErrorKind::InvalidQuery,
+                    "刷新目标须适用于该文献的出版记录或已知版本声明",
+                    &self.path,
+                ));
+            }
         }
         let pending = self.record(&tx, &paper, mode)?;
         tx.commit().map_err(|e| self.problem(e))?;
@@ -325,7 +494,7 @@ impl Library {
             recorded_at_ms: now(),
             finished_at_ms: None,
         };
-        summary.current = summary.next(paper);
+        summary.current = summary.next(paper, None);
         db.execute(
             "INSERT INTO completions VALUES(?1,?2,?3)",
             params![
@@ -378,7 +547,9 @@ impl Library {
         let _owner = self.claim_owner(self.completion_owner(id, false))?;
         summary.delivery = Delivery::Accepted;
         summary.state = State::Running;
-        let mut next = summary.next(&paper);
+        let initial = matches!(&summary.mode, Mode::Refresh(_))
+            .then(|| plan(&paper).into_iter().map(|(t, _)| t).collect::<Vec<_>>());
+        let mut next = summary.next(&paper, None);
         if next.is_none() {
             summary.settle();
         }
@@ -387,34 +558,90 @@ impl Library {
         tx.commit().map_err(|e| self.problem(e))?;
         accepted();
         while let Some(target) = next {
-            let LookupTarget::Direct(Identifier::Doi(doi)) = &target.key else {
-                unreachable!()
+            let mut records = vec![];
+            let mut repeated = vec![];
+            let mut collect = |page: &crossref::Page| {
+                for row in &page.rows {
+                    if target.purpose == "reverse"
+                        && row.problem == Some(crossref::Problem::Duplicate)
+                    {
+                        repeated.push(row.doi.clone());
+                    }
+                    if let Some(record) = &row.evidence {
+                        records.push(record.clone());
+                    }
+                }
+                Ok(())
             };
-            let exact = crossref::Exact::new(std::slice::from_ref(doi))
-                .map_err(|_| self.problem("无效 DOI"))?;
-            let mut evidence = None;
-            let groups = exact
-                .fetch(client, wait.clone(), |page| {
-                    evidence = page.rows.first().and_then(|r| r.evidence.clone());
-                    Ok(())
-                })
-                .await?;
+            let groups = match &target.key {
+                LookupTarget::Direct(Identifier::Doi(doi)) if target.purpose == "reverse" => {
+                    crossref::Exact::reverse(doi)
+                        .fetch(client, wait.clone(), collect)
+                        .await?
+                }
+                LookupTarget::Direct(Identifier::Doi(doi)) if target.provider == "crossref" => {
+                    crossref::Exact::new(std::slice::from_ref(doi))
+                        .map_err(|_| self.problem("无效 DOI"))?
+                        .fetch(client, wait.clone(), collect)
+                        .await?
+                }
+                key => {
+                    let exact = match key {
+                        LookupTarget::OpenAlex(work) => openalex::Exact::single_work(work),
+                        LookupTarget::Direct(Identifier::Doi(doi)) => {
+                            openalex::Exact::new(&[], std::slice::from_ref(doi))
+                                .map_err(|_| self.problem("无效 DOI"))?
+                        }
+                        _ => unreachable!(),
+                    };
+                    exact
+                        .fetch_progress(client, wait.clone(), |page, _| collect(page))
+                        .await?
+                }
+            };
             let group = &groups[0];
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| self.problem(e))?;
             let mut attempt = Attempt {
                 target,
+                satisfied: vec![],
                 status: group.targets[0].status,
                 problem: group.problems.first().copied().map(Problem::Provider),
+                additional_problems: group
+                    .problems
+                    .iter()
+                    .skip(1)
+                    .copied()
+                    .map(Problem::Provider)
+                    .collect(),
             };
             let original = read_paper(&tx, paper_id)
                 .optional()
                 .map_err(|e| self.problem(e))?;
-            if let Some(paper) =
-                original.filter(|p| plan(p).iter().any(|(t, _)| *t == attempt.target))
+            if let Some(paper) = original
+                && let Some((current, _)) = plan(&paper)
+                    .into_iter()
+                    .find(|(t, _)| t.same_probe(&attempt.target))
             {
-                if let Some(record) = evidence {
+                for record in records {
+                    if repeated.contains(&record.doi) {
+                        continue;
+                    }
+                    if matches!(attempt.target.key, LookupTarget::OpenAlex(_))
+                        && !record.with_publication(|r| {
+                            r.identifiers().iter().any(|id| {
+                                paper.direct_identifiers.contains(id)
+                                    && paper
+                                        .preprint_of(id)
+                                        .map_or(&paper.primary_identity, |d| &d.primary_identity)
+                                        == &attempt.target.version
+                            })
+                        })
+                    {
+                        attempt.reject(Problem::InsufficientEvidence);
+                        continue;
+                    }
                     let result = record
                         .with_publication(|r| {
                             super::admit_record(&tx, r, r.identifiers(), Some(paper_id))
@@ -422,22 +649,51 @@ impl Library {
                         .map_err(|e| self.problem(e))?;
                     match result {
                         super::Admission::Conflict(conflict) => {
-                            attempt.status = LookupStatus::Failed;
-                            attempt.problem = Some(Problem::Conflict(conflict));
+                            attempt.reject(Problem::Conflict(conflict));
                         }
                         super::Admission::InsufficientEvidence => {
-                            attempt.status = LookupStatus::Failed;
-                            attempt.problem = Some(Problem::InsufficientEvidence);
+                            attempt.reject(Problem::InsufficientEvidence);
                         }
-                        _ => (),
+                        _ => {
+                            for lookup in &record.lookups {
+                                if matches!(lookup.target, LookupTarget::OpenAlex(_))
+                                    && lookup.target != attempt.target.key
+                                {
+                                    attempt.satisfied.push(Target {
+                                        key: lookup.target.clone(),
+                                        ..attempt.target.clone()
+                                    });
+                                }
+                            }
+                        }
                     }
-                } else if let Some(empty) = group.empty_coverage().next() {
-                    super::metadata::apply_empty(&tx, paper, &empty)
+                }
+                if attempt.status == LookupStatus::Empty
+                    || (attempt.target.purpose == "reverse"
+                        && attempt.status == LookupStatus::Matched)
+                {
+                    let coverage = super::Coverage {
+                        lookup: super::Lookup {
+                            target: attempt.target.key.clone(),
+                            purpose: attempt.target.purpose.clone(),
+                            status: attempt.status,
+                        },
+                        source: super::Observation {
+                            provider: group.provider.clone(),
+                            record_id: match &attempt.target.key {
+                                LookupTarget::Direct(Identifier::Doi(d))
+                                | LookupTarget::OpenAlex(d) => d.clone(),
+                                _ => unreachable!(),
+                            },
+                            observed_at: group.observed_at,
+                        },
+                    };
+                    super::metadata::record_coverage(&tx, paper, &current.version, &coverage)
                         .map_err(|e| self.problem(e))?;
                 }
                 summary.attempts.push(attempt);
                 let paper = read_paper(&tx, paper_id).map_err(|e| self.problem(e))?;
-                next = summary.next(&paper);
+                next = summary.next(&paper, initial.as_deref());
             } else {
                 attempt.status = LookupStatus::Failed;
                 attempt.problem = Some(Problem::TargetLost);
@@ -449,12 +705,9 @@ impl Library {
                 summary.finished_at_ms = Some(now());
                 next = None;
             } else if next.is_none()
-                || matches!(
-                    summary.attempts.last().and_then(|a| a.problem.as_ref()),
-                    Some(Problem::Provider(crossref::Problem::Transport(
-                        crate::provider::Failure::BudgetExhausted
-                    )))
-                )
+                || group.problems.contains(&crossref::Problem::Transport(
+                    crate::provider::Failure::BudgetExhausted,
+                ))
             {
                 next = None;
                 summary.settle();

@@ -82,9 +82,18 @@ enum Library {
     /// 强制刷新全部或指定目标，包括已有可靠覆盖的目标
     Refresh {
         paper_id: uuid::Uuid,
-        /// 仅刷新这些 DOI
+        /// 用 Crossref 精查指定 DOI
         #[arg(long,num_args=1..)]
         doi: Vec<String>,
+        /// 用 Crossref 反查指定正式 DOI 的预印本
+        #[arg(long,num_args=1..,value_name="DOI")]
+        reverse: Vec<String>,
+        /// 用 OpenAlex 按 DOI 查 Work
+        #[arg(long,num_args=1..,value_name="DOI")]
+        openalex_doi: Vec<String>,
+        /// 精查已关联的 OpenAlex Work
+        #[arg(long,num_args=1..)]
+        work_id: Vec<String>,
         /// 同次等待补全结局
         #[arg(long)]
         wait: bool,
@@ -220,11 +229,21 @@ fn main() -> ExitCode {
                 Library::Refresh {
                     paper_id,
                     doi,
+                    reverse,
+                    openalex_doi,
+                    work_id,
                     wait,
                 } => print_value(library.and_then(|_| {
                     core::run::complete(
                         paper_id,
-                        core::library::completion::Mode::Refresh { doi },
+                        core::library::completion::Mode::Refresh(
+                            core::library::completion::Refresh {
+                                doi,
+                                reverse,
+                                openalex_doi,
+                                work_id,
+                            },
+                        ),
                         wait,
                     )
                 })),

@@ -294,7 +294,16 @@ Options:
           [default: .]
 
       --doi <DOI>...
-          仅刷新这些 DOI
+          用 Crossref 精查指定 DOI
+
+      --reverse <DOI>...
+          用 Crossref 反查指定正式 DOI 的预印本
+
+      --openalex-doi <DOI>...
+          用 OpenAlex 按 DOI 查 Work
+
+      --work-id <WORK_ID>...
+          精查已关联的 OpenAlex Work
 
       --wait
           同次等待补全结局

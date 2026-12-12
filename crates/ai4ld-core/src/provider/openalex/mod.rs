@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::{collections::HashSet, time::SystemTime};
 
 pub struct Exact {
+    single_work: bool,
     works: Vec<String>,
     dois: Vec<String>,
 }
@@ -81,10 +82,20 @@ impl Exact {
                 .collect::<Result<Vec<_>, _>>()
         };
         Ok(Self {
+            single_work: false,
             works: normalize(works, work_id)?,
             dois: normalize(dois, doi)?,
         })
     }
+    // The single-entity endpoint can recover truncated list fields.
+    pub(crate) fn single_work(id: &str) -> Self {
+        Self {
+            single_work: true,
+            works: vec![id.to_owned()],
+            dois: vec![],
+        }
+    }
+
     pub fn dois(&self) -> impl Iterator<Item = &String> {
         self.dois.iter()
     }
@@ -98,6 +109,7 @@ impl Exact {
         let mut groups = vec![];
         for (field, values) in [("ids.openalex", &self.works), ("doi", &self.dois)] {
             for (targets, single) in batches(field, values) {
+                let single = single || self.single_work;
                 let mut group = Group {
                     limited: false,
                     provider: "openalex".into(),
