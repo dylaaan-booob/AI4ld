@@ -23,7 +23,8 @@ fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
         Request::OpenAlexReferences(_) | Request::OpenCitations(..) | Request::ArxivKeyword(_) => {
             false
         }
-        Request::OpenAlexWork(_)
+        Request::EuropePmcExact(_)
+        | Request::OpenAlexWork(_)
         | Request::CrossrefDoi(_)
         | Request::PmlrArticle(_)
         | Request::PmlrVolume(_)

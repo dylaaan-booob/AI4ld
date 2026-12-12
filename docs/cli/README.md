@@ -195,6 +195,7 @@ arXiv 只检索预印本，使用[公开 Atom API](https://info.arxiv.org/help/a
 
 ```sh
 ai4ld search guide
+ai4ld search exact "$session_id" --provider europe-pmc --key MED:31452104 PPR:PPR97325
 ai4ld search exact "$session_id" --provider arxiv --id 1706.03762v1 cond-mat/0207270v1 1706.03762
 ai4ld search exact "$session_id" --provider pmlr --article pmlr-v300-hirose26a https://proceedings.mlr.press/v80/chen18h.html
 ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373
@@ -209,6 +210,12 @@ ai4ld search show "$search_id"
 arXiv Exact 使用[原生 Atom API](https://info.arxiv.org/help/api/user-manual.html) 的 `id_list`，无需凭据，不套用期刊或类别范围。`--id` 接受新旧编号、带 `arXiv:` 前缀的编号和 `https://arxiv.org/abs/…` 链接。裸号取最新版，附 `vN` 则精查第 N 次修订。按首次出现顺序去重，每组最多 10 项，同一编号的不同目标分别请求。执行服务按[使用条款](https://info.arxiv.org/help/api/tou.html)共享单连接，间隔至少三秒。上游仍可能限流。
 
 用 `search show` 核对 `targets[].arxiv` 和逐项状态，用 `search result` 核对当时返回的 `source.record_id`、`discovery.version`、落地页及 PDF 入口。`discovery.arxiv` 保留同次修订的类别、题名、署名、comment 和 journal_ref 等声明。遇到 `revision_mismatch`，`target` 是组内从 0 开始的目标下标，`returned` 是实际修订号或 null。错版、异常分页、未经确认的 404 或应用错误均不能确认查无结果。
+
+Europe PMC Exact 通过[公开 REST 服务](https://europepmc.org/RestfulWebService)逐项查询 `core`，无需凭据，不应用期刊范围。用 `--key` 给出一个或多个 `source:id`，来源转大写，记录号区分大小写。MED 接数字 PMID，PMC 接带 PMC 前缀的数字编号，PPR 接带 PPR 前缀的数字编号。检索与补全共享本地单连接、每秒一次的访问节奏。
+
+按首次出现顺序为每个规范键发一次查询。用 `search show` 查看 `targets[].europe_pmc` 和逐项结局。仅接受与目标的来源、记录号及 MED 的 PMID 或 PMC 的 PMCID 一致的记录。零命中且结果数组为空才能确认查无结果。非预期 HTTP 响应、应用错误、数量或身份矛盾均不形成空覆盖。
+
+`search result` 中的 `discovery.europe_pmc` 保留原生 DOI 拼写、关联编号、出版类型、声明和版本列表。`Preprint in` 指向预印本，`Preprint of` 指向正式发表。声明所指编号归目标所有。PPR 记录中的关联 PMID、PMCID 不能确认自身身份。只有原生 PPR 的版本列表中合格的 PPR 成员可以补入兄弟键。仅有新版编号时仍保留已有书目。查得新版书目后，旧版缺失或多出的字段不会拼入新版。首发日期及更正依据见 `library show` 的 `timeline`、`bibliography.dates` 和各修订的 `firstPublishDate` 证据。
 
 PMLR Exact 使用[出版方公开文章页](https://proceedings.mlr.press/v300/hirose26a.html)，无需凭据，不套用期刊范围。只接受 `--article`，可混合完整的 BibTeX 键和规范文章 URL，按区分大小写的文章键去重并依次访问。每篇一组，`targets[].pmlr` 给出规范键，`total` 未知。检索、选入核验与补全共享单个并发请求和每秒一次的本地访问节奏。
 
@@ -427,6 +434,8 @@ ai4ld completion wait "$completion_id"
 ai4ld completion cancel "$completion_id"
 ```
 
+Europe PMC 按来源键补全。已取回的完整 PPR core 满足对应键的查证，新增兄弟键另行补查。OpenAlex 的 PMCID 线索须有同一出版记录的 DOI 等独立标识可核对，查得的记录交叉核对一致才可补入身份。单独执行 `library refresh "$paper_id" --europe-pmc MED:31452104 --wait` 可强制重查适用键。失败时保留原有可靠覆盖和其他已核实成果。
+
 `complete` 按出版记录补缺。PMLR 正式出版记录按文章键查证。合格的 Exact 或选入核验可满足该目标，缺少摘要或 DOI 不会重复触发查证。根据自身 DOI 向适用的 Crossref 或 OpenAlex 查证。正式版 `has-preprint` 指向 arXiv DataCite DOI 时，`relations` 保留规范化 DOI，`has_preprints` 保留 arXiv 身份。声明本身不占用该身份，也不会把平台标识提交给 Crossref。该预印本的 DOI 经核实成为直接标识后，可按 DOI 向 OpenAlex 查 Work，自动补全跳过该 DataCite DOI 的 Crossref 精查。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
 
 选入指定 arXiv 修订后，仅在裸号尚无可靠覆盖时自动查证最新版。原生查询按编号分别记录裸号 `exact` 和指定修订 `exact:vN` 的覆盖。字段缺口见 `discovery.gaps`，查证成功后仍可能缺少摘要。正式记录明确声明的 arXiv 身份也会触发原生查证。OpenAlex 的 Work、预印本 DOI 和 arXiv 的原生查证各自判断覆盖。原生记录新增的正式 DOI 声明可继续触发 Crossref 查证。
@@ -444,6 +453,7 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 | `--openalex-doi` | OpenAlex 按自身 DOI 查 Work |
 | `--work-id` | OpenAlex 按已关联的 Work ID 精查 |
 | `--arxiv` | arXiv 裸号刷新最新版，附 `vN` 重查已有对应精查覆盖的修订 |
+| `--europe-pmc` | 按已知来源键或具备独立核对依据的 PMC 线索刷新 Europe PMC core |
 | `--pmlr` | PMLR 按已确认的文章键或规范文章 URL 精查 |
 
 普通读取、修改笔记和重启均不发起补全。每批写入时重新核实原 UUID 和记录归属。指定刷新只强制查询所选目标，执行期间新增的适用目标按补缺规则继续处理。已删除的文献即使以相同 DOI 重新收录，也不会接收原补全的迟到证据。内部查证不会在调查中新增 Search。

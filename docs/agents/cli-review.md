@@ -19,7 +19,7 @@ scripts/review-cli "$sha" --case offline_select_shares_uuid_and_completion_acros
 ```
 
 - 省略参数或传 `--offline` 运行默认组。Cargo 会列出忽略的用例。
-- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref、OpenCitations、arXiv 或 PMLR。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
+- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref、OpenCitations、arXiv、Europe PMC 或 PMLR。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
 - `--stress` 单独运行 Run ID 并发压力用例。在线和压力组均不进入默认 CI。
 - `--case` 按 libtest 完整名称精确运行，包括被忽略的用例。名称不存在时返回用法错误。指定联网或压力用例会实际运行它。
 
@@ -86,3 +86,13 @@ scripts/review-cli "$sha" --case pmlr_guide_help_and_invalid_targets_are_local \
 ```
 
 离线用例由受控 Atom 与 HTML 驱动 Search 和卷核验，跨目录调用真实 Select 和回读命令。另一路在核验前预置 PMLR 服务冷却，通过 IPC 检查卷不可查时的独立收录和未决回执。在线用例分别查询 `pmlr-v300-hirose26a` 和 `2604.07191`，同批选入时按需请求完整官方卷。避免同时访问 arXiv 旧版 API。受控对照用 `cargo test --locked -p ai4ld-core --lib pmlr` 及 `cargo test --locked -p ai4ld-core --test pmlr`。
+
+### Europe PMC 来源键验收
+
+```sh
+scripts/review-cli "$sha" --case europe_pmc_exact_guide_and_invalid_keys_are_local \
+  --case offline_europe_pmc_select_reopen_and_crossref_reuse \
+  --case online_europe_pmc_med_core
+```
+
+前两例离线。第二例用受控 Europe PMC core 和 Crossref 记录写入两个调查，真实 CLI 跨目录选入、重启回读和复用 UUID。预置配置读取失败和服务冷却，仅验证补全交付和定向刷新失败结算。第三例通过公开 REST 查询 `MED:31452104`，回读来源键及 PMID。服务超时或拒绝访问时记录原样本和失败原因。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc` 验证受控身份冲突、PPR 兄弟键、日期更正及跨来源补全。

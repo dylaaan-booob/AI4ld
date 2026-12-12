@@ -28,6 +28,15 @@ impl Scope {
                 concurrent: 1,
             };
         }
+        // Local courtesy limit for public EBI REST queries.
+        if matches!(request, Request::EuropePmcExact(_)) {
+            return Self {
+                service: "europe-pmc-service",
+                pool: "europe-pmc".into(),
+                rates: vec![("europe-pmc".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
         // Public proceedings pages. Local courtesy limit, shared across all callers.
         if matches!(request, Request::PmlrArticle(_) | Request::PmlrVolume(_)) {
             return Self {

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, arxiv, crossref, openalex, pmlr},
+    provider::{Coordinator, Wait, arxiv, crossref, europe_pmc, openalex, pmlr},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,8 @@ pub enum Mode {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Refresh {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub europe_pmc: Vec<String>,
     pub doi: Vec<String>,
     pub openalex_doi: Vec<String>,
     pub reverse: Vec<String>,
@@ -87,6 +89,13 @@ impl Refresh {
                 "arxiv",
                 key.purpose(),
                 Some(LookupTarget::Direct(key.identity())),
+            )
+        }))
+        .chain(self.europe_pmc.iter().map(|raw| {
+            (
+                "europe_pmc",
+                "core".into(),
+                super::normalize_europe_pmc(raw).map(LookupTarget::Direct),
             )
         }))
         .chain(self.pmlr.iter().map(|key| {
@@ -172,6 +181,17 @@ pub struct Summary {
     pub attempts: Vec<Attempt>,
 }
 
+fn independent_id(paper: &Paper, version: &Identifier, key: &Identifier) -> bool {
+    matches!(
+        key,
+        Identifier::Doi(_) | Identifier::Pmid(_) | Identifier::Pmcid(_)
+    ) && paper.direct_identifiers.contains(key)
+        && paper
+            .preprint_of(key)
+            .map_or(&paper.primary_identity, |d| &d.primary_identity)
+            == version
+}
+
 fn plan(p: &Paper) -> Vec<(Target, bool)> {
     let mut targets = Vec::new();
     let mut add = |version: &Identifier,
@@ -195,6 +215,21 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
         }
     };
     for key in &p.direct_identifiers {
+        if let Identifier::EuropePmc(id) = key
+            && europe_pmc::valid_key(id)
+        {
+            let (version, bib) = match p.preprint_of(key) {
+                Some(d) => (&d.primary_identity, &d.bibliography),
+                None => (&p.primary_identity, &p.bibliography),
+            };
+            add(
+                version,
+                bib,
+                "europe_pmc",
+                "core",
+                LookupTarget::Direct(key.clone()),
+            );
+        }
         if matches!(key, Identifier::Pmlr(_)) {
             add(
                 &p.primary_identity,
@@ -287,6 +322,22 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
                 && source.provider == "openalex"
                 && let Some(work) = openalex::work_id(&source.record_id)
             {
+                if let Some(pmcid) = fact.value.openalex.as_ref().and_then(|w| w.pmcid.as_ref())
+                    && p.direct_identifiers
+                        .iter()
+                        .any(|key| independent_id(p, version, key))
+                {
+                    let key = Identifier::EuropePmc(format!("PMC:{pmcid}"));
+                    if !p.direct_identifiers.contains(&key) {
+                        add(
+                            version,
+                            bib,
+                            "europe_pmc",
+                            "core",
+                            LookupTarget::Direct(key),
+                        );
+                    }
+                }
                 add(
                     version,
                     bib,
@@ -722,6 +773,12 @@ impl Library {
                         .fetch_progress(client, wait.clone(), |page, _| collect(page))
                         .await?
                 }
+                LookupTarget::Direct(Identifier::EuropePmc(key)) => {
+                    europe_pmc::Exact::new(std::slice::from_ref(key))
+                        .map_err(|_| self.problem("无效 Europe PMC 来源键"))?
+                        .fetch_progress(client, wait.clone(), |page, _| collect(page))
+                        .await?
+                }
                 LookupTarget::Direct(Identifier::Pmlr(key)) => {
                     pmlr::Exact::new(std::slice::from_ref(key))
                         .map_err(|_| self.problem("无效 PMLR 文章键"))?
@@ -800,6 +857,19 @@ impl Library {
                     if disputed.contains(&record.doi) {
                         continue;
                     }
+                    if let LookupTarget::Direct(key @ Identifier::EuropePmc(_)) =
+                        &attempt.target.key
+                        && (!paper.direct_identifiers.contains(key)
+                            || current.version != attempt.target.version)
+                        && !record.with_publication(|r| {
+                            r.identifiers()
+                                .iter()
+                                .any(|id| independent_id(&paper, &attempt.target.version, id))
+                        })
+                    {
+                        attempt.reject(Problem::InsufficientEvidence);
+                        continue;
+                    }
                     if matches!(attempt.target.key, LookupTarget::OpenAlex(_))
                         && !std::iter::once(&record)
                             .chain(&record.linked_preprints)
@@ -865,6 +935,7 @@ impl Library {
                             record_id: match &attempt.target.key {
                                 LookupTarget::Direct(Identifier::Doi(d))
                                 | LookupTarget::Direct(Identifier::Arxiv(d))
+                                | LookupTarget::Direct(Identifier::EuropePmc(d))
                                 | LookupTarget::Direct(Identifier::Pmlr(d))
                                 | LookupTarget::OpenAlex(d) => d.clone(),
                                 _ => unreachable!(),

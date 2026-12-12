@@ -533,6 +533,13 @@ fn owner(db: &Connection, identity: &Identifier) -> rusqlite::Result<Option<Uuid
 }
 
 fn incompatible(a: &Identifier, b: &Identifier) -> bool {
+    if let (Identifier::EuropePmc(x), Identifier::EuropePmc(y)) = (a, b) {
+        // Only matching direct evidence can reach this check. MED and PMC
+        // identify different sources, each with its own accession space.
+        return x != y
+            && !preprint::is_ppr(a)
+            && x.split_once(':').map(|v| v.0) == y.split_once(':').map(|v| v.0);
+    }
     let platform_id = |id: &Identifier| {
         matches!(
             id,
@@ -540,7 +547,6 @@ fn incompatible(a: &Identifier, b: &Identifier) -> bool {
         )
     };
     a != b
-        && !(preprint::is_ppr(a) && preprint::is_ppr(b))
         && ((platform_id(a) && platform_id(b))
             || std::mem::discriminant(a) == std::mem::discriminant(b))
 }
@@ -703,7 +709,17 @@ fn resolve(
         let preprint = reverse.contains(key) || (ids.contains(key) && incoming_preprint);
         toward_preprint != preprint
     });
+    let conflicting_revision = matched_draft.zip(draft.as_ref()).is_some_and(|(old, new)| {
+        new.revisions.iter().any(|v| {
+            preprint::is_ppr(&v.record)
+                && old
+                    .revisions
+                    .iter()
+                    .any(|other| v.record == other.record && v.version != other.version)
+        })
+    });
     if incompatible_role
+        || conflicting_revision
         || (formal_type_missing && proof.is_none())
         || (!incoming_preprint && !targets.is_empty())
         || !paper.verified_pmlr_links(&ids, proof)
@@ -765,6 +781,14 @@ fn resolve(
             owners,
         }));
     }
+    // A DOI alone cannot identify a PPR revision. Require a shared
+    // accession, including members from either native version list.
+    let unrelated_ppr = ids.iter().any(preprint::is_ppr)
+        && matched_draft.is_some_and(|d| {
+            !d.direct_identifiers
+                .iter()
+                .any(|id| preprint::is_ppr(id) && ids.contains(id))
+        });
     let before = owners.len();
     for saved in &paper.direct_identifiers {
         if (draft.is_some() && matched_draft.is_none() && !current_preprint)
@@ -772,7 +796,10 @@ fn resolve(
         {
             continue;
         }
-        if !ids.contains(saved) && ids.iter().any(|claim| incompatible(claim, saved)) {
+        if !ids.contains(saved)
+            && ((unrelated_ppr && preprint::is_ppr(saved))
+                || ids.iter().any(|claim| incompatible(claim, saved)))
+        {
             owners.push((saved.clone(), Some(id)));
         }
     }
@@ -911,7 +938,7 @@ fn normalize_wos(input: &str) -> Option<Identifier> {
     Some(Identifier::Wos(value))
 }
 
-fn normalize_europe_pmc(input: &str) -> Option<Identifier> {
+pub(crate) fn normalize_europe_pmc(input: &str) -> Option<Identifier> {
     let (source, key) = input.trim().split_once(':')?;
     if [source, key]
         .iter()

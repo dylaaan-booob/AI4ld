@@ -15,7 +15,7 @@ pub enum Search {
     Session(Session),
     /// 按出版范围检索 OpenAlex Works，或按原生表达式、类别和提交日期检索 arXiv
     Keyword(Box<KeywordArgs>),
-    /// 精查一个或多个 DOI、OpenAlex Work ID、arXiv 预印本或 PMLR 文章，不应用关注来源范围
+    /// 精查一个或多个 DOI、OpenAlex Work ID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
     Exact {
         session_id: Uuid,
         #[arg(long, value_enum)]
@@ -23,11 +23,14 @@ pub enum Search {
         /// 仅 arXiv，接受新旧编号、arXiv: 前缀或摘要页 URL。裸号取最新版，附 vN 指定修订
         #[arg(long,num_args=1..,conflicts_with_all=["doi","work_id","article"])]
         id: Vec<String>,
+        /// 仅 Europe PMC，来源键如 MED:31452104、PMC:PMC123、PPR:PPR97325
+        #[arg(long,num_args=1..,conflicts_with_all=["doi","work_id","article","id"])]
+        key: Vec<String>,
         /// 仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a
         #[arg(long,num_args=1..,conflicts_with_all=["doi","work_id"])]
         article: Vec<String>,
         /// Crossref 或 OpenAlex 的 DOI
-        #[arg(long,required_unless_present_any=["work_id","article","id"],num_args=1..)]
+        #[arg(long,required_unless_present_any=["work_id","article","id","key"],num_args=1..)]
         doi: Vec<String>,
         /// 仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
         #[arg(long,num_args=1..)]
@@ -167,6 +170,7 @@ pub enum Session {
 
 #[derive(Clone, clap::ValueEnum)]
 pub enum Provider {
+    EuropePmc,
     Arxiv,
     Pmlr,
     Crossref,
@@ -463,6 +467,12 @@ impl Search {
                     "execution":"公开 Atom，无需凭据。默认同步。每组至多 10 项，同一编号不同目标分组，单连接且请求间隔至少三秒",
                     "limitations":"修订不符不能确认命中或查无结果。选入后按需补查最新版。原始证据见 search result，当前书目见 library show"
                 },{
+                    "provider":"europe_pmc","kind":"exact","required":["key"],
+                    "usage":"search exact <SESSION_ID> --provider europe-pmc --key <SOURCE:ID>... [--background]",
+                    "scope":"按来源键精查，如 MED:31452104、PMC:PMC123、PPR:PPR97325。来源名转大写，记录号区分大小写，不限制期刊",
+                    "execution":"公开 REST，无需凭据。默认同步，去重后按首次出现顺序逐项取 core，按来源和记录号核实",
+                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 的关联编号不作为直接身份，仅以原生版本列表确认兄弟键。异常响应不记空覆盖，可用 library refresh --europe-pmc 定向刷新"
+                },{
                     "provider":"pmlr","kind":"exact","required":["article"],
                     "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",
                     "scope":"接受 PMLR 文章键或规范文章 URL，按首次出现顺序去重，不限制出版来源",
@@ -474,9 +484,18 @@ impl Search {
             Self::Keyword(args) => print_result(library.and_then(|_| args.execute())),
             Self::Exact {
                 session_id,
-                provider, work_id, doi, article, id, background,
+                provider, work_id, doi, article, id, key, background,
             } => {
                 let query = match provider {
+                    Provider::EuropePmc if !key.is_empty()=>Query::EuropePmcExact{key},
+                    Provider::EuropePmc => {
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "Europe PMC 仅支持 --key").exit()
+                    }
+                    _ if !key.is_empty()=>{
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "--key 仅适用于 Europe PMC").exit()
+                    }
                     Provider::Arxiv if !id.is_empty()=>Query::ArxivExact{id},
                     Provider::Arxiv => {
                         use clap::CommandFactory;

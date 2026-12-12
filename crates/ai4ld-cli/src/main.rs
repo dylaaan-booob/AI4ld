@@ -91,6 +91,9 @@ enum Library {
         /// 用 OpenAlex 按 DOI 查 Work
         #[arg(long,num_args=1..,value_name="DOI")]
         openalex_doi: Vec<String>,
+        /// 用 Europe PMC 来源键（如 MED:31452104）刷新 core
+        #[arg(long,num_args=1..,value_name="KEY")]
+        europe_pmc: Vec<String>,
         /// 用 PMLR 文章键或规范文章 URL 刷新已确认的正式出版记录
         #[arg(long,num_args=1..,value_name="ARTICLE")]
         pmlr: Vec<String>,
@@ -258,6 +261,7 @@ fn main() -> ExitCode {
                     doi,
                     reverse,
                     openalex_doi,
+                    europe_pmc,
                     pmlr,
                     arxiv,
                     work_id,
@@ -270,6 +274,7 @@ fn main() -> ExitCode {
                                 doi,
                                 reverse,
                                 openalex_doi,
+                                europe_pmc,
                                 pmlr,
                                 arxiv,
                                 work_id,

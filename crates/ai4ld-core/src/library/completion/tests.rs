@@ -1055,3 +1055,133 @@ async fn reverse_keeps_verified_drafts_after_another_spelling_fails() {
             .any(|c| c.lookup.purpose == "reverse")
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn europe_pmc_incremental_sibling_core_has_separate_coverage_and_targeted_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let Admission::Created(p) = lib
+        .admit(Publication {
+            title: Some("Old"),
+            europe_pmc: Some("PPR:PPR1"),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let first=br#"{"hitCount":1,"resultList":{"result":[{"source":"PPR","id":"PPR1","title":"Original","versionNumber":"1","versionList":{"version":[{"source":"PPR","id":"PPR2","versionNumber":2}]}}]}}"#;
+    let (done, requests) = probe(
+        &lib,
+        p.paper_id,
+        Mode::Complete,
+        &[(200, first), (404, b"")],
+    )
+    .await;
+    assert_eq!(done.state, State::Partial);
+    assert_eq!(done.attempts[0].target.purpose, "core");
+    assert!(
+        requests[1]
+            .query_pairs()
+            .any(|(k, v)| k == "query" && v == "(SRC:PPR AND EXT_ID:PPR2)")
+    );
+    assert_eq!(lib.get("PPR:PPR2").unwrap().bibliography.coverage.len(), 1);
+    let latest=br#"{"hitCount":1,"resultList":{"result":[{"source":"PPR","id":"PPR2","title":"Latest","versionNumber":"2"}]}}"#;
+    let (done, _) = probe(&lib, p.paper_id, Mode::Complete, &[(200, latest)]).await;
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(lib.get("PPR:PPR1").unwrap().title, "Latest");
+    let (_, requests) = probe(&lib, p.paper_id, Mode::Complete, &[]).await;
+    assert!(requests.is_empty());
+    let (done, _) = probe(
+        &lib,
+        p.paper_id,
+        Mode::Refresh(Refresh {
+            europe_pmc: vec!["ppr:PPR1".into()],
+            ..Default::default()
+        }),
+        &[(200, first)],
+    )
+    .await;
+    assert_eq!(done.attempts.len(), 1);
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(lib.get("PPR:PPR1").unwrap().title, "Latest");
+}
+
+#[tokio::test(start_paused = true)]
+async fn europe_pmc_verifies_a_work_pmcid_against_the_same_publication() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let work=br#"{"meta":{"count":1},"results":[{"id":"https://openalex.org/W42","title":"A","doi":"https://doi.org/10.1234/A","ids":{"pmcid":"https://www.ncbi.nlm.nih.gov/pmc/articles/PMC42"},"authorships":[],"locations_count":1,"locations":[{"id":"doi:10.1234/a","doi":"10.1234/a"}],"primary_location":{"id":"doi:10.1234/a"}}]}"#;
+    let mismatch=br#"{"hitCount":1,"resultList":{"result":[{"source":"PMC","id":"PMC42","doi":"10.1234/b"}]}}"#;
+    let (done, requests) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(404, b"Resource not found."), (200, work), (200, mismatch)],
+    )
+    .await;
+    assert_eq!(done.state, State::Partial);
+    assert!(requests.iter().any(|r| {
+        r.query_pairs()
+            .any(|(k, v)| k == "query" && v == "(SRC:PMC AND EXT_ID:PMC42)")
+    }));
+    assert!(lib.lookup("PMC42").unwrap().is_none());
+    let good=br#"{"hitCount":1,"resultList":{"result":[{"source":"PMC","id":"PMC42","doi":"10.1234/A","abstractText":"Additional"}]}}"#;
+    let (done, _) = probe(&lib, paper, Mode::Complete, &[(200, good)]).await;
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(lib.get("PMC42").unwrap().paper_id, paper);
+    assert_eq!(
+        lib.get("PMC:PMC42")
+            .unwrap()
+            .bibliography
+            .abstract_text
+            .as_ref()
+            .unwrap()
+            .value,
+        "Additional"
+    );
+    let (_, requests) = probe(&lib, paper, Mode::Complete, &[]).await;
+    assert!(requests.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn europe_pmc_late_core_cannot_move_to_a_recreated_paper() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let admit = || {
+        let Admission::Created(p) = lib
+            .admit(Publication {
+                title: Some("Old"),
+                europe_pmc: Some("PPR:PPR1"),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        p
+    };
+    let old = admit();
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, new) = tokio::join!(
+        lib.execute_completion(old.paper_id, Mode::Complete, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            lib.delete(
+                old.paper_id,
+                lib.delete_preview(old.paper_id).unwrap().revision,
+            )
+            .unwrap();
+            let new = admit();
+            reply.send(Ok(response(200,br#"{"hitCount":1,"resultList":{"result":[{"source":"PPR","id":"PPR1","title":"Stale","versionNumber":"1"}]}}"#))).unwrap();
+            new
+        }
+    );
+    let done = done.unwrap();
+    assert!(matches!(
+        done.attempts[0].problem,
+        Some(Problem::TargetLost)
+    ));
+    assert_eq!(new, lib.get("PPR:PPR1").unwrap());
+}

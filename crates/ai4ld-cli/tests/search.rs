@@ -1684,3 +1684,101 @@ fn online_pmlr_arxiv_hirose_exact_pair_and_proof() {
     assert_eq!(paper["bibliography"]["conference_match"]["year"], 2026);
     assert_eq!(paper["timeline"]["first_public"], json!({"day":[2026,4,8]}));
 }
+
+#[test]
+fn offline_europe_pmc_select_reopen_and_crossref_reuse() {
+    let s = RunSandbox::new();
+    let project = "Research/study/main";
+    let app = s.path("Library/Application Support/AI4ld");
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    ai4ld_core::provider::europe_pmc_sample(&app, session.parse().unwrap());
+    let next = s.json(project, &["search", "session", "create"]);
+    let other = next["session_id"].as_str().unwrap();
+    ai4ld_core::provider::crossref_sample(&app, other.parse().unwrap());
+    fs::write(app.join("private"), "blocked").unwrap();
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+    std::fs::write(
+        app.join("provider-cooldowns.json"),
+        json!({"europe-pmc-service":deadline}).to_string(),
+    )
+    .unwrap();
+    let candidates = s.json(project, &["search", "candidates", session]);
+    let receipt = s.json(
+        ".",
+        &[
+            "search",
+            "select",
+            session,
+            candidates[0]["candidate_id"].as_str().unwrap(),
+        ],
+    );
+    let id = receipt[0]["paper_id"].as_str().unwrap();
+    let completion = receipt[0]["completion_id"].as_str().unwrap();
+    assert_eq!(
+        s.json(project, &["completion", "wait", completion])["state"],
+        "failed"
+    );
+    s.wait_for_exit();
+    for key in ["MED:12", "pmid:12", "10.1234/example"] {
+        assert_eq!(s.json(project, &["library", "show", key])["paper_id"], id);
+    }
+    let candidates = s.json(".", &["search", "candidates", other]);
+    let reused = s.json(
+        project,
+        &[
+            "search",
+            "select",
+            other,
+            candidates[0]["candidate_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(reused[0]["paper_id"], id);
+    let refreshed = s.json(
+        ".",
+        &["library", "refresh", id, "--europe-pmc", "med:12", "--wait"],
+    );
+    assert_eq!(refreshed["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(refreshed["attempts"][0]["target"]["purpose"], "core");
+    assert_eq!(
+        refreshed["attempts"][0]["problem"],
+        json!({"provider":{"transport":"service_limit"}})
+    );
+    let history = s.json(project, &["search", "history", session]);
+    let search = s.json(
+        ".",
+        &["search", "show", history[0]["search_id"].as_str().unwrap()],
+    );
+    assert_eq!(search["groups"][0]["targets"][0]["europe_pmc"], "MED:12");
+}
+
+#[test]
+#[ignore = "requires public Europe PMC REST access"]
+fn online_europe_pmc_med_core() {
+    let s = RunSandbox::new();
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let summary = s.json(
+        ".",
+        &[
+            "search",
+            "exact",
+            session,
+            "--provider",
+            "europe-pmc",
+            "--key",
+            "MED:31452104",
+        ],
+    );
+    assert_eq!(summary["confirmed"], 1, "{summary}");
+    let rows = s.json(
+        ".",
+        &["search", "results", summary["search_id"].as_str().unwrap()],
+    );
+    let result = s.json(
+        ".",
+        &["search", "result", rows[0]["result_id"].as_str().unwrap()],
+    );
+    assert_eq!(result["evidence"]["discovery"]["pmid"], "31452104");
+    assert_eq!(result["evidence"]["source"]["record_id"], "MED:31452104");
+}
