@@ -802,18 +802,7 @@ impl Library {
                     .await
             }
         };
-        let deleted = async {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                if let Err(e) = self.session(session) {
-                    break e;
-                }
-            }
-        };
-        let groups = tokio::select! {
-            res=lookup=>res?,
-            e=deleted=>return Err(e),
-        };
+        let groups = self.verify_while_open(session, lookup).await?;
         // A verified secondary DOI can identify this publication even though
         // the response cannot establish complete Work coverage.
         if let Some(problem) = groups[0]

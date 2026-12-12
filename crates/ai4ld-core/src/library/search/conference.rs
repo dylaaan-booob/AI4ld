@@ -263,18 +263,9 @@ impl Library {
         if !plan.rivals.is_empty() || !plan.eligible() {
             return Ok(());
         }
-        let deleted = async {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                if let Err(e) = self.session(session) {
-                    break e;
-                }
-            }
-        };
-        let checked = tokio::select! {
-            check=plan.check(client,wait)=>check?,
-            e=deleted=>return Err(e),
-        };
+        let checked = self
+            .verify_while_open(session, plan.check(client, wait))
+            .await?;
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| self.problem(e))?;

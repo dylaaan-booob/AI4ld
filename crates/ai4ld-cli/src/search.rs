@@ -397,18 +397,19 @@ impl KeywordArgs {
     ) -> ai4ld_core::Result<ai4ld_core::Report<ai4ld_core::library::search::Summary>> {
         use ai4ld_core::provider::openalex::{Keyword, Scope};
         use clap::CommandFactory;
+        let has_openalex_options = !self.source_id.is_empty()
+            || self.search_exact.is_some()
+            || !self.keyword_id.is_empty()
+            || !self.topic_id.is_empty()
+            || !self.primary_topic_id.is_empty()
+            || self.sort.is_some();
         if self.provider == "arxiv" {
             if self
                 .scope
                 .as_deref()
                 .is_some_and(|scope| scope != "preprint")
                 || self.issn.is_some()
-                || !self.source_id.is_empty()
-                || self.search_exact.is_some()
-                || !self.keyword_id.is_empty()
-                || !self.topic_id.is_empty()
-                || !self.primary_topic_id.is_empty()
-                || self.sort.is_some()
+                || has_openalex_options
             {
                 crate::Cli::command()
                     .error(
@@ -439,12 +440,7 @@ impl KeywordArgs {
         if matches!(self.provider.as_str(), "pubmed" | "europe-pmc")
             && (self.scope.as_deref() == Some("conference")
                 || (self.provider == "pubmed" && self.scope.as_deref() == Some("preprint"))
-                || !self.source_id.is_empty()
-                || self.search_exact.is_some()
-                || !self.keyword_id.is_empty()
-                || !self.topic_id.is_empty()
-                || !self.primary_topic_id.is_empty()
-                || self.sort.is_some())
+                || has_openalex_options)
         {
             crate::Cli::command()
                 .error(

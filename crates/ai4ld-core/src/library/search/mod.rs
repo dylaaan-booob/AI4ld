@@ -277,6 +277,24 @@ pub(super) fn now() -> u64 {
 }
 
 impl Library {
+    /// Stop this verification subscription if another process deletes its session.
+    async fn verify_while_open<T>(
+        &self,
+        session: Uuid,
+        request: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let deleted = async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                self.session(session)?;
+            }
+        };
+        tokio::select! {
+            result = request => result,
+            error = deleted => error,
+        }
+    }
+
     pub async fn execute_search(
         &self,
         session_id: Uuid,
