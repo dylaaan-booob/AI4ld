@@ -32,6 +32,9 @@ pub struct Evidence {
 impl Evidence {
     /// Borrow the same evidence for matching, selection or targeted completion.
     pub fn with_publication<T>(&self, use_record: impl FnOnce(Publication<'_>) -> T) -> T {
+        // A secondary location identifies its own publication. Work-level
+        // bibliographic fields remain discoverable in the original result.
+        let own_work = !self.discovery.location_only();
         let authors = self
             .authors
             .iter()
@@ -44,7 +47,7 @@ impl Evidence {
             title: self.title.as_deref(),
             source_id: self.source_id.as_deref(),
             openalex_work: (self.source.provider == "openalex").then_some(&self.source.record_id),
-            authors: if self.discovery.partial_authors.is_empty() {
+            authors: if own_work && self.discovery.partial_authors.is_empty() {
                 &authors
             } else {
                 &[]
@@ -62,15 +65,20 @@ impl Evidence {
             issn: issns.first().copied(),
             metadata: Metadata {
                 publication_type: self.publication_type,
-                abstract_text: self.abstract_text.as_deref(),
+                abstract_text: self.abstract_text.as_deref().filter(|_| own_work),
                 source_name: self.source_name.as_deref(),
                 issns: &issns,
-                keywords: &self.keywords.iter().map(String::as_str).collect::<Vec<_>>(),
+                keywords: &self
+                    .keywords
+                    .iter()
+                    .filter(|_| own_work)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
                 volume: self.volume.as_deref(),
                 issue: self.issue.as_deref(),
                 pages: self.pages.as_deref(),
                 article_number: self.article_number.as_deref(),
-                citation_count: self.citation_count,
+                citation_count: self.citation_count.filter(|_| own_work),
                 discovery: Some(&self.discovery),
                 dates: &self.dates,
                 relations: &self.relations,
@@ -162,4 +170,10 @@ pub struct PublicationPosition {
     pub source_name: Option<String>,
     pub source_type: Option<String>,
     pub issns: Vec<String>,
+}
+
+impl Discovery {
+    pub(super) fn location_only(&self) -> bool {
+        self.openalex.is_some() && self.gaps.iter().any(|g| g == "work_association")
+    }
 }

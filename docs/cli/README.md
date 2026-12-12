@@ -345,17 +345,33 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 ai4ld library complete "$paper_id"
 ai4ld library refresh "$paper_id" --wait
 ai4ld library refresh "$paper_id" --doi 10.1038/nature12373
+ai4ld library refresh "$paper_id" --reverse 10.3390/su16177745 --wait
+ai4ld library refresh "$paper_id" --openalex-doi 10.7717/peerj.4375
+ai4ld library refresh "$paper_id" --work-id W2741809807
 ai4ld completion history "$paper_id" --limit 20 --offset 0
 ai4ld completion status "$completion_id"
 ai4ld completion wait "$completion_id"
 ai4ld completion cancel "$completion_id"
 ```
 
-`complete` 分别检查每条出版记录，向 Crossref 精查缺少可靠覆盖的 DOI。`refresh` 重新查证所有适用目标，可用 `--doi` 选定该文献的一个或多个 DOI。普通读取、修改笔记和重启均不发起补全。每批写入时重新核实原 UUID 和记录归属，处理新出现的适用目标。已删除的文献即使以相同 DOI 重新收录，也不会接收原补全的迟到证据。
+`complete` 按出版记录补缺。每个自身 DOI 可分别向 Crossref 精查、向 OpenAlex 查 Work。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
+
+正式版尚未关联预印本时，补全会用 Crossref 的 [relation.type 和 relation.object 过滤](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/)反查正式 DOI。每条结果都须有指向目标 DOI 的 `is-preprint-of`，还要核实预印本自身 DOI、类型和当前归属。正式版的 `has-preprint` 和预印本的 `is-preprint-of` 可触发对所指 DOI 的定向精查。精查与反查各自记录覆盖。已经关联预印本后仍接受新声明，默认不再主动反查。Crossref 的 `relation.object` 实测可区分大小写，`empty` 仅说明以规范化小写 DOI 执行该过滤未命中，不能排除其他写法或未索引的关系。
+
+`refresh` 强制刷新全部适用目标，包括已有预印本时的反查。也可组合下面的选项，每项接受一个或多个当前适用的标识。
+
+| 选项 | 目标 |
+|---|---|
+| `--doi` | Crossref DOI 精查，包括已有明确版本声明指向的 DOI |
+| `--reverse` | Crossref 正式 DOI 反查 |
+| `--openalex-doi` | OpenAlex 按自身 DOI 查 Work |
+| `--work-id` | OpenAlex 按已关联的 Work ID 精查 |
+
+普通读取、修改笔记和重启均不发起补全。每批写入时重新核实原 UUID 和记录归属。指定刷新只强制查询所选目标，执行期间新增的适用目标按补缺规则继续处理。已删除的文献即使以相同 DOI 重新收录，也不会接收原补全的迟到证据。内部查证不会在调查中新增 Search。
 
 `delivery` 记录责任交付。已保存为 `recorded`，已接管为 `accepted`，交付受阻为 `blocked`，接管未确认则为 `unconfirmed`。无法确认接管时，显式提交退出 1，诊断含 `completion_id`。可用 `status` 或按提交顺序排列的 `history` 查看 `delivery_cause`。执行器失联时，`execution_problem` 为 `executor_lost`，保留最后可确认的进度。再次运行 `complete` 可查证剩余缺口。
 
-`state` 记录实际进度或结局。成功读取结局时命令退出 0，即使执行结果为 `partial`、`failed` 或 `cancelled`。`current` 是最后登记的待处理目标，`attempts` 逐项列出已结算的目标、状态和原因。无缺口时 `state` 为 `completed` 且 `attempts` 为空。只有可靠命中 `matched` 或确认无结果 `empty` 才能形成相应版本、Provider、标识和用途的覆盖。部分返回、失败和取消不会清除已有覆盖。
+`state` 记录实际进度或结局。成功读取结局时命令退出 0，即使执行结果为 `partial`、`failed` 或 `cancelled`。`current` 是最后登记的待处理目标，`attempts` 逐项列出已结算的目标、状态和原因。同一目标有多项问题时，首项在 `problem`，其余见 `additional_problems`。无缺口时 `state` 为 `completed` 且 `attempts` 为空。只有可靠命中 `matched` 或确认无结果 `empty` 才能形成相应版本、Provider、标识和用途的覆盖。部分返回、失败和取消不会清除已有覆盖。
 
 Ctrl-C 只结束本次等待。要取消执行，请用 `completion cancel`。`accepted: true` 表示执行器已收到请求，最终结局以 `wait` 或 `status` 为准。
 

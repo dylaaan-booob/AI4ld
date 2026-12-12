@@ -460,7 +460,7 @@ impl super::Library {
 
 pub(super) fn apply_empty(
     db: &Connection,
-    mut paper: Paper,
+    paper: Paper,
     empty: &Coverage,
 ) -> rusqlite::Result<super::Admission> {
     use super::{Admission, ConflictReason, IdentityConflict};
@@ -476,12 +476,24 @@ pub(super) fn apply_empty(
             owners: vec![(key.clone(), super::owner(db, key)?)],
         }));
     }
+    record_coverage(db, paper, key, empty)
+}
+
+/// The caller has verified the target against this Paper inside the transaction.
+/// A relation lookup belongs to its originating version, even if no record exists.
+pub(super) fn record_coverage(
+    db: &Connection,
+    mut paper: Paper,
+    key: &Identifier,
+    coverage: &Coverage,
+) -> rusqlite::Result<super::Admission> {
+    use super::Admission;
     if let Some(draft) = paper
         .preprints
         .iter_mut()
         .find(|d| d.direct_identifiers.contains(key))
     {
-        if !draft.bibliography.retain_coverage(empty.clone()) {
+        if !draft.bibliography.retain_coverage(coverage.clone()) {
             return Ok(Admission::Reused(paper));
         }
         draft.save(db, paper.paper_id)?;
@@ -489,7 +501,7 @@ pub(super) fn apply_empty(
             paper.bibliography = draft.bibliography.clone();
         }
     } else {
-        if !paper.bibliography.retain_coverage(empty.clone()) {
+        if !paper.bibliography.retain_coverage(coverage.clone()) {
             return Ok(Admission::Reused(paper));
         }
         save(db, &paper)?;

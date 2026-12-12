@@ -182,7 +182,7 @@ fn blocked_delivery_keeps_the_original_responsibility_and_explicit_complete_retr
     fs::set_permissions(s.path(".ai4ld"), fs::Permissions::from_mode(0o700)).unwrap();
     let retry = s.json(".", &["library", "complete", &paper, "--wait"]);
     assert_eq!(retry["delivery"], "accepted");
-    assert_eq!(retry["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(retry["attempts"].as_array().unwrap().len(), 2);
     assert_eq!(
         s.json(".", &["completion", "history", &paper]),
         json!([blocked, retry])
@@ -253,5 +253,43 @@ fn online_complete_then_force_a_specific_doi_refresh() {
     assert_eq!(
         detail["bibliography"]["coverage"][0]["source"]["provider"],
         "crossref"
+    );
+}
+
+#[test]
+fn refresh_selects_provider_and_purpose_on_the_same_doi() {
+    use ai4ld_core::library::{Metadata, PublicationType};
+    let s = RunSandbox::new();
+    let lib = Library::in_app_dir(&s.path(APP));
+    let Admission::Created(p) = lib
+        .admit(Publication {
+            doi: Some(DOI),
+            title: Some("Article"),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Journal),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let paper = p.paper_id.to_string();
+    fs::write(s.path(APP).join("private"), "no access").unwrap();
+    for (flag, provider, purpose) in [
+        ("--doi", "crossref", "exact"),
+        ("--reverse", "crossref", "reverse"),
+        ("--openalex-doi", "openalex", "exact"),
+    ] {
+        let result = s.json(".", &["library", "refresh", &paper, flag, DOI, "--wait"]);
+        assert_eq!(result["attempts"].as_array().unwrap().len(), 1);
+        assert_eq!(result["attempts"][0]["target"]["provider"], provider);
+        assert_eq!(result["attempts"][0]["target"]["purpose"], purpose);
+    }
+    s.failure(
+        ".",
+        &["library", "refresh", &paper, "--work-id", "W123"],
+        "invalid_query",
     );
 }

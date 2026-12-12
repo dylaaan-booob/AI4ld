@@ -11,7 +11,10 @@ mod tests;
 
 pub use super::pages::*;
 
-pub struct Exact(Vec<String>);
+pub struct Exact {
+    targets: Vec<String>,
+    reverse: bool,
+}
 
 fn doi(value: &str) -> Option<String> {
     let Identifier::Doi(value) = normalize_doi(value)? else {
@@ -33,13 +36,23 @@ impl Exact {
         if targets.is_empty() {
             return Err(Failure::InvalidRequest);
         }
-        Ok(Self(targets))
+        Ok(Self {
+            targets,
+            reverse: false,
+        })
+    }
+
+    pub(crate) fn reverse(target: &str) -> Self {
+        Self {
+            targets: vec![target.to_owned()],
+            reverse: true,
+        }
     }
 
     // Bound individual requests, never the total number of targets. Leave room
     // for the cursor and mailto on common 8 KiB request lines.
     pub fn groups(&self) -> impl Iterator<Item = &[String]> {
-        let mut remaining = self.0.as_slice();
+        let mut remaining = self.targets.as_slice();
         std::iter::from_fn(move || {
             if remaining.is_empty() {
                 return None;
@@ -100,11 +113,33 @@ impl Exact {
                     })
                     .collect(),
             };
+            let mut seen = HashSet::new();
+            let single = !self.reverse && targets.len() == 1;
             let mut cursor = "*".to_owned();
             let mut index = 0;
             let mut cursors = HashSet::from([cursor.clone()]);
             loop {
-                let request = if targets.len() == 1 {
+                let request = if self.reverse {
+                    // A Paper has at most one formal DOI. Never split a DOI
+                    // containing a native filter delimiter into other filters.
+                    if targets[0].contains([',', '\\', '"']) {
+                        result
+                            .problems
+                            .push(Problem::Transport(Failure::InvalidRequest));
+                        break;
+                    }
+                    Request::CrossrefWorks(vec![
+                        (
+                            "filter".into(),
+                            format!(
+                                "relation.type:is-preprint-of,relation.object:{}",
+                                targets[0]
+                            ),
+                        ),
+                        ("rows".into(), "100".into()),
+                        ("cursor".into(), cursor.clone()),
+                    ])
+                } else if single {
                     Request::CrossrefDoi(targets[0].clone())
                 } else {
                     Request::CrossrefWorks(vec![
@@ -127,7 +162,7 @@ impl Exact {
                     .as_millis() as u64;
                 let (items, total, next) = match response
                     .map_err(Problem::Transport)
-                    .and_then(|r| parse(r, targets.len() == 1))
+                    .and_then(|r| parse(r, single))
                 {
                     Ok(parsed) => parsed,
                     Err(problem) => {
@@ -148,8 +183,18 @@ impl Exact {
                     result.problems.push(Problem::NoProgress);
                     break;
                 }
-                let rows: Vec<_> = items.iter().map(|item| result.verify(item)).collect();
-                let progress = rows.iter().any(|r| r.evidence.is_some());
+                let before = seen.len();
+                let rows: Vec<_> = items
+                    .iter()
+                    .map(|item| {
+                        if self.reverse {
+                            result.verify_reverse(item, &targets[0], &mut seen)
+                        } else {
+                            result.verify(item)
+                        }
+                    })
+                    .collect();
+                let progress = seen.len() > before || rows.iter().any(|r| r.evidence.is_some());
                 emit(
                     &Page {
                         group,
@@ -178,7 +223,9 @@ impl Exact {
                 index += 1;
             }
             for t in &mut result.targets {
-                if t.status != LookupStatus::Matched {
+                if t.status != LookupStatus::Matched
+                    || (self.reverse && !result.problems.is_empty())
+                {
                     t.status = if result.problems.is_empty() {
                         LookupStatus::Empty
                     } else if result
@@ -233,6 +280,44 @@ fn parse(
 }
 
 impl Group {
+    fn verify_reverse(&mut self, item: &Value, target: &str, seen: &mut HashSet<String>) -> Row {
+        let identity = item["DOI"].as_str().and_then(doi);
+        let mut row = Row {
+            work_id: None,
+            doi: identity.clone(),
+            problem: None,
+            evidence: None,
+        };
+        let problem = match identity {
+            None => Problem::MissingDoi,
+            Some(key) if !seen.insert(key.clone()) => Problem::Duplicate,
+            Some(key) => {
+                let mut record = mapping::work(
+                    item,
+                    Observation {
+                        provider: "crossref".into(),
+                        record_id: key,
+                        observed_at: self.observed_at,
+                    },
+                );
+                record.lookups.clear();
+                if record.publication_type == Some(crate::library::PublicationType::Preprint)
+                    && record.published_dois.iter().any(|id| id == target)
+                {
+                    self.targets[0].status = LookupStatus::Matched;
+                    row.evidence = Some(record);
+                    return row;
+                }
+                Problem::UnexpectedDoi
+            }
+        };
+        if !self.problems.contains(&problem) {
+            self.problems.push(problem);
+        }
+        row.problem = Some(problem);
+        row
+    }
+
     fn verify(&mut self, item: &Value) -> Row {
         let identity = item["DOI"].as_str().and_then(doi);
         let mut evidence = None;
