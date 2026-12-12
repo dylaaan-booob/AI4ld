@@ -200,7 +200,7 @@ fn invalid_clients_are_disconnected_without_interrupting_an_active_run() {
             .unwrap();
         let mut version = [0];
         client.read_exact(&mut version).unwrap();
-        assert_eq!(version, [10]);
+        assert_eq!(version, [11]);
         client.write_all(payload).unwrap();
         if payload.len() == 3 {
             client.shutdown(std::net::Shutdown::Write).unwrap();

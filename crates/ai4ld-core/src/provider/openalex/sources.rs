@@ -75,6 +75,7 @@ fn parse_source(
         _ => (),
     }
     Ok(SourceEvidence {
+        registry_release: None,
         source: Source {
             id: id.clone(),
             name: native.display_name,
@@ -116,6 +117,8 @@ pub(crate) async fn fetch_sources(
         .unwrap_or_default()
         .as_millis() as u64;
     let mut report = SourceReport {
+        route: SourceRoute::Online,
+        registry_release: None,
         status: SourceStatus::Failed,
         problems: vec![],
         total: None,

@@ -49,6 +49,8 @@ pub enum ErrorKind {
     IndexUpdateFailed,
     LibraryStore,
     InvalidRegistry,
+    RegistryAccess,
+    RegistryChanged,
     UnsupportedRegistryFormat,
     PaperNotFound,
     SearchSessionNotFound,

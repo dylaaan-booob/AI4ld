@@ -99,6 +99,8 @@ pub struct LocationMatch {
 pub enum Problem {
     Transport(Failure),
     InvalidResponse,
+    InvalidRegistry,
+    UnsupportedRegistryFormat,
     TargetLost,
     TotalChanged,
     TotalExceeded,

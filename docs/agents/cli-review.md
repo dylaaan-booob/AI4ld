@@ -237,6 +237,25 @@ scripts/review-cli "$sha" --case openalex::count_guide_and_empty_journals_distin
 
 前三例离线。通过预置冷却核对真实 IPC 的限流失败和后台取消，另用受控 Works 响应验证跨进程回读分项、修改默认号码后的历史与删除保护。最后一例匿名按 Nature 两个号码查 2024 年 Works 总量，核对分项及候选，数量随服务更新。执行 `scripts/test-offline -p ai4ld-core --lib keyword_cases::count_` 验证原生请求、跨字段拆分、互斥和重叠、超时及异常计数、访问限制、取消、预算与执行器丢失。
 
+### 来源名录验收
+
+```sh
+scripts/review-cli "$sha" --case sources::source_registry_local_status_and_removal_need_no_service \
+  --case sources::source_registry_transfer_uses_its_own_cooldown_without_search_history \
+  --case sources::interrupting_a_registry_update_reports_cancellation_and_preserves_the_installation \
+  --case sources::source_registry_hits_keep_competing_ids_and_release_after_removal \
+  --case sources::invalid_registry_is_a_local_failure_and_keeps_previous_evidence_available
+```
+
+上述用例只使用隔离 HOME。预置冷却检查真实 IPC 的 `service_limit` 与 Ctrl-C 取消，受控下载提供与正式格式相同的小型数据库，随后通过真实 CLI 跨目录核对查找、历史、损坏和移除。按[名录构建说明](../../tools/registry/README.md)准备 2026-10-14 版，设置 `OPENALEX_REGISTRY` 为重建副本的绝对路径，再执行
+
+```sh
+scripts/review-cli "$sha" --case sources::rebuilt_source_registry_cli_uses_real_aliases_numbers_and_the_recorded_snapshot
+scripts/test-offline -p ai4ld-core --lib registry::installation -- --include-ignored
+```
+
+首条命令归档指定提交，后者使用当前工作树。整库通过受控传输安装。CLI 核对 Nature、中文别名、无号期刊、会议、共享号码和名录未命中后的在线受限结果。Core 另用只改版次的临时副本模拟前版，检查并发读取、错误清单与制品、重试、取消、替换和移除。未访问正式托管服务。
+
 ### 出版来源验收
 
 ```sh

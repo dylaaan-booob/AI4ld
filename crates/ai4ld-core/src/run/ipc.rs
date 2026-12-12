@@ -7,6 +7,7 @@ use crate::{
         sources::{SourceLookup, SourceReceipt, SourceResults},
     },
     provider::{CancellationToken, Coordinator, Wait},
+    registry::RegistryStatus,
     storage,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -35,7 +36,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 10;
+const VERSION: u8 = 11;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 const MAX_FRAME: usize = 4 * 1024 * 1024;
@@ -193,6 +194,7 @@ enum Request {
     Search { search_id: Uuid, background: bool },
     CancelSearch(Uuid),
     LookupSources(SourceLookup),
+    Registry(RegistryAction),
     Verify { session: Uuid, id: Uuid },
     Completion(Uuid),
     CancelCompletion(Uuid),
@@ -241,6 +243,7 @@ async fn request_socket(request: Request) -> io::Result<UnixStream> {
         request,
         Request::Start(_)
             | Request::LookupSources(_)
+            | Request::Registry(_)
             | Request::Search { .. }
             | Request::Completion(_)
             | Request::Verify { .. }
@@ -322,6 +325,26 @@ async fn handle(
                 }
             };
             searches.lock().await.remove(&search_id);
+            return timeout(HANDSHAKE, send(&mut socket, &reply?)).await?;
+        }
+        Request::Registry(action) => {
+            let wait = Wait::default();
+            let cancel = wait.cancel.clone();
+            let mut task = tokio::task::spawn_blocking(move || {
+                let registry = Library::local()?.source_registry();
+                let client = Coordinator::local()
+                    .map_err(|_| source_error(ErrorKind::Runtime, "无法创建名录下载客户端"))?;
+                tokio::runtime::Handle::current().block_on(async {
+                    match action {
+                        RegistryAction::Check => registry.check(&client, wait).await,
+                        RegistryAction::Update => registry.update(&client, wait).await,
+                    }
+                })
+            });
+            let reply = tokio::select! {
+                done=&mut task=>done,
+                _=socket.read_u8()=>{cancel.cancel();task.await},
+            };
             return timeout(HANDSHAKE, send(&mut socket, &reply?)).await?;
         }
         Request::LookupSources(lookup) => {
@@ -530,15 +553,63 @@ fn source_error(kind: ErrorKind, message: &str) -> Error {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub enum RegistryAction {
+    Check,
+    Update,
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn source_registry(action: RegistryAction) -> Result<RegistryStatus> {
+    let runtime = |e| {
+        source_error(
+            ErrorKind::Runtime,
+            "无法确认名录操作结果，请用 source registry status 复查",
+        )
+        .because(e)
+    };
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .map_err(runtime)?;
+    let mut socket = request_socket(Request::Registry(action))
+        .await
+        .map_err(runtime)?;
+    receive_interruptible(&mut socket, &mut interrupt)
+        .await
+        .map_err(runtime)?
+}
+
+async fn receive_interruptible<T: DeserializeOwned>(
+    socket: &mut UnixStream,
+    interrupt: &mut Signal,
+) -> io::Result<T> {
+    let (mut read, mut write) = socket.split();
+    let receive = receive::<T>(&mut read);
+    tokio::pin!(receive);
+    tokio::select! {
+        result = &mut receive => result,
+        _ = interrupt.recv() => {
+            let _ = write.shutdown().await;
+            receive.await
+        }
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn lookup_sources(lookup: SourceLookup) -> Result<Report<SourceResults>> {
     let lookup = lookup.checked()?;
     let socket_error = |e| source_error(ErrorKind::Runtime, "无法确认来源查找结果").because(e);
-    let mut socket = request_socket(Request::LookupSources(lookup))
-        .await
-        .map_err(socket_error)?;
-    let receipt: Result<SourceReceipt> = receive(&mut socket).await.map_err(socket_error)?;
-    let value = Library::local()?.read_sources(receipt?)?;
+    let lib = Library::local()?;
+    let receipt = if let Some(local) = lib.local_source_receipt(&lookup)? {
+        local
+    } else {
+        let mut socket = request_socket(Request::LookupSources(lookup))
+            .await
+            .map_err(socket_error)?;
+        receive::<Result<SourceReceipt>>(&mut socket)
+            .await
+            .map_err(socket_error)??
+    };
+    let value = lib.read_sources(receipt)?;
     let mut warnings = vec![];
     if let Some(problem) = value.report.problems.first() {
         let error = source_error(ErrorKind::SearchFailed, "未能完整查证出版来源")
@@ -584,16 +655,7 @@ pub async fn search(session_id: Uuid, query: Query, background: bool) -> Result<
             background,
         })
         .await?;
-        let (mut read, mut write) = socket.split();
-        let receive = receive::<Result<Summary>>(&mut read);
-        tokio::pin!(receive);
-        tokio::select! {
-            result = &mut receive => result,
-            _ = interrupt.recv() => {
-                let _ = write.shutdown().await;
-                receive.await
-            }
-        }
+        receive_interruptible::<Result<Summary>>(&mut socket, &mut interrupt).await
     }
     .await;
     drop(recording);
