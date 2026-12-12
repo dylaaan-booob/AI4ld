@@ -22,14 +22,16 @@ pub fn register_project(
     let main = repo
         .as_ref()
         .map_or(target.as_path(), |r| r.common.parent().unwrap());
-    if let Ok(default) = crate::research_dir()?.path.canonicalize()
-        && (default == target
-            || default == main
-            || repo.as_ref().is_some_and(|r| r.root == default))
-    {
+    let configured = crate::research_dir()?.path;
+    let default = crate::resolve_location(&configured).unwrap_or(configured);
+    let conflict = match &repo {
+        Some(repo) => default == target || default == main || default == repo.root,
+        None => default.starts_with(&target),
+    };
+    if conflict {
         return Err(Error::new(
             ErrorKind::ResearchDirRegistration,
-            "不能注册默认科研目录，请指定实际项目目录",
+            "不能注册默认科研目录或将其纳入新仓库，请指定实际项目目录",
             &default,
         ));
     }

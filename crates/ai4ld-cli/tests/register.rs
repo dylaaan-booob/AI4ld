@@ -365,3 +365,26 @@ fn inaccessible_git_metadata_does_not_make_subdirectories_available_for_initiali
     assert!(!s.path("main/sub/.git").exists());
     assert!(!s.path("main/config").exists());
 }
+
+#[test]
+fn initialization_cannot_enclose_the_configured_research_directory() {
+    let s = Sandbox::new();
+    assert!(
+        s.cli(".", &["config", "set", "research-dir", "Research/sub"])
+            .status
+            .success()
+    );
+    std::os::unix::fs::symlink("Research", s.path("alias")).unwrap();
+    s.failure(
+        ".",
+        &["project", "register", "alias"],
+        "research_dir_registration",
+    );
+    assert!(!s.path("Research/.git").exists());
+    assert!(!s.path("Research/WORKSPACE.md").exists());
+    let created = s.json(".", &["project", "create", "valid"]);
+    assert_eq!(
+        created["directory"],
+        json!(s.path("Research/sub/valid/main"))
+    );
+}

@@ -77,6 +77,11 @@ pub fn set_research_dir(directory: &Path, target: &Path) -> Result<PathBuf> {
     let mut settings = read(&path)?;
     fs::create_dir_all(&target).map_err(|e| Error::io(&target, e))?;
     let target = resolve_directory(&target)?;
+    // A project needs to create a directory here. Exercise that operation
+    // under the caller's actual permissions before publishing the setting.
+    tempfile::tempdir_in(&target)
+        .and_then(|probe| probe.close())
+        .map_err(|e| Error::io(&target, e))?;
     if settings.research_dir.as_ref() == Some(&target) {
         return Ok(target);
     }

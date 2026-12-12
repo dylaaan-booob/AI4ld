@@ -232,3 +232,20 @@ fn only_research_dir_is_supported_and_relative_paths_use_a_valid_directory() {
     let message = String::from_utf8(help.stdout).unwrap();
     assert!(message.contains("research-dir") && message.contains("相对路径"));
 }
+
+#[test]
+fn unwritable_research_directory_cannot_replace_a_working_location() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    let before = text(&s, &["config", "set", "research-dir", "safe"]);
+    let locked = s.path("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let error = s.failure(
+        ".",
+        &["config", "set", "research-dir", "locked"],
+        "io_error",
+    );
+    assert_eq!(error["path"], serde_json::json!(locked));
+    assert_eq!(text(&s, GET), before);
+}
