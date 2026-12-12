@@ -1083,3 +1083,124 @@ async fn a_key_and_doi_in_one_declaration_do_not_trigger_selection_verification(
         .value;
     assert!(selected[0].publication.is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn contradictory_ppr_group_preserves_independent_candidates_and_unbound_siblings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let rows = search(
+        &lib,
+        s,
+        &["PPR:PPR1", "PPR:PPR2"],
+        &[draft("PPR1", json!([])), draft("PPR2", json!([]))],
+    )
+    .await;
+    let original = lib
+        .search_results(rows.summary.search_id, false, Page::default())
+        .unwrap();
+    let ids = [
+        original[0].candidate_id.unwrap(),
+        original[1].candidate_id.unwrap(),
+    ];
+    lib.screen(s, Decision::Selected, &ids).await.unwrap();
+    lib.screen(s, Decision::Excluded, &ids[1..]).await.unwrap();
+    let mixed = core(
+        json!({"source":"PPR","id":"PPR1","title":"Changed","versionNumber":1,"versionList":{"version":[
+      {"source":"PPR","id":"PPR2","versionNumber":2},
+      {"source":"PPR","id":"PPR3","versionNumber":3}]}}),
+    );
+    let h = search(&lib, s, &["PPR:PPR1"], &[mixed]).await;
+    assert!(
+        lib.search_results(h.summary.search_id, false, Page::default())
+            .unwrap()[0]
+            .conflict
+            .is_some()
+    );
+    assert_eq!(lib.candidate(ids[1]).unwrap().decision, Decision::Excluded);
+    assert_eq!(lib.candidate(ids[0]).unwrap().decision, Decision::Selected);
+    assert_ne!(
+        lib.candidate(ids[0]).unwrap().candidate_id,
+        lib.candidate(ids[1]).unwrap().candidate_id
+    );
+    let later = search(&lib, s, &["PPR:PPR3"], &[draft("PPR3", json!([]))]).await;
+    assert_eq!(later.summary.new_candidates, 1);
+    assert!(lib.lookup("PPR:PPR3").unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn shared_pmid_from_late_evidence_survives_readmission_and_concurrent_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let rows = search(
+        &lib,
+        s,
+        &["PPR:PPR1", "PPR:PPR2"],
+        &[draft("PPR1", json!([])), draft("PPR2", json!([]))],
+    )
+    .await;
+    let original = lib
+        .search_results(rows.summary.search_id, false, Page::default())
+        .unwrap();
+    let ids = [
+        original[0].candidate_id.unwrap(),
+        original[1].candidate_id.unwrap(),
+    ];
+    lib.screen(s, Decision::Excluded, &ids[1..]).await.unwrap();
+    let mut peers = vec![];
+    for ppr in ["PPR1", "PPR2"] {
+        let session = lib.create_session(None).unwrap().session_id;
+        search(
+            &lib,
+            session,
+            &[&format!("PPR:{ppr}")],
+            &[draft(
+                ppr,
+                json!([{"type":"Preprint of","source":"MED","id":"123"}]),
+            )],
+        )
+        .await;
+        peers.push(session);
+    }
+    let select_one = |sid| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(select(&lib, sid))
+    };
+    let [a, b] = std::thread::scope(|scope| {
+        let left = scope.spawn(|| select_one(peers[0]));
+        let right = scope.spawn(|| select_one(peers[1]));
+        [left.join().unwrap(), right.join().unwrap()]
+    });
+    assert_eq!(a, b);
+    assert_eq!(lib.candidate(ids[0]).unwrap().decision, Decision::Excluded);
+    lib.delete(a, lib.delete_preview(a).unwrap().revision)
+        .unwrap();
+    let new = lib.screen(s, Decision::Selected, &ids).await.unwrap().value;
+    assert!(new[0].paper_id.is_some(), "{new:?}");
+    let p = lib.get("PPR:PPR1").unwrap();
+    assert_ne!(p.paper_id, a);
+    assert_eq!(p.preprints.len(), 2);
+    assert_eq!(p.title, "PPR1");
+    assert!(lib.lookup("pmid:123").unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_matching_efetch_doi_without_a_publication_role_cannot_join_two_preprints() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let [a, b] = separate_declarations(&lib, s).await;
+    let body=br#"<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>123</PMID><Article><ArticleTitle>Testing markers</ArticleTitle><ELocationID EIdType="doi">10.1234/Example</ELocationID></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>"#;
+    check_pair(&lib, s, a, body).await;
+    let done = lib.screen(s, Decision::Selected, &[a]).await.unwrap().value;
+    assert_eq!(
+        serde_json::to_value(&done[0]).unwrap()["publication"]["reason"],
+        "missing_article_role"
+    );
+    assert!(lib.lookup("pmid:123").unwrap().is_none());
+    assert_eq!(lib.candidate(b).unwrap().decision, Decision::Pending);
+}

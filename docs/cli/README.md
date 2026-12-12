@@ -430,7 +430,7 @@ Europe PMC 的 `Preprint of` 及跨阶段版本列表可指明正式目标，`Pr
 
 预印本声明的正式版 DOI 见 `published_dois`，正式 PMID 和 PMCID 见 `published_ids`，正式版声明的预印本见 `bibliography.has_preprints`。声明本身不占用目标标识。多条有可靠直接身份的预印本明确指向同一正式 DOI、PMID 或 PMCID 且没有冲突时，即可共用 UUID 和笔记，正式记录取得前仍不能用声明中的标识定位文献。共同发表不能证明预印本互为修订或内容相同。若存在竞争声明、版本冲突或多个已有 UUID，文献库保留原有归属。
 
-一条声明可同时给出正式 DOI 和 PMID。若不同声明各自只给其中一项，在同一调查或文献库中有相同来源身份或规范化题名等配对线索时，选入前可按 PMID 定向请求 PubMed EFetch。内部核验不新增 Search。`publication.status` 为 `verified` 表示查回正式记录且自身 DOI 相同，`distinct` 表示两篇预印本对应的正式 DOI 不同。`unresolved` 的 `reason` 区分查询不可用（`efetch_unavailable`）、缺少自身 DOI（`missing_article_doi`）和核验未完成（`verification_incomplete`）。关系未决时合格记录可独立收录，日后可能发生 UUID 冲突。角色矛盾或多个已有 UUID 时不自动合并。
+一条声明可同时给出正式 DOI 和 PMID。若不同声明各自只给其中一项，在同一调查或文献库中有相同来源身份或规范化题名等配对线索时，选入前可按 PMID 定向请求 PubMed EFetch。内部核验不新增 Search。`publication.status` 为 `verified` 表示查回正式记录且自身 DOI 相同，`distinct` 表示两篇预印本对应的正式 DOI 不同。`unresolved` 的 `reason` 区分查询不可用（`efetch_unavailable`）、缺少自身 DOI（`missing_article_doi`）、缺少正式出版角色（`missing_article_role`）和核验未完成（`verification_incomplete`）。关系未决时合格记录可独立收录，日后可能发生 UUID 冲突。角色矛盾或多个已有 UUID 时不自动合并。
 
 arXiv 各修订定位同一预印本。`bibliography_revision` 标明当前书目所据的修订。新版书目缺少的摘要或完整作者不会从旧版补入，单独出现的较高版本号和晚到的旧版也不会替换当前书目。`published` 提供首发证据，`updated` 对应实际返回的修订。新版更正首发日期后会重新计算时间线，旧依据标记为 `corrected_by_source`。不会按编号推造 DataCite DOI，也不会仅凭首发日期补入 v1。
 

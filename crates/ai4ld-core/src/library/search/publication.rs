@@ -211,7 +211,7 @@ pub(super) fn verified(
         });
         return Ok(None);
     };
-    if article.publication_type != Some(PublicationType::Journal)
+    if article.publication_type == Some(PublicationType::Preprint)
         || article.discovery.pmid.as_ref() != Some(&plan.pmid)
     {
         return Ok(Some(IdentityConflict {
@@ -226,6 +226,13 @@ pub(super) fn verified(
         });
         return Ok(None);
     };
+    if article.publication_type != Some(PublicationType::Journal) {
+        receipt.publication = Some(Unresolved {
+            reason: "missing_article_role",
+            problem: None,
+        });
+        return Ok(None);
+    }
     if doi != &plan.doi {
         if plan.owners[0].0 == plan.owners[1].0 {
             return Ok(Some(IdentityConflict {

@@ -133,11 +133,20 @@ fn article(node: Node, at: u64) -> Option<Evidence> {
             }
         }
     }
-    e.publication_type = Some(if preprint {
-        PublicationType::Preprint
+    e.publication_type = if preprint {
+        Some(PublicationType::Preprint)
+    } else if !e.has_preprints.is_empty()
+        || child(article, "Journal").is_some()
+        || child(article, "PublicationTypeList").is_some_and(|list| {
+            children(list, "PublicationType")
+                .filter_map(text)
+                .any(|t| t.eq_ignore_ascii_case("Journal Article"))
+        })
+    {
+        Some(PublicationType::Journal)
     } else {
-        PublicationType::Journal
-    });
+        None
+    };
     if let Some(data) = child(node, "PubmedData") {
         for list in children(data, "ArticleIdList") {
             for id in children(list, "ArticleId") {

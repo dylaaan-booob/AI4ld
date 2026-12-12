@@ -439,7 +439,26 @@ pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Eviden
                     .get_or_insert(library::PublicationType::Preprint);
             }
             if ids.contains(&source) {
+                if !reverse && let Identifier::Pmid(value) | Identifier::Pmcid(value) = &target {
+                    let link = library::Relation {
+                        kind: "PreprintOf".into(),
+                        namespace: if matches!(target, Identifier::Pmid(_)) {
+                            "pmid"
+                        } else {
+                            "pmcid"
+                        }
+                        .into(),
+                        target: value.clone(),
+                    };
+                    if !record.relations.contains(&link) {
+                        record.relations.push(link);
+                    }
+                    continue;
+                }
                 let key = match &target {
+                    Identifier::Pmid(id) => format!("pmid:{id}"),
+                    Identifier::Pmcid(id) => format!("pmcid:{id}"),
+                    Identifier::EuropePmc(id) if reverse => format!("europe_pmc:{id}"),
                     Identifier::Doi(doi) => doi.clone(),
                     Identifier::Arxiv(id) => format!("arxiv:{id}"),
                     _ => continue,

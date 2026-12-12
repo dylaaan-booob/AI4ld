@@ -836,7 +836,8 @@ fn discover(
     verified: Option<Uuid>,
 ) -> rusqlite::Result<(Uuid, bool, Option<IdentityConflict>)> {
     let mut related = verified.into_iter().collect::<Vec<_>>();
-    for key in ids {
+    let mut primary = verified;
+    for (index, key) in ids.iter().enumerate() {
         if let Some(id) = db
             .query_row(
                 "SELECT current_id FROM candidate_identities
@@ -847,6 +848,9 @@ fn discover(
             )
             .optional()?
         {
+            if index == 0 {
+                primary = Some(id);
+            }
             related.push(id);
         }
     }
@@ -884,6 +888,12 @@ fn discover(
             }
         }
     }
+    // Preserve the conflicting occurrence for review without joining
+    // decisions or installing any of the disputed aliases.
+    let disputed = record.is_none() || conflict.is_some();
+    if disputed {
+        related = primary.into_iter().collect();
+    }
     related.sort_unstable();
     related.dedup();
     let mut id = related.first().copied().unwrap_or_else(Uuid::new_v4);
@@ -899,13 +909,19 @@ fn discover(
         params![id,session,encode(&Decision::Pending)?,result],
     )?;
     }
-    for key in ids {
+    let keys = if disputed {
+        ids.first().map_or(&[][..], std::slice::from_ref)
+    } else {
+        ids
+    };
+    for key in keys {
         db.execute(
             "INSERT OR IGNORE INTO candidate_identities (session_id,identity,candidate_id) VALUES (?1,?2,?3)",
             params![session, key, id],
         )?;
     }
     if let Some(e) = record
+        && !disputed
         && !ids.is_empty()
     {
         screening::index_versions(db, session, id, e)?;
