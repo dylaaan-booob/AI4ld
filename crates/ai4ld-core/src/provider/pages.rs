@@ -95,6 +95,7 @@ pub enum Problem {
     TotalChanged,
     TotalExceeded,
     NoProgress,
+    NativeWindow,
     Duplicate,
     LocationOnly,
     TimedOut,

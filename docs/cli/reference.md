@@ -487,7 +487,7 @@ Usage: ai4ld search [OPTIONS] <COMMAND>
 Commands:
   guide       查看各提供方可用的查询条件、范围和限制
   session     管理本机跨项目的文献调查
-  keyword     按指定出版范围检索 OpenAlex Works
+  keyword     按出版范围检索 OpenAlex Works，或按原生表达式、类别和提交日期检索 arXiv
   exact       精查一个或多个 DOI、OpenAlex Work ID、arXiv 预印本或 PMLR 文章，不应用关注来源范围
   citation    查询 OpenAlex 或 OpenCitations 引用关系。OpenCitations 仅记录关系，端点可另行精查
   related     查询 OpenAlex 相关 Works，仅表示相似性
@@ -639,9 +639,9 @@ Options:
 ## `ai4ld search keyword`
 
 ```text
-按指定出版范围检索 OpenAlex Works
+按出版范围检索 OpenAlex Works，或按原生表达式、类别和提交日期检索 arXiv
 
-Usage: ai4ld search keyword [OPTIONS] --provider <PROVIDER> --scope <SCOPE> <SESSION_ID>
+Usage: ai4ld search keyword [OPTIONS] --provider <PROVIDER> <SESSION_ID>
 
 Arguments:
   <SESSION_ID>
@@ -654,10 +654,25 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: openalex]
+          [possible values: openalex, arxiv]
 
       --scope <SCOPE>
+          OpenAlex 必填。arXiv 固定检索预印本
+
           [possible values: journal, conference, preprint]
+
+      --category <CATEGORY>
+          arXiv 类别，例如 cs.LG。可单独查询，不自动套用关注来源
+
+      --sort-by <SORT_BY>
+          arXiv 原生排序字段
+
+          [possible values: relevance, lastUpdatedDate, submittedDate]
+
+      --sort-order <SORT_ORDER>
+          arXiv 原生排序方向
+
+          [possible values: ascending, descending]
 
       --issn [<ISSN>...]
           期刊 ISSN 或 eISSN，省略用配置，显式空列表不发请求
@@ -666,16 +681,16 @@ Options:
           会议范围需显式指定已配置的 OpenAlex Source ID
 
       --search <SEARCH>
-          Works 原生文本检索，支持大写 AND、OR、NOT
+          OpenAlex 文本检索，或 arXiv 原生表达式（支持 ti:、au:、AND、OR、ANDNOT）
 
       --search-exact <SEARCH_EXACT>
-          保留词形，支持布尔式和通配符
+          仅 OpenAlex，保留词形，支持布尔式和通配符
 
       --from <YYYY-MM-DD>
-          出版日期下界，含当日
+          出版日期下界，arXiv 按 GMT 提交日期，含当日
 
       --to <YYYY-MM-DD>
-          出版日期上界，含当日
+          出版日期上界，arXiv 按 GMT 提交日期，含当日
 
       --keyword-id <KEYWORD_ID>...
 
@@ -690,7 +705,7 @@ Options:
           OpenAlex 原生排序，多键以逗号分隔
 
       --limit <LIMIT>
-          跨组原始行数上限，省略则持续翻页
+          跨页、跨组原始行数上限，省略则持续翻页。arXiv 原生窗口为 30000 条
 
       --background
           执行服务接管后返回检索身份，默认同步等待
@@ -1569,7 +1584,7 @@ Options:
 Usage: ai4ld config sources [OPTIONS] <COMMAND>
 
 Commands:
-  show  读取期刊和会议的关注来源
+  show  读取期刊、会议和预印本类别等关注来源
   set   替换指定的列表，选项后不提供值表示清空该列表
   help  Print this message or the help of the given subcommand(s)
 
@@ -1586,7 +1601,7 @@ Options:
 ## `ai4ld config sources show`
 
 ```text
-读取期刊和会议的关注来源
+读取期刊、会议和预印本类别等关注来源
 
 Usage: ai4ld config sources show [OPTIONS]
 
@@ -1618,6 +1633,9 @@ Options:
 
       --conference [<CONFERENCE>...]
           会议的 OpenAlex Source ID
+
+      --arxiv [<ARXIV>...]
+          arXiv 关注类别，例如 cs.LG。检索时用 --category 显式选择
 
   -h, --help
           Print help

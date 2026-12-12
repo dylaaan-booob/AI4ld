@@ -1,5 +1,6 @@
+use super::super::{invalid, valid_date};
 use super::*;
-use crate::{Error, ErrorKind, Sources, library::normalize_issn, normalized};
+use crate::{Sources, library::normalize_issn, normalized};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -33,18 +34,6 @@ pub(crate) struct KeywordPlan {
     filters: Vec<(Scope, String)>,
     params: Vec<(String, String)>,
     limit: Option<u64>,
-}
-
-fn invalid(message: &str) -> Error {
-    Error {
-        kind: ErrorKind::InvalidQuery,
-        message: message.into(),
-        path: None,
-        cause: None,
-        run_id: None,
-        search_id: None,
-        completion_id: None,
-    }
 }
 
 impl Scope {
@@ -322,23 +311,6 @@ fn verify(item: &Value, id: &str, at: u64, scope: &Scope) -> Row {
     row.problem = truncated.then_some(Problem::IncompleteWork);
     row.evidence = Some(evidence);
     row
-}
-
-fn valid_date(text: &str) -> bool {
-    let parts: Vec<_> = text.split('-').collect();
-    let [y, m, d] = parts.as_slice() else {
-        return false;
-    };
-    y.len() == 4
-        && m.len() == 2
-        && d.len() == 2
-        && parts.iter().all(|s| s.bytes().all(|b| b.is_ascii_digit()))
-        && crate::library::EventDate::Day(
-            y.parse().unwrap_or(0),
-            m.parse().unwrap_or(0),
-            d.parse().unwrap_or(0),
-        )
-        .valid()
 }
 
 // https://help.openalex.org/api/searching/ distinguishes punctuation in

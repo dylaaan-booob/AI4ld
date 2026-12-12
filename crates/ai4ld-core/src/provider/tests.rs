@@ -639,3 +639,31 @@ async fn arxiv_exact_shares_only_identical_targets_and_serializes_every_revision
     reply.send(Ok(response(200, b"v2"))).unwrap();
     assert_eq!(next.await.unwrap().unwrap().body, "v2");
 }
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_keyword_has_no_credentials_and_never_shares_an_inflight_feed() {
+    let app = tempfile::tempdir().unwrap();
+    let (c, mut wire) = controlled(app.path());
+    let invalid = Request::ArxivKeyword(vec![("api_key".into(), "bad".into())]);
+    assert_eq!(
+        timeout(Duration::from_secs(1), c.execute(invalid, Wait::default())).await,
+        Ok(Err(Failure::InvalidRequest))
+    );
+    let launch = || {
+        let c = c.clone();
+        let request = Request::ArxivKeyword(vec![("search_query".into(), "cat:cs.LG".into())]);
+        tokio::spawn(async move { c.execute(request, Wait::default()).await })
+    };
+    let first = launch();
+    let (_, reply) = wire.recv().await.unwrap();
+    let second = launch();
+    assert!(timeout(Duration::from_secs(4), wire.recv()).await.is_err());
+    reply.send(Ok(response(200, b"first"))).unwrap();
+    assert_eq!(first.await.unwrap().unwrap().body, "first");
+    let (_, reply) = timeout(Duration::from_secs(1), wire.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    reply.send(Ok(response(200, b"second"))).unwrap();
+    assert_eq!(second.await.unwrap().unwrap().body, "second");
+}

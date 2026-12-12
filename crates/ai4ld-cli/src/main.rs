@@ -180,16 +180,19 @@ enum Worktree {
 
 #[derive(Subcommand)]
 enum Sources {
-    /// 读取期刊和会议的关注来源
+    /// 读取期刊、会议和预印本类别等关注来源
     Show,
     /// 替换指定的列表，选项后不提供值表示清空该列表
     Set {
         /// 期刊的 ISSN 或 eISSN
-        #[arg(long,num_args=0..,required_unless_present="conference")]
+        #[arg(long,num_args=0..,required_unless_present_any=["conference","arxiv"])]
         issn: Option<Vec<String>>,
         /// 会议的 OpenAlex Source ID
         #[arg(long,num_args=0..)]
         conference: Option<Vec<String>>,
+        /// arXiv 关注类别，例如 cs.LG。检索时用 --category 显式选择
+        #[arg(long,num_args=0..)]
+        arxiv: Option<Vec<String>>,
     },
 }
 
@@ -348,8 +351,12 @@ fn main() -> ExitCode {
             };
             let result = match config {
                 Config::Sources(Sources::Show) => return print_value(core::sources()),
-                Config::Sources(Sources::Set { issn, conference }) => {
-                    return print_value(core::set_sources(issn, conference));
+                Config::Sources(Sources::Set {
+                    issn,
+                    conference,
+                    arxiv,
+                }) => {
+                    return print_value(core::set_sources(issn, conference, arxiv));
                 }
                 Config::Provider(command) => return print_value(command.execute()),
                 Config::Get {

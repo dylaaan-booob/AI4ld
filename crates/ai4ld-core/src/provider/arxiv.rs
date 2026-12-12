@@ -8,6 +8,10 @@ use std::{collections::HashSet, time::SystemTime};
 pub(crate) const EMPTY:&[u8]=br#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:os="http://a9.com/-/spec/opensearch/1.1/">
   <os:totalResults>0</os:totalResults><os:startIndex>0</os:startIndex><os:itemsPerPage>10</os:itemsPerPage></feed>"#;
 
+mod keyword;
+pub use keyword::Keyword;
+pub(crate) use keyword::{KeywordPlan, category};
+
 const ATOM: &str = "http://www.w3.org/2005/Atom";
 const OS: &str = "http://a9.com/-/spec/opensearch/1.1/";
 
@@ -170,7 +174,10 @@ fn entry_id(node: Node<'_, '_>) -> Option<Key> {
     Key::parse(&id)
 }
 
-fn exact(root: Node<'_, '_>, keys: &[Key], group: &mut Group) -> Result<Vec<Row>, Problem> {
+fn atom_page<'a>(
+    root: Node<'a, 'a>,
+    group: &mut Group,
+) -> Result<(Vec<Node<'a, 'a>>, u64, u64, u64), Problem> {
     if !root.has_tag_name((ATOM, "feed")) {
         return Err(Problem::InvalidResponse);
     }
@@ -178,18 +185,31 @@ fn exact(root: Node<'_, '_>, keys: &[Key], group: &mut Group) -> Result<Vec<Row>
         .children()
         .filter(|c| c.has_tag_name((ATOM, "entry")))
         .collect::<Vec<_>>();
-    group.retrieved = entries.len() as u64;
+    group.retrieved += entries.len() as u64;
     let number = |name| {
         field(root, OS, name)
+            .filter(|v| v.bytes().all(|c| c.is_ascii_digit()))
             .and_then(|v| v.parse::<u64>().ok())
             .ok_or(Problem::InvalidResponse)
     };
     let total = number("totalResults")?;
-    if number("startIndex")? != 0
-        || number("itemsPerPage")? < total
-        || total != group.retrieved
-        || total > keys.len() as u64
+    if entries
+        .iter()
+        .any(|e| field(*e, ATOM, "id").is_some_and(|id| id.contains("arxiv.org/api/errors")))
     {
+        return Err(Problem::InvalidResponse);
+    }
+    Ok((
+        entries,
+        total,
+        number("startIndex")?,
+        number("itemsPerPage")?,
+    ))
+}
+
+fn exact(root: Node<'_, '_>, keys: &[Key], group: &mut Group) -> Result<Vec<Row>, Problem> {
+    let (entries, total, start, size) = atom_page(root, group)?;
+    if start != 0 || size < total || total != group.retrieved || total > keys.len() as u64 {
         return Err(Problem::InvalidResponse);
     }
     group.total = Some(total);

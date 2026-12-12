@@ -13,7 +13,7 @@ pub enum Search {
     /// 管理本机跨项目的文献调查
     #[command(subcommand)]
     Session(Session),
-    /// 按指定出版范围检索 OpenAlex Works
+    /// 按出版范围检索 OpenAlex Works，或按原生表达式、类别和提交日期检索 arXiv
     Keyword(Box<KeywordArgs>),
     /// 精查一个或多个 DOI、OpenAlex Work ID、arXiv 预印本或 PMLR 文章，不应用关注来源范围
     Exact {
@@ -278,26 +278,36 @@ impl From<Pagination> for Page {
 #[derive(clap::Args)]
 pub struct KeywordArgs {
     session_id: Uuid,
-    #[arg(long,value_parser=["openalex"])]
+    #[arg(long,value_parser=["openalex","arxiv"])]
     provider: String,
-    #[arg(long,value_parser=["journal","conference","preprint"])]
-    scope: String,
+    /// OpenAlex 必填。arXiv 固定检索预印本
+    #[arg(long,value_parser=["journal","conference","preprint"],required_if_eq("provider","openalex"))]
+    scope: Option<String>,
+    /// arXiv 类别，例如 cs.LG。可单独查询，不自动套用关注来源
+    #[arg(long)]
+    category: Option<String>,
+    /// arXiv 原生排序字段
+    #[arg(long,value_parser=["relevance","lastUpdatedDate","submittedDate"])]
+    sort_by: Option<String>,
+    /// arXiv 原生排序方向
+    #[arg(long,value_parser=["ascending","descending"])]
+    sort_order: Option<String>,
     /// 期刊 ISSN 或 eISSN，省略用配置，显式空列表不发请求
     #[arg(long,num_args=0..)]
     issn: Option<Vec<String>>,
     /// 会议范围需显式指定已配置的 OpenAlex Source ID
     #[arg(long,num_args=1..)]
     source_id: Vec<String>,
-    /// Works 原生文本检索，支持大写 AND、OR、NOT
+    /// OpenAlex 文本检索，或 arXiv 原生表达式（支持 ti:、au:、AND、OR、ANDNOT）
     #[arg(long, conflicts_with = "search_exact")]
     search: Option<String>,
-    /// 保留词形，支持布尔式和通配符
+    /// 仅 OpenAlex，保留词形，支持布尔式和通配符
     #[arg(long)]
     search_exact: Option<String>,
-    /// 出版日期下界，含当日
+    /// 出版日期下界，arXiv 按 GMT 提交日期，含当日
     #[arg(long, value_name = "YYYY-MM-DD")]
     from: Option<String>,
-    /// 出版日期上界，含当日
+    /// 出版日期上界，arXiv 按 GMT 提交日期，含当日
     #[arg(long, value_name = "YYYY-MM-DD")]
     to: Option<String>,
     #[arg(long,num_args=1..)]
@@ -309,7 +319,7 @@ pub struct KeywordArgs {
     /// OpenAlex 原生排序，多键以逗号分隔
     #[arg(long)]
     sort: Option<String>,
-    /// 跨组原始行数上限，省略则持续翻页
+    /// 跨页、跨组原始行数上限，省略则持续翻页。arXiv 原生窗口为 30000 条
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
     limit: Option<u64>,
     /// 执行服务接管后返回检索身份，默认同步等待
@@ -322,7 +332,47 @@ impl KeywordArgs {
         self,
     ) -> ai4ld_core::Result<ai4ld_core::Report<ai4ld_core::library::search::Summary>> {
         use ai4ld_core::provider::openalex::{Keyword, Scope};
-        let scope = match self.scope.as_str() {
+        use clap::CommandFactory;
+        if self.provider == "arxiv" {
+            if self
+                .scope
+                .as_deref()
+                .is_some_and(|scope| scope != "preprint")
+                || self.issn.is_some()
+                || !self.source_id.is_empty()
+                || self.search_exact.is_some()
+                || !self.keyword_id.is_empty()
+                || !self.topic_id.is_empty()
+                || !self.primary_topic_id.is_empty()
+                || self.sort.is_some()
+            {
+                crate::Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "arXiv 不接受期刊、会议或 OpenAlex 专用条件",
+                    )
+                    .exit()
+            }
+            let query = Query::ArxivKeyword(Box::new(ai4ld_core::provider::arxiv::Keyword {
+                search: self.search,
+                category: self.category,
+                from: self.from,
+                to: self.to,
+                sort_by: self.sort_by,
+                sort_order: self.sort_order,
+                limit: self.limit,
+            }));
+            return ai4ld_core::run::search(self.session_id, query, self.background);
+        }
+        if self.category.is_some() || self.sort_by.is_some() || self.sort_order.is_some() {
+            crate::Cli::command()
+                .error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "OpenAlex 不接受 --category、--sort-by 或 --sort-order",
+                )
+                .exit()
+        }
+        let scope = match self.scope.as_deref().unwrap_or_default() {
             "journal" if self.source_id.is_empty() => Scope::Journal { issn: self.issn },
             "conference" if self.issn.is_none() && !self.source_id.is_empty() => {
                 Scope::Conference {
@@ -399,6 +449,13 @@ impl Search {
                     "scope":"按单个种子读取 OpenAlex related_works，不限制出版来源",
                     "execution":"默认同步，取得全部推荐。--limit 按原始顺序限制关系数，用 search relations 核对端点",
                     "limitations":"最多 10 个相似 Work。相似性不能证明引用或版本关系"
+                },{
+                    "provider":"arxiv","kind":"keyword","any_of":["search","category","from","to"],
+                    "usage":"search keyword <SESSION_ID> --provider arxiv [--search EXPR] [--category CATEGORY] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--sort-by relevance|lastUpdatedDate|submittedDate] [--sort-order ascending|descending] [--limit N] [--background]",
+                    "scope":"仅预印本。至少指定表达式、类别或提交日期之一。类别如 cs.LG，可用 config sources set --arxiv 保存，检索时须显式选择",
+                    "filters":"支持 ti:、au:、abs: 等字段和 AND、OR、ANDNOT。整段表达式加括号与 cat: 和 submittedDate 取交集。GMT 日期上下界均含当日",
+                    "execution":"公开 Atom，无需凭据。默认同步，单连接且请求间隔至少三秒。按原生顺序取回，--limit 按原始条目计数，重复和异常条目也占名额",
+                    "limitations":"省略限量时持续翻页，原生窗口为 30000 条。用 search show 查看实际条件、上游总量和分页问题。按编号及修订可另发 search exact"
                 },{
                     "provider":"arxiv","kind":"exact","required":["id"],
                     "usage":"search exact <SESSION_ID> --provider arxiv --id <ID>... [--background]",

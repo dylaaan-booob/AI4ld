@@ -310,3 +310,31 @@ fn updating_sources_preserves_unrelated_keys_in_the_same_table() {
     );
     assert!(fs::read_to_string(path).unwrap().contains("other = 42"));
 }
+
+#[test]
+fn arxiv_source_settings_keep_native_categories_and_other_sources_independent() {
+    let s = Sandbox::new();
+    let set = ["config", "sources", "set"];
+    s.json(
+        ".",
+        &[
+            &set[..],
+            &["--arxiv", "cs.LG", "cond-mat", "physics.data-an", "cs.LG"],
+        ]
+        .concat(),
+    );
+    let shown = s.json(".", &[&set[..], &["--issn", "0028-0836"]].concat());
+    assert_eq!(
+        shown["arxiv"],
+        serde_json::json!(["cs.LG", "cond-mat", "physics.data-an"])
+    );
+    s.failure(
+        ".",
+        &[&set[..], &["--arxiv", "cs.LG OR cat:cs.AI"]].concat(),
+        "config_error",
+    );
+    assert_eq!(s.json(".", &["config", "sources", "show"]), shown);
+    let cleared = s.json(".", &[&set[..], &["--arxiv"]].concat());
+    assert_eq!(cleared["issn"], shown["issn"]);
+    assert!(cleared["arxiv"].is_null());
+}
