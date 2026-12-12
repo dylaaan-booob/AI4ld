@@ -132,17 +132,17 @@ impl Default for Page {
     }
 }
 
-fn encode(value: &impl Serialize) -> rusqlite::Result<String> {
+pub(super) fn encode(value: &impl Serialize) -> rusqlite::Result<String> {
     serde_json::to_string(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
-fn decode<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
+pub(super) fn decode<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
     serde_json::from_str(&row.get::<_, String>(index)?).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
     })
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     std::time::SystemTime::UNIX_EPOCH
         .elapsed()
         .unwrap_or_default()
@@ -284,7 +284,10 @@ impl Library {
     }
 
     fn claim_search(&self, summary: &Summary) -> Result<tempfile::NamedTempFile> {
-        let path = self.search_owner(summary);
+        self.claim_owner(self.search_owner(summary))
+    }
+
+    pub(super) fn claim_owner(&self, path: std::path::PathBuf) -> Result<tempfile::NamedTempFile> {
         let file = fs::File::options()
             .write(true)
             .create_new(true)
@@ -296,18 +299,11 @@ impl Library {
         Ok(tempfile::NamedTempFile::from_parts(file, path))
     }
 
-    // Ownership precedes publication and lasts through the last commit. A dead
-    // executor cannot be replaced for this search, even by a new runtime.
-    fn reconcile_search(&self, summary: &mut Summary) -> Result<bool> {
-        if !matches!(summary.state, State::Recorded | State::Running) {
-            return Ok(false);
-        }
-        let id = summary.search_id;
-        let path = self.search_owner(summary);
+    pub(super) fn owner_lost(&self, path: &std::path::Path) -> Result<bool> {
         match fs::File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
+            .open(path)
         {
             Ok(file) => match file.try_lock_shared() {
                 Err(fs::TryLockError::WouldBlock) => return Ok(false),
@@ -316,6 +312,20 @@ impl Library {
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(self.problem(e)),
+        }
+        Ok(true)
+    }
+
+    // Ownership precedes publication and lasts through the last commit. A dead
+    // executor cannot be replaced for this search, even by a new runtime.
+    fn reconcile_search(&self, summary: &mut Summary) -> Result<bool> {
+        if !matches!(summary.state, State::Recorded | State::Running) {
+            return Ok(false);
+        }
+        let id = summary.search_id;
+        let path = self.search_owner(summary);
+        if !self.owner_lost(&path)? {
+            return Ok(false);
         }
         // Settlement may have won between reading the first snapshot and checking the lock.
         let mut db = self
@@ -671,6 +681,7 @@ impl Query {
                 path: None,
                 cause: None,
                 run_id: None,
+                completion_id: None,
                 search_id: None,
             }),
         }

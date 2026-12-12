@@ -17,7 +17,10 @@ use std::{
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 pub use files::{Association, Current, FilePlan, ManagedCopy, Phase, attach};
-pub use ipc::{SERVICE_MODE, cancel_search, search, serve, wait_search};
+pub use ipc::{
+    SERVICE_MODE, cancel_completion, cancel_search, complete, deliver_completion, search, serve,
+    wait_completion, wait_search,
+};
 pub use logs::{LogStatus, LogStream, Logs, read_log};
 pub use snapshot::{Snapshot, snapshot};
 pub use uuid::Uuid as RunId;
@@ -37,7 +40,7 @@ struct Submission {
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Receipt {
-    Existing(Status),
+    Existing(Box<Status>),
     Started { run_id: String },
 }
 
@@ -86,6 +89,7 @@ impl Status {
                     path: None,
                     cause: None,
                     run_id: Some(self.run_id.clone()),
+                    completion_id: None,
                     search_id: None,
                 });
                 State::StartFailed
@@ -260,6 +264,7 @@ async fn wait_for(
             path: None,
             cause: None,
             run_id: Some(run_id.to_string()),
+            completion_id: None,
             search_id: None,
         })
     };
@@ -286,6 +291,7 @@ pub fn stop(id: &str, force: bool) -> Result<Report<StopReceipt>> {
             path: None,
             cause: Some(err.to_string()),
             run_id: Some(id.to_string()),
+            completion_id: None,
             search_id: None,
         })??;
         reply.value.accepted = accepted.value;

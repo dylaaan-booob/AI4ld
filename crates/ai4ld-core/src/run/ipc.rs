@@ -2,7 +2,7 @@ use super::{Receipt, RunId, State, Status, Submission, runtime};
 use crate::{
     Error, ErrorKind, Report, Result,
     library::{
-        Library,
+        Library, completion,
         search::{Delivery, Query, State as SearchState, Summary},
     },
     provider::{CancellationToken, Coordinator, Wait},
@@ -34,7 +34,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 7;
+const VERSION: u8 = 8;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 const MAX_FRAME: usize = 4 * 1024 * 1024;
@@ -191,6 +191,8 @@ enum Request {
     Start(Box<Submission>),
     Search { search_id: Uuid, background: bool },
     CancelSearch(Uuid),
+    Completion(Uuid),
+    CancelCompletion(Uuid),
     Wait(RunId),
     Stop(RunId, bool),
 }
@@ -232,18 +234,22 @@ pub(super) async fn stop(id: RunId, force: bool) -> io::Result<Result<Report<boo
 }
 
 async fn request_socket(request: Request) -> io::Result<UnixStream> {
-    let start_service = matches!(request, Request::Start(_) | Request::Search { .. });
+    let start_service = matches!(
+        request,
+        Request::Start(_) | Request::Search { .. } | Request::Completion(_)
+    );
     let mut socket = timeout(HANDSHAKE, connect(&socket_path()?, start_service)).await??;
     timeout(HANDSHAKE, send(&mut socket, &request)).await??;
     Ok(socket)
 }
 
-type ActiveSearches = Arc<Mutex<HashMap<Uuid, CancellationToken>>>;
+type ActiveRequests = Arc<Mutex<HashMap<Uuid, CancellationToken>>>;
 
 async fn handle(
     mut socket: UnixStream,
     runs: ActiveRuns,
-    searches: ActiveSearches,
+    searches: ActiveRequests,
+    completions: ActiveRequests,
 ) -> io::Result<()> {
     check_peer(&socket)?;
     let request: Request = timeout(HANDSHAKE, async {
@@ -297,6 +303,49 @@ async fn handle(
             };
             searches.lock().await.remove(&search_id);
             return timeout(HANDSHAKE, send(&mut socket, &reply?)).await?;
+        }
+        Request::Completion(id) => {
+            let (accepted, receipt) = tokio::sync::oneshot::channel();
+            let wait = Wait::default();
+            {
+                let mut active = completions.lock().await;
+                let std::collections::hash_map::Entry::Vacant(entry) = active.entry(id) else {
+                    return Err(io::Error::other("补全正在执行"));
+                };
+                entry.insert(wait.cancel.clone());
+            }
+            let task = tokio::task::spawn_blocking(move || {
+                let lib = Library::local()?;
+                let client = Coordinator::local().map_err(|_| {
+                    completion_error(id, ErrorKind::Runtime, "无法创建 Provider 客户端")
+                })?;
+                tokio::runtime::Handle::current().block_on(lib.run_completion(
+                    id,
+                    &client,
+                    wait,
+                    || {
+                        let _ = accepted.send(());
+                    },
+                ))
+            });
+            let reply = if receipt.await.is_ok() {
+                let sent = timeout(HANDSHAKE, send(&mut socket, &Result::Ok(()))).await;
+                let _ = task.await;
+                sent
+            } else {
+                let result = task.await;
+                completions.lock().await.remove(&id);
+                return timeout(HANDSHAKE, send(&mut socket, &result?.map(|_| ()))).await?;
+            };
+            completions.lock().await.remove(&id);
+            return reply?;
+        }
+        Request::CancelCompletion(id) => {
+            let active = completions.lock().await.get(&id).cloned();
+            if let Some(cancel) = &active {
+                cancel.cancel();
+            }
+            return timeout(HANDSHAKE, send(&mut socket, &active.is_some())).await?;
         }
         Request::CancelSearch(id) => {
             let active = searches.lock().await.get(&id).cloned();
@@ -397,13 +446,14 @@ pub async fn serve() -> io::Result<()> {
     io::stdout().write_all(&[VERSION])?;
     io::stdout().flush()?;
     let runs = ActiveRuns::default();
-    let searches = ActiveSearches::default();
+    let searches = ActiveRequests::default();
+    let completions = ActiveRequests::default();
     let mut active = JoinSet::new();
     loop {
         tokio::select! {
             connection = listener.accept() => {
                 match connection {
-                    Ok((socket, _)) => { active.spawn(handle(socket, runs.clone(), searches.clone())); }
+                    Ok((socket, _)) => { active.spawn(handle(socket, runs.clone(), searches.clone(),completions.clone())); }
                     // A transient accept error (including descriptor pressure)
                     // must not abandon active runs or spin on a full table.
                     Err(_) => sleep(Duration::from_millis(20)).await,
@@ -431,6 +481,7 @@ fn search_error(id: Uuid, kind: ErrorKind, message: &str) -> Error {
         path: None,
         cause: None,
         run_id: None,
+        completion_id: None,
         search_id: Some(Box::new(id)),
     }
 }
@@ -546,6 +597,118 @@ pub async fn cancel_search(id: Uuid) -> Result<Cancellation> {
     };
     Ok(Cancellation {
         search_id: id,
+        accepted,
+    })
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn complete(
+    paper: Uuid,
+    mode: completion::Mode,
+    wait: bool,
+) -> Result<completion::Summary> {
+    let pending = Library::local()?.record_completion(paper, mode)?;
+    let summary = deliver_completion(pending).await?;
+    if wait {
+        await_completion(summary.completion_id).await
+    } else {
+        Ok(summary)
+    }
+}
+
+pub async fn deliver_completion(pending: completion::Pending) -> Result<completion::Summary> {
+    let id = pending.completion_id;
+    let lib = Library::local()?;
+    let mut sent = false;
+    let response = async {
+        let mut socket = request_socket(Request::Completion(id)).await?;
+        sent = true;
+        timeout(HANDSHAKE, receive::<Result<()>>(&mut socket)).await?
+    }
+    .await;
+    let failure = match response {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some((completion::Delivery::Blocked, error.message)),
+        Err(e) => Some((
+            if sent {
+                completion::Delivery::Unconfirmed
+            } else {
+                completion::Delivery::Blocked
+            },
+            e.to_string(),
+        )),
+    };
+    let summary = lib.reconcile_completion(id, failure).map_err(|mut e| {
+        e.completion_id = Some(Box::new(id));
+        e
+    })?;
+    if summary.delivery != completion::Delivery::Accepted {
+        return Err(completion_error(
+            id,
+            ErrorKind::Runtime,
+            "补全责任已保存，未能确认接管，请按补全 ID 核实",
+        )
+        .because(summary.delivery_cause.unwrap_or_default()));
+    }
+    Ok(summary)
+}
+
+fn completion_error(id: Uuid, kind: ErrorKind, message: &str) -> Error {
+    Error {
+        kind,
+        message: message.into(),
+        path: None,
+        cause: None,
+        run_id: None,
+        search_id: None,
+        completion_id: Some(Box::new(id)),
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn wait_completion(id: Uuid) -> Result<completion::Summary> {
+    await_completion(id).await
+}
+
+async fn await_completion(id: Uuid) -> Result<completion::Summary> {
+    let lib = Library::local()?;
+    let mut interrupt =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+            .map_err(|e| completion_error(id, ErrorKind::Runtime, "无法监听中断").because(e))?;
+    loop {
+        let summary = lib.completion_status(id)?;
+        if !matches!(summary.state, SearchState::Recorded | SearchState::Running) {
+            return Ok(summary);
+        }
+        tokio::select! {
+            _ = sleep(Duration::from_millis(100)) => (),
+            _ = interrupt.recv() => return Err(completion_error(id,ErrorKind::CompletionInterrupted,"已中断本次等待，未请求取消补全")),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct CompletionCancellation {
+    pub completion_id: Uuid,
+    pub accepted: bool,
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn cancel_completion(id: Uuid) -> Result<CompletionCancellation> {
+    let accepted = if Library::local()?.completion_status(id)?.state == SearchState::Running {
+        let request = async {
+            let mut socket = request_socket(Request::CancelCompletion(id)).await?;
+            timeout(HANDSHAKE, receive(&mut socket)).await?
+        };
+        request.await.map_err(|e: io::Error| {
+            completion_error(id, ErrorKind::Runtime, "无法确认取消请求，请按补全 ID 核实")
+                .because(e)
+        })?
+    } else {
+        false
+    };
+    Ok(CompletionCancellation {
+        completion_id: id,
         accepted,
     })
 }

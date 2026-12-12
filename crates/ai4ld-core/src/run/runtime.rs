@@ -149,7 +149,7 @@ pub(super) fn existing(status: Status) -> Result<Report<Receipt>> {
         return Err(error);
     }
     Ok(Report {
-        value: Receipt::Existing(status),
+        value: Receipt::Existing(Box::new(status)),
         warnings: vec![],
     })
 }
