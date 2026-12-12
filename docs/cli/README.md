@@ -105,16 +105,27 @@ ai4ld -C "$HOME/proof/计算" project unregister
 ```sh
 ai4ld library list
 ai4ld library show 'https://doi.org/10.1234/Paper.7'
+ai4ld library show 'pmid:2991'
+ai4ld library show 'MED:2991'
 ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 ```
 
-`list` 按收录时间从新到旧返回 JSON 数组，每项包含稳定的文献 UUID（`paper_id`）、题名（`title`）和主要身份（`primary_identity`）。空库返回 `[]`。`show` 按 UUID 或 DOI 精确读取一篇文献，另含直接标识（`direct_identifiers`）。例如
+`list` 按收录时间从新到旧返回 JSON 数组，每项包含稳定的文献 UUID（`paper_id`）、题名（`title`）和主要身份（`primary_identity`）。空库返回 `[]`。`show` 按 UUID 或任一已确认的直接标识精确读取一篇文献，另含全部直接标识（`direct_identifiers`）。例如
 
 ```json
 {"paper_id":"c0452074-63ab-4204-b9c2-555d4bd7b8aa","title":"边界条件","primary_identity":{"doi":"10.1234/paper.7"},"direct_identifiers":[{"doi":"10.1234/paper.7"}]}
 ```
 
-DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTPS 链接。匹配时忽略首尾空白和大小写，保留后缀中的标点。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
+DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTPS 链接。匹配时忽略首尾空白和大小写，保留后缀中的标点。其他可查标识见下表。
+
+| 标识 | 示例 | 匹配规则 |
+|---|---|---|
+| PMID | `2991`、`pmid:2991` | 数字或 PubMed 文章链接 |
+| PMCID | `PMC4087`、`pmcid:PMC4087` | PMC 前缀加数字，或 PMC 文章链接。仅链接中的编号可省略 PMC |
+| WoS | `WOS:001` | WOS 前缀后接数字，或至少含一位数字的 15 位英数字登录号 |
+| Europe PMC | `MED:2991`、`europe_pmc:MED:2991` | 来源和记录号均由英文字母或数字组成。仅来源忽略大小写。来源与其他前缀重名时加 `europe_pmc:` |
+
+题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
 
 ## 读写共享文献笔记
 

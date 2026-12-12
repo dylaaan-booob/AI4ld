@@ -12,6 +12,7 @@ fn admit(s: &Sandbox, doi: &str) -> String {
         .admit(Publication {
             title: Some("边界条件"),
             doi: Some(doi),
+            ..Default::default()
         })
         .unwrap()
     else {

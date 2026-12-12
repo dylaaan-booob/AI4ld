@@ -7,6 +7,7 @@ fn admit(library: &Library, doi: &str) -> Uuid {
         .admit(Publication {
             title: Some("边界条件"),
             doi: Some(doi),
+            ..Default::default()
         })
         .unwrap()
     else {
