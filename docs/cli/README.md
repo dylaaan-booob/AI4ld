@@ -198,6 +198,10 @@ ai4ld config sources unfollow --source-id S137773608
 
 `follow` 按本机已核实的 OpenAlex Source ID 关注期刊。选用一个或多个该刊的 ISSN 或 eISSN，重复执行会替换该刊的选择。例如 Nature 的两个号码都已核实，第一次只选 `0028-0836`，第二次改用 `1476-4687`。只有确实缺号的期刊才可省略 `--issn`，此时只关注该刊的 ID。来源身份尚未核实、类型冲突或号码与期刊不符时，原配置保持不变。
 
+仅按 ID 关注的缺号期刊，在来源查找、安装或更新名录、收录或补充出版记录时，首次取得可靠且无歧义的 ISSN 或 eISSN 后会自动选用这些号码。按同一 Source ID 核对期刊身份，逐个排除有竞争来源的号码。仅凭同名、单独的 ISSN-L、未完成的来源查证或类型冲突的记录不会自动选号。名录更新只在本机核对缺号的关注期刊，不会联网重查文献库。
+
+手动或自动选定号码后，新发现的同刊号码不会扩大范围。后续 OpenAlex、PubMed 和 Europe PMC 期刊检索使用更新后的默认范围，仍可用 `--issn` 临时替换或清空。已有调查记录保留提交时的条件、有效范围和结果。
+
 通过 `config sources show` 查看应用级设置。配置变更也返回同样的结果。
 
 - `issn` 是有序的默认期刊范围。可用 `config sources set --issn 0036-8075` 离线直接选号，无须先确定所属来源。
@@ -247,6 +251,23 @@ ai4ld search keyword "$session_id" --provider pubmed --search '"Asthma/blood"[Me
 查词不增加候选，也不自动生成或扩展 PubMed 查询。自行选用词项并提交原生检索式后，用新的 `search_id` 查看当次 PubMed 检索。每条文献自身的标引见 `search result` 的 `evidence.discovery.mesh`。
 
 MeSH 数据由美国国家医学图书馆（U.S. National Library of Medicine, NLM）提供。历史结果和测试样本可能已过时，NLM 未对本应用作出认可。参见 [MeSH 使用条件](https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html)。AI4ld 匿名访问 `id.nlm.nih.gov`，本机按每秒一次、单请求并发协调，不使用 PubMed 的密钥或配额。NLM 的 [SPARQL 访问政策](https://hhs.github.io/meshrdf/acceptable-use-policy) 限制每个 IP 每分钟 500 次，超过后暂停服务 30 秒。MeSH 遇到 HTTP 429 至少冷却 30 秒，更长的 `Retry-After` 也会保留。
+
+## 查找 LCSH 规范主题词
+
+```sh
+ai4ld search concept "$session_id" --provider lcsh --vocabulary subject --prefix 'Artificial intelligence' --limit 2
+ai4ld search terms "$search_id"
+ai4ld search concept "$session_id" --provider lcsh --vocabulary subject --id sh85008180 --background
+ai4ld search wait "$search_id"
+ai4ld search terms "$search_id"
+ai4ld search show "$search_id"
+```
+
+每次查词返回各自的 `search_id`，不创建文献候选或触发补全。[Suggest 2.0](https://id.loc.gov/views/pages/swagger-api-docs/#suggest-service-2.json) 使用前缀匹配，限定 `collection_LCSHAuthorizedHeadings`，按原生顺序取一页。可以命中变体，`label` 始终是规范标目。默认取 10 项，`--limit` 可指定 1–250。用 `search show` 查看上游总数 `concept.total`、实收行数 `retrieved` 和通过核验的词项数 `valid`。`limited: true` 提醒结果有截断，`search terms --limit` 只控制回读页长。
+
+详情接受 [LCSH 控制号](https://www.loc.gov/marc/lccn_structure.html)（`sh` 加 8 位或 10 位数字）或形如 `http://id.loc.gov/authorities/subjects/sh85008180` 的 HTTP 或 HTTPS URI。按[目标节点](https://id.loc.gov/authorities/subjects/sh85008180.jsonld)核对身份和规范标目。变体见 `aliases`，上下位和相关主题的 URI 见 `broader`、`narrower`、`related`，定义和范围说明见 `definitions`、`scope_notes`。空数组表示没有取得相应内容。已声明的变体节点缺失、关系不属于 LCSH 或说明损坏时保留可核实部分，详见 `incomplete_fields` 和 `concept.problems`。标目冲突或缺少目标节点时不采用该词项。`completed` 且 `concept.total` 为 0 才表示没有命中。
+
+数据由美国国会图书馆的 [Linked Data Service](https://www.loc.gov/apis/additional-apis/linked-data-service/) 提供，其[使用说明](https://id.loc.gov/about/)将数据列为公有领域，按现状提供，未列强制署名条件。词项保留提供方和原始 URI，便于引用与复查。匿名访问 `id.loc.gov`，无需密钥。AI4ld 在本机对该服务每秒最多发起一次请求，并发为一。这是本机限制。HTTP 429 和 503 响应中的有效 `Retry-After` 在重启后仍生效。
 
 ## OpenAlex Keyword
 

@@ -218,7 +218,7 @@ enum Sources {
         /// 在本机已知的期刊 OpenAlex Source ID
         #[arg(long)]
         source_id: String,
-        /// 选用的一个或多个 ISSN 或 eISSN，仅当期刊缺号时省略
+        /// 选用的一个或多个 ISSN 或 eISSN。仅缺号时可省略，首次核实无歧义的号码后自动纳入，已有选择不扩展
         #[arg(long, num_args = 1..)]
         issn: Vec<String>,
     },

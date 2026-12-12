@@ -770,6 +770,7 @@ impl Library {
             _ => None,
         };
         tx.commit().map_err(|e| self.problem(e))?;
+        self.adopt_admission(&result)?;
         Ok((result, pending))
     }
 
@@ -951,6 +952,13 @@ impl Library {
                 summary.attempts.push(attempt);
                 next = self.advance(&tx, &mut summary, initial.as_deref(), &wait)?;
                 tx.commit().map_err(|e| self.problem(e))?;
+                if let Some(result) = summary
+                    .attempts
+                    .last()
+                    .and_then(|a| a.source_lookup.as_ref())
+                {
+                    self.adopt_lookup(result)?;
+                }
                 continue;
             }
             let spellings = || refresh.into_iter().flat_map(Refresh::spellings);
@@ -1084,6 +1092,7 @@ impl Library {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| self.problem(e))?;
+            let mut numbers = vec![];
             let mut attempt = Attempt {
                 target,
                 satisfied: vec![],
@@ -1190,6 +1199,9 @@ impl Library {
                         | super::Admission::Created(updated)
                         | super::Admission::Supplemented { paper: updated, .. }
                         | super::Admission::Promoted { paper: updated, .. } => {
+                            if attempt.target.provider == "openalex" {
+                                numbers = updated.bibliography.journal_numbers();
+                            }
                             if attempt.target.provider == "europe_pmc"
                                 && attempt.target.purpose == "reverse"
                             {
@@ -1278,6 +1290,7 @@ impl Library {
             summary.attempts.push(attempt);
             next = self.advance(&tx, &mut summary, initial.as_deref(), &wait)?;
             tx.commit().map_err(|e| self.problem(e))?;
+            self.adopt_journal_numbers(numbers)?;
         }
         Ok(summary)
     }

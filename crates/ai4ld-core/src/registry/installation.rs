@@ -54,7 +54,7 @@ impl SourceRegistry {
 
     // macOS SQLite can report SQLITE_IOERR_VNODE after a file replacement,
     // even for read-only transactions. Finish each read before swapping the inode.
-    fn read<T>(&self, read: impl FnOnce(Registry) -> Result<T>) -> Result<Option<T>> {
+    pub(crate) fn read<T>(&self, read: impl FnOnce(Registry) -> Result<T>) -> Result<Option<T>> {
         if self.identity()?.is_none() {
             return Ok(None);
         }
@@ -192,6 +192,7 @@ impl SourceRegistry {
             ));
         }
         file.persist(&self.path).map_err(|e| io(e.error))?;
+        crate::library::Library::in_app_dir(dir).adopt_registry(&Registry::open(&self.path)?)?;
         let release = manifest.release;
         Ok(match previous {
             Some(previous) => RegistryStatus::Updated { previous, release },

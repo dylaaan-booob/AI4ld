@@ -313,6 +313,7 @@ impl Library {
         let result = admit_record(&tx, record, record.identifiers(), Some(target))
             .map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;
+        self.adopt_admission(&result)?;
         Ok(result)
     }
 
@@ -332,6 +333,7 @@ impl Library {
         let tx = self.initialize(&mut db)?;
         let result = admit_record(&tx, record, ids, None).map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;
+        self.adopt_admission(&result)?;
         Ok(result)
     }
 

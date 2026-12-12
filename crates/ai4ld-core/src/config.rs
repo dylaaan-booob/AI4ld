@@ -327,32 +327,35 @@ pub fn follow_journal(id: &str, issn: Vec<String>) -> Result<SourcePreferences> 
                 path,
             ));
         }
-        let selected = FollowedJournal {
+        sources.select(FollowedJournal {
             source_id: id,
             name: source.name.clone(),
             issn,
-        };
-        for n in &selected.issn {
-            if sources.issn.contains(n) && !sources.journals.iter().any(|j| j.issn.contains(n)) {
-                sources.also_by_number.push(n.clone());
-            }
-        }
-        sources.issn.extend_from_slice(&selected.issn);
-        if let Some(current) = sources
-            .journals
-            .iter_mut()
-            .find(|j| j.source_id == selected.source_id)
-        {
-            let old = std::mem::replace(current, selected);
-            sources.release(old);
-        } else {
-            sources.journals.push(selected);
-        }
+        });
         Ok(())
     })
 }
 
 impl Sources {
+    pub(crate) fn select(&mut self, selected: FollowedJournal) {
+        for n in &selected.issn {
+            if self.issn.contains(n) && !self.journals.iter().any(|j| j.issn.contains(n)) {
+                self.also_by_number.push(n.clone());
+            }
+        }
+        self.issn.extend_from_slice(&selected.issn);
+        if let Some(current) = self
+            .journals
+            .iter_mut()
+            .find(|j| j.source_id == selected.source_id)
+        {
+            let old = std::mem::replace(current, selected);
+            self.release(old);
+        } else {
+            self.journals.push(selected);
+        }
+    }
+
     fn release(&mut self, old: FollowedJournal) {
         for n in old.issn {
             if !self.journals.iter().any(|j| j.issn.contains(&n)) {
@@ -381,18 +384,31 @@ fn update_sources(
     change: impl FnOnce(&mut Sources, &Path) -> Result<()>,
 ) -> Result<SourcePreferences> {
     let path = config_path()?;
-    let error = || Error::new(ErrorKind::Config, "无法保存关注来源", &path);
-    let _lock = storage::write_lock(&path).map_err(|e| error().because(e))?;
-    let mut settings = read(&path)?;
+    change_sources(
+        &path,
+        |value| change(value, &path),
+        SourcePreferences::current,
+    )
+}
+
+pub(crate) fn change_sources<T>(
+    path: &Path,
+    change: impl FnOnce(&mut Sources) -> Result<()>,
+    result: impl FnOnce(Sources) -> Result<T>,
+) -> Result<T> {
+    let error = || Error::new(ErrorKind::Config, "无法保存关注来源", path);
+    let _lock = storage::write_lock(path).map_err(|e| error().because(e))?;
+    let mut settings = read(path)?;
     let previous = &mut settings.sources.get_or_insert_default().known;
     let mut value = previous.clone();
-    change(&mut value, &path)?;
-    let value = SourcePreferences::current(value.checked(&path)?)?;
-    if value.sources == *previous {
-        return Ok(value);
+    change(&mut value)?;
+    let value = value.checked(path)?;
+    if value == *previous {
+        return result(value);
     }
-    *previous = value.sources.clone();
+    *previous = value.clone();
+    let output = result(value)?;
     let contents = toml::to_string(&settings).map_err(|e| error().because(e))?;
-    storage::publish(&path, contents.as_bytes()).map_err(|e| error().because(e))?;
-    Ok(value)
+    storage::publish(path, contents.as_bytes()).map_err(|e| error().because(e))?;
+    Ok(output)
 }

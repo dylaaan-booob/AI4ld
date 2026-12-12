@@ -510,7 +510,11 @@ fn keyword_providers_use_the_selected_number_at_submission_and_accept_only_usabl
         &["config", "sources", "set", "--issn", "00000000"],
         "config_error",
     );
-    network::cool_services(&s, std::time::Duration::from_secs(3600));
+    check_keyword_scopes(&s, id, json!(["0028-0836"]));
+}
+
+fn check_keyword_scopes(s: &RunSandbox, id: &str, defaults: serde_json::Value) {
+    network::cool_services(s, std::time::Duration::from_secs(3600));
     let mut history = vec![];
     for provider in ["openalex", "europe-pmc", "pubmed"] {
         let base = [
@@ -530,7 +534,7 @@ fn keyword_providers_use_the_selected_number_at_submission_and_accept_only_usabl
             "invalid_query",
         );
         for (extra, expected) in [
-            (&[][..], json!(["0028-0836"])),
+            (&[][..], defaults.clone()),
             (&["--issn", "14764687"], json!(["1476-4687"])),
             (&["--issn"], json!([])),
         ] {
@@ -920,7 +924,12 @@ fn source_preferences_are_discoverable_without_a_session_or_network() {
             .stdout,
     )
     .unwrap();
-    assert!(help.contains("--source-id") && help.contains("--issn") && help.contains("缺号"));
+    assert!(
+        help.contains("--source-id")
+            && help.contains("--issn")
+            && help.contains("缺号")
+            && help.contains("首次")
+    );
     let guide = s.json(".", &["search", "guide"]);
     let lookup = guide
         .as_array()
@@ -933,6 +942,7 @@ fn source_preferences_are_discoverable_without_a_session_or_network() {
         "config sources follow",
         "config sources unfollow",
         "shared_issn",
+        "首次",
     ] {
         assert!(lookup.contains(term), "{term}");
     }
@@ -1313,4 +1323,412 @@ fn check_source_completion(rebuilt: Option<&std::path::Path>) {
         String::from_utf8_lossy(&s.cli(".", &["library", "refresh", "--help"]).stdout)
             .contains("--source-issn")
     );
+}
+
+fn follow_without_numbers(s: &RunSandbox, session: &str, id: &str, name: &str) {
+    observe_source(
+        s,
+        session,
+        json!({"id":format!("https://openalex.org/{id}"),"type":"journal","display_name":name,"issn":null,"issn_l":null}),
+    );
+    s.json(".", &["config", "sources", "follow", "--source-id", id]);
+}
+
+#[test]
+fn id_only_follow_accepts_the_first_uncontested_numbers_and_preserves_direct_selections() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let original = s.json(
+        ".",
+        &[
+            "config", "sources", "set", "--issn", "00368075", "14764687", "--arxiv", "cs.LG",
+        ],
+    );
+    follow_without_numbers(&s, id, NATURE_ID, "Nature");
+    nature(&s, id);
+    let selected = s.json(PROJECT, SHOW);
+    assert_eq!(
+        selected["issn"],
+        json!(["0036-8075", "1476-4687", "0028-0836"])
+    );
+    assert_eq!(
+        selected["journals"][0]["issn"],
+        json!(["0028-0836", "1476-4687"])
+    );
+    assert_eq!(selected["also_by_number"], json!(["1476-4687"]));
+    assert_eq!(
+        s.json(
+            ".",
+            &["config", "sources", "unfollow", "--source-id", NATURE_ID]
+        ),
+        original
+    );
+}
+
+#[test]
+fn id_only_follow_rejects_shared_incomplete_or_conflicting_evidence_and_stops_after_first_selection()
+ {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let app = s.path("Library/Application Support/AI4ld");
+    let zfg = "S7407061930";
+    follow_without_numbers(&s, id, zfg, "Zeitschrift für Geographiedidaktik");
+    follow_without_numbers(&s, id, "S11", "Another");
+    let original = s.json(".", SHOW);
+    let source = |numbers: &[&str]| json!({"id":"https://openalex.org/S7407061930","type":"journal","display_name":"Zeitschrift für Geographiedidaktik","issn":numbers});
+    let lookup = |n: &str, count: usize, rows: serde_json::Value| {
+        source_sample(
+            &app,
+            id.parse().unwrap(),
+            SourceLookup {
+                target: SourceTarget::Issn(n.into()),
+                limit: 1,
+            },
+            json!({"meta":{"count":count},"results":rows})
+                .to_string()
+                .as_bytes(),
+            || {},
+        )
+        .unwrap()
+    };
+    observe_source(&s, id, source(&["0000-0000"]));
+    assert_eq!(s.json(PROJECT, SHOW), original);
+    let shared = source(&["2698-6752"]);
+    let zgd = json!({"id":"https://openalex.org/S7407053284","type":"journal","display_name":"ZGD","issn":["2698-6752"]});
+    lookup("2698-6752", 2, json!([shared, zgd]));
+    lookup("2698-6752", 1, json!([shared]));
+    observe_source(&s, id, shared);
+    assert_eq!(s.json(PROJECT, SHOW), original);
+    observe_source(
+        &s,
+        id,
+        json!({"id":"https://openalex.org/S11","type":"conference","display_name":"Another","issn":["0036-8075"]}),
+    );
+    observe_source(
+        &s,
+        id,
+        json!({"id":"https://openalex.org/S11","type":"journal","display_name":"Another","issn":["0036-8075"]}),
+    );
+    assert_eq!(s.json(PROJECT, SHOW), original);
+    let numbered = source(&["2198-4298", "2698-6752"]);
+    lookup("2198-4298", 2, json!([numbered]));
+    assert_eq!(s.json(PROJECT, SHOW), original);
+    lookup("2198-4298", 1, json!([numbered]));
+    let selected = s.json(".", SHOW);
+    assert_eq!(selected["journals"][0]["issn"], json!(["2198-4298"]));
+    assert_eq!(selected["issn"], json!(["2198-4298"]));
+    observe_source(&s, id, source(&["2198-4298", "2698-6752", "0028-0836"]));
+    assert_eq!(s.json(PROJECT, SHOW), selected);
+}
+
+#[test]
+fn registry_adds_only_uncontested_numbers_of_id_only_journals_and_keeps_their_provenance() {
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    follow_without_numbers(&s, id, "S7407053284", "ZGD");
+    follow_without_numbers(&s, id, "S7407061930", "Zeitschrift für Geographiedidaktik");
+    follow_without_numbers(&s, id, "S10", "Example Straße");
+    let history = s.json(".", &["search", "history", id]);
+    ai4ld_core::provider::registry_sample(&app, None);
+    s.json(".", &["source", "registry", "remove"]);
+    let selected = s.json(PROJECT, SHOW);
+    assert_eq!(selected["issn"], json!(["2198-4298"]));
+    assert_eq!(selected["journals"][0]["issn"], json!([]));
+    assert_eq!(selected["journals"][1]["issn"], json!(["2198-4298"]));
+    assert_eq!(selected["journals"][2]["issn"], json!([]));
+    let known = s.json(".", &["source", "known", "--issn", "2198-4298"]);
+    assert_eq!(known[0]["registry_release"], "2026-10-14");
+    assert_eq!(known[0]["id"], "S7407061930");
+    assert_eq!(s.json(".", &["search", "history", id]), history);
+    observe_source(
+        &s,
+        id,
+        json!({"id":"S10","type":"journal","display_name":"Example Straße","issn":["0036-8075"]}),
+    );
+    assert_eq!(s.json(PROJECT, SHOW), selected);
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+fn an_accepted_openalex_publication_position_supplies_the_journals_first_numbers() {
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    follow_without_numbers(&s, id, NATURE_ID, "Nature");
+    nature_article(&app, id);
+    network::cool_services(&s, std::time::Duration::from_secs(3600));
+    let candidates = s.json(".", &["search", "candidates", id]);
+    let selected = s.json(
+        PROJECT,
+        &[
+            "search",
+            "select",
+            id,
+            candidates[0]["candidate_id"].as_str().unwrap(),
+        ],
+    );
+    assert!(selected[0]["paper_id"].is_string(), "{selected}");
+    s.json(
+        ".",
+        &[
+            "completion",
+            "wait",
+            selected[0]["completion_id"].as_str().unwrap(),
+        ],
+    );
+    s.json(".", &["search", "session", "delete", id]);
+    let source = s.json(PROJECT, &["source", "known", "--issn", "14764687"]);
+    assert_eq!(source[0]["observation"]["record_id"], "W1");
+    assert_eq!(
+        s.json(PROJECT, SHOW)["issn"],
+        json!(["0028-0836", "1476-4687"])
+    );
+}
+
+fn nature_article(app: &std::path::Path, id: &str) {
+    let venue = json!({"id":"doi:10.1234/a","doi":"10.1234/a","version":"publishedVersion",
+        "source":{"type":"journal","id":"https://openalex.org/S137773608","display_name":"Nature","issn":["0028-0836","1476-4687"],"issn_l":"0028-0836"}});
+    let work = json!({"id":"https://openalex.org/W1","title":"Article","doi":"https://doi.org/10.1234/a","type":"article",
+        "primary_location":venue,"locations_count":1,"locations":[venue]});
+    let done = ai4ld_core::provider::delayed_sample(
+        app,
+        id.parse().unwrap(),
+        ai4ld_core::library::search::Query::OpenAlexExact {
+            work_id: vec![],
+            doi: vec!["10.1234/a".into()],
+        },
+        json!({"meta":{"count":1},"results":[work]})
+            .to_string()
+            .as_bytes(),
+        || {},
+    )
+    .unwrap();
+    assert_eq!(done.valid, 1);
+}
+
+#[test]
+fn newly_verified_position_on_an_existing_paper_sets_the_default_without_another_select() {
+    use ai4ld_core::library::{Library, Publication};
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    follow_without_numbers(&s, id, NATURE_ID, "Nature");
+    Library::in_app_dir(&app)
+        .admit(Publication {
+            title: Some("Article"),
+            doi: Some("10.1234/a"),
+            ..Default::default()
+        })
+        .unwrap();
+    nature_article(&app, id);
+    assert_eq!(
+        s.json(PROJECT, SHOW)["issn"],
+        json!(["0028-0836", "1476-4687"])
+    );
+}
+
+#[test]
+fn standalone_lookup_checks_the_installed_registry_for_competing_issns() {
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    ai4ld_core::provider::registry_sample(&app, None);
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let zfg = "S7407061930";
+    source_sample(&app,id.parse().unwrap(),
+        SourceLookup{target:SourceTarget::Name("Zeitschrift".into()),limit:25},
+        br#"{"meta":{"count":1},"results":[{"id":"S7407061930","type":"journal","display_name":"ZFG","issn":null}]}"#,||{}).unwrap();
+    s.json(".", &["config", "sources", "follow", "--source-id", zfg]);
+    let result = s.json(".", &["source", "lookup", "--source-id", zfg]);
+    assert_eq!(result["route"], "registry");
+    assert_eq!(s.json(PROJECT, SHOW)["issn"], json!(["2198-4298"]));
+    assert_eq!(
+        s.json(PROJECT, &["search", "history", id])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_late_source_result_respects_unfollow_and_explicit_selection_from_another_process() {
+    for change in ["unfollow", "select", "unchanged"] {
+        let s = RunSandbox::new();
+        let app = s.path("Library/Application Support/AI4ld");
+        let session = s.json(".", &["search", "session", "create"]);
+        let id = session["session_id"].as_str().unwrap();
+        follow_without_numbers(&s, id, NATURE_ID, "Nature");
+        observe_source(
+            &s,
+            id,
+            json!({"id":"S123","type":"journal","display_name":"Nature","issn":["0028-0836"]}),
+        );
+        observe_source(
+            &s,
+            id,
+            json!({"id":NATURE_ID,"type":"journal","display_name":"Nature","issn":["0028-0836"]}),
+        );
+        assert_eq!(s.json(".", SHOW)["issn"], json!([]));
+        let results = json!({"meta":{"count":2},"results":[
+            {"id":"S123","type":"journal","display_name":"Nature","issn":["0028-0836"]},
+            {"id":NATURE_ID,"type":"journal","display_name":"Nature","issn":["0028-0836","1476-4687"]}]});
+        source_sample(
+            &app,
+            id.parse().unwrap(),
+            SourceLookup {
+                target: SourceTarget::Name("Nature".into()),
+                limit: 25,
+            },
+            results.to_string().as_bytes(),
+            || {
+                s.json(
+                    PROJECT,
+                    &[
+                        "config",
+                        "sources",
+                        "set",
+                        "--conference",
+                        "S42",
+                        "--arxiv",
+                        "cs.CL",
+                        "--biorxiv",
+                        "cell_biology",
+                        "--issn",
+                        "0036-8075",
+                    ],
+                );
+                match change {
+                    "unfollow" => {
+                        s.json(
+                            ".",
+                            &["config", "sources", "unfollow", "--source-id", NATURE_ID],
+                        );
+                    }
+                    "select" => {
+                        s.json(
+                            ".",
+                            &[
+                                "config",
+                                "sources",
+                                "follow",
+                                "--source-id",
+                                NATURE_ID,
+                                "--issn",
+                                "0028-0836",
+                            ],
+                        );
+                    }
+                    _ => (),
+                }
+            },
+        )
+        .unwrap();
+        let saved = s.json(PROJECT, SHOW);
+        assert_eq!(saved["conference"], json!(["S42"]));
+        assert_eq!(saved["arxiv"], json!(["cs.CL"]));
+        assert_eq!(saved["biorxiv"], json!(["cell biology"]));
+        match change {
+            "unfollow" => {
+                assert!(saved.get("journals").is_none());
+                assert_eq!(saved["issn"], json!(["0036-8075"]));
+            }
+            "select" => assert_eq!(saved["issn"], json!(["0036-8075", "0028-0836"])),
+            _ => assert_eq!(saved["issn"], json!(["0036-8075", "1476-4687"])),
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a rebuilt CC0 2026-10-14 database in OPENALEX_REGISTRY"]
+fn rebuilt_registry_update_supplies_three_providers_without_rewriting_earlier_searches() {
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("OPENALEX_REGISTRY").unwrap());
+    ai4ld_core::provider::previous_registry_sample(&app);
+    assert_eq!(
+        s.json(PROJECT, &["source", "registry", "status"])["release"],
+        "2026-10-13"
+    );
+    follow_without_numbers(&s, id, NATURE_ID, "Nature");
+    s.json(".", &["config", "sources", "set", "--issn", "1095-9203"]);
+    let old =
+        ai4ld_core::provider::europe_pmc_keyword_sample(&app, id.parse().unwrap(), false, || {})
+            .unwrap();
+    let search = old.search_id.to_string();
+    let before = s.json(".", &["search", "show", &search]);
+    let rows = s.json(".", &["search", "results", &search]);
+    assert!(before["query"]["issn"].is_null());
+    assert_eq!(before["effective_scope"]["issn"], json!(["1095-9203"]));
+    assert!(rows[0]["candidate_id"].is_string());
+    s.json(".", &["config", "sources", "set", "--issn"]);
+    assert_eq!(s.json(PROJECT, SHOW)["issn"], json!([]));
+    ai4ld_core::provider::registry_sample(&app, Some(&path));
+    let defaults = json!(["0028-0836", "1476-4687"]);
+    assert_eq!(s.json(PROJECT, SHOW)["issn"], defaults);
+    assert_eq!(
+        s.json(PROJECT, &["source", "known", "--issn", "0028-0836"])[0]["registry_release"],
+        "2026-10-14"
+    );
+    check_keyword_scopes(&s, id, defaults);
+    s.wait_for_exit();
+    assert_eq!(s.json(PROJECT, &["search", "show", &search]), before);
+    assert_eq!(s.json(PROJECT, &["search", "results", &search]), rows);
+}
+
+#[test]
+fn core_admission_and_targeted_supplement_apply_verified_journal_positions() {
+    use ai4ld_core::library::{Admission, Library, Publication};
+    for mode in ["admit", "complete", "admit_with_completion"] {
+        let s = RunSandbox::new();
+        let app = s.path("Library/Application Support/AI4ld");
+        let session = s.json(".", &["search", "session", "create"]);
+        let id = session["session_id"].as_str().unwrap();
+        follow_without_numbers(&s, id, NATURE_ID, "Nature");
+        nature_article(&app, id);
+        let lib = Library::in_app_dir(&app);
+        let candidate = lib
+            .candidates(id.parse().unwrap(), Default::default())
+            .unwrap()
+            .remove(0);
+        let evidence = lib
+            .search_result(candidate.latest_result)
+            .unwrap()
+            .evidence
+            .unwrap();
+        evidence.with_publication(|record| match mode {
+            "admit" => {
+                lib.admit(record).unwrap();
+            }
+            "complete" => {
+                let Admission::Created(paper) = lib
+                    .admit(Publication {
+                        title: Some("Article"),
+                        doi: Some("10.1234/a"),
+                        ..Default::default()
+                    })
+                    .unwrap()
+                else {
+                    panic!("missing Paper")
+                };
+                lib.complete(paper.paper_id, record).unwrap();
+            }
+            _ => {
+                lib.admit_with_completion(record).unwrap();
+            }
+        });
+        assert_eq!(
+            s.json(PROJECT, SHOW)["issn"],
+            json!(["0028-0836", "1476-4687"]),
+            "{mode}"
+        );
+    }
 }

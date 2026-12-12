@@ -61,6 +61,7 @@ pub enum Request {
     PmlrArticle(String),
     PmlrVolume(String),
     OpenCitations(opencitations::Direction, String),
+    Lcsh(lcsh::Request),
     Mesh(mesh::Request),
     OpenAlexTerms(concept::Lookup),
     OpenAlexSources(Vec<(String, String)>),
@@ -134,6 +135,7 @@ impl Coordinator {
             | Request::EuropePmcKeyword { .. }
             | Request::EuropePmcRelations { .. }
             | Request::EuropePmcExact { .. }
+            | Request::Lcsh(_)
             | Request::Mesh(_)
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
@@ -249,6 +251,13 @@ impl Shared {
                     server.name()
                 ))
                 .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
+        if let Request::Lcsh(lcsh::Request(url)) = request {
+            return self
+                .client
+                .get(url.clone())
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
         }
@@ -391,6 +400,7 @@ impl Shared {
             | Request::EuropePmcKeyword { .. }
             | Request::EuropePmcRelations { .. }
             | Request::EuropePmcExact { .. }
+            | Request::Lcsh(_)
             | Request::Mesh(_)
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
@@ -520,6 +530,7 @@ pub mod arxiv;
 pub mod concept;
 pub mod crossref;
 pub mod europe_pmc;
+pub mod lcsh;
 pub mod mesh;
 pub mod openalex;
 pub mod opencitations;
@@ -645,3 +656,6 @@ mod concept_tests;
 
 #[cfg(test)]
 mod mesh_tests;
+
+#[cfg(test)]
+mod lcsh_tests;

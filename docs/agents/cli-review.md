@@ -27,7 +27,7 @@ scripts/review-cli "$sha" --case offline_select_shares_uuid_and_completion_acros
 ```
 
 - 省略参数或传 `--offline` 运行默认组。Cargo 会列出忽略的用例。
-- `--online` 串行运行标记为忽略且函数名以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref、OpenCitations、arXiv、PMLR、bioRxiv、medRxiv、Europe PMC 或 NCBI E-utilities。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`pmlr::online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
+- `--online` 串行运行标记为忽略且函数名以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref、OpenCitations、arXiv、PMLR、bioRxiv、medRxiv、Europe PMC、NCBI E-utilities、NLM MeSH 或美国国会图书馆 Linked Data Service。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`pmlr::online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
 - `--stress` 单独运行 Run ID 并发压力用例。在线和压力组均不进入默认 CI。
 - `--case` 按 libtest 完整名称（含模块路径）精确运行，包括被忽略的用例。名称不存在时返回用法错误。指定联网或压力用例会实际运行它。
 
@@ -261,6 +261,19 @@ scripts/review-cli "$sha" --case mesh::mesh_guide_validation_and_ipc_cancellatio
 
 执行 `scripts/test-offline -p ai4ld-core --lib mesh_tests` 另查受控地址、节奏、身份冲突、附加响应不完整、单订阅取消、冷却恢复及 PubMed 隔离。访问限制和历史数据的适用范围见 [MeSH 使用说明](../cli/README.md#查找-mesh-描述词)。
 
+### LCSH 规范主题词验收
+
+```sh
+scripts/review-cli "$sha" --case lcsh::lcsh_guide_validation_and_ipc_cancellation \
+  --case lcsh::lcsh_synchronous_cooling_reports_service_limit_with_unreadable_credentials \
+  --case lcsh::offline_lcsh_reopens_terms_and_blocks_late_evidence_after_session_deletion \
+  --case lcsh::online_lcsh_artificial_intelligence_heading_and_relations
+```
+
+前三例离线。真实 CLI 检查帮助、原生编号和命名空间，用预置冷却验证 IPC 取消和无凭据时的 `service_limit`。受控 JSON-LD 写入后跨目录回读查询、规范标目与变体，删除调查后拒绝迟到结果。最后一例匿名访问 [Linked Data Service](https://id.loc.gov/views/pages/swagger-api-docs/)，按 `Artificial intelligence` 取前两条建议，再用首条的 URI 查证 `sh85008180`、变体、上下位及相关主题。词表和顺序可能变化，直连遇到 HTTP 403 时按 `no_access` 记录，不能据此认定查无结果。
+
+执行 `scripts/test-offline -p ai4ld-core --lib lcsh_tests` 核验集合过滤、身份与标目冲突、缺失节点和局部损坏、404、凭据隔离、单订阅取消和跨重启冷却。访问条件与数据来源见 [LCSH 使用说明](../cli/README.md#查找-lcsh-规范主题词)。
+
 ### 来源名录验收
 
 ```sh
@@ -306,6 +319,23 @@ scripts/review-cli "$sha" --case sources::rebuilt_registry_completes_both_nature
 ```
 
 第二例由受控传输安装完整制品，核对 Nature 的 0028-0836 和 1476-4687 均归 S137773608。两例都用服务冷却检查移除名录后定向刷新的 `service_limit` 和已有覆盖，不访问外部服务。运行 `scripts/test-offline -p ai4ld-core --lib -- completion::tests::source verified_positions_compete` 检查实际按号请求、空结果和不完整响应、竞争身份、类型冲突、新增号码、名录损坏、共享请求的取消和删除重收录。
+
+### 缺号期刊首次自动选号验收
+
+```sh
+scripts/review-cli "$sha" --case sources::id_only_follow_accepts_the_first_uncontested_numbers_and_preserves_direct_selections \
+  --case sources::id_only_follow_rejects_shared_incomplete_or_conflicting_evidence_and_stops_after_first_selection \
+  --case sources::registry_adds_only_uncontested_numbers_of_id_only_journals_and_keeps_their_provenance \
+  --case sources::standalone_lookup_checks_the_installed_registry_for_competing_issns \
+  --case sources::an_accepted_openalex_publication_position_supplies_the_journals_first_numbers \
+  --case sources::newly_verified_position_on_an_existing_paper_sets_the_default_without_another_select \
+  --case sources::core_admission_and_targeted_supplement_apply_verified_journal_positions \
+  --case sources::a_late_source_result_respects_unfollow_and_explicit_selection_from_another_process
+```
+
+以上离线用例用受控响应和隔离 CLI 检查共享号码、类型冲突、查证不完整、已核实的出版位置、迟到结果与并发选号。另用 `scripts/test-offline -p ai4ld-core --lib source_completion_supplies` 核对按号码和 Work 补全后再次提交查询的默认范围。
+
+按[名录构建说明](../../tools/registry/README.md)准备 2026-10-14 版并设置 `OPENALEX_REGISTRY`，执行 `scripts/review-cli "$sha" --case sources::rebuilt_registry_update_supplies_three_providers_without_rewriting_earlier_searches`。通过受控传输将小型模拟前版升级到完整制品，核对 Nature 两个号码自动纳入后，三家期刊检索的默认、替换和空范围以及更新前的实际结果。非空查询通过预置冷却检查 IPC 与 `service_limit`，不访问外部服务。
 
 ### 关注期刊与默认范围验收
 

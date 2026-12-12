@@ -1,5 +1,5 @@
 //! A term belongs to one vocabulary. A lookup never creates publication evidence.
-use super::{Coordinator, Wait, invalid, mesh, openalex, pages::Problem};
+use super::{Coordinator, Wait, invalid, lcsh, mesh, openalex, pages::Problem};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -8,6 +8,7 @@ pub enum Vocabulary {
     Keyword,
     Topic,
     Descriptor,
+    Subject,
 }
 
 impl Vocabulary {
@@ -15,6 +16,7 @@ impl Vocabulary {
         match self {
             Self::Keyword | Self::Topic => "openalex",
             Self::Descriptor => "mesh",
+            Self::Subject => "lcsh",
         }
     }
 }
@@ -52,6 +54,7 @@ pub struct Term {
 pub enum Details {
     OpenAlex(Box<openalex::vocabulary::Details>),
     Mesh(Box<mesh::Details>),
+    Lcsh(Box<lcsh::Details>),
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -80,6 +83,7 @@ impl Lookup {
             Target::Id(id) => {
                 *id = match self.vocabulary {
                     Vocabulary::Descriptor => mesh::identifier(id),
+                    Vocabulary::Subject => lcsh::identifier(id),
                     Vocabulary::Keyword | Vocabulary::Topic => {
                         openalex::vocabulary::identifier(self.vocabulary, id)
                     }
@@ -87,12 +91,19 @@ impl Lookup {
                 .ok_or_else(|| invalid("请提供与词表相符的词项标识或 URI"))?;
             }
         }
-        if self.vocabulary == Vocabulary::Descriptor {
-            if self.limit.is_some_and(|n| n > 50) {
+        match self.vocabulary {
+            Vocabulary::Descriptor if self.limit.is_some_and(|n| n > 50) => {
                 return Err(invalid("MeSH 前缀查询最多返回 50 个描述词"));
             }
-        } else if openalex::vocabulary::url(&checked).as_str().len() > openalex::MAX_URL {
-            return Err(invalid("词项查询超过 OpenAlex 请求长度上限"));
+            Vocabulary::Subject if self.limit.is_some_and(|n| n > 250) => {
+                return Err(invalid("LCSH 前缀查询最多返回 250 个规范主题词"));
+            }
+            Vocabulary::Keyword | Vocabulary::Topic
+                if openalex::vocabulary::url(&checked).as_str().len() > openalex::MAX_URL =>
+            {
+                return Err(invalid("词项查询超过 OpenAlex 请求长度上限"));
+            }
+            _ => (),
         }
         Ok(checked)
     }
@@ -100,6 +111,7 @@ impl Lookup {
     pub(crate) async fn fetch(&self, client: &Coordinator, wait: Wait) -> Results {
         match self.vocabulary {
             Vocabulary::Descriptor => mesh::fetch(self, client, wait).await,
+            Vocabulary::Subject => lcsh::fetch(self, client, wait).await,
             Vocabulary::Keyword | Vocabulary::Topic => {
                 openalex::vocabulary::fetch(self, client, wait).await
             }

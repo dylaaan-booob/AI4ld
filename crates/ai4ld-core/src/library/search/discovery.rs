@@ -102,14 +102,15 @@ impl Library {
         summary.valid = result.sources.len() as u64;
         self.record_sources(&tx, &lookup, &mut result)?;
         save_rows(&tx, summary.search_id, &result.sources).map_err(|e| self.problem(e))?;
-        let report = result.report;
+        let report = result.report.clone();
         summary.retrieved = report.retrieved;
         summary.limited = report.limited;
         settle(summary, &report.problems);
         summary.confirmed = u64::from(report.status == SourceStatus::Confirmed);
         summary.source_lookup = Some(report);
         self.update_summary(&tx, summary)?;
-        tx.commit().map_err(|e| self.problem(e))
+        tx.commit().map_err(|e| self.problem(e))?;
+        self.adopt_lookup(&result)
     }
 }
 

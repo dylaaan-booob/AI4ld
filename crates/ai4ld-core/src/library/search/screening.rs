@@ -180,6 +180,7 @@ impl Library {
                 additional_deliveries: vec![],
             };
             let mut pending = None;
+            let mut numbers = vec![];
             let mut merged = None;
             if let Some((current, result)) = origin {
                 let previous =
@@ -200,6 +201,7 @@ impl Library {
                             let after =
                                 library::read_paper(&tx, paper).map_err(|e| self.problem(e))?;
                             pending = self.record_increment(&tx, before.as_ref(), &after)?;
+                            numbers = after.bibliography.journal_numbers();
                         }
                         if receipt.paper_id.is_none() {
                             receipt.outcome = if outcome == Outcome::InsufficientEvidence {
@@ -243,6 +245,9 @@ impl Library {
                 }
             }
             tx.commit().map_err(|e| self.problem(e))?;
+            if let Err(error) = self.adopt_journal_numbers(numbers) {
+                warnings.push(error);
+            }
             if let Some(pending) = pending {
                 let id = pending.completion_id;
                 receipt.completion_id = Some(id);

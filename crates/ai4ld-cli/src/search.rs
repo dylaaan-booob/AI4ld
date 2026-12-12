@@ -22,18 +22,18 @@ pub enum Search {
     #[command(group=clap::ArgGroup::new("target").required(true).args(["prefix","id"]))]
     Concept {
         session_id: Uuid,
-        /// OpenAlex 支持 keyword 和 topic。MeSH 支持 descriptor，查词后自行编写 PubMed 原生表达式
-        #[arg(long, value_parser=["openalex","mesh"])]
+        /// OpenAlex 支持 keyword 和 topic。MeSH 支持 descriptor，查词后自行编写 PubMed 原生表达式。LCSH 支持 subject，查规范主题词
+        #[arg(long, value_parser=["openalex","mesh","lcsh"])]
         provider: String,
-        #[arg(long, value_parser=["keyword","topic","descriptor"])]
+        #[arg(long, value_parser=["keyword","topic","descriptor","subject"])]
         vocabulary: String,
         /// 查询自动补全建议
         #[arg(long)]
         prefix: Option<String>,
-        /// 词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181 或 MeSH D001249
+        /// 词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181、MeSH D001249 或 LCSH sh85008180
         #[arg(long)]
         id: Option<String>,
-        /// 仅限前缀查询，按原生顺序取前 N 项。OpenAlex 默认保留全部建议，MeSH 默认 10，最多 50
+        /// 仅限前缀查询，按原生顺序取前 N 项。OpenAlex 默认保留全部建议，MeSH 和 LCSH 默认 10，最多分别为 50 和 250
         #[arg(long,conflicts_with="id",value_parser=clap::value_parser!(u32).range(1..))]
         limit: Option<u32>,
         /// 执行服务接管后返回 search_id，默认同步等待
@@ -657,7 +657,7 @@ impl Search {
                 },{
                     "provider":"openalex","kind":"source_lookup","one_of":["source_id","issn","name"],
                     "completion":"已收录出版记录仅有号码时自动按号查证，不新增主动查询。library complete 补查缺口，library refresh <PAPER_ID> --source-issn <ISSN> 定向重查。共享号码或查证不完整时归属待定",
-                    "preferences":"config sources follow --source-id ID [--issn ISSN...] 关注已核实的期刊或替换其选用号码，仅缺号时省略 --issn。config sources unfollow --source-id ID 取消关注。config sources show 的 issn 是默认范围，shared_issn 提示按号码可能检出其他来源",
+                    "preferences":"config sources follow --source-id ID [--issn ISSN...] 关注已核实的期刊或替换其选用号码，仅缺号时省略 --issn。缺号期刊首次取得可靠且无歧义的号码后自动纳入默认范围，已有选择不扩展。config sources unfollow --source-id ID 取消关注。config sources show 的 issn 是默认范围，shared_issn 提示按号码可能检出其他来源",
                     "usage":"source lookup (--source-id ID | --issn ISSN | --name TEXT) [--limit N] [--session SESSION_ID [--background]]",
                     "scope":"查询各类型出版来源。名称、别名和缩写用于发现，按 Source ID 或 ISSN、eISSN 核实。source known 只读本机证据",
                     "execution":"source registry status 查看本机名录。先在已安装名录精确查找，未安装或确无命中时联网。--session 记入调查，search sources 分页读取，不产生文献候选",
@@ -779,6 +779,13 @@ impl Search {
                     "execution":"匿名访问 U.S. National Library of Medicine (NLM) 的 MeSH RDF，默认同步。历史仅反映查询当时的结果，NLM 未背书本应用",
                     "limitations":"前缀查描述词名称，默认取 10 项，最多 50 项。达到限量可能截断，无上游总数。详情缺口见 incomplete_fields 和 search show 的 concept.problems"
                 }));
+                guide.as_array_mut().unwrap().push(serde_json::json!({
+                    "provider":"lcsh","kind":"concept","vocabulary":"subject","one_of":["prefix","id"],
+                    "usage":"search concept <SESSION_ID> --provider lcsh --vocabulary subject (--prefix TEXT [--limit N] | --id ID) [--background]",
+                    "scope":"LCSH Subject 规范主题词。前缀可命中变体。按 sh85008180 或 http://id.loc.gov/authorities/subjects/sh85008180 查详情，用 search terms 读取规范标目、变体、上下位及相关主题、定义和范围说明",
+                    "execution":"匿名访问美国国会图书馆的 Linked Data Service，默认同步。查词不创建文献候选",
+                    "limitations":"前缀按原生顺序取一页，默认 10 项，最多 250 项。search show 中的 concept.total 为上游总数，limited 提示截断。详情缺口见 incomplete_fields 及 concept.problems"
+                }));
                 for (vocabulary,scope) in [
                     ("keyword","Keyword 标识如 machine-learning、keywords/machine-learning 或 https://openalex.org/keywords/machine-learning。另发 search keyword --keyword-id 过滤 Works"),
                     ("topic","Topic 标识如 T10181 或 https://openalex.org/T10181。另发 search keyword --topic-id 或 --primary-topic-id 过滤 Works"),
@@ -833,9 +840,10 @@ impl Search {
                     ("openalex","keyword") => Vocabulary::Keyword,
                     ("openalex","topic") => Vocabulary::Topic,
                     ("mesh","descriptor") => Vocabulary::Descriptor,
+                    ("lcsh","subject") => Vocabulary::Subject,
                     _ => {
                         use clap::CommandFactory;
-                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,"词表与提供方不符。OpenAlex 支持 keyword 和 topic，MeSH 支持 descriptor").exit()
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,"词表与提供方不符。OpenAlex 支持 keyword 和 topic，MeSH 支持 descriptor，LCSH 支持 subject").exit()
                     },
                 };
                 let target=match id {
