@@ -27,7 +27,7 @@ scripts/review-cli "$sha" --case offline_select_shares_uuid_and_completion_acros
 ```
 
 - 省略参数或传 `--offline` 运行默认组。Cargo 会列出忽略的用例。
-- `--online` 串行运行标记为忽略且函数名以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref、OpenCitations、arXiv、PMLR、bioRxiv、medRxiv、Europe PMC 或 NCBI E-utilities。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`pmlr::online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
+- `--online` 串行运行标记为忽略且函数名以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref、OpenCitations、arXiv、PMLR、bioRxiv、medRxiv、Europe PMC、NCBI E-utilities、NLM MeSH 或美国国会图书馆 Linked Data Service。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`pmlr::online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
 - `--stress` 单独运行 Run ID 并发压力用例。在线和压力组均不进入默认 CI。
 - `--case` 按 libtest 完整名称（含模块路径）精确运行，包括被忽略的用例。名称不存在时返回用法错误。指定联网或压力用例会实际运行它。
 
@@ -260,6 +260,19 @@ scripts/review-cli "$sha" --case mesh::mesh_guide_validation_and_ipc_cancellatio
 前三例离线。真实 CLI 检查帮助、命名空间、IPC 取消及预置冷却的 `service_limit`。受控传输分别提供 Software 描述词和 PubMed 期刊检索，跨目录复查原表达式、文献标引和词项，删除调查后拒收迟到结果。最后一例匿名访问 [NLM MeSH RDF](https://id.nlm.nih.gov/mesh/)，按 Asthma 前缀取两项，按返回的 D001249 URI 查证同义词、限定词、概念范围说明和直接下位词。上游词表及顺序可能变化。
 
 执行 `scripts/test-offline -p ai4ld-core --lib mesh_tests` 另查受控地址、节奏、身份冲突、附加响应不完整、单订阅取消、冷却恢复及 PubMed 隔离。访问限制和历史数据的适用范围见 [MeSH 使用说明](../cli/README.md#查找-mesh-描述词)。
+
+### LCSH 规范主题词验收
+
+```sh
+scripts/review-cli "$sha" --case lcsh::lcsh_guide_validation_and_ipc_cancellation \
+  --case lcsh::lcsh_synchronous_cooling_reports_service_limit_with_unreadable_credentials \
+  --case lcsh::offline_lcsh_reopens_terms_and_blocks_late_evidence_after_session_deletion \
+  --case lcsh::online_lcsh_artificial_intelligence_heading_and_relations
+```
+
+前三例离线。真实 CLI 检查帮助、原生编号和命名空间，用预置冷却验证 IPC 取消和无凭据时的 `service_limit`。受控 JSON-LD 写入后跨目录回读查询、规范标目与变体，删除调查后拒绝迟到结果。最后一例匿名访问 [Linked Data Service](https://id.loc.gov/views/pages/swagger-api-docs/)，按 `Artificial intelligence` 取前两条建议，再用首条的 URI 查证 `sh85008180`、变体、上下位及相关主题。词表和顺序可能变化，直连遇到 HTTP 403 时按 `no_access` 记录，不能据此认定查无结果。
+
+执行 `scripts/test-offline -p ai4ld-core --lib lcsh_tests` 核验集合过滤、身份与标目冲突、缺失节点和局部损坏、404、凭据隔离、单订阅取消和跨重启冷却。访问条件与数据来源见 [LCSH 使用说明](../cli/README.md#查找-lcsh-规范主题词)。
 
 ### 来源名录验收
 

@@ -1161,3 +1161,6 @@ mod concept;
 
 #[path = "search/mesh.rs"]
 mod mesh;
+
+#[path = "search/lcsh.rs"]
+mod lcsh;
