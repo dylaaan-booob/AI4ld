@@ -596,3 +596,46 @@ async fn incoming_relations_keep_native_page_and_result_links_across_cursors() {
         assert_eq!(result.result.title.as_deref(), Some(title));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_exact_shares_only_identical_targets_and_serializes_every_revision() {
+    let app = tempfile::tempdir().unwrap();
+    access::update_in(app.path(), Field::CrossrefKey, Some("private".into())).unwrap();
+    let (c, mut wire) = controlled(app.path());
+    let run = |key: &str, wait| {
+        let c = c.clone();
+        let query = Request::ArxivExact(key.into());
+        tokio::spawn(async move { c.execute(query, wait).await })
+    };
+    let wait = Wait::default();
+    let old = run("1706.03762v1", wait.clone());
+    let (request, reply) = wire.recv().await.unwrap();
+    assert_eq!(
+        request.url().as_str(),
+        "https://export.arxiv.org/api/query?id_list=1706.03762v1"
+    );
+    assert!(!request.headers().contains_key("crossref-api-key"));
+    let subscriber = run("1706.03762v1", Wait::default());
+    let timeout_wait = Wait {
+        deadline: Some(Instant::now() + Duration::from_secs(1)),
+        ..Default::default()
+    };
+    let expiring = run("1706.03762v1", timeout_wait);
+    let latest = run("1706.03762", Wait::default());
+    assert_eq!(expiring.await.unwrap(), Err(Failure::BudgetExhausted));
+    wait.cancel.cancel();
+    assert_eq!(old.await.unwrap(), Err(Failure::Cancelled));
+    assert!(timeout(Duration::from_secs(4), wire.recv()).await.is_err());
+    reply.send(Ok(response(200, b"v1"))).unwrap();
+    assert_eq!(subscriber.await.unwrap().unwrap().body, "v1");
+    let (request, reply) = wire.recv().await.unwrap();
+    let start = Instant::now();
+    assert_eq!(request.url().query(), Some("id_list=1706.03762"));
+    reply.send(Ok(response(200, b"v7"))).unwrap();
+    assert_eq!(latest.await.unwrap().unwrap().body, "v7");
+    let next = run("1706.03762v2", Wait::default());
+    let (_, reply) = wire.recv().await.unwrap();
+    assert!(start.elapsed() >= Duration::from_secs(3));
+    reply.send(Ok(response(200, b"v2"))).unwrap();
+    assert_eq!(next.await.unwrap().unwrap().body, "v2");
+}

@@ -32,6 +32,7 @@ pub enum DateUse {
     LaterRevision,
     ContradictedByRevision,
     ReplacedByNative,
+    CorrectedBySource,
     Future,
 }
 
@@ -129,13 +130,49 @@ fn assess(
     let has_book_date = events
         .clone()
         .any(|e| matches!(e.kind, Published | SourceDate) && (e.native || !native));
-    let earliest_revision = events
-        .filter(|e| later_revision(e))
+    // Atom published is a statement about the initial posting, even when
+    // the entry itself describes a later revision. An old citation fetched
+    // today must not override a correction from a newer revision.
+    let atom_date = |fact: &DateFact| {
+        if fact.source.provider != "arxiv" || !fact.event.native {
+            return None;
+        }
+        let v = super::arxiv_id(&fact.source.record_id)?.1?;
+        let key = if first_posting(&fact.event) {
+            None
+        } else if later_revision(&fact.event) {
+            Some(v)
+        } else {
+            return None;
+        };
+        Some((key, v))
+    };
+    let mut latest = std::collections::HashMap::new();
+    for (i, fact) in facts.iter().enumerate() {
+        if let Some((key, v)) = atom_date(fact) {
+            let rank = (v, fact.source.observed_at, i);
+            let best = latest.entry(key).or_insert(rank);
+            *best = (*best).max(rank);
+        }
+    }
+    let superseded = |index: usize, fact: &DateFact| {
+        atom_date(fact)
+            .and_then(|(k, _)| latest.get(&k))
+            .is_some_and(|(_, _, winner)| {
+                *winner != index && facts[*winner].event.date != fact.event.date
+            })
+    };
+    let earliest_revision = facts
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| later_revision(&f.event) && !superseded(*i, f))
+        .map(|(_, f)| &f.event)
         .map(|e| e.date.order())
         .min();
     for (index, fact) in facts.iter().enumerate() {
         let e = &fact.event;
         let basis = match e.kind {
+            _ if superseded(index, fact) => CorrectedBySource,
             _ if later_revision(e) => LaterRevision,
             Posted if preprint && first_posting(e) && native && !e.native => ReplacedByNative,
             Posted if preprint => Selected,

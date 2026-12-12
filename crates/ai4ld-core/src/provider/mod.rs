@@ -36,6 +36,7 @@ pub enum Failure {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    ArxivExact(String),
     PmlrArticle(String),
     OpenCitations(opencitations::Direction, String),
     OpenAlexWork(String),
@@ -100,7 +101,7 @@ impl Coordinator {
             .try_acquire()
             .map_err(|_| Failure::LocalResource)?;
         let access = match request {
-            Request::PmlrArticle(_) => Credentials::default(),
+            Request::PmlrArticle(_) | Request::ArxivExact(_) => Credentials::default(),
             _ => Credentials::read(&self.0.app).map_err(|_| Failure::NoAccess)?,
         };
         let wire = self.0.request(&request, &access)?;
@@ -172,6 +173,16 @@ impl Shared {
         request: &Request,
         access: &Credentials,
     ) -> Result<reqwest::Request, Failure> {
+        if let Request::ArxivExact(ids) = request {
+            let mut url = Url::parse("https://export.arxiv.org/api/query").unwrap();
+            url.query_pairs_mut().append_pair("id_list", ids);
+            return self
+                .client
+                .get(url)
+                .header("accept", "application/atom+xml")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
         if let Request::PmlrArticle(key) = request {
             let url = pmlr::url(key).ok_or(Failure::InvalidRequest)?;
             return self
@@ -206,7 +217,7 @@ impl Shared {
         })
         .unwrap();
         match request {
-            Request::PmlrArticle(_) => unreachable!(),
+            Request::PmlrArticle(_) | Request::ArxivExact(_) => unreachable!(),
             Request::OpenCitations(..) => unreachable!(),
             Request::OpenAlexReferences(id) => {
                 url.path_segments_mut().unwrap().push(id).push("references");
@@ -368,6 +379,7 @@ fn search_sample(
         });
 }
 
+pub(crate) mod arxiv;
 pub mod crossref;
 pub mod openalex;
 pub mod opencitations;

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetKey {
+    Arxiv(String),
     Doi(String),
     WorkId(String),
     Pmlr(String),
@@ -108,6 +109,7 @@ pub enum Problem {
     UnresolvedWork,
     PossiblyTruncated,
     OutOfScope,
+    RevisionMismatch,
 }
 
 impl Group {
@@ -118,9 +120,17 @@ impl Group {
             .iter()
             .filter(|t| t.status == LookupStatus::Empty)
             .filter_map(|t| {
-                let (identity, key) = match &t.key {
-                    TargetKey::Doi(value) => (Identifier::Doi(value.clone()), value),
-                    TargetKey::Pmlr(value) => (Identifier::Pmlr(value.clone()), value),
+                let direct = |key| Lookup {
+                    target: LookupTarget::Direct(key),
+                    purpose: "exact".into(),
+                    status: t.status,
+                };
+                let (lookup, key) = match &t.key {
+                    TargetKey::Arxiv(value) => {
+                        (super::arxiv::Key::parse(value)?.lookup(t.status), value)
+                    }
+                    TargetKey::Doi(value) => (direct(Identifier::Doi(value.clone())), value),
+                    TargetKey::Pmlr(value) => (direct(Identifier::Pmlr(value.clone())), value),
                     TargetKey::WorkId(_) => return None,
                 };
                 Some(Coverage {
@@ -129,11 +139,7 @@ impl Group {
                         record_id: key.clone(),
                         observed_at: self.observed_at,
                     },
-                    lookup: Lookup {
-                        target: LookupTarget::Direct(identity),
-                        purpose: "exact".into(),
-                        status: t.status,
-                    },
+                    lookup,
                 })
             })
     }

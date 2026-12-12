@@ -21,7 +21,10 @@ pub(super) struct Flights(Mutex<HashMap<Key, watch::Sender<Progress>>>);
 fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
     let exact = match request {
         Request::OpenAlexReferences(_) | Request::OpenCitations(..) => false,
-        Request::OpenAlexWork(_) | Request::CrossrefDoi(_) | Request::PmlrArticle(_) => true,
+        Request::OpenAlexWork(_)
+        | Request::CrossrefDoi(_)
+        | Request::PmlrArticle(_)
+        | Request::ArxivExact(_) => true,
         Request::OpenAlexWorks(params) | Request::CrossrefWorks(params) => {
             params.iter().any(|(name, value)| {
                 name == "filter"

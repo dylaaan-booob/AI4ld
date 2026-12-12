@@ -28,12 +28,14 @@ pub struct Preprint {
     pub primary_identity: Identifier,
     pub direct_identifiers: Vec<Identifier>,
     pub revisions: Vec<Revision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bibliography_revision: Option<Revision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arxiv_claims: Vec<super::ArxivClaim>,
     pub published_dois: Vec<Identifier>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revision {
     pub record: Identifier,
     pub version: String,
@@ -161,19 +163,31 @@ pub(super) fn lookup_doi(key: &str) -> Option<Identifier> {
     Some(datacite(&doi).map_or(doi, |p| p.primary_identity))
 }
 
-pub(super) fn arxiv(raw: &str) -> Option<Preprint> {
+pub(crate) fn arxiv_id(raw: &str) -> Option<(&str, Option<u32>)> {
     static ARXIV: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"^(?:https?://arxiv\.org/abs/)?",
+            r"^(?:(?i-u:arxiv):|https?://arxiv\.org/abs/)?",
             r"([0-9]{4}\.[0-9]{4,5}|[a-z-]+(?:\.[A-Z]{2})?/[0-9]{7})",
             r"(v[1-9][0-9]*)?$"
         ))
         .unwrap()
     });
     let parts = ARXIV.captures(raw.trim())?;
+    Some((
+        parts.get(1)?.as_str(),
+        parts
+            .get(2)
+            .map(|v| v.as_str()[1..].parse())
+            .transpose()
+            .ok()?,
+    ))
+}
+
+pub(super) fn arxiv(raw: &str) -> Option<Preprint> {
+    let (id, revision) = arxiv_id(raw)?;
     Some(Preprint::new(
-        Identifier::Arxiv(parts[1].to_owned()),
-        parts.get(2).map(|v| v.as_str().to_owned()),
+        Identifier::Arxiv(id.to_owned()),
+        revision.map(|v| format!("v{v}")),
     ))
 }
 
@@ -218,6 +232,7 @@ impl Preprint {
             title: None,
             bibliography: Box::default(),
             direct_identifiers: vec![primary_identity.clone()],
+            bibliography_revision: None,
             revisions: version
                 .map(|version| Revision {
                     record: primary_identity.clone(),
@@ -298,7 +313,45 @@ pub(super) fn supplement(
         }
         (paper.preprints.push_mut(draft), true)
     };
-    if saved.title.is_none() {
+    // Only a native record with bibliographic content can advance the
+    // book. A higher number in a link or a version list is history only.
+    let revision = match record.preprint {
+        Some(NativePreprint::Arxiv(id)) => arxiv_id(id).and_then(|(id, v)| {
+            Some(Revision {
+                record: Identifier::Arxiv(id.to_owned()),
+                version: format!("v{}", v?),
+            })
+        }),
+        _ => None,
+    };
+    let has_book = record.title.is_some_and(|s| !s.trim().is_empty())
+        || !record.authors.is_empty()
+        || record.metadata.abstract_text.is_some();
+    if let Some(new) = &revision
+        && has_book
+        && saved.bibliography_revision.as_ref().is_none_or(|old| {
+            old.record == new.record
+                && (old.version.len(), &old.version) < (new.version.len(), &new.version)
+        })
+    {
+        saved.bibliography_revision = revision.clone();
+        saved.title = None;
+        let prior = std::mem::take(&mut *saved.bibliography);
+        *saved.bibliography = super::Bibliography {
+            discovery: prior.discovery,
+            dates: prior.dates,
+            coverage: prior.coverage,
+            relations: prior.relations,
+            doi_spellings: prior.doi_spellings,
+            citation_counts: prior.citation_counts,
+            ..Default::default()
+        };
+        changed = true;
+    }
+    let current = saved.bibliography_revision.is_none()
+        || revision == saved.bibliography_revision
+        || (revision.is_none() && record.source.is_none());
+    if current && saved.title.is_none() {
         saved.title = record
             .title
             .map(str::trim)
@@ -311,12 +364,21 @@ pub(super) fn supplement(
         saved.title.as_deref().unwrap_or_default(),
         &saved.primary_identity,
         record,
+        current,
     );
     changed |= saved.bibliography != before;
     if changed {
         saved.save(db, paper.paper_id)?;
         if paper.primary_identity == saved.primary_identity {
             paper.bibliography = saved.bibliography.clone();
+            let title = saved.title.as_deref().unwrap_or_default();
+            if paper.title != title {
+                paper.title = title.to_owned();
+                db.execute(
+                    "UPDATE papers SET title=?1 WHERE paper_id=?2",
+                    params![title, paper.paper_id],
+                )?;
+            }
         }
     }
     Ok(changed)

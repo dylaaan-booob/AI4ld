@@ -1,0 +1,338 @@
+use super::*;
+use crate::library::{EventDate, LookupStatus};
+
+fn feed(entries: &str, total: u32) -> String {
+    format!(
+        r#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:os="http://a9.com/-/spec/opensearch/1.1/" xmlns:ax="http://arxiv.org/schemas/atom">
+      <id>https://arxiv.org/api/example</id><os:startIndex>0</os:startIndex>
+      <os:totalResults>{total}</os:totalResults><os:itemsPerPage>10</os:itemsPerPage>{entries}</feed>"#
+    )
+}
+
+fn entry(id: &str, title: &str, extra: &str) -> String {
+    format!(
+        r#"<entry><id>http://arxiv.org/abs/{id}</id><title>{title}</title>
+    <published>2017-06-12T17:57:34Z</published>
+    <updated>2023-08-02T00:41:18Z</updated>
+    <author><name>Alice</name></author><author><name>Bob</name></author>
+    <link href="https://arxiv.org/abs/{id}" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/{id}" rel="related" type="application/pdf" title="pdf"/>
+    {extra}</entry>"#
+    )
+}
+
+async fn exact(lib: &Library, session: Uuid, ids: &[&str], replies: &[(&str, String)]) -> Search {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let id = Uuid::new_v4();
+    let query = Query::ArxivExact {
+        id: ids.iter().map(|s| s.to_string()).collect(),
+    };
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            for (expected, body) in replies {
+                let (request, reply) = wire.recv().await.unwrap();
+                assert_eq!(request.url().query_pairs().next().unwrap().1, *expected);
+                reply.send(Ok(response(200, body.as_bytes()))).unwrap();
+            }
+        }
+    );
+    done.unwrap();
+    lib.search(id).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_exact_preserves_ordered_targets_and_separates_revisions_of_one_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let ids = [
+        "arXiv:1706.03762v1",
+        "https://arxiv.org/abs/1706.03762v1",
+        "cond-mat/0207270v2",
+        "1706.03762",
+    ];
+    let first = entry("cond-mat/0207270v2", "Legacy", "") + &entry("1706.03762v1", "First", "");
+    let search = exact(
+        &lib,
+        session,
+        &ids,
+        &[
+            ("1706.03762v1,cond-mat/0207270v2", feed(&first, 2)),
+            ("1706.03762", feed(&entry("1706.03762v7", "Latest", ""), 1)),
+        ],
+    )
+    .await;
+    assert!(matches!(search.query,Query::ArxivExact{id} if id==ids));
+    assert_eq!(search.summary.state, State::Completed);
+    assert_eq!(
+        (
+            search.summary.valid,
+            search.summary.confirmed,
+            search.summary.distinct_candidates
+        ),
+        (3, 3, 2)
+    );
+    let targets = search
+        .groups
+        .iter()
+        .flat_map(|g| &g.targets)
+        .collect::<Vec<_>>();
+    assert_eq!(targets.len(), 3);
+    for (target, key) in targets
+        .iter()
+        .zip(["1706.03762v1", "cond-mat/0207270v2", "1706.03762"])
+    {
+        assert_eq!(target.key, pages::TargetKey::Arxiv(key.into()));
+        assert_eq!(target.status, LookupStatus::Matched);
+    }
+    let rows = lib
+        .search_results(search.summary.search_id, false, Page::default())
+        .unwrap();
+    assert_eq!(rows[0].title.as_deref(), Some("Legacy"));
+    assert_eq!(rows[1].candidate_id, rows[2].candidate_id);
+    let evidence = lib
+        .search_result(rows[1].result_id)
+        .unwrap()
+        .evidence
+        .unwrap();
+    assert_eq!(evidence.source.record_id, "1706.03762v1");
+    assert_eq!(evidence.lookups[0].purpose, "exact:v1");
+    let latest = lib
+        .search_result(rows[2].result_id)
+        .unwrap()
+        .evidence
+        .unwrap();
+    assert_eq!(latest.source.record_id, "1706.03762v7");
+    assert_eq!(latest.lookups[0].purpose, "exact");
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_rejects_wrong_versions_and_unverified_absence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+
+    let key = "1706.03762v1";
+    let hit = entry(key, "Early", "");
+    for invalid in [
+        feed(&entry("1706.03762v7", "Late", ""), 1),
+        feed(&entry("1706.03762", "Missing revision", ""), 1),
+        feed(&entry("1706.03763v1", "Wrong record", ""), 1),
+        feed(&hit, 1).replace(
+            "http://arxiv.org/abs/1706.03762v1",
+            "http://arxiv.org/api/errors#badid",
+        ),
+        feed("", 0).replace("0</os:start", "10</os:start"),
+        feed("", 0).replace("opensearch/1.1", "opensearch/0.2"),
+        feed("", 0).replace("/2005/Atom", "/bad"),
+        feed("", 1),
+        feed(&hit, 0),
+        feed(&hit.repeat(2), 2),
+        "<html></html>".into(),
+    ] {
+        let result = exact(&lib, session, &[key], &[(key, invalid.clone())]).await;
+        assert_eq!(result.summary.state, State::Failed, "{invalid}");
+        assert_eq!(result.groups[0].targets[0].status, LookupStatus::Failed);
+        assert_eq!(result.summary.valid, 0);
+    }
+    let missing = exact(&lib, session, &[key], &[(key, feed("", 0))]).await;
+    assert_eq!(missing.groups[0].targets[0].status, LookupStatus::Empty);
+    let batch = "1706.03762v1,1706.03764";
+    let partial = exact(
+        &lib,
+        session,
+        &[key, "1706.03764"],
+        &[(batch, feed(&(hit + &entry("1706.03765v2", "Wrong", "")), 2))],
+    )
+    .await;
+    assert_eq!(partial.summary.state, State::Partial);
+    assert_eq!(partial.summary.valid, 1);
+    assert_eq!(partial.groups[0].targets[1].status, LookupStatus::Failed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_atom_fields_stay_bound_to_the_observed_revision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+
+    let extra = r#"<summary>First &amp; second</summary><category term="cs.LG"/><category term="cs.CL"/>
+    <ax:primary_category term="cs.CL"/><ax:comment>AISTATS 2026</ax:comment>
+    <ax:journal_ref>Proceedings</ax:journal_ref>
+    <link href="https://arxiv.org/pdf/1706.03762v1" rel="related" type="application/pdf"/>
+    <link href="https://example.com/pdf/1706.03762v7" rel="related" type="application/pdf"/>"#;
+    let id = "1706.03762";
+    let search = exact(
+        &lib,
+        session,
+        &[id],
+        &[(id, feed(&entry("1706.03762v7", "Latest", extra), 1))],
+    )
+    .await;
+    let row = lib
+        .search_results(search.summary.search_id, false, Page::default())
+        .unwrap()
+        .remove(0);
+    let receipt = lib
+        .screen(session, Decision::Selected, &[row.candidate_id.unwrap()])
+        .await
+        .unwrap();
+    assert!(receipt.value[0].completion_id.is_none());
+    let p = Library::in_app_dir(tmp.path()).get(id).unwrap();
+    let draft = &p.preprints[0];
+    assert_eq!(draft.revisions.len(), 1);
+    assert_eq!(draft.revisions[0].version, "v7");
+    assert_eq!(p.direct_identifiers, [Identifier::Arxiv(id.into())]);
+    let b = &p.bibliography;
+    assert_eq!(b.authors.as_ref().unwrap().value, ["Alice", "Bob"]);
+    assert_eq!(b.abstract_text.as_ref().unwrap().value, "First & second");
+    assert_eq!(draft.arxiv_claims.len(), 2);
+    let d = &b.discovery[0].value;
+    let atom = d.arxiv.as_ref().unwrap();
+    assert_eq!(atom.primary_category.as_deref(), Some("cs.CL"));
+    assert_eq!(atom.categories, ["cs.LG", "cs.CL"]);
+    assert_eq!(atom.claims, draft.arxiv_claims);
+    assert_eq!(d.locations.len(), 2);
+    assert_eq!(d.locations[1].url, "https://arxiv.org/pdf/1706.03762v7");
+    assert!(
+        d.locations
+            .iter()
+            .all(|l| l.version.as_deref() == Some("v7")
+                && l.target.as_ref() == Some(&p.primary_identity))
+    );
+    assert_eq!(p.timeline().first_public, Some(EventDate::Day(2017, 6, 12)));
+    assert_eq!(b.dates[0].event.revision, None);
+    assert_eq!(b.dates[1].event.revision, Some(7));
+    assert_eq!(b.dates[1].event.raw, "2023-08-02T00:41:18Z");
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_doi_roles_never_transfer_a_foreign_identifier() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+
+    let id = "1706.03762";
+    for (raw, own, published) in [
+        (
+            "10.48550/arXiv.1706.03762",
+            Some("10.48550/arxiv.1706.03762"),
+            None,
+        ),
+        ("10.1234/Paper", None, Some("10.1234/paper")),
+        ("10.48550/arXiv.1706.03763", None, None),
+        ("10.48550/arXiv.1706.03762v3", None, None),
+        ("invalid", None, None),
+    ] {
+        let atom = entry("1706.03762v7", "Latest", &format!("<ax:doi>{raw}</ax:doi>"));
+        let result = exact(&lib, session, &[id], &[(id, feed(&atom, 1))]).await;
+        if own.is_none() && published.is_none() {
+            assert_eq!(result.summary.state, State::Failed);
+            continue;
+        }
+        let row = lib
+            .search_results(result.summary.search_id, false, Page::default())
+            .unwrap()
+            .remove(0);
+        let e = lib.search_result(row.result_id).unwrap().evidence.unwrap();
+        assert_eq!(e.doi.as_deref(), own);
+        assert_eq!(e.published_dois, published.into_iter().collect::<Vec<_>>());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_latest_book_is_not_a_mix_of_revisions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+
+    use crate::library::{NativePreprint, Publication};
+    let id = "1706.03762";
+    let v1 = "1706.03762v1";
+    let first = exact(
+        &lib,
+        session,
+        &[v1],
+        &[(
+            v1,
+            feed(&entry(v1, "Original", "<summary>Old</summary>"), 1),
+        )],
+    )
+    .await;
+    let old = lib
+        .search_results(first.summary.search_id, false, Page::default())
+        .unwrap()
+        .remove(0);
+    let updated = entry("1706.03762v7", "Changed", "").replace("<name>Alice</name>", "");
+    exact(&lib, session, &[id], &[(id, feed(&updated, 1))]).await;
+    let receipt = lib
+        .screen(session, Decision::Selected, &[old.candidate_id.unwrap()])
+        .await
+        .unwrap();
+    assert!(receipt.value[0].completion_id.is_none());
+    let paper = lib.get(id).unwrap();
+    assert_eq!(paper.title, "Changed");
+    assert!(paper.bibliography.abstract_text.is_none());
+    assert!(paper.bibliography.authors.is_none());
+    assert_eq!(paper.preprints[0].title.as_deref(), Some("Changed"));
+    assert_eq!(paper.bibliography.coverage.len(), 2);
+    lib.admit(Publication {
+        preprint: Some(NativePreprint::Arxiv("1706.03762v9")),
+        ..Default::default()
+    })
+    .unwrap();
+    exact(
+        &lib,
+        session,
+        &[v1],
+        &[(
+            v1,
+            feed(&entry(v1, "Original", "<summary>Old</summary>"), 1),
+        )],
+    )
+    .await;
+    let current = Library::in_app_dir(tmp.path()).get(id).unwrap();
+    assert_eq!(current.title, "Changed");
+    assert_eq!(current.preprints[0].revisions.len(), 3);
+    assert!(current.bibliography.abstract_text.is_none());
+    assert!(current.bibliography.authors.is_none());
+    let original = lib.search_result(old.result_id).unwrap().evidence.unwrap();
+    assert_eq!(original.title.as_deref(), Some("Original"));
+    assert_eq!(original.abstract_text.as_deref(), Some("Old"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_corrects_first_public_without_using_revision_time_as_first_posting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+
+    let id = "1706.03762";
+    let original = entry("1706.03762v2", "Draft", "");
+    exact(&lib, session, &[id], &[(id, feed(&original, 1))]).await;
+    let candidate = lib.candidates(session, Page::default()).unwrap()[0].candidate_id;
+    lib.screen(session, Decision::Selected, &[candidate])
+        .await
+        .unwrap();
+    let corrected = entry("1706.03762v3", "Draft", "").replace("2017-06-12", "2017-06-18");
+    exact(&lib, session, &[id], &[(id, feed(&corrected, 1))]).await;
+    let v2 = "1706.03762v2";
+    exact(&lib, session, &[v2], &[(v2, feed(&original, 1))]).await;
+    let timeline = lib.get(id).unwrap().timeline();
+    assert_eq!(timeline.first_public, Some(EventDate::Day(2017, 6, 18)));
+    assert_eq!(timeline.publication_date, timeline.first_public);
+    let inverted = corrected
+        .replace("v3", "v4")
+        .replace("2023-08-02", "2017-06-17");
+    exact(&lib, session, &[id], &[(id, feed(&inverted, 1))]).await;
+    let timeline = lib.get(id).unwrap().timeline();
+    assert_eq!(timeline.first_public, None);
+    assert!(
+        timeline
+            .assessments
+            .iter()
+            .any(|a| a.first_public == crate::library::DateUse::ContradictedByRevision)
+    );
+}

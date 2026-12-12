@@ -46,6 +46,13 @@ impl Evidence {
         let issns = self.issns.iter().map(String::as_str).collect::<Vec<_>>();
         use_record(Publication {
             source: Some(&self.source),
+            preprint: (self.source.provider == "arxiv")
+                .then_some(super::NativePreprint::Arxiv(&self.source.record_id)),
+            arxiv_claims: self
+                .discovery
+                .arxiv
+                .as_ref()
+                .map_or(&[], |a| a.claims.as_slice()),
             doi: self.doi.as_deref(),
             title: self
                 .title
@@ -138,9 +145,23 @@ pub struct Reference {
     pub text: Option<String>,
 }
 
+/// A conference declaration can only be tested against the title and
+/// byline observed on that same revision, even after a subsequent retitle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArxivEntry {
+    pub doi: Option<String>,
+    pub primary_category: Option<String>,
+    pub categories: Vec<String>,
+    pub claims: Vec<super::ArxivClaim>,
+    pub title: Option<String>,
+    pub authors: Vec<Option<String>>,
+}
+
 /// Ordered evidence from a single source record. Gaps identify partial fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arxiv: Option<Box<ArxivEntry>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub doi_spellings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

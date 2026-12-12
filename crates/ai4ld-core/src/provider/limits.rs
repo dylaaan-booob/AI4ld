@@ -9,18 +9,31 @@ use tokio::{
 pub(super) struct Scope {
     service: &'static str,
     pool: String,
-    rates: Vec<(String, u32)>,
+    rates: Vec<(String, Duration)>,
     concurrent: usize,
+}
+
+fn interval(rate: u32) -> Duration {
+    Duration::from_secs(1).div_f64(rate.into())
 }
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
+        // https://info.arxiv.org/help/api/tou.html — all legacy API traffic.
+        if matches!(request, Request::ArxivExact(_)) {
+            return Self {
+                service: "arxiv-service",
+                pool: "arxiv".into(),
+                rates: vec![("arxiv".into(), Duration::from_secs(3))],
+                concurrent: 1,
+            };
+        }
         // Public proceedings pages. Local courtesy limit, shared across all callers.
         if matches!(request, Request::PmlrArticle(_)) {
             return Self {
                 service: "pmlr-service",
                 pool: "pmlr".into(),
-                rates: vec![("pmlr".into(), 1)],
+                rates: vec![("pmlr".into(), interval(1))],
                 concurrent: 1,
             };
         }
@@ -29,7 +42,7 @@ impl Scope {
             return Self {
                 service: "opencitations-service",
                 pool: "opencitations-ip".into(),
-                rates: vec![("opencitations-ip".into(), 3)],
+                rates: vec![("opencitations-ip".into(), interval(3))],
                 concurrent: 1,
             };
         }
@@ -44,7 +57,7 @@ impl Scope {
                 .as_ref()
                 .map(|key| format!("openalex-{:x}", Sha256::digest(key)))
                 .unwrap_or_else(|| "openalex".into());
-            let mut rates = vec![(pool.clone(), if keyed { 30 } else { 10 })];
+            let mut rates = vec![(pool.clone(), interval(if keyed { 30 } else { 10 }))];
             if let Request::OpenAlexWorks(params) = request {
                 for (name, value) in params {
                     if matches!(name.as_str(), "search" | "search.exact")
@@ -54,7 +67,10 @@ impl Scope {
                             .count()
                             > 5
                     {
-                        rates.push((format!("{pool}-boolean"), if keyed { 2 } else { 1 }));
+                        rates.push((
+                            format!("{pool}-boolean"),
+                            interval(if keyed { 2 } else { 1 }),
+                        ));
                     }
                     if name == "filter"
                         && value.split(',').any(|f| {
@@ -66,7 +82,7 @@ impl Scope {
                             })
                         })
                     {
-                        rates.push((format!("{pool}-wide"), 1));
+                        rates.push((format!("{pool}-wide"), interval(1)));
                     }
                 }
             }
@@ -95,7 +111,7 @@ impl Scope {
         Self {
             service: "crossref-service",
             pool: pool.into(),
-            rates: vec![(rate.into(), per_second)],
+            rates: vec![(rate.into(), interval(per_second))],
             concurrent,
         }
     }
@@ -149,11 +165,9 @@ impl Limits {
                 if next.is_some_and(|t| t >= now + super::BUDGET) {
                     return Err(Failure::ServiceLimit);
                 }
-                for (name, per_second) in &scope.rates {
+                for (name, minimum) in &scope.rates {
                     let lane = state.lanes.entry(name.clone()).or_default();
-                    let interval = lane
-                        .interval
-                        .unwrap_or(Duration::from_secs(1).div_f64((*per_second).into()));
+                    let interval = lane.interval.unwrap_or(*minimum);
                     next = next.max(lane.last.map(|t| t + interval).filter(|t| *t > now));
                     if let Some(delay) = state.cooldowns.remaining(name) {
                         if delay >= super::BUDGET {

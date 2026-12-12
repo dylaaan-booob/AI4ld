@@ -2,7 +2,7 @@
 use super::{Evidence, Identifier, IdentityConflict, Library, RecordMatch};
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, crossref, openalex, opencitations, pages, pmlr},
+    provider::{Coordinator, Wait, arxiv, crossref, openalex, opencitations, pages, pmlr},
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -27,6 +27,9 @@ pub enum Query {
     },
     #[serde(rename = "openalex_keyword")]
     OpenAlexKeyword(Box<openalex::Keyword>),
+    ArxivExact {
+        id: Vec<String>,
+    },
     PmlrExact {
         article: Vec<String>,
     },
@@ -874,6 +877,7 @@ fn save_group(
 
 pub(crate) enum Plan {
     Keyword(openalex::KeywordPlan),
+    Arxiv(arxiv::Exact),
     Pmlr(pmlr::Exact),
     Crossref(crossref::Exact),
     OpenAlex(openalex::Exact),
@@ -884,6 +888,7 @@ pub(crate) enum Plan {
 impl Plan {
     fn identities(&self) -> Box<dyn Iterator<Item = Identifier> + '_> {
         match self {
+            Self::Arxiv(q) => Box::new(q.identities()),
             Self::Pmlr(q) => Box::new(q.identities()),
             Self::Keyword(_) => Box::new(std::iter::empty()),
             Self::Crossref(q) => Box::new(q.groups().flatten().cloned().map(Identifier::Doi)),
@@ -905,6 +910,7 @@ impl Query {
 
     fn provider(&self) -> &'static str {
         match self {
+            Self::ArxivExact { .. } => "arxiv",
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
             Self::OpenCitationsCitation { .. } => "opencitations",
@@ -920,6 +926,7 @@ impl Query {
             Self::OpenAlexKeyword(q) => {
                 return q.plan(scope).map(Plan::Keyword);
             }
+            Self::ArxivExact { id } => arxiv::Exact::new(id).map(Plan::Arxiv),
             Self::PmlrExact { article } => pmlr::Exact::new(article).map(Plan::Pmlr),
             Self::CrossrefExact { doi } => crossref::Exact::new(doi).map(Plan::Crossref),
             Self::OpenAlexExact { work_id, doi } => {
@@ -1089,6 +1096,7 @@ impl Execution<'_> {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::Arxiv(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Pmlr(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Crossref(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::OpenAlex(q) => q.fetch_progress(client, wait, emit).await,
