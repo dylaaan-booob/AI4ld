@@ -215,7 +215,20 @@ impl Library {
             return Ok(None);
         };
         let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
-        lookup(&tx, key).map_err(|e| self.problem(e))
+        let mut paper = lookup(&tx, key).map_err(|e| self.problem(e))?;
+        if let Some(paper) = &mut paper {
+            paper
+                .bibliography
+                .attribute_source(&tx)
+                .map_err(|e| self.problem(e))?;
+            for draft in &mut paper.preprints {
+                draft
+                    .bibliography
+                    .attribute_source(&tx)
+                    .map_err(|e| self.problem(e))?;
+            }
+        }
+        Ok(paper)
     }
 
     pub fn match_record(&self, record: Publication<'_>) -> Result<RecordMatch> {
@@ -482,6 +495,21 @@ fn admit_checked(
         }
     };
 
+    if matches!(
+        &result,
+        Admission::Created(_) | Admission::Supplemented { .. } | Admission::Promoted { .. }
+    ) {
+        if let Some(venue) = record.publication_source() {
+            sources::remember_position(db, &venue, record.source)?;
+        }
+        if let Some(location) = record
+            .metadata
+            .discovery
+            .and_then(|d| d.verified_location.as_ref())
+        {
+            sources::remember_position(db, &location.value, location.source.as_ref())?;
+        }
+    }
     if let Some(citation) = pmlr::Citation::from(record) {
         match &result {
             Admission::Created(p)

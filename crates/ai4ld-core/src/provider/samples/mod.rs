@@ -170,6 +170,22 @@ pub fn source_sample(
     )
 }
 
+pub fn openalex_count_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    conditions: super::openalex::Keyword,
+    before_last: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    delayed_sequence(
+        app,
+        session,
+        crate::library::search::Query::OpenAlexCount(Box::new(conditions)),
+        &[br#"{"meta":{"count":42,"per_page":1},"results":[{"id":"https://openalex.org/W1"}]}"#],
+        br#"{"meta":{"count":0,"per_page":1},"results":[]}"#,
+        before_last,
+    )
+}
+
 /// Install the standard small fixture or the separately rebuilt CC0 snapshot.
 #[tokio::main(flavor = "current_thread")]
 pub async fn registry_sample(app: &std::path::Path, rebuilt: Option<&std::path::Path>) {

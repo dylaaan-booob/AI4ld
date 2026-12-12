@@ -226,6 +226,17 @@ scripts/review-cli "$sha" --case europe_pmc::europe_pmc_keyword_guide_validation
 
 前三例离线。用预置服务冷却检查范围替换、IPC 取消和调查删除。受控 core 写入后，跨目录选入、变更配置、补入摘要并复查原始结果和 Paper，覆盖调查删除后的迟到响应。自动补全仅检查失败结算。最后一例通过公开 REST 在同一调查按 `TITLE:cancer` 和 2024 年首次出版日期分别查询 Nature（0028-0836）与 PPR，各取前两行。另用 `scripts/test-offline -p ai4ld-core --lib europe_pmc::keyword` 核对角色与修订、跨组重叠、游标、总量变化和异常页。
 
+### OpenAlex Count 验收
+
+```sh
+scripts/review-cli "$sha" --case openalex::count_guide_and_empty_journals_distinguish_no_request_from_zero_works \
+  --case openalex::count_background_cancellation_keeps_the_submitted_scope_and_plan \
+  --case openalex::offline_count_reopens_native_requests_and_rejects_late_results_after_deletion \
+  --case openalex::online_openalex_count_nature_works
+```
+
+前三例离线。通过预置冷却核对真实 IPC 的限流失败和后台取消，另用受控 Works 响应验证跨进程回读分项、修改默认号码后的历史与删除保护。最后一例匿名按 Nature 两个号码查 2024 年 Works 总量，核对分项及候选，数量随服务更新。执行 `scripts/test-offline -p ai4ld-core --lib keyword_cases::count_` 验证原生请求、跨字段拆分、互斥和重叠、超时及异常计数、访问限制、取消、预算与执行器丢失。
+
 ### OpenAlex 词汇检索验收
 
 ```sh
@@ -281,6 +292,20 @@ scripts/review-cli "$sha" --case sources::source_lookup_validates_locally_and_ca
 前三例离线。真实 IPC 通过预置 OpenAlex 冷却验证取消、独立查询失败及关联调查的失败结算。受控 Search 按名称、Source ID 和号码取得 Nature，跨进程回读、复查本机身份，删除调查后拒收迟到结果。最后一例使用匿名公开接口，按 ID 和名称查 Nature，按 1476-4687 查证并保存，再查 2698-6752。公开接口返回数量会随时间变化，单条结果只代表本次观察。
 
 `scripts/test-offline -p ai4ld-core --lib -- ::sources:: identical_source_lookups` 使用受控传输。共享号码的样本取自 [Allfold 固定提交](https://github.com/dylaaan-booob/allfold/tree/336f47f2f9a5bafd78cd9063f9954102c80ec792/resources) 中的 OpenAlex CC0 来源数据。2026-10-14 的投影同时包含 S7407053284 和 S7407061930。测试先返回两条再只返回后一条，核对限量下的竞争身份、历史和重启回读。另验标识冲突、同名异源、旧名、无号条目、不完整响应、认证头和共享请求中的独立取消。
+
+### 出版来源补全验收
+
+```sh
+scripts/review-cli "$sha" --case sources::source_completion_reopens_known_proofs_and_refreshes_only_the_selected_number
+```
+
+此例用受控来源查证和 Crossref 记录建立调查，再通过真实 CLI 选入。用 IPC 验证自动查证的交付、两个号码各自的覆盖、删除调查后的跨目录回读、补缺和定向刷新。按[名录构建说明](../../tools/registry/README.md)准备 2026-10-14 版并设置 `OPENALEX_REGISTRY` 后，还可运行
+
+```sh
+scripts/review-cli "$sha" --case sources::rebuilt_registry_completes_both_nature_numbers_via_ipc
+```
+
+第二例由受控传输安装完整制品，核对 Nature 的 0028-0836 和 1476-4687 均归 S137773608。两例都用服务冷却检查移除名录后定向刷新的 `service_limit` 和已有覆盖，不访问外部服务。运行 `scripts/test-offline -p ai4ld-core --lib -- completion::tests::source verified_positions_compete` 检查实际按号请求、空结果和不完整响应、竞争身份、类型冲突、新增号码、名录损坏、共享请求的取消和删除重收录。
 
 ### 关注期刊与默认范围验收
 

@@ -58,6 +58,8 @@ pub enum LookupTarget {
     Direct(Identifier),
     /// Canonical OpenAlex Work ID, e.g. W123. Never confers ownership.
     OpenAlex(String),
+    /// A source lookup, independent of all article identities.
+    Issn(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +175,9 @@ pub struct Fact<T> {
 pub struct Bibliography {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub publication_sources: Vec<Fact<super::PublicationSource>>,
+    /// Computed from the current evidence on a Library read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_attribution: Option<super::SourceAttribution>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub doi_spellings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -348,6 +353,7 @@ impl Bibliography {
         for lookup in record.metadata.lookups {
             let queried = match &lookup.target {
                 LookupTarget::Direct(key) => identifiers.contains(key),
+                LookupTarget::Issn(_) => false,
                 LookupTarget::OpenAlex(key) => {
                     work == Some(key.as_str())
                         && key

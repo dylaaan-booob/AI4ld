@@ -446,3 +446,6 @@ pub use relations::{Citation, Endpoints};
 
 mod sources;
 pub(crate) use sources::fetch_sources;
+mod aggregate;
+pub(crate) use aggregate::count;
+pub use aggregate::{Aggregate, RequestCount};
