@@ -356,3 +356,51 @@ async fn lost_executor_keeps_committed_pages_and_reports_the_interruption() {
         Some("10.1234/b")
     );
 }
+
+async fn records(
+    lib: &Library,
+    session: Uuid,
+    query: Query,
+    body: &'static [u8],
+) -> Vec<SearchResult> {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let search = Uuid::new_v4();
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, search, query, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply.send(Ok(response(200, body))).unwrap();
+        }
+    );
+    done.unwrap();
+    lib.search_results(search, false, Page::default()).unwrap()
+}
+
+#[tokio::test]
+async fn screening_exclusion_survives_rediscovery_and_is_local_to_the_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let a = lib.create_session(None).unwrap().session_id;
+    let b = lib.create_session(None).unwrap().session_id;
+    let id = records(&lib, a, query(), BATCH).await[0]
+        .candidate_id
+        .unwrap();
+    let other = records(&lib, b, query(), BATCH).await[0]
+        .candidate_id
+        .unwrap();
+    let result = lib
+        .screen(a, Decision::Excluded, &[id, id, other])
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(result.len(), 2);
+    assert_eq!(result[0].candidate_id, Some(id));
+    assert_eq!(result[1].outcome, Outcome::NotFound);
+    records(&lib, a, query(), BATCH).await;
+    assert_eq!(lib.candidate(id).unwrap().decision, Decision::Excluded);
+    assert_eq!(lib.candidate(other).unwrap().decision, Decision::Pending);
+    lib.screen(a, Decision::Pending, &[id]).await.unwrap();
+    assert_eq!(lib.candidate(id).unwrap().decision, Decision::Pending);
+    assert!(lib.list().unwrap().is_empty());
+}

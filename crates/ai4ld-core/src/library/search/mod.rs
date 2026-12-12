@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, fs, os::unix::fs::OpenOptionsExt};
 use uuid::Uuid;
 
+mod screening;
 #[cfg(test)]
 mod tests;
+pub use screening::*;
 
 pub(super) const SCHEMA: &str = include_str!("schema.sql");
 
@@ -85,6 +87,7 @@ pub struct Search {
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
     Pending,
+    Excluded,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
