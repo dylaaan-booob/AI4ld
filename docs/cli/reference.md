@@ -508,7 +508,7 @@ Commands:
   keyword     按出版范围检索 OpenAlex Works，或按原生表达式、类别和提交日期检索 arXiv
   interval    按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
   exact       精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
-  citation    查询 OpenAlex 或 OpenCitations 引用关系。OpenCitations 仅记录关系，端点可另行精查
+  citation    查询 OpenAlex、OpenCitations 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
   related     查询 OpenAlex 相关 Works，仅表示相似性
   relations   按原始顺序读取关系、原始参考条目和未解析端点
   status      查看本次检索进度或最终结局
@@ -820,9 +820,9 @@ Options:
 ## `ai4ld search citation`
 
 ```text
-查询 OpenAlex 或 OpenCitations 引用关系。OpenCitations 仅记录关系，端点可另行精查
+查询 OpenAlex、OpenCitations 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
 
-Usage: ai4ld search citation [OPTIONS] --provider <PROVIDER> --direction <DIRECTION> <--doi <DOI>|--work-id <WORK_ID>|--pmid <PMID>|--omid <OMID>> <SESSION_ID>
+Usage: ai4ld search citation [OPTIONS] --provider <PROVIDER> --direction <DIRECTION> <--doi <DOI>|--work-id <WORK_ID>|--pmid <PMID>|--omid <OMID>|--key <KEY>> <SESSION_ID>
 
 Arguments:
   <SESSION_ID>
@@ -835,10 +835,13 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: openalex, opencitations]
+          [possible values: openalex, opencitations, europe-pmc]
+
+      --key <KEY>
+          仅 Europe PMC，种子来源键如 MED:31452104。查证端点时保留有歧义的候选
 
       --pmid <PMID>
-          OpenCitations 种子 PMID
+          OpenCitations 或 Europe PMC 种子 PMID
 
       --omid <OMID>
           OpenCitations 种子 OMID，格式为 br/数字
@@ -857,8 +860,8 @@ Options:
 
       --direction <DIRECTION>
           Possible values:
-          - references:       OpenCitations 出向参考文献
-          - citations:        OpenCitations 入向施引文献
+          - references:       OpenCitations 或 Europe PMC 出向参考文献
+          - citations:        OpenCitations 或 Europe PMC 入向施引文献
           - referenced-works: OpenAlex 种子引用的 Works
           - cites:            OpenAlex 引用种子的 Works
           - raw-references:   OpenAlex 参考条目原文及提供方链接，不生成候选

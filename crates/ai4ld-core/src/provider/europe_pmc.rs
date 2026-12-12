@@ -1,4 +1,8 @@
 //! Europe PMC REST /search, resultType=core.
+mod relations;
+pub use relations::Citation;
+pub(crate) use relations::Relations;
+
 use super::{
     Coordinator, Failure, Request, Wait,
     pages::{DoiSpellings, Group, Page, Problem, Row, Target, TargetKey},
@@ -71,12 +75,7 @@ impl Exact {
         for (group, target) in self.targets.iter().enumerate() {
             let (key, target_key, query) = match target {
                 Identifier::EuropePmc(key) => {
-                    let (source, id) = key.split_once(':').unwrap();
-                    (
-                        key,
-                        TargetKey::EuropePmc(key.clone()),
-                        format!("(SRC:{source} AND EXT_ID:{id})"),
-                    )
+                    (key, TargetKey::EuropePmc(key.clone()), key_query(key))
                 }
                 Identifier::Doi(doi) => {
                     let escaped = doi.replace('\\', "\\\\").replace('"', "\\\"");
@@ -201,6 +200,11 @@ impl Exact {
         }
         Ok(groups)
     }
+}
+
+fn key_query(key: &str) -> String {
+    let (source, id) = key.split_once(':').unwrap();
+    format!("(SRC:{source} AND EXT_ID:{id})")
 }
 
 fn exact_row(

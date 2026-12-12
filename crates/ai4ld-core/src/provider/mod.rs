@@ -39,7 +39,16 @@ pub enum Request {
     RxivInterval(rxiv::Interval, u64),
     RxivExact(rxiv::Server, String),
     Pubmed(pubmed::Utility),
-    EuropePmcExact { query: String, cursor: String },
+    EuropePmcRelations {
+        key: String,
+        direction: opencitations::Direction,
+        page: usize,
+        size: u64,
+    },
+    EuropePmcExact {
+        query: String,
+        cursor: String,
+    },
     ArxivExact(String),
     ArxivKeyword(Vec<(String, String)>),
     PmlrArticle(String),
@@ -109,6 +118,7 @@ impl Coordinator {
         let access = match request {
             Request::RxivInterval(..)
             | Request::RxivExact(..)
+            | Request::EuropePmcRelations { .. }
             | Request::EuropePmcExact { .. }
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
@@ -248,6 +258,29 @@ impl Shared {
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
         }
+        if let Request::EuropePmcRelations {
+            key,
+            direction,
+            page,
+            size,
+        } = request
+        {
+            let (source, id) = key.split_once(':').ok_or(Failure::InvalidRequest)?;
+            let mut url = Url::parse("https://www.ebi.ac.uk/europepmc/webservices/rest").unwrap();
+            url.path_segments_mut()
+                .unwrap()
+                .extend([source, id, direction.operation()]);
+            url.query_pairs_mut()
+                .append_pair("format", "json")
+                .append_pair("pageSize", &size.to_string())
+                .append_pair("page", &page.to_string());
+            return self
+                .client
+                .get(url)
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
         if let Request::EuropePmcExact { query, cursor } = request {
             let mut url =
                 Url::parse("https://www.ebi.ac.uk/europepmc/webservices/rest/search").unwrap();
@@ -290,6 +323,7 @@ impl Shared {
         match request {
             Request::RxivInterval(..)
             | Request::RxivExact(..)
+            | Request::EuropePmcRelations { .. }
             | Request::EuropePmcExact { .. }
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
@@ -529,6 +563,18 @@ fn delayed_sample(
     body: &[u8],
     before_response: impl FnOnce(),
 ) -> crate::Result<crate::library::search::Summary> {
+    delayed_sequence(app, session, query, &[], body, before_response)
+}
+
+#[cfg(feature = "test-support")]
+fn delayed_sequence(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    query: crate::library::search::Query,
+    prior: &[&[u8]],
+    body: &[u8],
+    before_response: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
     use crate::library::Library;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -546,6 +592,10 @@ fn delayed_sample(
                     Wait::default()
                 ),
                 async move {
+                    for page in prior {
+                        let (_, reply) = requests.recv().await.unwrap();
+                        reply.send(Ok(fixture::response(200, page))).unwrap();
+                    }
                     let (_, reply) = requests.recv().await.unwrap();
                     before_response();
                     let _ = reply.send(Ok(fixture::response(200, body)));
@@ -715,4 +765,25 @@ pub fn europe_pmc_disputed_sample(app: &std::path::Path, session: uuid::Uuid) {
     ]}}"#;
     let done = delayed_sample(app, session, query, body, || {}).unwrap();
     assert_eq!(done.valid, 2);
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn europe_pmc_citation_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    before_core: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    let query = crate::library::search::Query::EuropePmcCitation {
+        seed: pages::TargetKey::Pmid("1".into()),
+        direction: opencitations::Direction::References,
+        limit: Some(2),
+    };
+    let facts = br#"{"request":{"source":"MED","id":"1","offSet":1,"pageSize":2},"hitCount":2,
+        "referenceList":{"reference":[{"title":"Missing"},{"match":"N","doi":"10.1234/X"}]}}"#;
+    let core = br#"{"hitCount":2,"resultList":{"result":[
+        {"source":"PPR","id":"PPR9","title":"Draft","doi":"10.1234/X"},
+        {"source":"MED","id":"12","title":"Paper","doi":"10.1234/x"}
+    ]}}"#;
+    delayed_sequence(app, session, query, &[facts], core, before_core)
 }

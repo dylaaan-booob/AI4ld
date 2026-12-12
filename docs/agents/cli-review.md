@@ -127,3 +127,13 @@ scripts/review-cli "$sha" --case europe_pmc_exact_guide_and_invalid_keys_are_loc
 ```
 
 前两例离线。受控 REST 响应为同一 DOI 返回 PPR 和 MED，跨目录通过真实 CLI 回读问题、分别选入、核对原始声明和 Library。后续联网补全受阻，未验证其在线成功。第三例匿名查询 `10.26434/chemrxiv.5901226.v3`，核对 `PPR:PPR97325` 和自身 DOI。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc_doi` 验证跨页两种顺序、已有所有者、取消、总量变化、游标、重复与来源错配。
+
+### Europe PMC 引用验收
+
+```sh
+scripts/review-cli "$sha" --case europe_pmc_citation_guide_validation_and_ipc_cancellation \
+  --case offline_europe_pmc_citation_disputed_candidates_and_late_response_after_deletion \
+  --case online_europe_pmc_citation_checks_both_directions_and_core_records
+```
+
+前两例离线验证帮助及本地校验、预置冷却时的真实 IPC 取消、受控端点查证后的跨目录回读、独立排除和删除调查后的迟到响应。第三例匿名查询 PMID `31452104` 的参考文献与 `MED:31452104` 的施引文献，各取前两行，核对原生顺序与 core 记录。样本可能随上游更新。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc::citations` 检查原生页码和页长、限量截断、乱序取回、重复和缺失端点、跨页 DOI 歧义、选入和未完成查证。
