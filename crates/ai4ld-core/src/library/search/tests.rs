@@ -1226,3 +1226,37 @@ async fn screening_promotion_can_merge_a_saved_batch_during_admission() {
     assert_eq!(lib.candidate(b).unwrap().decision, Decision::Selected);
     assert_eq!(lib.decision_history(b).unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn screening_competing_claims_during_rediscovery() {
+    use crate::library::{Metadata, Publication, PublicationType};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    lib.admit(Publication {
+        title: Some("Final"),
+        doi: Some("10.1234/b"),
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Journal),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let q = || Query::CrossrefExact {
+        doi: vec!["10.1234/a".into()],
+    };
+    let a=records(&lib,s,q(),br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/a","title":["Draft"],"type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/c"}]}}}"#).await[0].candidate_id.unwrap();
+    let second = records(&lib,s,q(),br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/a","title":["Draft"],"type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/b"}]}}}"#).await;
+    assert!(second[0].conflict.is_some());
+    assert_eq!(second[0].paper_id, None);
+    assert_eq!(lib.original_results(a).unwrap().len(), 2);
+    assert_eq!(
+        lib.candidate(a).unwrap().match_status,
+        MatchStatus::Conflict
+    );
+    assert!(
+        lib.lookup("10.1234/a").unwrap().is_none(),
+        "conflicting draft was actually bound to b"
+    );
+}

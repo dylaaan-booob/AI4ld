@@ -601,6 +601,7 @@ fn save_page(
             let current = resolve(db, evidence)?;
             let stale = original_owner
                 .is_some_and(|id| !matches!(&current,RecordMatch::Matched(p) if *id==p.paper_id));
+            let mut paper = None;
             match current {
                 RecordMatch::Matched(_) | RecordMatch::Unmatched(_) if stale => {
                     result.conflict = Some(IdentityConflict {
@@ -611,27 +612,27 @@ fn save_page(
                             .collect::<rusqlite::Result<_>>()?,
                     });
                 }
-                RecordMatch::Matched(paper) => {
-                    result.paper_id = Some(paper.paper_id);
-                    evidence.with_publication(|record| {
-                        super::admit_record(db, record, ids.clone(), Some(paper.paper_id))
-                    })?;
-                    before.entry(paper.paper_id).or_insert(paper);
-                    summary.confirmed += 1;
-                }
-                RecordMatch::Unmatched(_) => summary.confirmed += 1,
+                RecordMatch::Matched(p) => paper = Some(p),
                 RecordMatch::Conflict(conflict) => result.conflict = Some(conflict),
-                RecordMatch::CluesOnly => (),
+                _ => (),
             }
-            let (candidate, first) = discover(
+            let (candidate, first, conflict) = discover(
                 db,
                 summary.session_id,
                 result.result_id,
                 &ids,
-                result.paper_id,
+                paper.as_ref().map(|p| p.paper_id),
                 result.conflict.is_none().then_some(evidence),
                 None,
             )?;
+            result.conflict = result.conflict.or(conflict);
+            if result.conflict.is_none() && !ids.is_empty() {
+                summary.confirmed += 1;
+                if let Some(paper) = paper {
+                    result.paper_id = Some(paper.paper_id);
+                    before.entry(paper.paper_id).or_insert(paper);
+                }
+            }
             result.candidate_id = Some(candidate);
             result.title = evidence.title.clone();
             result.first = first;
@@ -651,6 +652,11 @@ fn save_page(
                 result.paper_id
             ],
         )?;
+        if let (Some(id), Some(e)) = (result.paper_id, &row.evidence) {
+            e.with_publication(|record| {
+                super::admit_record(db, record, record.identifiers(), Some(id))
+            })?;
+        }
     }
     for relation in relations {
         db.execute(
@@ -679,7 +685,7 @@ fn discover(
     paper_id: Option<Uuid>,
     record: Option<&Evidence>,
     verified: Option<Uuid>,
-) -> rusqlite::Result<(Uuid, bool)> {
+) -> rusqlite::Result<(Uuid, bool, Option<IdentityConflict>)> {
     let mut related = verified.into_iter().collect::<Vec<_>>();
     for key in ids {
         if let Some(id) = db
@@ -695,31 +701,37 @@ fn discover(
             related.push(id);
         }
     }
-    if let Some(paper) = paper_id
-        && let Some(id) = db
-            .query_row(
-                "SELECT c.current_id FROM identities i
-        JOIN candidate_identities k ON i.identity=k.identity
-        JOIN candidates c ON k.candidate_id=c.candidate_id
-        WHERE k.session_id=?1 AND i.paper_id=?2 LIMIT 1",
-                params![session, paper],
-                |r| r.get(0),
-            )
-            .optional()?
-    {
-        related.push(id);
-    }
+    let mut conflict = None;
     if let Some(e) = record
         && !ids.is_empty()
     {
-        let links = screening::versions(db, session, e, ids)?;
-        if !links.is_empty() {
+        let mut links = screening::versions(db, session, e, ids)?;
+        if let Some(paper) = paper_id {
+            let mut stmt = db.prepare(
+                "SELECT DISTINCT c.current_id FROM identities i
+                 JOIN candidate_identities k ON i.identity=k.identity
+                 JOIN candidates c ON k.candidate_id=c.candidate_id
+                 WHERE k.session_id=?1 AND i.paper_id=?2",
+            )?;
+            for id in stmt.query_map(params![session, paper], |r| r.get::<_, Uuid>(0))? {
+                links.push(id?);
+            }
+        }
+        // Resolve all known occurrences before allowing a declaration to
+        // merge candidates or bind a new identity to an existing Paper.
+        let mut group = related.clone();
+        group.extend(&links);
+        group.sort_unstable();
+        group.dedup();
+        if !group.is_empty() {
             let mut records = vec![e.clone()];
-            for &other in related.iter().chain(&links) {
+            for &other in &group {
                 records.extend(screening::evidence(db, other)?);
             }
-            if screening::conflict(db, &records)?.is_none() {
-                related.extend(links);
+            if let RecordMatch::Conflict(c) = screening::resolve_set(db, &records)? {
+                conflict = Some(c);
+            } else {
+                related = group;
             }
         }
     }
@@ -745,7 +757,7 @@ fn discover(
     {
         screening::index_versions(db, session, id, e)?;
     }
-    Ok((id, related.is_empty()))
+    Ok((id, related.is_empty(), conflict))
 }
 
 fn resolve(db: &Connection, evidence: &Evidence) -> rusqlite::Result<RecordMatch> {
