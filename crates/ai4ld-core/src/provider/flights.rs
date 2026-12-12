@@ -35,6 +35,7 @@ fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
         | Request::RegistryArtifact(_)
         | Request::Pubmed(_)
         | Request::EuropePmcExact { .. }
+        | Request::Mesh(_)
         | Request::OpenAlexTerms(_)
         | Request::OpenAlexSource(_)
         | Request::OpenAlexWork(_)

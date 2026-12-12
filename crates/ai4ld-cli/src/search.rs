@@ -22,17 +22,18 @@ pub enum Search {
     #[command(group=clap::ArgGroup::new("target").required(true).args(["prefix","id"]))]
     Concept {
         session_id: Uuid,
-        #[arg(long, value_parser=["openalex"])]
+        /// OpenAlex 支持 keyword 和 topic。MeSH 支持 descriptor，查词后自行编写 PubMed 原生表达式
+        #[arg(long, value_parser=["openalex","mesh"])]
         provider: String,
-        #[arg(long, value_parser=["keyword","topic"])]
+        #[arg(long, value_parser=["keyword","topic","descriptor"])]
         vocabulary: String,
         /// 查询自动补全建议
         #[arg(long)]
         prefix: Option<String>,
-        /// 词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181
+        /// 词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181 或 MeSH D001249
         #[arg(long)]
         id: Option<String>,
-        /// 仅限前缀查询，按原生顺序截取前 N 项，默认保留全部返回的建议
+        /// 仅限前缀查询，按原生顺序取前 N 项。OpenAlex 默认保留全部建议，MeSH 默认 10，最多 50
         #[arg(long,conflicts_with="id",value_parser=clap::value_parser!(u32).range(1..))]
         limit: Option<u32>,
         /// 执行服务接管后返回 search_id，默认同步等待
@@ -652,6 +653,13 @@ impl Search {
                     "limitations":"无 DOI 也可选入。OpenAlex 会议候选缺直接身份时按需核验文章。存在明确 arXiv 线索或调查、文献库内有匹配的题名、完整有序作者和会议年份声明时，select 可查卷。须由同一次修订与完整官方卷唯一匹配。conference.status 为 unresolved 时可独立收录，日后可能发生 UUID 冲突。地址、书目或 DOI 矛盾及未核实的 404 均不能确认覆盖"
 
                 }]);
+                guide.as_array_mut().unwrap().push(serde_json::json!({
+                    "provider":"mesh","kind":"concept","vocabulary":"descriptor","one_of":["prefix","id"],
+                    "usage":"search concept <SESSION_ID> --provider mesh --vocabulary descriptor (--prefix TEXT [--limit N] | --id ID) [--background]",
+                    "scope":"MeSH Descriptor 编号如 D001249 或 http://id.nlm.nih.gov/mesh/D001249。用 search terms 查看首选词、同义词、树号、上下位、限定词和范围说明。另用 search keyword --provider pubmed --search 提交自选的 PubMed 原生表达式",
+                    "execution":"匿名访问 U.S. National Library of Medicine (NLM) 的 MeSH RDF，默认同步。历史仅反映查询当时的结果，NLM 未背书本应用",
+                    "limitations":"前缀查描述词名称，默认取 10 项，最多 50 项。达到限量可能截断，无上游总数。详情缺口见 incomplete_fields 和 search show 的 concept.problems"
+                }));
                 for (vocabulary,scope) in [
                     ("keyword","Keyword 标识如 machine-learning、keywords/machine-learning 或 https://openalex.org/keywords/machine-learning。另发 search keyword --keyword-id 过滤 Works"),
                     ("topic","Topic 标识如 T10181 或 https://openalex.org/T10181。另发 search keyword --topic-id 或 --primary-topic-id 过滤 Works"),
@@ -693,7 +701,11 @@ impl Search {
                 let vocabulary = match (provider.as_str(), vocabulary.as_str()) {
                     ("openalex","keyword") => Vocabulary::Keyword,
                     ("openalex","topic") => Vocabulary::Topic,
-                    _ => unreachable!(),
+                    ("mesh","descriptor") => Vocabulary::Descriptor,
+                    _ => {
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,"词表与提供方不符。OpenAlex 支持 keyword 和 topic，MeSH 支持 descriptor").exit()
+                    },
                 };
                 let target=match id {
                     Some(id)=>Target::Id(id),

@@ -1158,3 +1158,6 @@ mod sources;
 
 #[path = "search/concept.rs"]
 mod concept;
+
+#[path = "search/mesh.rs"]
+mod mesh;

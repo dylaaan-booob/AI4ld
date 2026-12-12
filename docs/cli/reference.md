@@ -858,19 +858,21 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: openalex]
+          OpenAlex 支持 keyword 和 topic。MeSH 支持 descriptor，查词后自行编写 PubMed 原生表达式
+
+          [possible values: openalex, mesh]
 
       --vocabulary <VOCABULARY>
-          [possible values: keyword, topic]
+          [possible values: keyword, topic, descriptor]
 
       --prefix <PREFIX>
           查询自动补全建议
 
       --id <ID>
-          词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181
+          词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181 或 MeSH D001249
 
       --limit <LIMIT>
-          仅限前缀查询，按原生顺序截取前 N 项，默认保留全部返回的建议
+          仅限前缀查询，按原生顺序取前 N 项。OpenAlex 默认保留全部建议，MeSH 默认 10，最多 50
 
       --background
           执行服务接管后返回 search_id，默认同步等待

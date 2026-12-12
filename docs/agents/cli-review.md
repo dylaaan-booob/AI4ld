@@ -237,6 +237,19 @@ scripts/review-cli "$sha" --case concept::concept_guide_namespace_validation_and
 
 前三例离线。用预置冷却验证真实 IPC 取消及同步失败的 `service_limit`。用受控传输查 Topic，再按选定标识查 Works，跨目录复查两条历史和各自证据，删除调查后拒绝迟到结果。最后一例匿名访问 OpenAlex，用 `machine translat` 和 `natural lang` 查建议，按返回的 URI 核对 `machine-translation` 和 `T10181` 的详情、别名、层级和相互关联。建议顺序、词表和关联可能变化。另用 `scripts/test-offline -p ai4ld-core --lib concept_tests` 核对访问路径、身份冲突、[详情未命中](https://help.openalex.org/api/errors/)、不完整响应、敏感请求头、重试与共享请求的独立取消。
 
+### MeSH 描述词验收
+
+```sh
+scripts/review-cli "$sha" --case mesh::mesh_guide_validation_and_ipc_cancellation \
+  --case mesh::mesh_synchronous_cooling_is_reported_and_keeps_history_without_credentials \
+  --case mesh::offline_mesh_and_pubmed_have_distinct_history_and_reject_late_results_after_deletion \
+  --case mesh::online_mesh_asthma_descriptor_and_direct_children
+```
+
+前三例离线。真实 CLI 检查帮助、命名空间、IPC 取消及预置冷却的 `service_limit`。受控传输分别提供 Software 描述词和 PubMed 期刊检索，跨目录复查原表达式、文献标引和词项，删除调查后拒收迟到结果。最后一例匿名访问 [NLM MeSH RDF](https://id.nlm.nih.gov/mesh/)，按 Asthma 前缀取两项，按返回的 D001249 URI 查证同义词、限定词、概念范围说明和直接下位词。上游词表及顺序可能变化。
+
+执行 `scripts/test-offline -p ai4ld-core --lib mesh_tests` 另查受控地址、节奏、身份冲突、附加响应不完整、单订阅取消、冷却恢复及 PubMed 隔离。访问限制和历史数据的适用范围见 [MeSH 使用说明](../cli/README.md#查找-mesh-描述词)。
+
 ### 来源名录验收
 
 ```sh

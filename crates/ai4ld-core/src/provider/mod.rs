@@ -61,6 +61,7 @@ pub enum Request {
     PmlrArticle(String),
     PmlrVolume(String),
     OpenCitations(opencitations::Direction, String),
+    Mesh(mesh::Request),
     OpenAlexTerms(concept::Lookup),
     OpenAlexSources(Vec<(String, String)>),
     OpenAlexSource(String),
@@ -133,6 +134,7 @@ impl Coordinator {
             | Request::EuropePmcKeyword { .. }
             | Request::EuropePmcRelations { .. }
             | Request::EuropePmcExact { .. }
+            | Request::Mesh(_)
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
@@ -246,6 +248,14 @@ impl Shared {
                     "https://api.biorxiv.org/details/{}/{doi}/na/json",
                     server.name()
                 ))
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
+        if let Request::Mesh(mesh::Request(url)) = request {
+            return self
+                .client
+                .get(url.clone())
                 .header("accept", "application/json")
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
@@ -381,6 +391,7 @@ impl Shared {
             | Request::EuropePmcKeyword { .. }
             | Request::EuropePmcRelations { .. }
             | Request::EuropePmcExact { .. }
+            | Request::Mesh(_)
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
@@ -388,7 +399,12 @@ impl Shared {
                 unreachable!()
             }
             Request::Pubmed(_) | Request::OpenCitations(..) => unreachable!(),
-            Request::OpenAlexTerms(lookup) => url = openalex::vocabulary::url(lookup),
+            Request::OpenAlexTerms(lookup) => {
+                if lookup.vocabulary.provider() != "openalex" {
+                    return Err(Failure::InvalidRequest);
+                }
+                url = openalex::vocabulary::url(lookup)
+            }
             Request::OpenAlexReferences(id) => {
                 url.path_segments_mut().unwrap().push(id).push("references");
             }
@@ -504,6 +520,7 @@ pub mod arxiv;
 pub mod concept;
 pub mod crossref;
 pub mod europe_pmc;
+pub mod mesh;
 pub mod openalex;
 pub mod opencitations;
 pub mod pages;
@@ -625,3 +642,6 @@ pub(super) fn invalid(message: &str) -> crate::Error {
 
 #[cfg(test)]
 mod concept_tests;
+
+#[cfg(test)]
+mod mesh_tests;

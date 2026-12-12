@@ -25,6 +25,7 @@ fn native_name(vocabulary: Vocabulary) -> &'static str {
     match vocabulary {
         Vocabulary::Keyword => "keyword",
         Vocabulary::Topic => "topic",
+        Vocabulary::Descriptor => unreachable!("not an OpenAlex vocabulary"),
     }
 }
 
@@ -155,6 +156,7 @@ fn parse(row: &Value, lookup: &Lookup) -> Result<Term, Problem> {
             .unwrap_or_default();
         }
         match vocabulary {
+            Vocabulary::Descriptor => unreachable!("not an OpenAlex vocabulary"),
             Vocabulary::Keyword => {
                 details.topics = links(row, "topics", &mut incomplete_fields, |v| {
                     related(v, Vocabulary::Topic)
@@ -313,6 +315,7 @@ pub(crate) fn identifier(vocabulary: Vocabulary, raw: &str) -> Option<String> {
             keyword::keyword_slug(slug).map(|id| id.to_ascii_lowercase())
         }
         Vocabulary::Topic => keyword::topic_number(path.unwrap_or(raw)),
+        Vocabulary::Descriptor => None,
     }
 }
 
@@ -320,6 +323,7 @@ pub(crate) fn url(lookup: &Lookup) -> reqwest::Url {
     let entity = match lookup.vocabulary {
         Vocabulary::Keyword => "keywords",
         Vocabulary::Topic => "topics",
+        Vocabulary::Descriptor => unreachable!("not an OpenAlex vocabulary"),
     };
     let mut url = reqwest::Url::parse("https://api.openalex.org").unwrap();
     match &lookup.target {

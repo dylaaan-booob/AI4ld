@@ -229,6 +229,25 @@ ai4ld search keyword "$session_id" --provider openalex --scope preprint --keywor
 
 词项数据来自 OpenAlex（[CC0、认证及访问限制](https://help.openalex.org/api/authentication/)）。与 Works 和 Sources 共享访问节奏、可选的 Bearer Key 和冷却。匿名查询共享所在网络的[可用额度](https://help.openalex.org/access/example-costs/)。
 
+## 查找 MeSH 描述词
+
+```sh
+ai4ld search concept "$session_id" --provider mesh --vocabulary descriptor --prefix Asthma --limit 5
+ai4ld search terms "$search_id"
+ai4ld search concept "$session_id" --provider mesh --vocabulary descriptor --id D001249
+ai4ld search terms "$search_id"
+ai4ld search show "$search_id"
+ai4ld search keyword "$session_id" --provider pubmed --search '"Asthma/blood"[MeSH Terms]' --issn 0028-0836 --limit 5
+```
+
+每次查词获得新的 `search_id`，可以用 `--background` 后台执行。[NLM Lookup](https://id.nlm.nih.gov/mesh/lookup) 按描述词名称前缀返回建议，采用[原生限量](https://id.nlm.nih.gov/mesh/swagger/swagger.json)（默认 10，范围 1–50）。`concept.total` 为 `null`，达到限量时 `limited: true` 提醒可能截断。按标识查询接受 D 加 6 位或 9 位数字，以及形如 `http://id.nlm.nih.gov/mesh/D001249` 的 HTTP 或 HTTPS URI。
+
+详情按[描述词](https://hhs.github.io/meshrdf/descriptors)和 Lookup 返回的标识核对。查阅 `terms` 中的首选词及其他词形、`aliases` 中的同义词、`tree_numbers` 中的树号、`broader` 和 `narrower` 中的上下位描述词、`related` 中的相关项和 `qualifiers` 中允许的限定词。范围说明 `scope_note` 来自 `preferred_concept` 对应的概念。未直接返回下位词时，按 `broaderDescriptor` [反查直接下位词](https://hhs.github.io/meshrdf/sparql-and-uri-requests)，达到 1,000 项时提示可能截断。附加查证失败时保留已核实的信息，缺项和原因分别见 `incomplete_fields` 与 `search show` 的 `concept.problems`。
+
+查词不增加候选，也不自动生成或扩展 PubMed 查询。自行选用词项并提交原生检索式后，用新的 `search_id` 查看当次 PubMed 检索。每条文献自身的标引见 `search result` 的 `evidence.discovery.mesh`。
+
+MeSH 数据由美国国家医学图书馆（U.S. National Library of Medicine, NLM）提供。历史结果和测试样本可能已过时，NLM 未对本应用作出认可。参见 [MeSH 使用条件](https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html)。AI4ld 匿名访问 `id.nlm.nih.gov`，本机按每秒一次、单请求并发协调，不使用 PubMed 的密钥或配额。NLM 的 [SPARQL 访问政策](https://hhs.github.io/meshrdf/acceptable-use-policy) 限制每个 IP 每分钟 500 次，超过后暂停服务 30 秒。MeSH 遇到 HTTP 429 至少冷却 30 秒，更长的 `Retry-After` 也会保留。
+
 ## OpenAlex Keyword
 
 ```sh

@@ -39,7 +39,7 @@ pub fn delayed_sample(
     delayed_sequence(app, session, query, &[], body, before_response)
 }
 
-fn delayed_sequence(
+pub fn delayed_sequence(
     app: &std::path::Path,
     session: uuid::Uuid,
     query: crate::library::search::Query,
