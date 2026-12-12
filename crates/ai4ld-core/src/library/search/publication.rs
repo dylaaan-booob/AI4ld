@@ -26,12 +26,27 @@ pub(in crate::library) fn clue(
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct Pair {
     doi: String,
     pmid: String,
     peer: Option<Uuid>,
     owners: Vec<(Identifier, Option<Uuid>)>,
+}
+
+impl Pair {
+    // A candidate peer may already have entered the Library while EFetch
+    // was running. Reuse the article only for the same source and target
+    // keys, and never transfer a check away from an existing owner.
+    fn still_applies(&self, current: &Self) -> bool {
+        self.doi == current.doi
+            && self.pmid == current.pmid
+            && self
+                .owners
+                .iter()
+                .zip(&current.owners)
+                .all(|((key, old), (other, now))| key == other && (old.is_none() || old == now))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,7 +113,7 @@ pub(super) fn needs_check(db: &Connection, session: Uuid, id: Uuid) -> rusqlite:
     let Some(plan) = pair(db, session, id)? else {
         return Ok(false);
     };
-    Ok(!previous(db, id)?.is_some_and(|c| c.plan == plan && c.article.is_some()))
+    Ok(!previous(db, id)?.is_some_and(|c| c.plan.still_applies(&plan) && c.article.is_some()))
 }
 
 impl Library {
@@ -197,7 +212,7 @@ pub(super) fn verified(
     let Some(plan) = pair(db, session, current)? else {
         return Ok(None);
     };
-    let Some(check) = check.filter(|c| c.plan == plan) else {
+    let Some(check) = check.filter(|c| c.plan.still_applies(&plan)) else {
         receipt.publication = Some(Unresolved {
             reason: "verification_incomplete",
             problem: None,

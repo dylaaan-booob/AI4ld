@@ -1948,3 +1948,33 @@ async fn untyped_medical_version_peers_do_not_establish_a_shared_publication() {
         assert_eq!(link.doi.as_deref(), Some("10.1234/related"));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn selecting_a_peer_during_efetch_reuses_its_new_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let [_, b] = separate_declarations(&lib, s).await;
+    let other = lib.create_session(None).unwrap().session_id;
+    let mut first = draft(
+        "PPR1",
+        json!([{"type":"Preprint of","doi":"10.1234/example"}]),
+    );
+    first["resultList"]["result"][0]["title"] = json!("Testing markers");
+    search(&lib, other, &["PPR:PPR1"], &[first]).await;
+    let (client, mut wire) = controlled(tmp.path());
+    let (out, owner) = tokio::join!(
+        lib.verify_candidate(s, b, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            let owner = select(&lib, other).await;
+            reply.send(Ok(response(200, E_FETCH))).unwrap();
+            owner
+        }
+    );
+    out.unwrap();
+    let done = lib.screen(s, Decision::Selected, &[b]).await.unwrap().value;
+    assert_eq!(done[0].paper_id, Some(owner));
+    assert_eq!(lib.list().unwrap().len(), 1);
+    assert_eq!(lib.get("pmid:123").unwrap().preprints.len(), 2);
+}
