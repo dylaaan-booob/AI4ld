@@ -155,17 +155,33 @@ ai4ld run status 43dc2c03-29da-451e-a066-e2cba8b7ac48
 ai4ld run result 43dc2c03-29da-451e-a066-e2cba8b7ac48
 ```
 
-- `status` 返回 `state`（`preparing`、`start_failed`、`running` 或 `finished`），以及已知的记录、启动和退出时间（Unix 毫秒）、程序退出码 `exit_code` 或信号编号 `signal`。成功查询时 CLI 退出 0，即使程序自身以非零状态退出。尚未观察到的结果为 `null`。
+- `status` 返回 `state`（`preparing`、`start_failed`、`running`、`settling` 或 `finished`），以及已知的记录、启动和退出时间（Unix 毫秒）、程序退出码 `exit_code` 或信号编号 `signal`。成功查询时 CLI 退出 0，即使程序自身以非零状态退出。尚未观察到的结果为 `null`。
 - 工作空间检查完成后，`result` 还返回实际的 `directory`、`project`、`worktree` 和 `git_common_dir`。启动前记录分支、完整 HEAD、是否有未提交修改 `has_uncommitted_changes` 和是否有未忽略的未跟踪文件 `has_untracked_files`。存在此类文件时两项均为真。该记录不能还原文件内容。缺失或冲突的工作区笔记不阻止启动，收录项目失败仅警告。
 - 提交使用调用方环境和普通用户权限。标准输入为 EOF，程序在独立进程组中运行。需要解释 Shell 语法时显式运行 Shell。实际程序、参数和两路输出会保存，请通过环境、凭据存储或合适的文件传递凭据。AI4ld 不把整份环境写入运行记录。
 - Run Store 位于 `~/Library/Application Support/AI4ld/runs/`。SQLite 保存运行记录，`stdout`、`stderr` 分别指向两路日志文件。主进程退出后即可结算。仍持有文件描述符的派生进程可能继续写入日志。
 - 提交失败时 stdout 为空，stderr 诊断附可用的 `run_id`。未形成记录时查询报告 `run_not_found`。程序启动失败报告 `program_start_failed`，可查看已保存的尝试及失败原因。若通信中断，先按已有 ID 查询，避免重复执行。历史查询直接读取 Run Store，服务空闲退出后仍可用。
 
+### 等待、中断和停止
+
+`run start` 默认确认程序已启动就返回。需要在同一次调用中等待结果时，可以使用
+
+```sh
+ai4ld run start --wait -- /bin/sh ./train.sh
+```
+
+也可在任意有效目录运行 `ai4ld run wait "$id"`，其中 `id` 为 Run ID。多个客户端可以同时等待。主进程退出后先记录 `settling` 和实际退出结果，完成日志及声明的退出后文件采集等结算后再返回 `finished` 状态。等待成功时 CLI 退出 0，程序自身的退出码（包括 2、4）或终止信号分别在 JSON 的 `exit_code` 或 `signal` 中。启动失败时，`start --wait` 报告业务失败，独立的 `wait` 可以读到 `start_failed` 和失败原因。
+
+按 Ctrl-C 中断当前调用时，CLI 退出 1 并报告 `run_interrupted` 和 Run ID。只有发起原始提交的连接能请求取消该次启动准备。执行服务在准备步骤之间检查取消请求，保留已形成的记录和成果。若程序先启动，独立托管继续。中断等待或重复提交不会取消原计算，也不影响其他等待者。可用 `run status` 核实结果。
+
+需要停止已托管的计算时，先执行 `ai4ld run stop "$id"`。服务向受控进程组发送 SIGTERM，程序可以继续保存检查点。服务不会超时升级。确认需要强制终止时才用 `ai4ld run stop --force "$id"` 发送 SIGKILL。
+
+停止回执中的 `signal` 是请求的信号。`accepted` 为真表示系统已接受发送请求，此时程序仍可能运行。尚未启动、已退出或无法确认控制关系时不发送信号，返回 `accepted: false`。服务只通过仍持有的主进程控制进程组，不追踪已脱离该组的程序。`status` 和 `result` 的 `stop_requests` 记录已接受的信号和时间 `accepted_at_ms`。停止和正常结束可能同时发生，使用 `run wait` 确认实际退出结果。
+
 ### 执行服务与连接故障
 
-同一用户在同一应用数据目录下提交的 Run 共享执行服务。CLI 按需启动服务，核实服务就绪后再发送请求。所有启动准备、请求、程序执行和结果结算结束后，服务空闲约一秒即退出。下一次提交会重新启动服务。
+同一用户在同一应用数据目录下提交的 Run 共享执行服务。CLI 按需启动服务，核实服务就绪后再发送请求。所有启动准备、等待与停止请求、程序执行和结果结算结束后，服务空闲约一秒即退出。下一次提交会重新启动服务。
 
-macOS 使用当前用户私有目录 `~/.ai4ld/`（0700）中的 `exec.sock`（0600）。双方核对系统提供的对端用户身份和协议版本。控制消息采用长度前缀和 JSON，每帧最多 4 MiB。服务为正在接收的帧共预留至多 32 MiB，接收超时、超出预算、截断或格式错误时关闭对应连接。CLI 等待服务就绪、服务接收请求各限时 5 秒，程序启动准备与执行用时不受此限。
+macOS 使用当前用户私有目录 `~/.ai4ld/`（0700）中的 `exec.sock`（0600）。双方核对系统提供的对端用户身份和协议版本。提交连接用独立的单字节指令请求取消准备。其余业务消息采用长度前缀和 JSON，每帧最多 4 MiB。服务为正在接收的帧共预留至多 32 MiB，接收超时、超出预算、截断或格式错误时关闭对应连接。CLI 等待服务就绪、服务接收请求各限时 5 秒，程序启动准备与执行用时不受此限。
 
 目录或端点权限不符、套接字路径过长、版本不兼容或连接失败时，CLI 报告 `runtime_error`。请保留诊断中的 Run ID 并先查证记录。服务只清理经核实已失效的自身端点。版本不兼容时，等待原服务的工作完成并空闲退出后再提交，避免手动移除套接字。
 
@@ -217,3 +233,17 @@ ai4ld run result "$id" --verify
 - `run result` 的 `file_plan` 保留提交声明，`files` 列出实际采集尝试。启动失败时不会执行退出后采集。主进程正常、非零或因信号退出时都会尝试采集，结算不等待派生进程关闭输出流。
 - 每条记录包含采集阶段 `phase`（`before`、`after` 或 `supplement`）、原文件的绝对路径 `path`、实际采集时间 `observed_at_ms`（Unix 毫秒）、字节数 `size` 和可取得的 `sha256`。失败原因保存在 `error`，未取得的事实为 `null`。采集或校验失败产生 `run_file_failed` 警告，程序退出结果不变。后续查询也会报告采集失败。
 - 对大文件可在 `run start` 或 `run attach` 使用 `--defer-hash` 跳过本次内容读取。查询时 `current.readable` 表示当前能否打开原路径的普通文件。加上 `--verify` 才计算当前的 `current.sha256` 并给出校验时间 `current.verified_at_ms`。两次哈希都可用时，`current.matches` 表示是否相同，否则为 `null`。本次校验不补写历史哈希。需要保存新的观察结果时使用 `run attach`。
+
+### 保存和读取托管副本
+
+要保留某次关联的实际内容，在提交时用 `--copy-before` 或 `--copy-after` 指定文件，事后补充时用 `run attach --copy`。以下示例保存 `data` 被覆盖前后的内容，只记录 `report.csv` 的大小。将 `id` 设为回执中的 Run ID 后，再保存评估结果。
+
+```sh
+ai4ld -C "$HOME/proof/计算" run start --copy-before data --copy-after data --after report.csv --defer-hash -- /bin/sh ./train.sh
+ai4ld -C "$HOME/资料" run attach "$id" '评估结果.csv' --copy
+ai4ld run result "$id" --verify
+```
+
+- 保存副本时，AI4ld 用同一批字节计算大小和 SHA-256。相同内容在 Run Store 中只保存一份，每次关联各自保留路径、阶段和时间。主进程退出后采集的副本不会随派生进程的后续写入而改变。`run start --defer-hash` 只影响 `--before` 和 `--after`。`run attach` 的 `--copy` 与 `--defer-hash` 互斥。
+- 从任何有效目录运行 `ai4ld run result "$id"`，按 `files` 中的 `phase`、`path` 和 `observed_at_ms` 找到目标关联。用 `copy.path` 的绝对路径直接读取文件，例如将该值赋给 `saved` 后执行 `cat "$saved" > restored.bin`。文件内容不进入控制消息或 JSON。服务退出、解除注册或移除仓库后仍可读取副本。请勿修改共享副本。
+- `copy.readable` 与 `current.readable` 分别表示托管副本和原路径当前能否打开。`--verify` 还会分别给出 `copy.matches` 和 `current.matches`，可据此核对两者与采集时的内容。原路径变化不会改写原有记录。未请求或未成功保存时 `copy` 为 `null`，即使记录了哈希也无法据此恢复文件。复制或校验失败时报告 `run_file_failed` 警告，保留已取得的证据和程序退出结果。

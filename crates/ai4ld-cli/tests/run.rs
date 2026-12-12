@@ -268,7 +268,9 @@ fn settlement_does_not_wait_for_descendant_to_close_log_files() {
         "Research/study/main",
         &["run", "start", "--", "/bin/bash", "-c", script],
     );
-    let result = s.finished(receipt["run_id"].as_str().unwrap());
+    let id = receipt["run_id"].as_str().unwrap();
+    assert_eq!(s.json(".", &["run", "wait", id])["exit_code"], 7);
+    let result = s.json(".", &["run", "result", id]);
     assert_eq!(result["exit_code"], 7);
     fs::write(s.path("release"), "").unwrap();
     s.wait_for_exit();

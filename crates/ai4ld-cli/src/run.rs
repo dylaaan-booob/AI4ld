@@ -8,8 +8,11 @@ use std::{
 
 #[derive(Subcommand)]
 pub enum Run {
-    /// 在注册工作树中启动程序，确认启动后返回 Run ID
+    /// 在注册工作树中启动程序，默认确认启动后返回 Run ID。Ctrl-C 可请求取消尚未完成的准备
     Start {
+        /// 等到主进程退出、结果结算后返回状态
+        #[arg(long)]
+        wait: bool,
         /// 预先保存的 UUID，省略时自动生成。失联后用原 ID 查询或重提，重新执行请换新 ID
         #[arg(long, value_name = "UUID")]
         run_id: Option<run::RunId>,
@@ -19,10 +22,16 @@ pub enum Run {
         /// 程序启动前采集普通文件，可重复指定
         #[arg(long, value_name = "FILE")]
         before: Vec<PathBuf>,
+        /// 启动前采集并保存托管副本，可重复指定
+        #[arg(long, value_name = "FILE")]
+        copy_before: Vec<PathBuf>,
         /// 主进程退出后采集普通文件，声明时可以不存在，可重复指定
         #[arg(long, value_name = "FILE")]
         after: Vec<PathBuf>,
-        /// 只记录文件大小，后续校验不追溯补写历史哈希
+        /// 主进程退出后采集并保存托管副本，可重复指定
+        #[arg(long, value_name = "FILE")]
+        copy_after: Vec<PathBuf>,
+        /// 对 --before 和 --after 只记录大小，托管副本始终计算哈希
         #[arg(long)]
         defer_hash: bool,
         /// PROGRAM [ARG…]，程序路径和原样参数。参数与输出会保存，标准输入为 EOF
@@ -40,18 +49,34 @@ pub enum Run {
         run_id: String,
         /// 工作树内外的普通文件，原有记录保持不变
         file: PathBuf,
+        /// 保存本次关联的托管副本，计算 SHA-256
+        #[arg(long, conflicts_with = "defer_hash")]
+        copy: bool,
         /// 只记录文件大小，延后计算当前哈希
         #[arg(long)]
         defer_hash: bool,
+    },
+    /// 请求停止受控进程组，默认发送 SIGTERM，不自动升级。用 wait 确认实际结果
+    Stop {
+        /// 提交前保存或提交时返回的运行标识
+        run_id: String,
+        /// 发送 SIGKILL，程序将没有机会保存检查点
+        #[arg(long)]
+        force: bool,
+    },
+    /// 等待主进程退出和结果结算，返回实际退出码或信号。Ctrl-C 只中断本次等待
+    Wait {
+        /// 提交前保存或提交时返回的运行标识
+        run_id: String,
     },
     /// 按 Run ID 查询启动、运行和退出状态
     Status {
         /// 提交前保存或提交时返回的运行标识
         run_id: String,
     },
-    /// 按 Run ID 读取运行结果与启动时的工作空间信息
+    /// 按 Run ID 读取运行结果、启动时的工作空间信息和托管副本路径
     Result {
-        /// 计算原路径当前的 SHA-256，与已记录的哈希比较
+        /// 分别校验原文件和托管副本，比较当前与采集时的 SHA-256
         #[arg(long)]
         verify: bool,
         /// 提交前保存或提交时返回的运行标识
@@ -64,10 +89,13 @@ impl Run {
         match self {
             Self::Start {
                 mut command,
+                wait,
                 run_id,
                 snapshot,
                 before,
+                copy_before,
                 after,
+                copy_after,
                 defer_hash,
             } => {
                 let program = command.remove(0);
@@ -79,9 +107,12 @@ impl Run {
                     snapshot,
                     run::FilePlan {
                         before,
+                        copy_before,
                         after,
+                        copy_after,
                         defer_hash,
                     },
+                    wait,
                 ))
             }
             Self::Snapshot { run_id } => {
@@ -90,11 +121,18 @@ impl Run {
             Self::Attach {
                 run_id,
                 file,
+                copy,
                 defer_hash,
             } => print_result(
                 resolve_directory(directory)
-                    .and_then(|dir| run::attach(&run_id, &dir, &file, defer_hash)),
+                    .and_then(|dir| run::attach(&run_id, &dir, &file, defer_hash, copy)),
             ),
+            Self::Stop { run_id, force } => {
+                print_result(resolve_directory(directory).and_then(|_| run::stop(&run_id, force)))
+            }
+            Self::Wait { run_id } => {
+                print_result(resolve_directory(directory).and_then(|_| run::wait(&run_id)))
+            }
             Self::Status { run_id } => {
                 print_result(resolve_directory(directory).and_then(|_| run::status(&run_id)))
             }

@@ -219,3 +219,189 @@ fn pending_output_and_concurrent_supplements_are_independent_of_settlement() {
         );
     }
 }
+
+#[test]
+fn retained_input_survives_overwrite_and_removal_of_the_project() {
+    let s = RunSandbox::new();
+    fs::write(s.path(ROOT).join("data"), "C").unwrap();
+    let receipt = s.json(
+        ROOT,
+        &[
+            "run",
+            "start",
+            "--copy-before",
+            "data",
+            "--after",
+            "data",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf D > data",
+        ],
+    );
+    let id = receipt["run_id"].as_str().unwrap();
+    s.finished(id);
+    s.wait_for_exit();
+    s.json(ROOT, &["project", "unregister"]);
+    fs::remove_dir_all(s.path(ROOT)).unwrap();
+
+    let result = s.json(".", &["run", "result", id]);
+    let input = &result["files"][0];
+    assert_eq!(input["sha256"], C);
+    assert_eq!(input["size"], 1);
+    assert_eq!(input["current"]["readable"], false);
+    assert_eq!(input["copy"]["readable"], true);
+    assert_eq!(
+        fs::read(input["copy"]["path"].as_str().unwrap()).unwrap(),
+        b"C"
+    );
+    assert_eq!(result["files"][1]["sha256"], D);
+    assert!(result["files"][1]["copy"].is_null());
+}
+
+#[test]
+fn a_late_write_changes_only_the_supplemental_copy() {
+    let s = RunSandbox::new();
+    let script = r#"
+        echo "$$ $PPID" > "$HOME/pids"
+        printf D > data
+        (
+            for i in {1..200}; do
+                if [ -e release ]; then printf E > data; exit 0; fi
+                /bin/sleep 0.05
+            done
+            exit 1
+        ) &
+        echo "$!" >> "$HOME/pids"
+        exit 4
+    "#;
+    let receipt = s.json(
+        ROOT,
+        &[
+            "run",
+            "start",
+            "--copy-after",
+            "data",
+            "--",
+            "/bin/bash",
+            "-c",
+            script,
+        ],
+    );
+    let id = receipt["run_id"].as_str().unwrap();
+    let settled = s.finished(id);
+    assert_eq!(settled["exit_code"], 4);
+    fs::write(s.path(ROOT).join("release"), "").unwrap();
+    s.wait_for_exit();
+    let attached = s.json(ROOT, &["run", "attach", id, "data", "--copy"]);
+    assert_eq!(attached["sha256"], E);
+    let result = s.json(".", &["run", "result", id, "--verify"]);
+    for (i, (hash, bytes)) in [(D, b"D"), (E, b"E")].into_iter().enumerate() {
+        let file = &result["files"][i];
+        assert_eq!(file["sha256"], hash);
+        assert_eq!(file["current"]["matches"], i == 1);
+        assert_eq!(
+            fs::read(file["copy"]["path"].as_str().unwrap()).unwrap(),
+            bytes
+        );
+    }
+}
+
+#[test]
+fn concurrent_runs_share_one_copy_of_identical_binary_content() {
+    let s = RunSandbox::new();
+    let bytes = vec![0xff; 5 * 1024 * 1024];
+    let ids = ["a", "b"].map(|path| {
+        fs::write(s.path(path), &bytes).unwrap();
+        let receipt = s.json(ROOT, &["run", "start", "--", "/usr/bin/true"]);
+        receipt["run_id"].as_str().unwrap().to_owned()
+    });
+    std::thread::scope(|scope| {
+        for (id, path) in ids.iter().zip(["a", "b"]) {
+            let s = &s;
+            scope.spawn(move || {
+                let file = s.json(".", &["run", "attach", id, path, "--copy"]);
+                assert_eq!(file["size"], 5 * 1024 * 1024);
+            });
+        }
+    });
+    let [a, b] = ids.map(|id| s.finished(&id)["files"][0].clone());
+    assert_ne!(a["path"], b["path"]);
+    assert_eq!(a["copy"]["path"], b["copy"]["path"]);
+    for file in [&a, &b] {
+        assert!(file["observed_at_ms"].is_number());
+        fs::remove_file(file["path"].as_str().unwrap()).unwrap();
+    }
+    assert_eq!(
+        fs::read(a["copy"]["path"].as_str().unwrap()).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn a_damaged_copy_is_neither_reused_nor_overwritten() {
+    let s = RunSandbox::new();
+    fs::write(s.path(ROOT).join("data"), "C").unwrap();
+    let start = [
+        "run",
+        "start",
+        "--copy-before",
+        "data",
+        "--copy-after",
+        "missing",
+        "--",
+        "/bin/sh",
+        "-c",
+        "exit 4",
+    ];
+    let first = s.json(
+        ROOT,
+        &[
+            "run",
+            "start",
+            "--copy-before",
+            "data",
+            "--",
+            "/usr/bin/true",
+        ],
+    );
+    let id = first["run_id"].as_str().unwrap();
+    let result = s.finished(id);
+    let path = result["files"][0]["copy"]["path"].as_str().unwrap();
+    fs::remove_file(path).unwrap();
+    let missing = s.json(".", &["run", "result", id]);
+    assert_eq!(missing["files"][0]["current"]["readable"], true);
+    assert_eq!(missing["files"][0]["copy"]["readable"], false);
+
+    fs::write(path, "D").unwrap();
+    let verified = s.cli(".", &["run", "result", id, "--verify"]);
+    let warning: serde_json::Value = serde_json::from_slice(&verified.stderr).unwrap();
+    assert_eq!(warning["code"], "run_file_failed");
+    assert_eq!(warning["path"], path);
+    let result: serde_json::Value = serde_json::from_slice(&verified.stdout).unwrap();
+    assert_eq!(result["files"][0]["copy"]["matches"], false);
+    assert_eq!(result["files"][0]["current"]["matches"], true);
+
+    let out = s.cli(ROOT, &start);
+    let warning: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(warning["level"], "warning");
+    let receipt: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    s.wait_for_exit();
+    let settled = s.cli(".", &["run", "result", receipt["run_id"].as_str().unwrap()]);
+    let result: serde_json::Value = serde_json::from_slice(&settled.stdout).unwrap();
+    assert_eq!(result["exit_code"], 4);
+    assert_eq!(result["files"][0]["sha256"], C);
+    assert_eq!(result["files"][0]["size"], 1);
+    for file in result["files"].as_array().unwrap() {
+        assert!(file["copy"].is_null());
+        assert!(file["error"].is_string());
+    }
+    assert_eq!(
+        std::str::from_utf8(&settled.stderr)
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    assert_eq!(fs::read(path).unwrap(), b"D");
+}
