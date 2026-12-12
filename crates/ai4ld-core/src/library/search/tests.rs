@@ -527,3 +527,35 @@ async fn screening_first_publication_within_an_unselected_candidate_follows_disc
     assert_eq!(lib.get("10.1234/b").unwrap().paper_id, paper.paper_id);
     assert!(lib.lookup("10.1234/final").unwrap().is_none());
 }
+
+#[tokio::test]
+async fn screening_competing_declarations_never_bridge_independent_candidates_or_commit_a_partial_paper()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let rows=records(&lib,session,query(),br#"{"status":"ok","message-type":"work-list","message":{"items":[
+        {"DOI":"10.1234/a","title":["First"],"type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/x"}]}},
+        {"DOI":"10.1234/b","title":["Second"],"type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/y"}]}}
+    ],"total-results":2}}"#).await;
+    let a = rows[0].candidate_id.unwrap();
+    lib.screen(session, Decision::Excluded, &[a]).await.unwrap();
+    records(&lib,session,Query::CrossrefExact{doi:vec!["10.1234/a".into()]},br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/a","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/y"}]}}}"#).await;
+    assert_eq!(lib.candidates(session, Page::default()).unwrap().len(), 2);
+    let result = lib
+        .screen(session, Decision::Selected, &[a])
+        .await
+        .unwrap()
+        .value;
+    let Outcome::Conflict(c) = &result[0].outcome else {
+        panic!()
+    };
+    assert_eq!(
+        c.reason,
+        crate::library::ConflictReason::CompetingPublication
+    );
+    assert_eq!(c.owners.len(), 3);
+    assert!(c.owners.iter().all(|(_, id)| id.is_none()));
+    assert_eq!(lib.candidate(a).unwrap().decision, Decision::Excluded);
+    assert!(lib.list().unwrap().is_empty());
+}

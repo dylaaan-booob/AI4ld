@@ -623,7 +623,16 @@ fn discover(
     if let Some(e) = record
         && !ids.is_empty()
     {
-        related.extend(screening::versions(db, session, e, ids)?);
+        let links = screening::versions(db, session, e, ids)?;
+        if !links.is_empty() {
+            let mut records = vec![e.clone()];
+            for &other in related.iter().chain(&links) {
+                records.extend(screening::evidence(db, other)?);
+            }
+            if screening::conflict(db, &records)?.is_none() {
+                related.extend(links);
+            }
+        }
     }
     related.sort_unstable();
     related.dedup();
@@ -662,10 +671,15 @@ const CANDIDATE: &str = "SELECT c.session_id,c.candidate_id,c.decision,c.latest_
 
 fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
     let evidence: Evidence = decode(row, 4)?;
-    let (paper_id, conflict) = match resolve(db, &evidence)? {
-        RecordMatch::Matched(p) => (Some(p.paper_id), None),
-        RecordMatch::Conflict(c) => (None, Some(c)),
-        _ => (None, None),
+    let records = screening::evidence(db, row.get(1)?)?;
+    let (paper_id, conflict) = if let Some(c) = screening::conflict(db, &records)? {
+        (None, Some(c))
+    } else {
+        match resolve(db, &evidence)? {
+            RecordMatch::Matched(p) => (Some(p.paper_id), None),
+            RecordMatch::Conflict(c) => (None, Some(c)),
+            _ => (None, None),
+        }
     };
     Ok(Candidate {
         session_id: row.get(0)?,

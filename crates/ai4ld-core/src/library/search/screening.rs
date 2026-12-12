@@ -178,7 +178,7 @@ pub(super) fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid>
     Ok(root)
 }
 
-fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Evidence>> {
+pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Evidence>> {
     db.prepare(
         "SELECT r.evidence FROM candidates c JOIN search_results r USING(candidate_id)
                 WHERE c.current_id=?1 ORDER BY r.rowid",
@@ -262,6 +262,9 @@ pub(super) fn index_versions(
 
 fn admit(db: &Connection, current: Uuid, receipt: &mut Receipt) -> rusqlite::Result<Outcome> {
     let records = evidence(db, current)?;
+    if let Some(c) = conflict(db, &records)? {
+        return Ok(Outcome::Conflict(c));
+    }
     let mut target = None;
     for record in &records {
         match resolve(db, record)? {
@@ -308,4 +311,59 @@ fn admit(db: &Connection, current: Uuid, receipt: &mut Receipt) -> rusqlite::Res
     }
     receipt.paper_id = target;
     Ok(outcome)
+}
+
+// Each record may be consistent on its own while the set has competing owners,
+// publication targets or incompatible roles. Never let arrival order decide.
+pub(super) fn conflict(
+    db: &Connection,
+    records: &[Evidence],
+) -> rusqlite::Result<Option<IdentityConflict>> {
+    use library::ConflictReason;
+    let mut formal = vec![];
+    let mut drafts = vec![];
+    let mut claims = vec![];
+    for record in records {
+        let Some(kind) = record.publication_type else {
+            continue;
+        };
+        record.with_publication(|r| {
+            let ids = r.identifiers();
+            if ids.is_empty() {
+                return;
+            }
+            if kind == library::PublicationType::Preprint {
+                formal.extend(r.published_targets(&ids));
+                drafts.extend(ids);
+            } else {
+                drafts.extend(r.preprint_targets());
+                formal.extend(ids);
+            }
+        });
+    }
+    for key in formal.iter().chain(&drafts) {
+        if !claims.contains(key) {
+            claims.push(key.clone());
+        }
+    }
+    let owners = claims
+        .into_iter()
+        .map(|k| Ok((k.clone(), library::owner(db, &k)?)))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let reason = if owners
+        .iter()
+        .filter_map(|(_, id)| *id)
+        .collect::<HashSet<_>>()
+        .len()
+        > 1
+    {
+        ConflictReason::MultipleOwners
+    } else if formal.iter().any(|k| drafts.contains(k)) {
+        ConflictReason::IncompatibleVersion
+    } else if library::inconsistent(&formal) {
+        ConflictReason::CompetingPublication
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(IdentityConflict { reason, owners }))
 }
