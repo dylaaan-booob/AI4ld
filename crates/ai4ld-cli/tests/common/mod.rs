@@ -60,6 +60,9 @@ impl Sandbox {
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+        if code != 0 {
+            assert!(out.stdout.is_empty() && !out.stderr.is_empty(), "{out:?}");
+        }
         out
     }
 
@@ -69,12 +72,9 @@ impl Sandbox {
         assert_eq!(out.stdout.split(|c| *c == b'\n').count(), 2);
         serde_json::from_slice(&out.stdout).unwrap()
     }
-}
 
-impl Sandbox {
     pub fn failure(&self, cwd: impl AsRef<Path>, args: &[&str], code: &str) -> Value {
         let out = self.expect_exit(cwd, args, 1);
-        assert!(out.stdout.is_empty(), "{out:?}");
         let value: Value =
             serde_json::from_slice(&out.stderr).unwrap_or_else(|_| panic!("{out:?}"));
         assert_eq!(value["level"], "error");

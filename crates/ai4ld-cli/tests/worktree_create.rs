@@ -63,7 +63,6 @@ fn start_point_and_branch_are_independent_of_the_worktree_name() {
         &["worktree", "create", "x", "--branch", "b", "--detach"],
         2,
     );
-    assert!(conflict.stdout.is_empty());
     assert!(
         String::from_utf8(conflict.stderr)
             .unwrap()

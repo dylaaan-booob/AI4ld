@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+unset CDPATH
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
     echo "Usage: scripts/review-cli <revision> [probe.rs]" >&2
@@ -10,7 +11,14 @@ repo=$(git rev-parse --show-toplevel)
 commit=$(git rev-parse --verify --end-of-options "$1^{commit}")
 echo "Reviewing ai4ld at $commit" >&2
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ai4ld-review.XXXXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+cleanup() {
+    # A failed probe can leave a non-empty, read-only sample. Skip symlinks.
+    if [ -d "$tmp/samples" ]; then
+        find -P "$tmp/samples" -type d ! -perm -0700 -exec chmod u+rwx {} \;
+    fi
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
 mkdir "$tmp/src" "$tmp/samples"
 git -C "$repo" archive --format=tar -o "$tmp/source.tar" "$commit"
 tar -xf "$tmp/source.tar" -C "$tmp/src"
@@ -27,6 +35,6 @@ fi
     cd "$tmp"
     unset AI4LD_UPDATE_REFERENCE
     export TMPDIR="$PWD/samples" CARGO_TARGET_DIR="$PWD/target"
-    cd src
+    cd ./src
     cargo test --manifest-path Cargo.toml --locked -p ai4ld-cli "$@"
 )

@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/permissions.rs"]
+mod permissions;
 
 use common::Sandbox;
 use std::{fs, panic::catch_unwind};
@@ -30,4 +32,20 @@ fn subprocess_cannot_start_in_another_sandbox() {
         assert!(!other.path(".git").exists());
         assert!(result.is_err(), "accepted {cwd:?}");
     }
+}
+
+#[test]
+fn setup_failure_restores_restricted_permissions() {
+    let s = Sandbox::new();
+    let dir = s.path("readonly");
+    fs::create_dir(&dir).unwrap();
+    let before = dir.metadata().unwrap().permissions();
+    let result = catch_unwind(|| {
+        permissions::with_mode(&dir, 0o555, || {
+            assert!(dir.metadata().unwrap().permissions().readonly());
+            s.cli(".", &["project", "register", "missing"]);
+        });
+    });
+    assert!(result.is_err());
+    assert_eq!(dir.metadata().unwrap().permissions(), before);
 }
