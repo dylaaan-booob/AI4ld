@@ -232,7 +232,7 @@ Usage: ai4ld library [OPTIONS] <COMMAND>
 
 Commands:
   list            列出文献 UUID、题名和主要身份
-  show            按 UUID、出版记录标识或预印本家族标识读取书目、身份和版本证据
+  show            按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
   note            读取或保存全局共享的文献笔记
   delete-preview  预览永久删除的目标、影响和当前版本，供研究者核对
   delete          仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
@@ -268,7 +268,7 @@ Options:
 ## `ai4ld library show`
 
 ```text
-按 UUID、出版记录标识或预印本家族标识读取书目、身份和版本证据
+按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
 
 Usage: ai4ld library show [OPTIONS] <KEY>
 
