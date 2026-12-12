@@ -1,5 +1,4 @@
-use super::files::Phase;
-use super::{Receipt, RunResult, State, Status, Submission, now_ms, store};
+use super::{Phase, Receipt, RunResult, RunWorkspace, State, Status, Submission, now_ms, store};
 use crate::{Error, ErrorKind, Report, Repository, Result, Worktree, git, resolve_directory};
 use std::{os::unix::process::ExitStatusExt, process::Stdio};
 use tokio::process::{Child, Command};
@@ -9,7 +8,31 @@ pub(super) struct Running {
     record: RunResult,
 }
 
-fn prepare(request: &Submission) -> Result<Report<RunResult>> {
+fn initial_record(request: &Submission) -> Result<RunResult> {
+    let logs = store::root()?.join(request.run_id.to_string());
+    Ok(RunResult {
+        stdout: logs.join("stdout"),
+        stderr: logs.join("stderr"),
+        status: Status {
+            run_id: request.run_id.to_string(),
+            state: State::Preparing,
+            created_at_ms: now_ms(),
+            started_at_ms: None,
+            exited_at_ms: None,
+            exit_code: None,
+            signal: None,
+            error: None,
+        },
+        program: request.program.clone().into(),
+        args: request.args.clone(),
+        file_plan: request.file_plan.clone(),
+        files: vec![],
+        directory: request.directory.clone(),
+        workspace: None,
+    })
+}
+
+fn prepare(request: &Submission, record: &mut RunResult) -> Result<Report<()>> {
     let directory = resolve_directory(&request.directory)?;
     let repo = Repository::discover(&directory)?;
     let project = repo.project()?;
@@ -29,48 +52,52 @@ fn prepare(request: &Submission) -> Result<Report<RunResult>> {
     if !changes.status.success() {
         return Err(git::failure(&worktree.path, &changes));
     }
-    let logs = store::root()?.join(request.run_id.to_string());
-    let record = RunResult {
-        stdout: logs.join("stdout"),
-        stderr: logs.join("stderr"),
+    record.program = directory.join(&request.program);
+    record.directory = directory;
+    record.workspace = Some(RunWorkspace {
         has_uncommitted_changes: !changes.stdout.is_empty(),
         has_untracked_files: changes
             .stdout
             .split(|b| *b == 0)
             .any(|entry| entry.starts_with(b"?? ")),
-        status: Status {
-            run_id: request.run_id.to_string(),
-            state: State::Preparing,
-            created_at_ms: now_ms(),
-            started_at_ms: None,
-            exited_at_ms: None,
-            exit_code: None,
-            signal: None,
-            error: None,
-        },
-        program: directory.join(&request.program),
-        args: request.args.clone(),
-        file_plan: request.file_plan.clone(),
-        files: vec![],
         project,
-        directory,
         worktree,
         git_common_dir: repo.common.clone(),
-    };
-    store::insert(&record)?;
-    Ok(Report::discovered(record, &repo.common, vec![]))
+    });
+    store::save(record)?;
+    Ok(Report::discovered((), &repo.common, vec![]))
+}
+
+fn existing(status: Status) -> Result<Report<Receipt>> {
+    if let State::StartFailed = status.state
+        && let Some(error) = status.error
+    {
+        return Err(error);
+    }
+    Ok(Report {
+        value: Receipt::Existing(status),
+        warnings: vec![],
+    })
 }
 
 pub(super) fn launch(request: Submission) -> (Result<Report<Receipt>>, Option<Running>) {
-    let Report {
-        value: mut record,
-        mut warnings,
-    } = match git::CALLER_ENV.sync_scope(request.environment.clone(), || prepare(&request)) {
+    let mut record = match initial_record(&request) {
         Ok(record) => record,
         Err(err) => return (Err(err), None),
     };
-    warnings.extend(record.capture(Phase::Before));
-    let child = match spawn(&record, request.environment) {
+    // Claim the ID before even running Git. A duplicate can observe preparation in progress.
+    match store::claim(&record) {
+        Ok(None) => (),
+        Ok(Some(status)) => return (existing(status), None),
+        Err(err) => return (Err(err), None),
+    }
+    let prepared = git::CALLER_ENV.sync_scope(request.environment.clone(), || {
+        prepare(&request, &mut record)
+    });
+    let (child, mut warnings) = match prepared.and_then(|mut report| {
+        report.warnings.extend(record.capture(Phase::Before));
+        spawn(&record, request.environment).map(|child| (child, report.warnings))
+    }) {
         Ok(child) => child,
         Err(error) => {
             record.status.state = State::StartFailed;
@@ -94,7 +121,7 @@ pub(super) fn launch(request: Submission) -> (Result<Report<Receipt>>, Option<Ru
         warnings.push(err);
     }
     let reply = Ok(Report {
-        value: Receipt {
+        value: Receipt::Started {
             run_id: request.run_id.to_string(),
         },
         warnings,

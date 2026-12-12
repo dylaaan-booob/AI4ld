@@ -1,4 +1,4 @@
-use super::{Association, RunResult};
+use super::{Association, RunResult, Status};
 use crate::{Error, ErrorKind, Result, storage};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
@@ -17,7 +17,7 @@ pub(super) fn root() -> Result<PathBuf> {
         .join("runs"))
 }
 
-pub(super) fn insert(record: &RunResult) -> Result<()> {
+pub(super) fn claim(record: &RunResult) -> Result<Option<Status>> {
     let dir = root()?;
     fs::DirBuilder::new()
         .recursive(true)
@@ -32,12 +32,21 @@ pub(super) fn insert(record: &RunResult) -> Result<()> {
     )
     .map_err(|e| problem(&path, e))?;
     let data = serde_json::to_string(record).map_err(|e| problem(&path, e))?;
-    db.execute(
-        "INSERT INTO runs (run_id, record) VALUES (?1, ?2)",
-        params![record.status.run_id, data],
-    )
-    .map_err(|e| problem(&path, e))?;
-    Ok(())
+    let inserted = db
+        .execute(
+            "INSERT INTO runs (run_id, record) VALUES (?1, ?2) ON CONFLICT(run_id) DO NOTHING",
+            params![record.status.run_id, data],
+        )
+        .map_err(|e| problem(&path, e))?;
+    if inserted == 1 {
+        return Ok(None);
+    }
+    // Reuse the writer. Concurrent read-only opens in the same service can
+    // interfere with SQLite file locking on macOS (SQLITE_IOERR_LOCK).
+    let data = load(&db, &record.status.run_id).map_err(|e| problem(&path, e))?;
+    serde_json::from_str(&data)
+        .map(Some)
+        .map_err(|e| problem(&path, e))
 }
 
 pub(super) fn save(record: &RunResult) -> Result<()> {
@@ -57,19 +66,23 @@ pub(super) fn save(record: &RunResult) -> Result<()> {
     Ok(())
 }
 
+fn load(db: &Connection, id: &str) -> rusqlite::Result<String> {
+    db.query_row("SELECT record FROM runs WHERE run_id = ?1", [id], |row| {
+        row.get(0)
+    })
+}
+
 pub(super) fn read(id: &str) -> Result<RunResult> {
     let path = root()?.join("runs.sqlite");
     let missing = || Error::new(ErrorKind::RunNotFound, "未找到运行记录", &path);
     if !path.try_exists().map_err(|e| problem(&path, e))? {
         return Err(missing());
     }
+    let id = super::RunId::parse_str(id)
+        .map_err(|_| missing())?
+        .to_string();
     let data: String = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|db| {
-            db.query_row("SELECT record FROM runs WHERE run_id = ?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()
-        })
+        .and_then(|db| load(&db, &id).optional())
         .map_err(|e| problem(&path, e))?
         .ok_or_else(missing)?;
     serde_json::from_str(&data).map_err(|e| problem(&path, e))
