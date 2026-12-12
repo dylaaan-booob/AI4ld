@@ -36,6 +36,8 @@ pub enum Failure {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    RegistryManifest,
+    RegistryArtifact(String),
     RxivInterval(rxiv::Interval, u64),
     RxivExact(rxiv::Server, String),
     Pubmed(pubmed::Utility),
@@ -124,7 +126,9 @@ impl Coordinator {
             .try_acquire()
             .map_err(|_| Failure::LocalResource)?;
         let access = match request {
-            Request::RxivInterval(..)
+            Request::RegistryManifest
+            | Request::RegistryArtifact(_)
+            | Request::RxivInterval(..)
             | Request::RxivExact(..)
             | Request::EuropePmcKeyword { .. }
             | Request::EuropePmcRelations { .. }
@@ -204,6 +208,28 @@ impl Shared {
         request: &Request,
         access: &Credentials,
     ) -> Result<reqwest::Request, Failure> {
+        if matches!(
+            request,
+            Request::RegistryManifest | Request::RegistryArtifact(_)
+        ) {
+            const CHANNEL: &str = "https://raw.githubusercontent.com/dylaaan-booob/AI4ld/refs/heads/registry/openalex-sources";
+            let (url, accept) = match request {
+                Request::RegistryManifest => {
+                    (format!("{CHANNEL}/manifest.json"), "application/json")
+                }
+                Request::RegistryArtifact(date) if valid_date(date) => (
+                    format!("{CHANNEL}/{date}/registry.sqlite"),
+                    "application/octet-stream",
+                ),
+                _ => return Err(Failure::InvalidRequest),
+            };
+            return self
+                .client
+                .get(url)
+                .header("accept", accept)
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
         if let Request::RxivInterval(range, cursor) = request {
             return self
                 .client
@@ -348,7 +374,9 @@ impl Shared {
         )
         .unwrap();
         match request {
-            Request::RxivInterval(..)
+            Request::RegistryManifest
+            | Request::RegistryArtifact(_)
+            | Request::RxivInterval(..)
             | Request::RxivExact(..)
             | Request::EuropePmcKeyword { .. }
             | Request::EuropePmcRelations { .. }

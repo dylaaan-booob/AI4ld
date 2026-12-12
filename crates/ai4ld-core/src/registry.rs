@@ -1,4 +1,8 @@
 //! Exact local reads of a separately distributed OpenAlex Sources snapshot.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod fixture;
+mod installation;
+pub use installation::{RegistryStatus, SourceRegistry};
 mod manifest;
 use crate::{Error, ErrorKind, Result};
 pub use manifest::{RegistryCounts, RegistryManifest};
@@ -20,17 +24,7 @@ pub enum RegistryQuery<'a> {
     Issn(&'a str),
 }
 
-#[derive(Debug)]
-pub struct RegistrySource {
-    pub id: String,
-    pub name: String,
-    pub aliases: Vec<String>,
-    pub abbreviation: Option<String>,
-    pub kind: String,
-    pub issn_l: Option<String>,
-    pub issns: Vec<String>,
-    pub publisher: Option<String>,
-}
+pub use crate::library::sources::Source as RegistrySource;
 
 #[derive(Debug)]
 pub struct RegistryMatches {

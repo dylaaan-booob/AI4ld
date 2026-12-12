@@ -307,13 +307,13 @@ Options:
           用 PubMed 核实正式出版记录自身的 DOI
 
       --pubmed-pmid <PMID>...
-          用 PubMed EFetch 按 PMID 刷新完整书目
+          用 PubMed EFetch 按 PMID 刷新完整书目，包括版本声明所指的正式版或预印本
 
       --pubmed-summary <PMID>...
           仅用 PubMed ESummary 更新指定 PMID 的概要
 
       --europe-pmc <KEY>...
-          用 Europe PMC 来源键（如 MED:31452104）刷新 core
+          用 Europe PMC 来源键刷新 core，含版本声明所指的正式 PMCID（如 PMC:PMC456）
 
       --europe-pmc-reverse <PMID>...
           用 Europe PMC 按已确认的正式 PMID 反查预印本
@@ -507,9 +507,102 @@ Options:
 Usage: ai4ld source [OPTIONS] <COMMAND>
 
 Commands:
-  lookup  按原生标识核实来源，或按名称从 OpenAlex 发现候选来源
-  known   在本机查找已核实来源，名称与别名按规范化后的完整名称匹配
+  registry  管理可选的完整 OpenAlex 来源名录
+  lookup    按标识查证或按名称发现来源，优先查询本机名录，未安装或未命中时查询 OpenAlex
+  known     在本机查找已核实来源，名称与别名按规范化后的完整名称匹配
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source registry`
+
+```text
+管理可选的完整 OpenAlex 来源名录
+
+Usage: ai4ld source registry [OPTIONS] <COMMAND>
+
+Commands:
+  status  查看本机来源名录的可用状态和版次
+  check   联网核对项目发布的清单，不下载数据库
+  update  安装或更新名录，校验完整制品后替换 [alias: install]
+  remove  移除来源名录，保留已核实身份和历史
   help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source registry status`
+
+```text
+查看本机来源名录的可用状态和版次
+
+Usage: ai4ld source registry status [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source registry check`
+
+```text
+联网核对项目发布的清单，不下载数据库
+
+Usage: ai4ld source registry check [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source registry update`
+
+```text
+安装或更新名录，校验完整制品后替换
+
+Usage: ai4ld source registry update [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source registry remove`
+
+```text
+移除来源名录，保留已核实身份和历史
+
+Usage: ai4ld source registry remove [OPTIONS]
 
 Options:
   -C, --directory <DIR>
@@ -524,7 +617,7 @@ Options:
 ## `ai4ld source lookup`
 
 ```text
-按原生标识核实来源，或按名称从 OpenAlex 发现候选来源
+按标识查证或按名称发现来源，优先查询本机名录，未安装或未命中时查询 OpenAlex
 
 Usage: ai4ld source lookup [OPTIONS] <--source-id <SOURCE_ID>|--issn <ISSN>|--name <NAME>>
 

@@ -19,6 +19,18 @@ fn interval(rate: u32) -> Duration {
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
+        // Local courtesy limit for the project's raw GitHub files.
+        if matches!(
+            request,
+            Request::RegistryManifest | Request::RegistryArtifact(_)
+        ) {
+            return Self {
+                service: "registry-service",
+                pool: "registry".into(),
+                rates: vec![("registry".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
         // Both servers share api.biorxiv.org. Local courtesy rate.
         if matches!(request, Request::RxivInterval(..) | Request::RxivExact(..)) {
             return Self {

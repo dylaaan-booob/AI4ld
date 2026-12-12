@@ -1,6 +1,51 @@
 use super::fixture::*;
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn distribution_cooldown_survives_restart_and_does_not_block_openalex() {
+    use crate::library::{
+        Library,
+        sources::{SourceLookup, SourceStatus, SourceTarget},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let library = Library::in_app_dir(tmp.path());
+    let registry = library.source_registry();
+    let (client, mut wire) = controlled(tmp.path());
+    let (limited, ()) = tokio::join!(registry.check(&client, Wait::default()), async {
+        let (_, reply) = wire.recv().await.unwrap();
+        let mut response = response(429, b"");
+        response
+            .headers
+            .insert("retry-after", "300".parse().unwrap());
+        reply.send(Ok(response)).unwrap();
+    });
+    assert_eq!(limited.unwrap_err().cause.as_deref(), Some("service_limit"));
+    drop(client);
+    let (client, mut wire) = controlled(tmp.path());
+    assert_eq!(
+        registry
+            .update(&client, Wait::default())
+            .await
+            .unwrap_err()
+            .cause
+            .as_deref(),
+        Some("service_limit")
+    );
+    let lookup = SourceLookup {
+        target: SourceTarget::Id("S137773608".into()),
+        limit: 1,
+    };
+    let (result, ()) = tokio::join!(
+        library.lookup_sources(&lookup, &client, Wait::default()),
+        async {
+            let (request, reply) = wire.recv().await.unwrap();
+            assert_eq!(request.url().host_str(), Some("api.openalex.org"));
+            reply.send(Ok(response(404, b""))).unwrap();
+        }
+    );
+    assert_eq!(result.unwrap().report.status, SourceStatus::Empty);
+}
+
 #[tokio::test]
 async fn access_reloads_between_requests_and_never_enters_the_url() {
     let app = tempfile::tempdir().unwrap();

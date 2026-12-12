@@ -554,8 +554,8 @@ impl Search {
                     "preferences":"config sources follow --source-id ID [--issn ISSN...] 关注已核实的期刊或替换其选用号码，仅缺号时省略 --issn。config sources unfollow --source-id ID 取消关注。config sources show 的 issn 是默认范围，shared_issn 提示按号码可能检出其他来源",
                     "usage":"source lookup (--source-id ID | --issn ISSN | --name TEXT) [--limit N] [--session SESSION_ID [--background]]",
                     "scope":"查询各类型出版来源。名称、别名和缩写用于发现，按 Source ID 或 ISSN、eISSN 核实。source known 只读本机证据",
-                    "execution":"默认独立查找。--session 记入调查，search sources 分页读取，不产生文献候选",
-                    "limitations":"限量 1 至 100，默认 25。按号码先核对至多 100 条并检查已有竞争身份。ISSN-L 单列，不按数组顺序判定载体"
+                    "execution":"source registry status 查看本机名录。先在已安装名录精确查找，未安装或确无命中时联网。--session 记入调查，search sources 分页读取，不产生文献候选",
+                    "limitations":"限量 1 至 100，默认 25。按号码核对本地全部或在线至多 100 条及本机已知竞争身份。名录无效时请先更新或移除。ISSN-L 单列，不按数组顺序判定载体"
                 },{
                     "provider":"openalex","kind":"keyword",
                     "usage":"search keyword <SESSION_ID> --provider openalex --scope journal|conference|preprint [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--sort KEYS] [--limit N] [--background]",
@@ -624,7 +624,7 @@ impl Search {
                     "usage":"search exact <SESSION_ID> --provider pubmed [--pmid <PMID>...] [--doi <DOI>...] [--background]",
                     "scope":"至少一个 PMID 或 DOI。支持 PubMed 文章 URL。先查 PMID 再查 DOI，各自按首次出现顺序去重，不限制期刊",
                     "execution":"默认同步。PMID 每组最多 100 项。匿名或通过标准输入 config provider set ncbi-key，带 Key 由表单 POST 发送",
-                    "limitations":"PMID 用 EFetch。DOI 按 [aid] 查找，经 ESummary 和必要的 EFetch 核实唯一正式记录。多个竞争记录、应用警告和缺失项不记为空。用 search show 查看逐目标结局"
+                    "limitations":"PMID 用 EFetch。DOI 按 [aid] 查找，经 ESummary 和必要的 EFetch 核实唯一正式记录。多个竞争记录、应用警告和缺失项不记为空。用 search show 查看逐目标结局。选入后按 PreprintOf 或 PreprintIn 版本声明补查另一端的 PMID，可用 library refresh --pubmed-pmid 重查"
                 },{
                     "provider":"europe_pmc","kind":"keyword","required":["scope"],
                     "usage":"search keyword <SESSION_ID> --provider europe-pmc --scope journal|preprint [--search EXPR] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--issn [ISSN...]] [--limit N] [--background]",
@@ -643,7 +643,7 @@ impl Search {
                     "usage":"search exact <SESSION_ID> --provider europe-pmc (--key <SOURCE:ID>... | --doi <DOI>...) [--background]",
                     "scope":"来源键如 MED:31452104、PMC:PMC123、PPR:PPR97325，来源名转大写，记录号区分大小写。也可按 DOI 精查。不限期刊",
                     "execution":"公开 REST，无需凭据。默认同步，按首次出现顺序去重后逐项取 core，DOI 按游标核对全部命中",
-                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 关联编号不作为直接身份。DOI 有争议或取证未完成时保留可确认的原生记录，不分配 DOI 或记空覆盖。用 search show 查看逐项目标和问题。明确的 Preprint of / in 声明支持跨阶段归属，相似推断仅作线索。library refresh --europe-pmc 刷新 core，--europe-pmc-reverse 按正式 PMID 反查预印本"
+                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 关联编号不作为直接身份。DOI 有争议或取证未完成时保留可确认的原生记录，不分配 DOI 或记空覆盖。用 search show 查看逐项目标和问题。选入后按明确的 Preprint of / in 版本声明补查另一端的 PMID 或正式 PMCID。相似推断仅作线索。library refresh --europe-pmc 刷新 core（如 PMC:PMC456），--pubmed-pmid 查 PMID，--europe-pmc-reverse 按正式 PMID 反查预印本"
                 },{
                     "provider":"pmlr","kind":"exact","required":["article"],
                     "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",

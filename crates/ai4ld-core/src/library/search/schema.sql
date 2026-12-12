@@ -144,7 +144,8 @@ CREATE TABLE IF NOT EXISTS source_facts (
     source_id TEXT NOT NULL,
     description TEXT NOT NULL,
     observed_at INTEGER NOT NULL,
-    UNIQUE(source_id, description)
+    registry_release TEXT NOT NULL,
+    UNIQUE(source_id, description, registry_release)
 );
 CREATE TABLE IF NOT EXISTS source_keys (
     lookup TEXT NOT NULL,

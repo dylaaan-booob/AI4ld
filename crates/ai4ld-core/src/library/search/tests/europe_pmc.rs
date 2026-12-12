@@ -2082,3 +2082,5 @@ async fn a_ppr_peer_alone_cannot_prove_a_med_record_is_formal() {
     assert_eq!(lib.get("PPR:PPR1").unwrap().paper_id, paper);
     assert_eq!(lib.candidates(s, Page::default()).unwrap().len(), 2);
 }
+
+mod medical_completion;

@@ -8,7 +8,7 @@ pub use crossref::crossref_sample;
 mod europe_pmc;
 pub use europe_pmc::{
     europe_pmc_citation_sample, europe_pmc_disputed_sample, europe_pmc_keyword_sample,
-    europe_pmc_sample,
+    europe_pmc_sample, medical_declarations_sample,
 };
 mod opencitations;
 pub use opencitations::opencitations_sample;
@@ -168,4 +168,32 @@ pub fn source_sample(
         body,
         before_response,
     )
+}
+
+/// Install the standard small fixture or the separately rebuilt CC0 snapshot.
+#[tokio::main(flavor = "current_thread")]
+pub async fn registry_sample(app: &std::path::Path, rebuilt: Option<&std::path::Path>) {
+    use crate::registry::fixture::{fixture, fixture_manifest};
+    let (manifest, database) = match rebuilt {
+        Some(path) => (
+            include_bytes!("../../../../../tools/registry/2026-10-14/manifest.json").to_vec(),
+            std::fs::read(path).unwrap(),
+        ),
+        None => {
+            let file = fixture();
+            (
+                serde_json::to_vec(&fixture_manifest(file.path())).unwrap(),
+                std::fs::read(file.path()).unwrap(),
+            )
+        }
+    };
+    let (client, mut wire) = fixture::controlled(app);
+    let registry = crate::library::Library::in_app_dir(app).source_registry();
+    let (done, ()) = tokio::join!(registry.update(&client, Wait::default()), async {
+        for body in [manifest, database] {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply.send(Ok(fixture::response(200, &body))).unwrap();
+        }
+    });
+    done.unwrap();
 }

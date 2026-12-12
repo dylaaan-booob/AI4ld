@@ -145,6 +145,27 @@ ai4ld search session show 3795fad7-3b1f-44ab-a55e-14d2c1c7c788
 
 如需整体清理一次调查，运行 `ai4ld search session delete <SESSION_ID>`。成功时返回 `session_id` 和 `"status":"deleted"`，保留其他调查、共享文献、笔记和科研文件。读取或删除不存在的调查时报告 `search_session_not_found` 并退出 1。UUID 格式无效时退出 2。
 
+## 管理可选的 OpenAlex 来源名录
+
+```sh
+ai4ld source registry status
+ai4ld source registry check
+ai4ld source registry install
+ai4ld source registry update
+ai4ld source registry remove
+```
+
+完整名录按需安装，独立于应用更新。当前已用[重建制品和受控传输](../../tools/registry/README.md)验证下载和安装，正式分发随发行接入。分发服务不可用时仍可直接在线查来源。
+
+| 命令 | 结果 |
+| --- | --- |
+| `status` | 在本机检查名录是否可读，返回 `not_installed` 或 `installed` 和版次 `release`。 |
+| `check` | 只下载项目清单。可用版次返回 `available`、当前安装版次 `installed`、可用版次 `release` 和字节数 `bytes`。已安装同一版且通过核对时返回 `current`。 |
+| `update` 或 `install` | 首次安装返回 `installed`。替换旧版返回 `updated`、原版次 `previous` 和新版次 `release`。已是当前版时返回 `current`，不重复下载数据库。 |
+| `remove` | 本机移除后返回 `removed`，原本未安装时返回 `not_installed`。 |
+
+下载由执行服务协调，Ctrl-C 可请求取消。清单或制品无效时报告 `invalid_registry`，格式不支持时报告 `unsupported_registry_format`，访问失败或取消时报告 `registry_access` 和原因。通过大小、摘要及数据库有效性检查后才整库替换。下载期间可继续读取旧版。并发变更或过期清单导致本次更新无法应用时报告 `registry_changed`，可用 `status` 复查。更新和移除均保留本机已核实的身份、出版事实和调查历史，不触发全库重查。
+
 ## 查找出版来源
 
 ```sh
@@ -156,12 +177,14 @@ ai4ld search sources "$search_id" --offset 0 --limit 20
 ai4ld source known --issn 0028-0836
 ```
 
-`source lookup` 从任意有效目录查询 [OpenAlex Sources](https://help.openalex.org/data/sources/attributes/)，无需下载名录。独立查询返回 `sources` 和查证结局。加 `--session` 会保存一次主动查询，返回含 `search_id` 和 `source_lookup` 的检索概要。加 `--background` 需要指定调查，接管后用 `search status`、`wait`、`cancel` 管理。查询不产生文献候选或筛选决定。独立查找和调查内的查证均会保存已核实的来源身份，删除调查后仍可用 `source known` 在本机按标识或规范化完整名称、别名和缩写查找。
+`source lookup` 从任意有效目录查询 [OpenAlex Sources](https://help.openalex.org/data/sources/attributes/)，无需下载名录。已安装时优先在本机按标识或规范化后的完整名称、别名、缩写精确匹配。命中时 `route` 为 `registry`，`registry_release` 给出版次。名录确无结果或尚未安装时查询在线服务，`route` 为 `online`。查过本机名录的查询仍记录该版次，各条证据单独记录自身出处。名录无效时报告错误，可先更新或移除。
 
-- `--name` 按原生文本匹配发现来源，返回 `discovery`。显示名称、历史别名、缩写和托管组织名称按上游实际提供的值保留。OpenAlex 暂未填充缩写字段，在线名称搜索也不保证覆盖所有旧名。名称相同不证明来源相同。
+独立查询返回 `sources` 和查证结局。加 `--session` 会保存一次主动查询，返回含 `search_id` 和 `source_lookup` 的检索概要。加 `--background` 需要指定调查，接管后用 `search status`、`wait`、`cancel` 管理。查询不产生文献候选或筛选决定。独立查找和调查内的查证均会保存已核实的来源身份，删除调查后仍可用 `source known` 在本机按标识或规范化完整名称、别名和缩写查找。
+
+- `--name` 本机按 Unicode NFKC、大小写折叠及空白合并匹配，在线按原生文本匹配，返回 `discovery`。显示名称、历史别名、缩写和托管组织名称按上游实际提供的值保留。OpenAlex 暂未填充缩写字段，在线名称搜索也不保证覆盖所有旧名。名称相同不证明来源相同。
 - `--source-id` 接受 S 编号或 OpenAlex 规范 URL。`--issn` 接受 ISSN 或 eISSN，用号码过滤列表并核对每条记录。结果的 `issns` 表示载体未明的号码，`issn_l` 是链接号码。数组顺序不能说明印刷版或电子版。期刊的 `publisher` 对应托管出版者，存储库的该字段也可能是托管机构。
 - `confirmed` 表示在本次精查及已知证据内可核实目标。`ambiguous` 保留共享号码的 `competing_ids`，`previously_known` 列明本机已有但本次未返回的身份。`empty` 表示本次没有命中。`incomplete` 表示响应不足以确认结论，`failed` 表示访问失败。部分成果随警告返回，未取得有效结果的失败会退出 1，已关联调查时可凭诊断中的 `search_id` 查看原因。
-- `--limit` 默认 25，可设为 1 至 100。按名称只取指定数量，按号码一次检查至多 100 条再限制显示，上游还有记录时不能判为唯一。`total` 为上游总数或未知，`retrieved` 为取得的原始行数，`limited` 提醒显示或取得量受限。`search sources` 可分页回读全部已保存证据，原生行在前，已知的其他竞争身份在后。
+- `--limit` 默认 25，可设为 1 至 100。按名称只取指定数量。按号码先检查本机名录中全部匹配或在线至多 100 条，再限制显示，上游还有记录时不能判为唯一。`total` 为所用名录或在线服务的匹配数，可能未知，`retrieved` 为取得的原始行数，`limited` 提醒显示或取得量受限。`search sources` 可分页回读全部已保存证据，原生行在前，已知的其他竞争身份在后。
 
 ## 关注来源
 
@@ -613,6 +636,10 @@ ai4ld completion wait "$completion_id"
 ai4ld completion cancel "$completion_id"
 ```
 
+已收录的预印本用 `PreprintOf` 或 `Preprint of` 明确指出正式 PMID 或 PMCID 时，补全分别通过 PubMed EFetch 或 Europe PMC 的 PMC 来源键查证。正式版用 `PreprintIn` 或 `Preprint in` 指出预印本 PMID 时，补全也会用 EFetch 查证。普通关联编号、推测性匹配、引用和相似性关系不会触发这类补查。声明本身不授予标识。确认目标自身标识、出版角色和归属后，才晋升或补入预印本。Europe PMC 将几个目标分列在没有共同标识的声明里时，需要同一正式记录的自身标识分别印证每组声明。遇到竞争声明、角色冲突或多个 UUID 时，查看 `attempts[].problem` 中的冲突依据。
+
+即使目标尚未绑定，也可以用 `library refresh "$paper_id" --pubmed-pmid 123 --wait` 或 `library refresh "$paper_id" --europe-pmc PMC:PMC456 --wait` 重查适用的声明。`attempts[].target.version` 标明发起查证的记录，查实的书目和命中覆盖归返回的出版记录。多条预印本共同声明一个正式 PMCID 时，确认查无的覆盖分别归各条声明记录。EFetch 未返回所查 PMID 时仍保留缺口，可用 `library complete "$paper_id" --wait` 补查。内部补查不会增改原调查结果。
+
 Europe PMC 对已确认的正式 PMID 查询 MED core，按明确声明查证 PPR。反查的 `reverse` 覆盖归正式记录和该 PMID，预印本的书目及 `core` 覆盖归预印本自身。确认零命中只关闭所查用途的缺口。缺少可用关系字段时反查为 `partial` 并报告 `missing_relation_fields`，失败或不完整的刷新仍保留旧覆盖。已关联预印本时默认不穷尽反查，仍可执行 `library refresh "$paper_id" --europe-pmc-reverse 31012313 --wait`。
 
 Europe PMC 按来源键补全。已取回的完整 PPR core 满足对应键的查证，新增兄弟键另行补查。OpenAlex 的 PMCID 线索须有同一出版记录的 DOI 等独立标识可核对，查得的记录交叉核对一致才可补入身份。单独执行 `library refresh "$paper_id" --europe-pmc MED:31452104 --wait` 可强制重查适用键。失败时保留原有可靠覆盖和其他已核实成果。
@@ -644,10 +671,10 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 | `--biorxiv`、`--medrxiv` | 按已确认或有可靠线索的平台刷新预印本自身 DOI 的全部修订 |
 | `--arxiv` | arXiv 裸号刷新最新版，附 `vN` 重查已有对应精查覆盖的修订 |
 | `--pubmed-doi` | 查证符合条件或曾经查证的期刊正式 DOI |
-| `--pubmed-pmid` | EFetch 已确认的 PMID 或有独立核对依据的 Work 线索 |
+| `--pubmed-pmid` | EFetch 已确认的 PMID、版本声明中的正式版或预印本 PMID、具备独立核对依据的 Work 线索 |
 | `--pubmed-summary` | 按已确认的 PMID 刷新 ESummary |
 | `--europe-pmc-reverse` | 按已确认的正式 PMID 反查预印本 |
-| `--europe-pmc` | 按已知来源键或具备独立核对依据的 PMC 线索刷新 Europe PMC core |
+| `--europe-pmc` | 按已知来源键、版本声明中的正式 PMCID 或具备独立核对依据的 PMC 线索刷新 Europe PMC core |
 | `--pmlr` | PMLR 按已确认的文章键或规范文章 URL 精查 |
 
 普通读取、修改笔记和重启均不发起补全。每批写入时重新核实原 UUID 和记录归属。指定刷新只强制查询所选目标，执行期间新增的适用目标按补缺规则继续处理。已删除的文献即使以相同 DOI 重新收录，也不会接收原补全的迟到证据。内部查证不会在调查中新增 Search。

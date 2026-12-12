@@ -422,18 +422,7 @@ pub(super) fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid>
 impl Evidence {
     pub(super) fn bind_publication(&mut self, target: &Identifier) {
         match target {
-            Identifier::Pmid(value) | Identifier::Pmcid(value) => {
-                let link = library::Relation {
-                    asserted_by: None,
-                    kind: "PreprintOf".into(),
-                    namespace: if matches!(target, Identifier::Pmid(_)) {
-                        "pmid"
-                    } else {
-                        "pmcid"
-                    }
-                    .into(),
-                    target: value.clone(),
-                };
+            _ if let Some(link) = library::Relation::preprint_of(target) => {
                 if !self.relations.contains(&link) {
                     self.relations.push(link);
                 }

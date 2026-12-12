@@ -196,6 +196,15 @@ scripts/review-cli "$sha" --case publication_pair_guide_and_targeted_refresh_are
 
 离线用例核对原生帮助与 guide。受控 Search 和 PMID EFetch 核验后，由真实 CLI 跨目录选入两篇预印本，复查共同 UUID、历史和旧 ID 改判。预置冷却仅检查定向反查的 IPC 与失败结算。在线用例匿名查询 Europe PMC 的 PPR36064、PPR97325 和 MED:31012313，再隔离后续补全，验证 ChemRxiv 两个实测 DOI 对应同一条预印本及正式论文。运行 `scripts/test-offline -p ai4ld-core --lib europe_pmc` 核对受控的正反向声明、角色冲突、核验期间所有者变更、反查覆盖及预印本书目。
 
+### PMID 和 PMCID 版本声明验收
+
+```sh
+scripts/review-cli "$sha" --case medical_version_help_distinguishes_declarations_from_reverse_discovery \
+  --case europe_pmc::offline_medical_declarations_reopen_automatic_complete_and_targeted_refresh
+```
+
+两例均离线。第一例核对帮助和 Query Guide。第二例用受控 Europe PMC core 写入含正式 PMID 和 PMCID 的预印本声明，跨目录用真实 CLI 选入、等待自动补全、补缺和定向刷新。预置服务冷却核对 IPC 交付、`service_limit`、历史回读和重选，不验证线上取回。另用 `scripts/test-offline -p ai4ld-core --lib medical_completion` 核对双向声明、晋升、覆盖、竞争身份及迟到响应。
+
 ### Europe PMC 引用验收
 
 ```sh
@@ -227,6 +236,25 @@ scripts/review-cli "$sha" --case concept::concept_guide_namespace_validation_and
 ```
 
 前三例离线。用预置冷却验证真实 IPC 取消及同步失败的 `service_limit`。用受控传输查 Topic，再按选定标识查 Works，跨目录复查两条历史和各自证据，删除调查后拒绝迟到结果。最后一例匿名访问 OpenAlex，用 `machine translat` 和 `natural lang` 查建议，按返回的 URI 核对 `machine-translation` 和 `T10181` 的详情、别名、层级和相互关联。建议顺序、词表和关联可能变化。另用 `scripts/test-offline -p ai4ld-core --lib concept_tests` 核对访问路径、身份冲突、[详情未命中](https://help.openalex.org/api/errors/)、不完整响应、敏感请求头、重试与共享请求的独立取消。
+
+### 来源名录验收
+
+```sh
+scripts/review-cli "$sha" --case sources::source_registry_local_status_and_removal_need_no_service \
+  --case sources::source_registry_transfer_uses_its_own_cooldown_without_search_history \
+  --case sources::interrupting_a_registry_update_reports_cancellation_and_preserves_the_installation \
+  --case sources::source_registry_hits_keep_competing_ids_and_release_after_removal \
+  --case sources::invalid_registry_is_a_local_failure_and_keeps_previous_evidence_available
+```
+
+上述用例只使用隔离 HOME。预置冷却检查真实 IPC 的 `service_limit` 与 Ctrl-C 取消，受控下载提供与正式格式相同的小型数据库，随后通过真实 CLI 跨目录核对查找、历史、损坏和移除。按[名录构建说明](../../tools/registry/README.md)准备 2026-10-14 版，设置 `OPENALEX_REGISTRY` 为重建副本的绝对路径，再执行
+
+```sh
+scripts/review-cli "$sha" --case sources::rebuilt_source_registry_cli_uses_real_aliases_numbers_and_the_recorded_snapshot
+scripts/test-offline -p ai4ld-core --lib registry::installation -- --include-ignored
+```
+
+首条命令归档指定提交，后者使用当前工作树。整库通过受控传输安装。CLI 核对 Nature、中文别名、无号期刊、会议、共享号码和名录未命中后的在线受限结果。Core 另用只改版次的临时副本模拟前版，检查并发读取、错误清单与制品、重试、取消、替换和移除。未访问正式托管服务。
 
 ### 出版来源验收
 

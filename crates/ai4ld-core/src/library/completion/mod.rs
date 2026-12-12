@@ -1,6 +1,7 @@
 //! Each target is checked against the original Paper at commit time.
 //! Recording the next target or settling in that same transaction closes
 //! the gap between the final plan and a concurrent admission.
+mod medical;
 #[cfg(test)]
 pub(super) mod tests;
 use super::{
@@ -384,6 +385,16 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
                     declarations.push(doi);
                 }
             }
+        }
+    }
+    for (version, bib, key) in medical::declarations(p) {
+        if !p.direct_identifiers.contains(&key) {
+            let (provider, purpose) = match key {
+                Identifier::Pmid(_) => ("pubmed", "efetch"),
+                Identifier::EuropePmc(_) => ("europe_pmc", "core"),
+                _ => unreachable!(),
+            };
+            add(version, bib, provider, purpose, LookupTarget::Direct(key));
         }
     }
     for (version, bib) in p
@@ -1035,13 +1046,22 @@ impl Library {
                     .map(Problem::Provider)
                     .collect(),
             };
+            // Completion asked EFetch for one PMID. A mixed response cannot
+            // verify that endpoint, even if one row happens to match it.
+            if attempt.target.provider == "pubmed"
+                && group.problems.contains(&crossref::Problem::UnexpectedPmid)
+            {
+                attempt.status = LookupStatus::Failed;
+                records.clear();
+            }
             let original = read_paper(&tx, paper_id)
                 .optional()
                 .map_err(|e| self.problem(e))?;
             if let Some(paper) = original
                 && let Some((current, _)) = plan(&paper)
                     .into_iter()
-                    .find(|(t, _)| t.same_probe(&attempt.target))
+                    .filter(|(t, _)| t.same_probe(&attempt.target))
+                    .min_by_key(|(t, _)| t.version != attempt.target.version)
             {
                 if let Some(first) = records.first()
                     && first.discovery.rxiv.is_some()
@@ -1066,6 +1086,9 @@ impl Library {
                     if let LookupTarget::Direct(
                         key @ (Identifier::EuropePmc(_) | Identifier::Pmid(_)),
                     ) = &attempt.target.key
+                        && !medical::declarations(&paper).any(|(version, _, id)| {
+                            version == &attempt.target.version && &id == key
+                        })
                         && !paper
                             .bibliography
                             .has_preprints
@@ -1102,7 +1125,8 @@ impl Library {
                         attempt.reject(Problem::InsufficientEvidence);
                         continue;
                     }
-                    let result = record.apply_to(&tx, &paper).map_err(|e| self.problem(e))?;
+                    let result = medical::apply(&tx, &paper, &record, &current)
+                        .map_err(|e| self.problem(e))?;
                     match result {
                         super::Admission::Conflict(conflict) => {
                             attempt.reject(Problem::Conflict(conflict));
@@ -1136,10 +1160,17 @@ impl Library {
                                         || lookup.purpose != attempt.target.purpose)
                                 {
                                     attempt.satisfied.push(Target {
-                                        version: if record.linked_preprints.is_empty() {
-                                            attempt.target.version.clone()
-                                        } else {
-                                            updated.primary_identity.clone()
+                                        version: match &lookup.target {
+                                            LookupTarget::Direct(id) => {
+                                                updated.preprint_of(id).map_or_else(
+                                                    || updated.primary_identity.clone(),
+                                                    |d| d.primary_identity.clone(),
+                                                )
+                                            }
+                                            _ if record.linked_preprints.is_empty() => {
+                                                attempt.target.version.clone()
+                                            }
+                                            _ => updated.primary_identity.clone(),
                                         },
                                         key: lookup.target.clone(),
                                         purpose: lookup.purpose.clone(),
@@ -1176,7 +1207,16 @@ impl Library {
                             observed_at: group.observed_at,
                         },
                     };
-                    super::metadata::record_coverage(&tx, paper, &current.version, &coverage)
+                    let shared = plan(&paper).into_iter().filter_map(|(other, covered)| {
+                        (other != current
+                            && other.same_probe(&current)
+                            && (!covered || refresh.is_some()))
+                        .then_some(other)
+                    });
+                    attempt.satisfied.extend(shared);
+                    let versions = std::iter::once(&current.version)
+                        .chain(attempt.satisfied.iter().map(|other| &other.version));
+                    super::metadata::record_coverage(&tx, paper, versions, &coverage)
                         .map_err(|e| self.problem(e))?;
                 }
                 summary.attempts.push(attempt);

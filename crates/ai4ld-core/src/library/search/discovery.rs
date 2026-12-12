@@ -1,6 +1,6 @@
 //! A non-bibliographic Search uses the same execution owner, history and cancellation.
 use super::*;
-use crate::library::sources::{SourceEvidence, SourceStatus};
+use crate::library::sources::{SourceEvidence, SourceResults, SourceStatus};
 
 pub(super) fn save_rows<T: Serialize>(
     db: &Connection,
@@ -80,7 +80,19 @@ impl Library {
     ) -> Result<()> {
         let mut result = self
             .verify_while_open(summary.session_id, async {
-                Ok(lookup.fetch(client, wait).await)
+                match lookup.fetch(self, client, wait).await {
+                    Err(error) => {
+                        let problem = match error.kind {
+                            ErrorKind::UnsupportedRegistryFormat => {
+                                pages::Problem::UnsupportedRegistryFormat
+                            }
+                            ErrorKind::InvalidRegistry => pages::Problem::InvalidRegistry,
+                            _ => pages::Problem::Transport(crate::provider::Failure::LocalResource),
+                        };
+                        Ok(SourceResults::registry_failure(problem))
+                    }
+                    result => result,
+                }
             })
             .await?;
         let tx = db
