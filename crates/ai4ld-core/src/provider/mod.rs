@@ -38,6 +38,7 @@ pub enum Failure {
 pub enum Request {
     ArxivExact(String),
     PmlrArticle(String),
+    PmlrVolume(String),
     OpenCitations(opencitations::Direction, String),
     OpenAlexWork(String),
     OpenAlexReferences(String),
@@ -101,7 +102,9 @@ impl Coordinator {
             .try_acquire()
             .map_err(|_| Failure::LocalResource)?;
         let access = match request {
-            Request::PmlrArticle(_) | Request::ArxivExact(_) => Credentials::default(),
+            Request::PmlrArticle(_) | Request::PmlrVolume(_) | Request::ArxivExact(_) => {
+                Credentials::default()
+            }
             _ => Credentials::read(&self.0.app).map_err(|_| Failure::NoAccess)?,
         };
         let wire = self.0.request(&request, &access)?;
@@ -183,8 +186,13 @@ impl Shared {
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
         }
-        if let Request::PmlrArticle(key) = request {
-            let url = pmlr::url(key).ok_or(Failure::InvalidRequest)?;
+        if let Request::PmlrArticle(key) | Request::PmlrVolume(key) = request {
+            let url = if matches!(request, Request::PmlrVolume(_)) {
+                pmlr::volume_url(key)
+            } else {
+                pmlr::url(key)
+            }
+            .ok_or(Failure::InvalidRequest)?;
             return self
                 .client
                 .get(url)
@@ -217,7 +225,9 @@ impl Shared {
         })
         .unwrap();
         match request {
-            Request::PmlrArticle(_) | Request::ArxivExact(_) => unreachable!(),
+            Request::PmlrArticle(_) | Request::PmlrVolume(_) | Request::ArxivExact(_) => {
+                unreachable!()
+            }
             Request::OpenCitations(..) => unreachable!(),
             Request::OpenAlexReferences(id) => {
                 url.path_segments_mut().unwrap().push(id).push("references");
@@ -468,4 +478,54 @@ pub fn arxiv_sample(app: &std::path::Path, session: uuid::Uuid) {
     <entry><id>http://arxiv.org/abs/1706.03762v1</id><title>Sample</title>
     <published>2017-06-12T17:57:34Z</published><updated>2017-06-12T17:57:34Z</updated>
     <author><name>Example</name></author></entry></feed>"#);
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn conference_sample(app: &std::path::Path, session: uuid::Uuid, verify: bool) {
+    use crate::library::{
+        Library,
+        search::{Page, Query},
+    };
+    search_sample(
+        app,
+        session,
+        Query::ArxivExact {
+            id: vec!["2604.07191".into()],
+        },
+        include_bytes!("samples/hirose.xml"),
+    );
+    search_sample(
+        app,
+        session,
+        Query::PmlrExact {
+            article: vec!["pmlr-v300-hirose26a".into()],
+        },
+        include_bytes!("samples/article.html"),
+    );
+    if verify {
+        let lib = Library::in_app_dir(app);
+        let id = lib.candidates(session, Page::default()).unwrap()[0].candidate_id;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (client, mut wire) = fixture::controlled(app);
+                let (done, ()) = tokio::join!(
+                    lib.verify_candidate(session, id, &client, Wait::default()),
+                    async {
+                        let (request, reply) = wire.recv().await.unwrap();
+                        assert_eq!(request.url().path(), "/v300/");
+                        reply
+                            .send(Ok(fixture::response(
+                                200,
+                                include_bytes!("samples/volume.html"),
+                            )))
+                            .unwrap();
+                    }
+                );
+                assert_eq!(done.unwrap(), None);
+            });
+    }
 }

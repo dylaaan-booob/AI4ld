@@ -64,3 +64,13 @@ fn duplicate_project_preserves_the_original() {
 [Sandbox](../../crates/ai4ld-cli/tests/common/mod.rs) 为每个样本隔离 HOME 和 Git 配置，使用 Cargo 提供的当次 CLI 路径。给每一步传入样本内的工作目录。准备步骤用 `s.git`、`s.cli` 或 `s.json`，意外失败时立即停止。预期业务错误用 `s.failure` 检查诊断，其他预期退出码用 `s.expect_exit`。
 
 工作目录检查只约束子进程的起始目录。写入文件、传入 `-C` 或指定 Git 目标时，也要让实际路径留在样本内。只运行可信的提交和用例。
+
+### arXiv 与 PMLR 会议关系验收
+
+```sh
+scripts/review-cli "$sha" --case pmlr_guide_help_and_invalid_targets_are_local \
+  --case offline_pmlr_arxiv_selection_rechecks_owners_and_preserves_history \
+  --case online_pmlr_arxiv_hirose_exact_pair_and_proof
+```
+
+离线用例由受控 Atom 与 HTML 驱动 Search 和卷核验，跨目录调用真实 Select 和回读命令。另一路在核验前预置 PMLR 服务冷却，通过 IPC 检查卷不可查时的独立收录和未决回执。在线用例分别查询 `pmlr-v300-hirose26a` 和 `2604.07191`，同批选入时按需请求完整官方卷。避免同时访问 arXiv 旧版 API。受控对照用 `cargo test --locked -p ai4ld-core --lib pmlr` 及 `cargo test --locked -p ai4ld-core --test pmlr`。

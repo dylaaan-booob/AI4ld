@@ -87,8 +87,11 @@ fn pmlr_guide_help_and_invalid_targets_are_local() {
             .iter()
             .any(|q| q["provider"] == "pmlr"
                 && q["kind"] == "exact"
-                && q["usage"].as_str().unwrap().contains("--article"))
+                && q["usage"].as_str().unwrap().contains("--article")
+                && q["limitations"].as_str().unwrap().contains("查卷"))
     );
+    let select = s.cli(".", &["search", "select", "--help"]);
+    assert!(String::from_utf8(select.stdout).unwrap().contains("arXiv"));
     let help = s.cli(".", &["search", "exact", "--help"]);
     assert!(String::from_utf8(help.stdout).unwrap().contains("PMLR"));
     for (provider, flag, key) in [

@@ -26,6 +26,8 @@ pub struct Receipt {
     pub requested_ids: Vec<Uuid>,
     pub candidate_id: Option<Uuid>,
     pub outcome: Outcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conference: Option<ConferenceOutcome>,
     pub paper_id: Option<Uuid>,
     pub completion_id: Option<Uuid>,
     pub delivery: Option<completion::Delivery>,
@@ -128,7 +130,7 @@ impl Library {
             }
             *failed_id = Some(id);
             let needs_verification = decision == Decision::Selected
-                && db
+                && (db
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM candidates c
                  WHERE c.session_id=?1 AND c.candidate_id=?2
@@ -138,7 +140,8 @@ impl Library {
                         [session, id],
                         |r| r.get::<_, bool>(0),
                     )
-                    .map_err(|e| self.problem(e))?;
+                    .map_err(|e| self.problem(e))?
+                    || conference::needs_check(&db, session, id).map_err(|e| self.problem(e))?);
             let verification = if !needs_verification {
                 None
             } else if Self::local().is_ok_and(|local| local.path == self.path) {
@@ -166,6 +169,7 @@ impl Library {
                 requested_ids: vec![id],
                 candidate_id: origin.map(|o| o.0),
                 outcome: Outcome::NotFound,
+                conference: None,
                 paper_id: None,
                 completion_id: None,
                 delivery: None,
@@ -545,7 +549,11 @@ fn admit(
     receipt: &mut Receipt,
     before: &mut Option<library::Paper>,
 ) -> rusqlite::Result<Outcome> {
-    let records = evidence(db, current)?;
+    let mut records = evidence(db, current)?;
+    let proof = match conference::proof(db, current, &mut records, receipt)? {
+        Ok(proof) => proof,
+        Err(c) => return Ok(Outcome::Conflict(c)),
+    };
     let mut target = match resolve_set(db, &records)? {
         RecordMatch::Matched(p) => {
             let id = p.paper_id;
@@ -556,6 +564,14 @@ fn admit(
         RecordMatch::CluesOnly => return Ok(Outcome::InsufficientEvidence),
         RecordMatch::Unmatched(_) => None,
     };
+    if let Some(proof) = &proof {
+        for key in [&proof.article, &proof.arxiv] {
+            if let Some(id) = library::owner(db, key)? {
+                target = Some(id);
+                *before = Some(library::read_paper(db, id)?);
+            }
+        }
+    }
     let mut outcome = Outcome::Reused;
     let mut remaining: Vec<_> = records
         .iter()
@@ -566,9 +582,13 @@ fn admit(
         let count = remaining.len();
         let mut deferred = vec![];
         for record in remaining {
-            match record
-                .with_publication(|r| library::admit_record(db, r, r.identifiers(), target))?
-            {
+            match record.with_publication(|r| {
+                let ids = r.identifiers();
+                let checked = proof
+                    .as_ref()
+                    .filter(|p| ids.contains(&p.arxiv) || ids.contains(&p.article));
+                library::admit_checked(db, r, ids, target, checked.cloned())
+            })? {
                 Admission::Created(p) => {
                     target = Some(p.paper_id);
                     outcome = Outcome::Created;
@@ -594,6 +614,11 @@ fn admit(
         remaining = deferred;
     }
     receipt.paper_id = target;
+    if let Some(proof) = proof {
+        receipt.conference = Some(ConferenceOutcome::Verified {
+            revision: proof.revision,
+        });
+    }
     Ok(outcome)
 }
 
@@ -677,9 +702,26 @@ impl Library {
         wait: Wait,
     ) -> Result<Option<pages::Problem>> {
         let current = self.candidate(id)?;
-        if current.session_id != session || current.match_status != MatchStatus::CluesOnly {
+        if current.session_id != session {
             return Ok(None);
         }
+        if current.match_status == MatchStatus::CluesOnly
+            && let Some(problem) = self.verify_identity(current, client, wait.clone()).await?
+        {
+            return Ok(Some(problem));
+        }
+        self.verify_conference(session, id, client, wait).await?;
+        Ok(None)
+    }
+
+    async fn verify_identity(
+        &self,
+        current: Candidate,
+        client: &Coordinator,
+        wait: Wait,
+    ) -> Result<Option<pages::Problem>> {
+        let id = current.candidate_id;
+        let session = current.session_id;
         let original = self.candidate_evidence(id)?;
         if original.source.provider != "openalex" {
             return Ok(None);

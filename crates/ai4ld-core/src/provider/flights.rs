@@ -24,6 +24,7 @@ fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
         Request::OpenAlexWork(_)
         | Request::CrossrefDoi(_)
         | Request::PmlrArticle(_)
+        | Request::PmlrVolume(_)
         | Request::ArxivExact(_) => true,
         Request::OpenAlexWorks(params) | Request::CrossrefWorks(params) => {
             params.iter().any(|(name, value)| {

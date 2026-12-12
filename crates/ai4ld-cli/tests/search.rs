@@ -1421,3 +1421,82 @@ fn online_arxiv_latest_select_then_verify_v1() {
         paper["preprints"][0]["bibliography_revision"]
     );
 }
+
+#[test]
+fn offline_pmlr_arxiv_selection_rechecks_owners_and_preserves_history() {
+    for verified in [false, true] {
+        let s = RunSandbox::new();
+        let project = "Research/study/main";
+        let session = s.json(project, &["search", "session", "create"]);
+        let id = session["session_id"].as_str().unwrap();
+        let app = s.path("Library/Application Support/AI4ld");
+        ai4ld_core::provider::conference_sample(&app, id.parse().unwrap(), verified);
+        let history = s.json(".", &["search", "history", id]);
+        let candidates = s.json(".", &["search", "candidates", id]);
+        let a = candidates[0]["candidate_id"].as_str().unwrap();
+        let b = candidates[1]["candidate_id"].as_str().unwrap();
+        let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+        fs::write(
+            app.join("provider-cooldowns.json"),
+            json!({"pmlr-service":deadline,"arxiv-service":deadline}).to_string(),
+        )
+        .unwrap();
+        let selected = s.json(project, &["search", "select", id, a, b]);
+        let conference = &selected[0]["conference"];
+        if verified {
+            assert_eq!(conference["status"], "verified", "{selected}");
+            assert_eq!(selected.as_array().unwrap().len(), 1);
+        } else {
+            assert_eq!(conference["reason"], "volume_unavailable", "{selected}");
+            assert_eq!(conference["problem"], json!({"transport":"service_limit"}));
+            assert_eq!(conference["uuid_conflict_possible"], true);
+            s.wait_for_exit();
+        }
+        let paper = s.json(".", &["library", "show", "pmlr-v300-hirose26a"]);
+        let draft = s.json(project, &["library", "show", "2604.07191"]);
+        assert_eq!(paper["paper_id"] == draft["paper_id"], verified);
+        if verified {
+            assert_eq!(paper["bibliography"]["conference_match"]["revision"], "v1");
+            assert_eq!(
+                s.json(".", &["search", "candidate", a])["candidate_id"],
+                s.json(project, &["search", "candidate", b])["candidate_id"]
+            );
+        }
+        assert_eq!(s.json(project, &["search", "history", id]), history);
+    }
+}
+
+#[test]
+#[ignore = "requires public arXiv Atom and PMLR article and proceedings access"]
+fn online_pmlr_arxiv_hirose_exact_pair_and_proof() {
+    let s = RunSandbox::new();
+    let project = "Research/study/main";
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let article = "pmlr-v300-hirose26a";
+    let draft = "2604.07191";
+    let candidate = |provider: &str, option: &str, key: &str| {
+        let search = s.json(
+            ".",
+            &["search", "exact", id, "--provider", provider, option, key],
+        );
+        let rows = s.json(
+            project,
+            &["search", "results", search["search_id"].as_str().unwrap()],
+        );
+        rows[0]["candidate_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{rows}"))
+            .to_owned()
+    };
+    let a = candidate("pmlr", "--article", article);
+    let b = candidate("arxiv", "--id", draft);
+    let receipt = s.json(project, &["search", "select", id, &a, &b]);
+    assert_eq!(receipt[0]["conference"]["status"], "verified", "{receipt}");
+    assert_eq!(receipt.as_array().unwrap().len(), 1);
+    let paper = s.json(".", &["library", "show", draft]);
+    assert_eq!(paper["primary_identity"], json!({"pmlr":article}));
+    assert_eq!(paper["paper_id"], receipt[0]["paper_id"]);
+    assert_eq!(paper["bibliography"]["conference_match"]["year"], 2026);
+    assert_eq!(paper["timeline"]["first_public"], json!({"day":[2026,4,8]}));
+}

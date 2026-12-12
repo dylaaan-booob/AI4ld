@@ -29,7 +29,7 @@ impl Scope {
             };
         }
         // Public proceedings pages. Local courtesy limit, shared across all callers.
-        if matches!(request, Request::PmlrArticle(_)) {
+        if matches!(request, Request::PmlrArticle(_) | Request::PmlrVolume(_)) {
             return Self {
                 service: "pmlr-service",
                 pool: "pmlr".into(),

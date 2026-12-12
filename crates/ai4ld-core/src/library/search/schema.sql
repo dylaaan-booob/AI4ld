@@ -78,3 +78,21 @@ CREATE TABLE IF NOT EXISTS candidate_bindings (
     toward_preprint INTEGER NOT NULL,
     PRIMARY KEY(candidate_id,source,target)
 );
+
+-- Only native conference evidence, addressable by title without scanning past searches.
+CREATE TABLE IF NOT EXISTS conference_records (
+    paper_id BLOB REFERENCES papers(paper_id) ON DELETE CASCADE,
+    candidate_id BLOB REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+    identity TEXT NOT NULL,
+    title TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    CHECK ((paper_id IS NULL) <> (candidate_id IS NULL)),
+    UNIQUE(paper_id,evidence),
+    UNIQUE(candidate_id,evidence)
+);
+CREATE INDEX IF NOT EXISTS conference_titles ON conference_records(title);
+CREATE INDEX IF NOT EXISTS conference_keys ON conference_records(identity);
+CREATE TABLE IF NOT EXISTS conference_checks (
+    result_id BLOB PRIMARY KEY NOT NULL REFERENCES search_results(result_id) ON DELETE CASCADE,
+    evidence TEXT NOT NULL
+);

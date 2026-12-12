@@ -1,0 +1,6 @@
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:os="http://a9.com/-/spec/opensearch/1.1/" xmlns:ax="http://arxiv.org/schemas/atom">
+    <os:startIndex>0</os:startIndex><os:totalResults>1</os:totalResults><os:itemsPerPage>10</os:itemsPerPage>
+    <entry><id>http://arxiv.org/abs/2604.07191v1</id><title>Mixture Proportion Estimation and Weakly-supervised Kernel Test for Conditional Independence</title>
+    <published>2026-04-08T00:00:00Z</published><updated>2026-04-08T00:00:00Z</updated>
+    <author><name>Yushi Hirose</name></author><author><name>Akito Narahara</name></author><author><name>Takafumi Kanamori</name></author>
+    <ax:comment>AISTATS 2026</ax:comment></entry></feed>

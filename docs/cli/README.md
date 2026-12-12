@@ -375,7 +375,17 @@ arXiv 各修订定位同一预印本。`bibliography_revision` 标明当前书�
 
 仅有预印本时，`list` 和 `show` 采用首次收录的合格记录作为当前书目，题名、作者、摘要、主要身份和出版日期都取自这条记录。其他记录的可靠证据可以改变首次公开日期。取得正式版且版本声明、双方身份与出版类型均核实后，当前书目改用正式版，原 UUID 和笔记保持不变。正式版先收录时适用相同的归属规则。加上 `--abstract` 可查看各版本已有的摘要。
 
-出版方确认的无 DOI 的 PMLR 文章可单独收录。文章链接可用于查询，单凭托管位置无法确认身份。关联 arXiv 时，文献库核对原生会议与年份声明（`preprints[].arxiv_claims`），并要求官方卷中规范化题名和完整有序作者唯一匹配且指向该文章。若已通过其他来源关联 arXiv，后到的 PMLR 文章键也须与该预印本的题名和作者逐项核验。核验通过后，`bibliography.conference_match` 记录双方身份、会议、年份和卷地址。声明矛盾或匹配不唯一时仍可查询已确认的正式记录。
+出版方确认的无 DOI PMLR 文章可以单独收录。选入时，OpenAlex 会议位置或文章相关材料中的明确 arXiv 线索可触发原生精查。没有跨站链接时，也可根据同一调查或文献库内的规范化题名、完整有序作者及会议年份声明查已知卷。内部核验沿用两家服务的访问节奏，不遍历其他卷或修订，也不增加 Search。可依次执行以下命令，候选 ID 取自两次查询结果。
+
+```sh
+ai4ld search exact "$session" --provider pmlr --article pmlr-v300-hirose26a
+ai4ld search exact "$session" --provider arxiv --id 2604.07191
+ai4ld search select "$session" "$article_candidate" "$preprint_candidate"
+```
+
+只有官方文章、完整卷的规范地址、会议和年份均经核对，且卷内规范化题名和完整有序作者唯一命中该文，才能采用同一次 arXiv 修订中的题名、作者和 `comment` 或 `journal_ref` 声明确认关系。完整且无冲突的旧修订仍可作证，不覆盖新版书目。已关联 arXiv 的正式记录补入 PMLR 键也要核验。成功时 `conference.status` 为 `verified`，两条记录共享 UUID 和笔记。`library show` 的 `bibliography.conference_match` 保留双方身份、所据修订、题名、作者、声明、会议、年份和卷地址。
+
+`conference.status` 为 `unresolved` 时，本次明确选入的合格记录仍可独立收录。`reason` 区分原生查询不可用（`arxiv_unavailable`）、证据不足（`insufficient_evidence`）、卷访问失败（`volume_unavailable`）、卷内容无法确认（`volume_not_confirmed`）及核验未完成（`verification_incomplete`）。`uuid_conflict_possible` 提醒双方独立收录后可能发生 UUID 冲突。可重新选入以查证未决关系。相互竞争的正式目标或多个已有 UUID 导致 `outcome.conflict`，保留原归属和笔记。
 
 题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
 

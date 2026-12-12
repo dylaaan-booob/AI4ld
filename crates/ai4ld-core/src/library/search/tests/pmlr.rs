@@ -6,29 +6,7 @@ const URL: &str = "https://proceedings.mlr.press/v300/hirose26a.html";
 const TITLE: &str =
     "Mixture Proportion Estimation and Weakly-supervised Kernel Test for Conditional Independence";
 // Structure of https://proceedings.mlr.press/v300/hirose26a.html, with a synthetic abstract.
-const ARTICLE: &str = r#"<html><head>
-<meta name="citation_publisher" content="PMLR"/><meta name="citation_title" content=" Mixture Proportion Estimation and Weakly-supervised Kernel Test for Conditional Independence "/>
-<meta name="citation_abstract_html_url" content="https://proceedings.mlr.press/v300/hirose26a.html"/>
-<meta name="citation_pdf_url" content="https://raw.githubusercontent.com/mlresearch/v300/main/assets/hirose26a/hirose26a.pdf">
-<meta name="citation_firstpage" content="694"><meta name="citation_lastpage" content="702">
-<meta name="citation_author" content="Yushi Hirose"><meta name="citation_author" content="Akito Narahara"><meta name="citation_author" content="Takafumi Kanamori">
-<meta name="citation_publication_date" content="2026/08/30">
-<meta name="citation_conference_title" content="International Conference on Artificial Intelligence and Statistics"/>
-<meta property="og:url" content="https://proceedings.mlr.press/v300/hirose26a.html"/>
-</head><body>
-<div id="abstract" class="abstract">Testing &amp; estimation</div>
-<code class="citecode" id="bibtex">@InProceedings{pmlr-v300-hirose26a,
-  title = { Mixture Proportion Estimation and Weakly-supervised Kernel Test for Conditional Independence },
-  author = {Hirose, Yushi and Narahara, Akito and Kanamori, Takafumi},
-  booktitle = {Proceedings of The 29th International Conference on Artificial Intelligence and Statistics},
-  pages = {694--702},
-  year = {2026},
-  volume = {300},
-  month = {02--05 May},
-  publisher = {PMLR},
-  pdf = {https://raw.githubusercontent.com/mlresearch/v300/main/assets/hirose26a/hirose26a.pdf},
-  url = {https://proceedings.mlr.press/v300/hirose26a.html}
-}</code></body></html>"#;
+const ARTICLE: &str = include_str!("../../../provider/samples/article.html");
 
 #[tokio::test]
 async fn exact_key_and_url_reach_one_doi_free_publisher_record() {
@@ -350,6 +328,11 @@ async fn verification_reuses_the_publisher_uuid_and_preserves_search_and_note() 
             lib.save_note(paper, &lib.read_note(paper).unwrap(), "kept")
                 .unwrap();
             reply.send(Ok(response(200, ARTICLE.as_bytes()))).unwrap();
+            let (native, reply) = wire.recv().await.unwrap();
+            assert_eq!(native.url().host_str(), Some("export.arxiv.org"));
+            reply
+                .send(Ok(response(200, crate::provider::arxiv::EMPTY)))
+                .unwrap();
             paper
         }
     );
@@ -375,9 +358,13 @@ async fn verification_reuses_the_publisher_uuid_and_preserves_search_and_note() 
         "openalex"
     );
     assert_eq!(lib.candidate_evidence(id).unwrap().source.record_id, KEY);
-    lib.verify_candidate(session, id, &client, Wait::default())
-        .await
-        .unwrap();
+    assert!(matches!(
+        &selected.value[0].conference,
+        Some(ConferenceOutcome::Unresolved {
+            reason: "arxiv_unavailable",
+            ..
+        })
+    ));
     assert!(wire.try_recv().is_err());
 }
 
@@ -496,4 +483,534 @@ async fn deleting_the_session_while_verifying_prevents_a_late_publisher_write() 
     assert_eq!(result.unwrap_err().kind, ErrorKind::SearchSessionNotFound);
     assert!(lib.candidate(id).is_err());
     assert!(lib.list().unwrap().is_empty());
+}
+
+const VOLUME: &str = include_str!("../../../provider/samples/volume.html");
+
+fn atom(version: u8, title: &str, claim: &str) -> String {
+    include_str!("../../../provider/samples/hirose.xml")
+        .replace("2604.07191v1", &format!("2604.07191v{version}"))
+        .replace(TITLE, title)
+        .replace(CLAIM, claim)
+}
+
+const CLAIM: &str = "<ax:comment>AISTATS 2026</ax:comment>";
+
+async fn draft(lib: &Library, session: Uuid, body: &str) -> Uuid {
+    let query = Query::ArxivExact {
+        id: vec!["2604.07191".into()],
+    };
+    records(lib, session, query, body.as_bytes()).await[0]
+        .candidate_id
+        .unwrap()
+}
+
+async fn formal(lib: &Library, session: Uuid) -> Uuid {
+    let search = exact(lib, session, ARTICLE).await;
+    lib.search_results(search.summary.search_id, false, Page::default())
+        .unwrap()[0]
+        .candidate_id
+        .unwrap()
+}
+
+async fn check_volume(lib: &Library, session: Uuid, id: Uuid, body: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let (result, ()) = tokio::join!(
+        lib.verify_candidate(session, id, &client, Wait::default()),
+        async {
+            let (req, reply) = tokio::time::timeout(std::time::Duration::from_secs(5), wire.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(req.url().as_str(), "https://proceedings.mlr.press/v300/");
+            reply.send(Ok(response(200, body.as_bytes()))).unwrap();
+        }
+    );
+    result.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn verify_volume_promotes_or_supplements_an_existing_paper_in_another_session() {
+    for published_first in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let a = lib.create_session(None).unwrap().session_id;
+        let native = atom(1, TITLE, CLAIM);
+        let first = if published_first {
+            formal(&lib, a).await
+        } else {
+            draft(&lib, a, &native).await
+        };
+        let id = lib
+            .screen(a, Decision::Selected, &[first])
+            .await
+            .unwrap()
+            .value[0]
+            .paper_id
+            .unwrap();
+        lib.save_note(id, &lib.read_note(id).unwrap(), "retained")
+            .unwrap();
+        if !published_first {
+            draft(&lib, a, &atom(2, "Retitled", "")).await;
+        }
+        lib.delete_session(a).unwrap();
+        let b = lib.create_session(None).unwrap().session_id;
+        let second = if published_first {
+            draft(&lib, b, &native).await
+        } else {
+            formal(&lib, b).await
+        };
+        check_volume(&lib, b, second, VOLUME).await;
+        let report = lib.screen(b, Decision::Selected, &[second]).await.unwrap();
+        assert_eq!(report.value[0].paper_id, Some(id));
+        let paper = Library::in_app_dir(tmp.path()).get(KEY).unwrap();
+        assert_eq!(paper, lib.get("2604.07191").unwrap());
+        assert_eq!(paper.title, TITLE);
+        assert_eq!(paper.primary_identity, Identifier::Pmlr(KEY.into()));
+        assert_eq!(
+            paper.timeline().publication_date,
+            Some(EventDate::Day(2026, 8, 30))
+        );
+        assert_eq!(
+            paper.timeline().first_public,
+            Some(EventDate::Day(2026, 4, 8))
+        );
+        assert_eq!(paper.bibliography.discovery[0].value.locations[0].url, URL);
+        assert_eq!(
+            paper
+                .bibliography
+                .conference_match
+                .as_ref()
+                .unwrap()
+                .revision,
+            "v1"
+        );
+        assert_eq!(
+            paper.preprints[0].title.as_deref(),
+            Some(if published_first { TITLE } else { "Retitled" })
+        );
+        assert_eq!(lib.read_note(id).unwrap().markdown, "retained");
+        assert_eq!(lib.search_history(b, Page::default()).unwrap().len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn same_session_exact_pair_is_admitted_atomically_and_screened_once() {
+    for published_first in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let a = draft(&lib, session, &atom(1, TITLE, CLAIM)).await;
+        let b = formal(&lib, session).await;
+        let order = if published_first { [b, a] } else { [a, b] };
+        check_volume(&lib, session, order[0], VOLUME).await;
+        assert!(lib.list().unwrap().is_empty());
+        let report = lib
+            .screen(session, Decision::Selected, &order)
+            .await
+            .unwrap();
+        assert_eq!(lib.list().unwrap().len(), 1);
+        assert_eq!(report.value.len(), 1);
+        assert_eq!(report.value[0].requested_ids, order);
+        assert_eq!(lib.get(KEY).unwrap(), lib.get("2604.07191").unwrap());
+        assert_eq!(
+            lib.candidate(b).unwrap().candidate_id,
+            lib.candidate(a).unwrap().candidate_id
+        );
+        assert_eq!(lib.decision_history(b).unwrap().len(), 1);
+        assert_eq!(
+            lib.search_history(session, Page::default()).unwrap().len(),
+            2
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn unproven_relationship_warns_but_does_not_block_independent_explicit_admission() {
+    let second = VOLUME
+        .split_once("<div")
+        .unwrap()
+        .1
+        .split_once("</body>")
+        .unwrap()
+        .0;
+    for body in [
+        VOLUME.replace("</html>", ""),
+        VOLUME.replace("</div>", ""),
+        VOLUME.replace("v300/\"></head>", "v301/\"></head>"),
+        VOLUME.replace("May 2026", "May 2025"),
+        VOLUME.replace("Conference", "Symposium"),
+        VOLUME.replace(
+            "</body>",
+            &format!("<div{}</body>", second.replace("hirose26a", "other")),
+        ),
+        VOLUME.replace("for Conditional Independence", ""),
+        VOLUME.replace(
+            "Yushi Hirose,&nbsp;Akito Narahara",
+            "Akito Narahara,&nbsp;Yushi Hirose",
+        ),
+        VOLUME.replace("hirose26a", "other"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let native = draft(&lib, session, &atom(1, TITLE, CLAIM)).await;
+        let id = formal(&lib, session).await;
+        check_volume(&lib, session, id, &body).await;
+        let result = lib
+            .screen(session, Decision::Selected, &[id, native])
+            .await
+            .unwrap();
+        assert_eq!(result.value.len(), 2);
+        let report = serde_json::to_value(&result.value[0]).unwrap();
+        assert_eq!(report["conference"]["status"], "unresolved", "{body}");
+        assert_eq!(report["conference"]["uuid_conflict_possible"], true);
+        assert!(report["conference"]["reason"].is_string());
+        assert_ne!(
+            lib.get(KEY).unwrap().paper_id,
+            lib.get("2604.07191").unwrap().paper_id
+        );
+        check_volume(&lib, session, id, VOLUME).await;
+        let conflict = lib
+            .screen(session, Decision::Selected, &[id])
+            .await
+            .unwrap();
+        assert!(
+            matches!(&conflict.value[0].outcome,Outcome::Conflict(c) if c.reason==crate::library::ConflictReason::MultipleOwners)
+        );
+        assert_eq!(lib.list().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn openalex_clue_triggers_native_verification_on_the_shared_arxiv_schedule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let rows = records(&lib, session, work_query(), CLUE_WITH_PMLR.as_bytes()).await;
+    let id = rows[0].candidate_id.unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let query = Query::ArxivExact {
+        id: vec!["1706.03762".into()],
+    };
+    let (prior, started) = tokio::join!(
+        lib.execute_search(session, Uuid::new_v4(), query, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply
+                .send(Ok(response(200, crate::provider::arxiv::EMPTY)))
+                .unwrap();
+            tokio::time::Instant::now()
+        }
+    );
+    prior.unwrap();
+    let (done, ()) = tokio::join!(
+        lib.verify_candidate(session, id, &client, Wait::default()),
+        async {
+            for (url, body) in [
+                (URL, ARTICLE.to_owned()),
+                (
+                    "https://export.arxiv.org/api/query?id_list=2604.07191",
+                    atom(1, TITLE, CLAIM),
+                ),
+                ("https://proceedings.mlr.press/v300/", VOLUME.to_owned()),
+            ] {
+                let (req, reply) =
+                    tokio::time::timeout(std::time::Duration::from_secs(6), wire.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(req.url().as_str(), url);
+                if req.url().host_str() == Some("export.arxiv.org") {
+                    assert!(started.elapsed() >= std::time::Duration::from_secs(3));
+                }
+                reply.send(Ok(response(200, body.as_bytes()))).unwrap();
+            }
+        }
+    );
+    assert_eq!(done.unwrap(), None);
+    let report = lib
+        .screen(session, Decision::Selected, &[id])
+        .await
+        .unwrap();
+    let paper = lib.get(KEY).unwrap();
+    assert_eq!(report.value[0].paper_id, Some(paper.paper_id));
+    assert_eq!(paper, lib.get("2604.07191").unwrap());
+    assert_eq!(paper.primary_identity, Identifier::Pmlr(KEY.into()));
+    assert_eq!(
+        lib.search_history(session, Page::default()).unwrap().len(),
+        2
+    );
+    assert_eq!(
+        lib.search_result(rows[0].result_id)
+            .unwrap()
+            .evidence
+            .unwrap()
+            .source
+            .provider,
+        "openalex"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn competing_and_late_arxiv_statements_cannot_redirect_or_partly_alias_a_paper() {
+    for contrary in [
+        "<ax:journal_ref>ICML 2026</ax:journal_ref>",
+        "<ax:doi>10.1234/other</ax:doi>",
+    ] {
+        for late in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = Library::in_app_dir(tmp.path());
+            let session = lib.create_session(None).unwrap().session_id;
+            let preprint = draft(&lib, session, &atom(1, TITLE, CLAIM)).await;
+            let id = lib
+                .screen(session, Decision::Selected, &[preprint])
+                .await
+                .unwrap()
+                .value[0]
+                .paper_id
+                .unwrap();
+            lib.save_note(id, &lib.read_note(id).unwrap(), "unchanged")
+                .unwrap();
+            let article = formal(&lib, session).await;
+            check_volume(&lib, session, article, VOLUME).await;
+            if late {
+                lib.screen(session, Decision::Selected, &[article])
+                    .await
+                    .unwrap();
+                assert_eq!(lib.get(KEY).unwrap().paper_id, id);
+            }
+            let original = lib.get("2604.07191").unwrap();
+            draft(&lib, session, &atom(2, "Retitled", contrary)).await;
+            if late {
+                assert_eq!(lib.get(KEY).unwrap(), original, "{contrary}");
+            } else {
+                let result = lib
+                    .screen(session, Decision::Selected, &[article])
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(&result.value[0].outcome, Outcome::Conflict(_)),
+                    "{contrary}"
+                );
+                assert!(lib.lookup(KEY).unwrap().is_none());
+                assert_eq!(lib.candidate(article).unwrap().decision, Decision::Pending);
+            }
+            assert!(lib.lookup("10.1234/other").unwrap().is_none());
+            assert_eq!(lib.read_note(id).unwrap().markdown, "unchanged");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn competing_conference_targets_do_not_depend_on_arrival_order() {
+    for other_draft in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let a = draft(&lib, session, &atom(1, TITLE, CLAIM)).await;
+        let b = formal(&lib, session).await;
+        if other_draft {
+            records(
+                &lib,
+                session,
+                Query::ArxivExact {
+                    id: vec!["2604.07192".into()],
+                },
+                atom(1, TITLE, CLAIM)
+                    .replace("2604.07191", "2604.07192")
+                    .as_bytes(),
+            )
+            .await;
+        } else {
+            records(
+                &lib,
+                session,
+                Query::PmlrExact {
+                    article: vec!["pmlr-v301-other".into()],
+                },
+                ARTICLE
+                    .replace("hirose26a", "other")
+                    .replace("300", "301")
+                    .as_bytes(),
+            )
+            .await;
+        }
+        for id in [a, b] {
+            let (client, mut wire) = controlled(tmp.path());
+            let check = lib.verify_candidate(session, id, &client, Wait::default());
+            tokio::select! {
+                r=check=>r.unwrap(),
+                _=async{while let Some((_,reply))=wire.recv().await{reply.send(Ok(response(200,VOLUME.as_bytes()))).unwrap();}}=>panic!()
+            };
+            let selected = lib
+                .screen(session, Decision::Selected, &[id])
+                .await
+                .unwrap();
+            assert!(matches!(&selected.value[0].outcome, Outcome::Conflict(_)));
+            assert!(lib.list().unwrap().is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn local_pair_requires_a_declaration_on_the_matching_revision_before_requesting_a_volume() {
+    for bad in [
+        "",
+        "<ax:comment>AISTATS 2025</ax:comment>",
+        "<ax:journal_ref>ICML 2026</ax:journal_ref>",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        draft(&lib, session, &atom(1, TITLE, bad)).await;
+        draft(&lib, session, &atom(2, "Updated title", CLAIM)).await;
+        let id = formal(&lib, session).await;
+        let (client, mut wire) = controlled(tmp.path());
+        tokio::select! {
+            result=lib.verify_candidate(session,id,&client,Wait::default())=>result.unwrap(),
+            _=wire.recv()=>panic!("spliced or mismatched declaration {bad}")
+        };
+        let selected = lib
+            .screen(session, Decision::Selected, &[id])
+            .await
+            .unwrap();
+        assert!(matches!(
+            selected.value[0].conference,
+            Some(ConferenceOutcome::Unresolved {
+                reason: "insufficient_evidence",
+                ..
+            })
+        ));
+        assert!(lib.get(KEY).unwrap().preprints.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn volume_wait_is_withdrawn_on_session_deletion_and_never_retargets_a_replacement_uuid() {
+    for deleted in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let first = draft(&lib, session, &atom(1, TITLE, CLAIM)).await;
+        let id = lib
+            .screen(session, Decision::Selected, &[first])
+            .await
+            .unwrap()
+            .value[0]
+            .paper_id
+            .unwrap();
+        let article = formal(&lib, session).await;
+        let (client, mut wire) = controlled(tmp.path());
+        let (done, ()) = tokio::join!(
+            lib.verify_candidate(session, article, &client, Wait::default()),
+            async {
+                let (req, mut reply) = wire.recv().await.unwrap();
+                assert_eq!(req.url().path(), "/v300/");
+                if deleted {
+                    lib.delete_session(session).unwrap();
+                    tokio::time::timeout(std::time::Duration::from_secs(2), reply.closed())
+                        .await
+                        .unwrap();
+                } else {
+                    lib.delete(id, lib.delete_preview(id).unwrap().revision)
+                        .unwrap();
+                    let other = lib.create_session(None).unwrap().session_id;
+                    let key = draft(&lib, other, &atom(1, TITLE, CLAIM)).await;
+                    lib.screen(other, Decision::Selected, &[key]).await.unwrap();
+                    reply.send(Ok(response(200, VOLUME.as_bytes()))).unwrap();
+                }
+            }
+        );
+        if deleted {
+            assert_eq!(done.unwrap_err().kind, ErrorKind::SearchSessionNotFound);
+            assert!(lib.candidate(article).is_err());
+        } else {
+            done.unwrap();
+            let result = lib
+                .screen(session, Decision::Selected, &[article])
+                .await
+                .unwrap();
+            assert!(
+                matches!(&result.value[0].outcome,Outcome::Conflict(c) if c.reason==crate::library::ConflictReason::TargetMismatch)
+            );
+            assert_ne!(lib.get("2604.07191").unwrap().paper_id, id);
+        }
+        assert!(lib.lookup(KEY).unwrap().is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmed_arxiv_relationship_allows_a_matching_doi_free_conference_to_gain_its_pmlr_key() {
+    use crate::library::{Metadata, Publication, PublicationType};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    lib.admit(Publication {
+        title: Some(TITLE),
+        authors: &["Yushi Hirose", "Akito Narahara", "Takafumi Kanamori"],
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Conference),
+            source_name: Some("International Conference on Artificial Intelligence and Statistics"),
+            ..Default::default()
+        },
+        wos: Some("WOS:101"),
+        has_preprints: &["arxiv:2604.07191"],
+        ..Default::default()
+    })
+    .unwrap();
+    let session = lib.create_session(None).unwrap().session_id;
+    draft(&lib, session, &atom(1, TITLE, CLAIM)).await;
+    let owner = lib.get("2604.07191").unwrap().paper_id;
+    let id = formal(&lib, session).await;
+    check_volume(&lib, session, id, VOLUME).await;
+    let selected = lib
+        .screen(session, Decision::Selected, &[id])
+        .await
+        .unwrap();
+    assert_eq!(
+        selected.value[0].paper_id,
+        Some(owner),
+        "{:?}",
+        selected.value
+    );
+    assert_eq!(lib.get(KEY).unwrap(), lib.get("WOS:101").unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn article_arxiv_link_requires_its_own_atom_statement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let html=ARTICLE.replace("</body>",r#"<div id="extras"><ul><li><a href="https://arxiv.org/abs/2604.07191">arXiv</a></li></ul></div></body>"#);
+    exact(&lib, session, &html).await;
+    let id = lib.candidates(session, Page::default()).unwrap()[0].candidate_id;
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, ()) = tokio::join!(
+        lib.verify_candidate(session, id, &client, Wait::default()),
+        async {
+            let (req, reply) = tokio::time::timeout(std::time::Duration::from_secs(2), wire.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(req.url().query(), Some("id_list=2604.07191"));
+            reply
+                .send(Ok(response(200, atom(1, TITLE, "").as_bytes())))
+                .unwrap();
+        }
+    );
+    done.unwrap();
+    assert!(wire.try_recv().is_err());
+    let result = lib
+        .screen(session, Decision::Selected, &[id])
+        .await
+        .unwrap();
+    assert!(matches!(
+        &result.value[0].conference,
+        Some(ConferenceOutcome::Unresolved {
+            reason: "insufficient_evidence",
+            ..
+        })
+    ));
+    assert!(lib.get(KEY).unwrap().preprints.is_empty());
 }

@@ -95,6 +95,9 @@ pub enum Search {
         include_abstract: bool,
     },
     /// 按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
+    ///
+    /// PMLR 会议文章与 arXiv 预印本有明确线索时，按需查证官方卷和同一次修订。
+    /// conference.status 为 unresolved 时仍可独立收录，日后可能发生 UUID 冲突。
     Select(Batch),
     /// 排除候选，保留共享文献和补全
     Exclude(Batch),
@@ -407,7 +410,7 @@ impl Search {
                     "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",
                     "scope":"接受 PMLR 文章键或规范文章 URL，按首次出现顺序去重，不限制出版来源",
                     "execution":"公开 HTML，无需凭据。默认同步逐篇核查，--background 在接管后返回 search_id",
-                    "limitations":"无 DOI 也可选入。OpenAlex 无直接身份的会议候选有文章线索时，select 按需核验。地址、书目信息或 DOI 矛盾及未核实的 404 均不能确认覆盖"
+                    "limitations":"无 DOI 也可选入。OpenAlex 会议候选缺直接身份时按需核验文章。存在明确 arXiv 线索或调查、文献库内有匹配的题名、完整有序作者和会议年份声明时，select 可查卷。须由同一次修订与完整官方卷唯一匹配。conference.status 为 unresolved 时可独立收录，日后可能发生 UUID 冲突。地址、书目或 DOI 矛盾及未核实的 404 均不能确认覆盖"
 
                 }])
             })),

@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, fs, os::unix::fs::OpenOptionsExt};
 use uuid::Uuid;
 
+mod conference;
 mod screening;
+pub use conference::ConferenceOutcome;
 #[cfg(test)]
 mod tests;
 pub use screening::*;
@@ -810,6 +812,9 @@ fn discover(
         && !ids.is_empty()
     {
         screening::index_versions(db, session, id, e)?;
+        if let Some(citation) = e.with_publication(super::pmlr::Citation::from) {
+            citation.store(db, None, Some(id))?;
+        }
     }
     if let Some(paper) = paper_id
         && conflict.is_none()

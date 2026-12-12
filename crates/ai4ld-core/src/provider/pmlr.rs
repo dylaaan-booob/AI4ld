@@ -226,6 +226,7 @@ fn article(html: &Html, key: &str, observed_at: u64) -> Option<Evidence> {
     }
     let mut discovery = Discovery {
         version: Some("publishedVersion".into()),
+        pmlr_bibtex_year: bib.get("year").and_then(|year| year.parse().ok()),
         ..Default::default()
     };
     let mut doi = None;
@@ -271,6 +272,24 @@ fn article(html: &Html, key: &str, observed_at: u64) -> Option<Evidence> {
                 index: 0,
                 url: url.into(),
                 version: discovery.version.clone(),
+            });
+        }
+    }
+    for (index, anchor) in html
+        .select(&Selector::parse("#extras a[href]").unwrap())
+        .enumerate()
+    {
+        if let Some(url) = anchor.attr("href")
+            && url.starts_with("http")
+            && super::arxiv::Key::parse(url).is_some()
+        {
+            discovery.locations.push(Location {
+                kind: LinkKind::Other,
+                field: "extras".into(),
+                url: url.into(),
+                index,
+                target: None,
+                version: None,
             });
         }
     }
@@ -371,4 +390,118 @@ pub(crate) fn confirms(original: &Evidence, article: &Evidence) -> bool {
                     .iter()
                     .zip(&article.authors)
                     .all(|(a, b)| same(a, b))))
+}
+
+pub(super) fn volume_url(key: &str) -> Option<String> {
+    Some(format!(
+        "https://proceedings.mlr.press/v{}/",
+        library::pmlr::volume(key)?
+    ))
+}
+
+pub(crate) async fn check_volume(
+    client: &Coordinator,
+    wait: Wait,
+    article: &library::pmlr::Citation,
+    draft: &library::pmlr::Citation,
+) -> Result<ConferenceMatch, Problem> {
+    let Identifier::Pmlr(key) = &article.key else {
+        return Err(Problem::InvalidResponse);
+    };
+    let response = client
+        .execute(Request::PmlrVolume(key.clone()), wait)
+        .await
+        .map_err(Problem::Transport)?;
+    if response.status != 200 {
+        return Err(Problem::Transport(Failure::Http(response.status)));
+    }
+    let body = std::str::from_utf8(&response.body).map_err(|_| Problem::InvalidResponse)?;
+    proceedings(body, article, draft).ok_or(Problem::InvalidResponse)
+}
+
+fn proceedings(
+    body: &str,
+    article: &library::pmlr::Citation,
+    draft: &library::pmlr::Citation,
+) -> Option<ConferenceMatch> {
+    let Identifier::Pmlr(key) = &article.key else {
+        return None;
+    };
+    let Identifier::Arxiv(arxiv) = &draft.key else {
+        return None;
+    };
+    let canonical = volume_url(key)?;
+    let volume = library::pmlr::volume(key)?;
+    let conference = article.conference.as_deref()?;
+    if !body.trim_end().ends_with("</html>") {
+        return None;
+    }
+    let doc = Html::parse_document(body);
+    let single = |parent: scraper::ElementRef<'_>, selector: &Selector| {
+        let mut fields = parent.select(selector);
+        let value = fields.next()?.text().collect::<String>();
+        (fields.next().is_none() && !value.trim().is_empty()).then_some(value)
+    };
+    let selector = |s| Selector::parse(s).unwrap();
+    // html5ever silently closes truncated paper containers at end of input.
+    if doc.select(&selector("div")).count() != body.matches("</div>").count()
+        || !doc
+            .select(&selector("link[rel=canonical]"))
+            .map(|l| l.attr("href"))
+            .eq([Some(canonical.as_str())])
+    {
+        return None;
+    }
+    let heading = single(doc.root_element(), &selector("h2"))?;
+    let (name, date) = heading.split_once(',')?;
+    if library::pmlr::normalized(name)
+        != library::pmlr::normalized(&format!("Volume {volume}: {conference}"))
+    {
+        return None;
+    }
+    let mut years = date
+        .split(|c: char| !c.is_alphanumeric())
+        .filter_map(|v| v.parse::<u16>().ok())
+        .filter(|y| (1900..=2099).contains(y));
+    let year = years.next()?;
+    if years.any(|y| y != year) {
+        return None;
+    }
+    let title = selector("p.title");
+    let authors = selector("span.authors");
+    let links = selector("p.links a[href]");
+    let mut keys = HashSet::new();
+    let mut rows = vec![];
+    for paper in doc.select(&selector("div.paper")) {
+        let mut urls = paper
+            .select(&links)
+            .filter_map(|l| l.attr("href"))
+            .filter(|u| library::pmlr::lookup(u).is_some());
+        let url = urls.next()?;
+        if !url.starts_with(&canonical) || urls.next().is_some() || !keys.insert(url) {
+            return None;
+        }
+        rows.push((single(paper, &title)?, single(paper, &authors)?, url));
+    }
+    let names: Vec<Vec<_>> = rows
+        .iter()
+        .map(|(_, names, _)| names.split(',').map(str::trim).collect())
+        .collect();
+    let entries = rows
+        .iter()
+        .zip(&names)
+        .map(|((title, _, url), authors)| ProceedingsEntry {
+            title,
+            authors,
+            url,
+        })
+        .collect::<Vec<_>>();
+    PmlrProceedings {
+        arxiv,
+        canonical_url: &canonical,
+        conference,
+        year,
+        entries: &entries,
+    }
+    .confirm(article, draft)
 }

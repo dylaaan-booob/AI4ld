@@ -375,9 +375,19 @@ fn admit_record(
     target: Option<Uuid>,
 ) -> rusqlite::Result<Admission> {
     let proof = pmlr::verify(db, record)?;
-    match resolve(db, ids.clone(), record, proof.as_ref(), target)? {
-        RecordMatch::CluesOnly => Ok(Admission::InsufficientEvidence),
-        RecordMatch::Conflict(conflict) => Ok(Admission::Conflict(conflict)),
+    admit_checked(db, record, ids, target, proof)
+}
+
+fn admit_checked(
+    db: &Connection,
+    record: Publication<'_>,
+    ids: Vec<Identifier>,
+    target: Option<Uuid>,
+    proof: Option<ConferenceMatch>,
+) -> rusqlite::Result<Admission> {
+    let result = match resolve(db, ids.clone(), record, proof.as_ref(), target)? {
+        RecordMatch::CluesOnly => Admission::InsufficientEvidence,
+        RecordMatch::Conflict(conflict) => Admission::Conflict(conflict),
         RecordMatch::Matched(mut paper) => {
             let preprint = record.preprint_evidence().is_some()
                 || ids.iter().any(|id| paper.preprint_of(id).is_some());
@@ -414,9 +424,9 @@ fn admit_record(
             add_identifiers(db, paper.paper_id, &added)?;
             paper.direct_identifiers.extend_from_slice(&added);
             if promoted {
-                Ok(Admission::Promoted { paper, added })
+                Admission::Promoted { paper, added }
             } else {
-                Ok(Admission::Supplemented { paper, added })
+                Admission::Supplemented { paper, added }
             }
         }
         RecordMatch::Unmatched(ids) => {
@@ -448,9 +458,20 @@ fn admit_record(
                 metadata::supplement(db, &mut paper, record, None)?;
             }
             paper.direct_identifiers = ids;
-            Ok(Admission::Created(paper))
+            Admission::Created(paper)
+        }
+    };
+
+    if let Some(citation) = pmlr::Citation::from(record) {
+        match &result {
+            Admission::Created(p)
+            | Admission::Supplemented { paper: p, .. }
+            | Admission::Promoted { paper: p, .. }
+            | Admission::Reused(p) => citation.store(db, Some(p.paper_id), None)?,
+            _ => (),
         }
     }
+    Ok(result)
 }
 
 fn add_identifiers(db: &Connection, id: Uuid, ids: &[Identifier]) -> rusqlite::Result<()> {
@@ -637,6 +658,22 @@ fn resolve(
         }));
     }
     let paper = read_paper(db, id)?;
+    if let Some(binding) = proof.or(paper.bibliography.conference_match.as_ref())
+        && ((!binding.compatible(record.arxiv_claims) && ids.contains(&binding.arxiv))
+            || paper
+                .preprint_of(&binding.arxiv)
+                .is_some_and(|draft| !binding.compatible(&draft.arxiv_claims))
+            || paper
+                .bibliography
+                .has_preprints
+                .iter()
+                .any(|hint| hint.value != binding.arxiv))
+    {
+        return Ok(RecordMatch::Conflict(IdentityConflict {
+            reason: ConflictReason::CompetingPublication,
+            owners,
+        }));
+    }
     let matched_draft = paper
         .preprints
         .iter()
@@ -687,7 +724,16 @@ fn resolve(
             owners,
         }));
     }
-    let unconfirmed_formal = !incoming_preprint && !current_preprint && !formal_hit;
+    let unconfirmed_formal = !incoming_preprint
+        && !current_preprint
+        && !formal_hit
+        && !proof.is_some_and(|p| {
+            ids.contains(&p.article)
+                && !formal_ids
+                    .iter()
+                    .any(|k| matches!(k, Identifier::Doi(_) | Identifier::Pmlr(_)))
+                && p.confirms_existing(&paper)
+        });
     let mut declared = targets;
     for doi in paper.preprints.iter().flat_map(|p| &p.published_dois) {
         if !declared.contains(doi) {

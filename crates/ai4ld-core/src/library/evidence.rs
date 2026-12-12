@@ -162,6 +162,8 @@ pub struct ArxivEntry {
 pub struct Discovery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arxiv: Option<Box<ArxivEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pmlr_bibtex_year: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub doi_spellings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

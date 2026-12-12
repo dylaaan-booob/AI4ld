@@ -1033,6 +1033,8 @@ Options:
 ```text
 按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
 
+PMLR 会议文章与 arXiv 预印本有明确线索时，按需查证官方卷和同一次修订。 conference.status 为 unresolved 时仍可独立收录，日后可能发生 UUID 冲突。
+
 Usage: ai4ld search select [OPTIONS] <SESSION_ID> <CANDIDATE_ID>...
 
 Arguments:
@@ -1049,7 +1051,7 @@ Options:
           [default: .]
 
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 ## `ai4ld search exclude`
