@@ -1160,3 +1160,33 @@ async fn screening_verifies_the_unique_conference_position_even_if_the_primary_r
     );
     assert!(lib.lookup("10.1234/a").unwrap().is_none());
 }
+
+#[tokio::test]
+async fn screening_distinguishes_unresolved_clues_from_unmatched_and_live_identities() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let clue = records(&lib, s, work_query(), CLUE).await[0]
+        .candidate_id
+        .unwrap();
+    let direct = records(&lib, s, work_query(), WORK).await[0]
+        .candidate_id
+        .unwrap();
+    assert_eq!(
+        lib.candidate(clue).unwrap().match_status,
+        MatchStatus::CluesOnly
+    );
+    assert_eq!(
+        lib.candidate(direct).unwrap().match_status,
+        MatchStatus::Unmatched
+    );
+    lib.screen(s, Decision::Selected, &[direct]).await.unwrap();
+    assert_eq!(
+        lib.candidate(direct).unwrap().match_status,
+        MatchStatus::Matched
+    );
+    assert_eq!(
+        lib.candidate(clue).unwrap().match_status,
+        MatchStatus::CluesOnly
+    );
+}

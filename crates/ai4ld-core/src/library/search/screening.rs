@@ -326,20 +326,16 @@ fn admit(
     before: &mut Option<library::Paper>,
 ) -> rusqlite::Result<Outcome> {
     let records = evidence(db, current)?;
-    if let Some(c) = conflict(db, &records)? {
-        return Ok(Outcome::Conflict(c));
-    }
-    let mut target = None;
-    for record in &records {
-        match resolve(db, record)? {
-            RecordMatch::Matched(p) => {
-                target = Some(p.paper_id);
-                *before = Some(p);
-            }
-            RecordMatch::Conflict(c) => return Ok(Outcome::Conflict(c)),
-            _ => (),
+    let mut target = match resolve_set(db, &records)? {
+        RecordMatch::Matched(p) => {
+            let id = p.paper_id;
+            *before = Some(p);
+            Some(id)
         }
-    }
+        RecordMatch::Conflict(c) => return Ok(Outcome::Conflict(c)),
+        RecordMatch::CluesOnly => return Ok(Outcome::InsufficientEvidence),
+        RecordMatch::Unmatched(_) => None,
+    };
     let mut outcome = Outcome::Reused;
     let mut remaining = records;
     // Partial evidence may precede the title or the declaration that binds it.
@@ -541,4 +537,22 @@ fn same_publication(clue: &Evidence, hit: &Evidence) -> bool {
         (clue.source_id.is_some() && clue.source_id != pos.source_id)
             || (pos.conflicting_dois.is_empty() && (pos.doi.is_none() || pos.doi == hit.doi))
     })
+}
+
+pub(super) fn resolve_set(db: &Connection, records: &[Evidence]) -> rusqlite::Result<RecordMatch> {
+    if let Some(c) = conflict(db, records)? {
+        return Ok(RecordMatch::Conflict(c));
+    }
+    let mut matched = RecordMatch::CluesOnly;
+    for record in records {
+        match resolve(db, record)? {
+            bad @ RecordMatch::Conflict(_) => return Ok(bad),
+            hit @ RecordMatch::Matched(_) => matched = hit,
+            direct @ RecordMatch::Unmatched(_) if matches!(matched, RecordMatch::CluesOnly) => {
+                matched = direct
+            }
+            _ => (),
+        }
+    }
+    Ok(matched)
 }

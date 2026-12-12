@@ -119,8 +119,18 @@ pub enum Decision {
     Selected,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchStatus {
+    CluesOnly,
+    Unmatched,
+    Matched,
+    Conflict,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Candidate {
+    pub match_status: MatchStatus,
     pub session_id: Uuid,
     pub latest_result: Uuid,
     pub paper_id: Option<Uuid>,
@@ -736,16 +746,14 @@ const CANDIDATE: &str = "SELECT c.session_id,c.candidate_id,c.decision,c.latest_
 fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
     let evidence: Evidence = decode(row, 4)?;
     let records = screening::evidence(db, row.get(1)?)?;
-    let (paper_id, conflict) = if let Some(c) = screening::conflict(db, &records)? {
-        (None, Some(c))
-    } else {
-        match resolve(db, &evidence)? {
-            RecordMatch::Matched(p) => (Some(p.paper_id), None),
-            RecordMatch::Conflict(c) => (None, Some(c)),
-            _ => (None, None),
-        }
+    let (match_status, paper_id, conflict) = match screening::resolve_set(db, &records)? {
+        RecordMatch::CluesOnly => (MatchStatus::CluesOnly, None, None),
+        RecordMatch::Unmatched(_) => (MatchStatus::Unmatched, None, None),
+        RecordMatch::Matched(p) => (MatchStatus::Matched, Some(p.paper_id), None),
+        RecordMatch::Conflict(c) => (MatchStatus::Conflict, None, Some(c)),
     };
     Ok(Candidate {
+        match_status,
         session_id: row.get(0)?,
         candidate_id: row.get(1)?,
         decision: decode(row, 2)?,
