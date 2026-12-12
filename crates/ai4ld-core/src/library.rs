@@ -816,8 +816,8 @@ fn resolve(
             owners,
         }));
     }
-    // A DOI alone cannot identify a PPR revision. Require a shared
-    // accession, including members from either native version list.
+    // PPR keys must share a native accession or independently identify
+    // distinct numbered releases already verified by their own DOIs.
     let before = owners.len();
     for saved in &paper.direct_identifiers {
         let saved_draft = paper.preprint_of(saved);
@@ -831,6 +831,7 @@ fn resolve(
                 !d.direct_identifiers
                     .iter()
                     .any(|id| preprint::is_ppr(id) && ids.contains(id))
+                    && !d.distinct_ppr(saved, record)
             });
         if !ids.contains(saved)
             && ((unrelated_ppr && preprint::is_ppr(saved))

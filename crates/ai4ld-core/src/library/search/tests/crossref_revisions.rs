@@ -1138,3 +1138,40 @@ async fn stored_declarations_participate_in_page_validation_across_sessions() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn distinct_native_numbers_can_confirm_verified_revision_dois_without_a_shared_list() {
+    for self_only in [true, false] {
+        for later_first in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = Library::in_app_dir(tmp.path());
+            let session = || lib.create_session(None).unwrap().session_id;
+            let s = session();
+            let rows = search(&lib, s, &[early(), late()]).await;
+            let id = select(&lib, s, rows[0].candidate_id.unwrap())
+                .await
+                .paper_id
+                .unwrap();
+            for later in [later_first, !later_first] {
+                let mut p = ppr(later);
+                p["versionList"] = if self_only {
+                    json!({"version":[p["versionList"]["version"][if later {2} else {0}]]})
+                } else {
+                    Value::Null
+                };
+                let row = native(&lib, session(), p).await;
+                assert!(row.conflict.is_none(), "{:?}", row.conflict);
+                assert_eq!(row.paper_id, Some(id));
+            }
+            let p = lib.get(PPR1).unwrap();
+            assert_eq!(lib.get(PPR3).unwrap(), p);
+            assert_eq!(p.preprints.len(), 1);
+            assert_eq!(p.preprints[0].revisions.len(), 2);
+            for (doi, version) in [(EARLY, 3), (LATE, 3), (EARLY, 4)] {
+                let row=native(&lib,session(),json!({"source":"PPR","id":"PPR99999","doi":doi,"versionNumber":version,"title":"Competitor"})).await;
+                assert!(row.conflict.is_some());
+                assert_eq!(lib.get(PPR1).unwrap(), p);
+            }
+        }
+    }
+}

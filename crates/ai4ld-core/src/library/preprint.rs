@@ -295,11 +295,18 @@ impl super::Relation {
 
 impl Preprint {
     pub(crate) fn revision_links(&self) -> impl Iterator<Item = (Identifier, Identifier)> + '_ {
+        self.revision_facts()
+            .map(|(source, target, _)| (source, target))
+    }
+
+    fn revision_facts(
+        &self,
+    ) -> impl Iterator<Item = (Identifier, Identifier, &super::Fact<super::Relation>)> {
         self.bibliography.relations.iter().filter_map(|r| {
             let (source, target) = r.value.revision(r.source.as_ref()?)?;
             self.direct_identifiers
                 .contains(&source)
-                .then_some((source, target))
+                .then_some((source, target, r))
         })
     }
 
@@ -544,6 +551,25 @@ impl Preprint {
                 .all(|a| incoming.iter().all(|&b| a.precedes(b)))
     }
 
+    // If Crossref already established both releases, two native records can
+    // confirm their own distinct numbers without listing one another.
+    pub(super) fn distinct_ppr(&self, prior: &Identifier, record: Publication<'_>) -> bool {
+        let (Some(Identifier::Doi(doi)), Some(number)) =
+            (record.doi.and_then(normalize_doi), record.revision_number())
+        else {
+            return false;
+        };
+        self.revisions.iter().any(|v| {
+            &v.record == prior
+                && !v.version.is_empty()
+                && v.version != number
+                && v.doi.as_ref().is_some_and(|d| d != &doi)
+        }) && self
+            .revisions
+            .iter()
+            .any(|v| matches!(&v.record, Identifier::Doi(d) if d == &doi))
+    }
+
     /// Already verified DOI aliases survive later lookups. To establish a
     /// new alias via PPR, each numbered accession must attest its own DOI.
     pub(super) fn distinct_revision(
@@ -633,14 +659,12 @@ impl Preprint {
     }
 
     pub(super) fn save(&self, db: &Connection, id: Uuid) -> rusqlite::Result<()> {
-        for fact in &self.bibliography.relations {
-            if let Some((source, target)) =
-                fact.source.as_ref().and_then(|s| fact.value.revision(s))
-                && self.direct_identifiers.contains(&source)
-            {
-                db.execute("INSERT OR IGNORE INTO revision_links(paper_id,source,target,evidence) VALUES (?1,?2,?3,?4)",
-                    params![id, source,target,super::search::encode(fact)?])?;
-            }
+        for (source, target, fact) in self.revision_facts() {
+            db.execute(
+                "INSERT OR IGNORE INTO revision_links(paper_id,source,target,evidence)
+                 VALUES (?1,?2,?3,?4)",
+                params![id, source, target, super::search::encode(fact)?],
+            )?;
         }
         for target in self.declarations() {
             if self.published_dois.is_empty()
