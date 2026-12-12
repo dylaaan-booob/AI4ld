@@ -782,12 +782,7 @@ fn keyword_guide_describes_the_independent_channel_filters_and_acquisition_limit
 #[test]
 #[ignore = "requires public Crossref API access"]
 fn online_concurrent_selections_and_reselection_share_only_live_paper_notes() {
-    use ai4ld_core::library::Library;
-    use std::{fs, thread};
-    let s = run::RunSandbox::new();
-    let project = "Research/study/main";
-    let research = s.path(project).join("WORKSPACE.md");
-    let original = fs::read(&research).unwrap();
+    let s = RunSandbox::new();
     let doi = "10.3390/su16177745";
     let session = s.json(".", &["search", "session", "create"]);
     let session = session["session_id"].as_str().unwrap();
@@ -803,11 +798,32 @@ fn online_concurrent_selections_and_reselection_share_only_live_paper_notes() {
             doi,
         ],
     );
+    check_concurrent_selection(&s, session, doi);
+}
+
+#[test]
+fn offline_select_shares_uuid_and_completion_across_processes() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let session = session["session_id"].as_str().unwrap();
+    ai4ld_core::provider::crossref_sample(
+        &s.path("Library/Application Support/AI4ld"),
+        session.parse().unwrap(),
+    );
+    check_concurrent_selection(&s, session, "10.1234/example");
+}
+
+fn check_concurrent_selection(s: &RunSandbox, session: &str, doi: &str) {
+    use ai4ld_core::library::Library;
+    use std::thread;
+    let project = "Research/study/main";
+    let research = s.path(project).join("WORKSPACE.md");
+    let original = fs::read(&research).unwrap();
     let candidates = s.json(".", &["search", "candidates", session]);
+    assert_eq!(candidates[0]["decision"], "pending");
     let id = candidates[0]["candidate_id"].as_str().unwrap();
     s.wait_for_exit();
-    // The real Crossref search supplied the candidate. Refuse further provider
-    // access locally so completion failures cannot race the deletion preview.
+    // Block subsequent network access so completion cannot race the deletion preview.
     fs::write(
         s.path("Library/Application Support/AI4ld/private"),
         "blocked",
@@ -821,6 +837,10 @@ fn online_concurrent_selections_and_reselection_share_only_live_paper_notes() {
     assert_eq!(a.as_array().unwrap().len(), 2);
     assert_eq!(a[1]["outcome"], "not_found");
     assert_eq!(a[0]["paper_id"], b[0]["paper_id"]);
+    assert_eq!(
+        s.json(project, &["search", "candidate", id])["decision"],
+        "selected"
+    );
     assert_ne!(a[0]["outcome"] == "created", b[0]["outcome"] == "created");
     let lib = Library::in_app_dir(&s.path("Library/Application Support/AI4ld"));
     let paper = lib.get(doi).unwrap().paper_id;
