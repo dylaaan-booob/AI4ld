@@ -28,3 +28,23 @@ fn directory_name_requires_one_literal_component() {
         ai4ld_core::validate_directory_name(name).unwrap();
     }
 }
+
+#[test]
+fn configured_worktree_root_must_resolve_relative_to_main() {
+    use ai4ld_core::{ErrorKind, resolve_worktree_root};
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let main = base.join("main");
+    fs::create_dir(&main).unwrap();
+    fs::write(base.join("file"), "").unwrap();
+    symlink("absent", base.join("broken")).unwrap();
+    for value in ["", "   ", "/absolute", "../file/child", "../broken"] {
+        assert_eq!(
+            resolve_worktree_root(&main, value).unwrap_err().kind,
+            ErrorKind::InvalidWorktreeRoot
+        );
+    }
+    let future = resolve_worktree_root(&main, "../未来 目录/sub").unwrap();
+    assert_eq!(future, base.join("未来 目录/sub"));
+    assert!(!future.exists());
+}

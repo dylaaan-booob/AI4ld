@@ -39,6 +39,24 @@ ai4ld --directory "$HOME/Research/概率/main" worktree list
 - `WORKSPACE.md` 是普通科研文件。查询只检查路径本身，缺失时保留固定路径并返回 `exists: false`，不会读取或创建文件。由研究者和 AI 使用宿主工具直接读写。
 - `worktree list` 输出工作树对象数组，每项比 `context` 中的 `worktree` 多一个布尔字段 `current`。列表包含有效的外部和锁定工作树，忽略笔记冲突。失效项逐项警告，不清理或修复 Git。
 
+## 创建关联工作树
+
+在已注册项目的任一工作树或子目录中运行。以下示例依次创建同名新分支、单独命名的层级分支和直接检出提交的工作树。
+
+```sh
+ai4ld worktree create proof
+ai4ld worktree create '数值 验证' --branch experiments/check --from proof
+ai4ld worktree create '复现 1' --detach --from "$(git rev-parse HEAD)"
+```
+
+`NAME` 是单个目录名，与新项目目录名使用相同规则。新分支默认同名。若不符合 Git 命名规则（如含空格），命令报告 `invalid_branch_name`，可用 `--branch` 指定新分支或用 `--detach` 直接检出。两项互斥。已存在的分支和目标路径分别触发 `branch_already_exists` 和 `path_already_exists`，包括已有空目录。
+
+两种模式都默认从当前工作树的 HEAD 提交开始，`--from` 可指定其他分支或提交。起点无法解析时报告 `invalid_start_point`。命令按下节的共享配置定位父目录，验证通过后按需创建。配置缺失或不可用时报告 `invalid_worktree_root`，可用下节的 Git 命令修正。
+
+新工作树只继承检出内容，保留来源的暂存区和未提交修改。只检查目标的 `WORKSPACE.md`，保留已有内容和正在进行的删除。缺失时创建空笔记并仅提交该文件。成功返回新根目录的 Context，`head` 是初始化后的实际提交，detached HEAD 的 `branch` 为 `null`。后续原生 Git 切换或改名的结果可通过 `context` 和 `worktree list` 查看。
+
+Git 检出或 Hook 失败时，分支或工作树可能已经存在。笔记冲突、忽略或提交失败也会保留已有成果。根据 stderr 中的路径和已核实状态，使用 `git worktree list`、`git branch` 和目标目录中的 `git status` 检查现场。
+
 ## 共享配置和项目索引
 
 同一仓库的所有工作树共享 `ai4ld.name` 和 `ai4ld.worktreeRoot`。前者是项目名称及注册标记，后者是相对于**主工作树根目录**的新增关联工作树默认存放目录。后者缺失或无效不影响查询和收录。可在任一工作树中查看配置。确认需要修改后，再执行示例中对应的写入命令。

@@ -4,11 +4,13 @@ mod git;
 mod index;
 mod storage;
 mod workspace;
+mod worktree_create;
 
 pub use config::*;
 pub use create::*;
 pub use index::list_projects;
 pub use workspace::*;
+pub use worktree_create::*;
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +32,10 @@ pub enum ErrorKind {
     UserInterventionRequired,
     IndexReadFailed,
     IndexUpdateFailed,
+    InvalidBranchName,
+    BranchAlreadyExists,
+    InvalidStartPoint,
+    InvalidWorktreeRoot,
     WorktreeUnavailable,
     WorkspaceNoteConflict,
     WorkspaceNoteIgnored,

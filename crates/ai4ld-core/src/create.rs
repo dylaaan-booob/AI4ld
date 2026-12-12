@@ -124,13 +124,7 @@ pub(crate) fn initialize_note(root: &Path, commit: bool) -> Result<bool> {
     Ok(true)
 }
 
-fn note_failure(root: &Path, path: &Path, step: &str, err: Error) -> Error {
-    let mut message = format!("已创建空笔记，{step}失败。");
-    match WorkspaceNote::inspect(root) {
-        Ok(note) if note.exists => message.push_str("笔记文件存在。"),
-        Ok(_) => message.push_str("笔记文件缺失。"),
-        Err(err) => message.push_str(&err.message),
-    }
+pub(crate) fn describe_head(root: &Path, message: &mut String) {
     if let Ok(tree) = crate::Worktree::read(root.to_owned()) {
         message.push_str(&format!(
             "当前分支 {}，HEAD {}。",
@@ -138,6 +132,16 @@ fn note_failure(root: &Path, path: &Path, step: &str, err: Error) -> Error {
             tree.head.as_deref().unwrap_or("尚无提交")
         ));
     }
+}
+
+fn note_failure(root: &Path, path: &Path, step: &str, err: Error) -> Error {
+    let mut message = format!("已创建空笔记，{step}失败。");
+    match WorkspaceNote::inspect(root) {
+        Ok(note) if note.exists => message.push_str("笔记文件存在。"),
+        Ok(_) => message.push_str("笔记文件缺失。"),
+        Err(err) => message.push_str(&err.message),
+    }
+    describe_head(root, &mut message);
     if let Ok(entries) = git::text(root, &["ls-files", "--cached", "--", "WORKSPACE.md"]) {
         message.push_str(if entries.is_empty() {
             "暂存区无笔记条目。"

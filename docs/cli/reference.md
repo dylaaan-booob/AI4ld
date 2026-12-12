@@ -132,14 +132,45 @@ Options:
 Usage: ai4ld worktree [OPTIONS] <COMMAND>
 
 Commands:
-  list  列出可用工作树并标记当前工作树
-  help  Print this message or the help of the given subcommand(s)
+  create  创建关联工作树并返回初始化后的上下文
+  list    列出可用工作树并标记当前工作树
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld worktree create`
+
+```text
+创建关联工作树并返回初始化后的上下文
+
+Usage: ai4ld worktree create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+          单个目录名，允许中文和空格
+
+Options:
+      --branch <BRANCH>
+          新分支名，默认使用目录名
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --detach
+          直接检出起始提交，不建分支
+
+      --from <START_POINT>
+          起始分支或提交，默认使用当前工作树的 HEAD
 
   -h, --help
           Print help

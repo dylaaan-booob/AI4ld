@@ -48,6 +48,20 @@ enum Project {
 
 #[derive(Subcommand)]
 enum Worktree {
+    /// 创建关联工作树并返回初始化后的上下文
+    Create {
+        /// 单个目录名，允许中文和空格
+        name: String,
+        /// 新分支名，默认使用目录名
+        #[arg(long, conflicts_with = "detach")]
+        branch: Option<String>,
+        /// 直接检出起始提交，不建分支
+        #[arg(long)]
+        detach: bool,
+        /// 起始分支或提交，默认使用当前工作树的 HEAD
+        #[arg(long, value_name = "START_POINT")]
+        from: Option<String>,
+    },
     /// 列出可用工作树并标记当前工作树
     List,
 }
@@ -105,6 +119,24 @@ fn main() -> ExitCode {
             core::resolve_directory(&cli.directory).and_then(|_| core::create_project(&name)),
         ),
         Commands::Context => print_result(core::context(&cli.directory)),
+        Commands::Worktree(Worktree::Create {
+            name,
+            branch,
+            detach,
+            from,
+        }) => {
+            let checkout = if detach {
+                core::Checkout::Detached
+            } else {
+                core::Checkout::NewBranch(branch.as_deref())
+            };
+            print_result(core::create_worktree(
+                &cli.directory,
+                &name,
+                checkout,
+                from.as_deref(),
+            ))
+        }
         Commands::Worktree(Worktree::List) => print_result(core::list_worktrees(&cli.directory)),
     }
 }
@@ -137,6 +169,10 @@ fn diagnose(level: &str, error: &core::Error) {
     let code = match error.kind {
         ResearchDirInRepository => "research_dir_in_repository",
         Config => "config_error",
+        InvalidBranchName => "invalid_branch_name",
+        BranchAlreadyExists => "branch_already_exists",
+        InvalidStartPoint => "invalid_start_point",
+        InvalidWorktreeRoot => "invalid_worktree_root",
         WorktreeUnavailable => "worktree_unavailable",
         PathAlreadyExists => "path_already_exists",
         InvalidDirectoryName => "invalid_directory_name",
