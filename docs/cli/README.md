@@ -2,6 +2,20 @@
 
 在 Apple Silicon macOS 上使用系统 Git 和 Rust Stable。从仓库根目录运行 `cargo build --workspace --locked` 后，可直接调用 `target/debug/ai4ld`。下文假定 `ai4ld` 在 PATH 中。完整语法见[命令参考](reference.md)，也可运行 `ai4ld --help`、`ai4ld worktree list --help` 和 `ai4ld --version`。
 
+## 默认科研目录
+
+在任意目录都可读取或设置 `research-dir`。以下两种设置方式都指向用户主目录下的 `科研 项目/文献`。每条命令成功时在 stdout 输出当前生效的绝对路径文本。
+
+```sh
+ai4ld config get research-dir
+ai4ld -C "$HOME" config set research-dir '科研 项目/文献'
+ai4ld config set research-dir "$HOME/科研 项目/文献"
+```
+
+初始值为 `~/Research`。查询不创建科研目录或配置。设置时先解析符号链接并检查已有父目录，目标在 Git 仓库内时报 `research_dir_in_repository`，包括未注册仓库和关联工作树。检查通过后按需递归建目录，再将实际路径保存到 `~/Library/Application Support/AI4ld/config.toml` 的 `research_dir` 字段。修改此项只影响以后新建的项目。
+
+即使显式选择 `~/Research`，也会保存该选择。显式目录后来失效时，查询仍返回已保存的路径，可以再次设置来重建目录。配置读取、解析或保存失败时报 `config_error`，保留原配置和已建立的目录。
+
 ## 从任一工作树定位
 
 假设一个已注册的科研项目有主工作树 `~/Research/概率/main`，以及在其他位置由 Git 创建的关联工作树 `~/proof`。从任一工作树根目录或其中的子目录执行以下命令。

@@ -1,8 +1,10 @@
+mod config;
 mod git;
 mod index;
 mod storage;
 mod workspace;
 
+pub use config::*;
 pub use index::list_projects;
 pub use workspace::*;
 
@@ -18,6 +20,8 @@ pub struct Error {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ErrorKind {
+    Config,
+    ResearchDirInRepository,
     InvalidDirectory,
     UserInterventionRequired,
     IndexReadFailed,
