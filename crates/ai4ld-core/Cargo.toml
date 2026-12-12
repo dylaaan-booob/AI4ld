@@ -12,5 +12,5 @@ toml.workspace = true
 libc = "0.2"
 rusqlite = { version = "0.44", default-features = false }
 uuid = { version = "1", features = ["v4","serde"] }
-tokio = { version = "1", features = ["io-util", "net", "process", "rt", "macros", "time", "sync"] }
+tokio = { version = "1", features = ["io-util", "net", "process", "rt", "macros", "time", "sync", "signal"] }
 sha2 = "0.10"

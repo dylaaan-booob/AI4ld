@@ -12,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 pub use files::{Association, Current, FilePlan, ManagedCopy, Phase, attach};
 pub use ipc::{SERVICE_MODE, serve};
@@ -40,6 +41,7 @@ pub enum State {
     Preparing,
     StartFailed,
     Running,
+    Settling,
     Finished,
 }
 
@@ -53,6 +55,21 @@ pub struct Status {
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
     pub error: Option<Error>,
+    #[serde(default)]
+    pub stop_requests: Vec<StopRequest>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct StopRequest {
+    pub signal: i32,
+    pub accepted_at_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct StopReceipt {
+    pub run_id: String,
+    pub signal: i32,
+    pub accepted: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -86,12 +103,14 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-pub fn start(
+#[tokio::main(flavor = "current_thread")]
+pub async fn start(
     directory: &Path,
     program: String,
     args: Vec<String>,
     run_id: Option<RunId>,
     file_plan: FilePlan,
+    wait_for_exit: bool,
 ) -> Result<Report<Receipt>> {
     let run_id = run_id.unwrap_or_else(RunId::new_v4);
     let location = env::current_dir()
@@ -105,8 +124,17 @@ pub fn start(
         file_plan,
         environment: env::vars_os().collect(),
     };
-    ipc::submit(request)
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|e| Error::io(directory, e))?;
+    let mut report = ipc::submit(request, &mut interrupt)
+        .await
         .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                return Error::new(
+                    ErrorKind::RunInterrupted,
+                    "已中断提交，取消请求仅适用于未完成的启动准备，请按 Run ID 核实",
+                    directory,
+                );
+            }
             Error::new(
                 ErrorKind::Runtime,
                 "无法确认启动，请按 Run ID 核实",
@@ -118,7 +146,74 @@ pub fn start(
         .map_err(|mut e| {
             e.run_id = Some(run_id.to_string());
             e
+        })?;
+    if wait_for_exit {
+        let completed = wait_for(&run_id.to_string(), &mut interrupt).await?;
+        report.value = runtime::existing(completed.value)?.value;
+    }
+    Ok(report)
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn wait(id: &str) -> Result<Report<Status>> {
+    let mut interrupt =
+        signal(SignalKind::interrupt()).map_err(|e| Error::io(Path::new("."), e))?;
+    wait_for(id, &mut interrupt).await
+}
+
+async fn wait_for(id: &str, interrupt: &mut Signal) -> Result<Report<Status>> {
+    let current = status(id)?;
+    if matches!(current.value.state, State::Finished | State::StartFailed) {
+        return Ok(current);
+    }
+    let run_id = RunId::parse_str(id).expect("validated Run ID");
+    let id = current.value.run_id;
+    let outcome = tokio::select! {
+        result = ipc::wait(run_id) => result,
+        _ = interrupt.recv() => return Err(Error {
+            kind: ErrorKind::RunInterrupted,
+            message: "已中断本次等待，未请求停止程序".into(),
+            path: None,
+            cause: None,
+            run_id: Some(id),
         })
+    };
+    let latest = status(&id)?;
+    if matches!(latest.value.state, State::Finished | State::StartFailed) {
+        return Ok(latest);
+    }
+    Err(Error {
+        kind: ErrorKind::Runtime,
+        message: "执行服务无法确认运行结果，请按 Run ID 核实".into(),
+        path: None,
+        cause: outcome.err().map(|err| err.to_string()),
+        run_id: Some(id),
+    })
+}
+
+pub fn stop(id: &str, force: bool) -> Result<Report<StopReceipt>> {
+    let current = status(id)?.value;
+    let mut reply = Report {
+        value: StopReceipt {
+            run_id: current.run_id,
+            signal: runtime::stop_signal(force),
+            accepted: false,
+        },
+        warnings: vec![],
+    };
+    if matches!(current.state, State::Running) {
+        let id = RunId::parse_str(id).expect("validated Run ID");
+        let accepted = ipc::stop(id, force).map_err(|err| Error {
+            kind: ErrorKind::Runtime,
+            message: "无法确认停止请求，请按 Run ID 核实".into(),
+            path: None,
+            cause: Some(err.to_string()),
+            run_id: Some(id.to_string()),
+        })??;
+        reply.value.accepted = accepted.value;
+        reply.warnings = accepted.warnings;
+    }
+    Ok(reply)
 }
 
 pub fn result(id: &str, verify: bool) -> Result<Report<RunResult>> {

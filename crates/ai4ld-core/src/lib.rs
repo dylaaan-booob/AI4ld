@@ -55,6 +55,7 @@ pub enum ErrorKind {
     ProjectNotRegistered,
     ProjectUnavailable,
     RunNotFound,
+    RunInterrupted,
     RunStore,
     RunFile,
     Runtime,

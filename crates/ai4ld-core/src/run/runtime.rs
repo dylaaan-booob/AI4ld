@@ -1,12 +1,51 @@
 use super::{
-    Phase, Receipt, RunResult, RunWorkspace, State, Status, Submission, now_ms, program, store,
+    Phase, Receipt, RunId, RunResult, RunWorkspace, State, Status, StopRequest, Submission,
+    ipc::ActiveRuns, now_ms, program, store,
 };
 use crate::{Error, ErrorKind, Report, Repository, Result, Worktree, git, resolve_directory};
 use std::{os::unix::process::ExitStatusExt, process::Stdio};
-use tokio::process::{Child, Command};
+use tokio::{
+    process::{Child, Command},
+    sync::{mpsc, oneshot, watch},
+};
+
+pub(super) struct Control {
+    pub(super) done: watch::Receiver<()>,
+    stop: Option<mpsc::Sender<Stop>>,
+}
+
+struct Stop {
+    signal: i32,
+    reply: oneshot::Sender<Result<Report<bool>>>,
+}
+
+pub(super) fn stop_signal(force: bool) -> i32 {
+    if force { libc::SIGKILL } else { libc::SIGTERM }
+}
+
+pub(super) async fn stop(runs: &ActiveRuns, id: RunId, force: bool) -> Result<Report<bool>> {
+    let sender = runs.lock().await.get(&id).and_then(|run| run.stop.clone());
+    if let Some(sender) = sender {
+        let (reply, result) = oneshot::channel();
+        let request = Stop {
+            signal: stop_signal(force),
+            reply,
+        };
+        if sender.send(request).await.is_ok()
+            && let Ok(response) = result.await
+        {
+            return response;
+        }
+    }
+    Ok(Report {
+        value: false,
+        warnings: vec![],
+    })
+}
 
 pub(super) struct Running {
     child: Child,
+    requests: mpsc::Receiver<Stop>,
     record: RunResult,
 }
 
@@ -24,6 +63,7 @@ fn initial_record(request: &Submission) -> Result<RunResult> {
             exit_code: None,
             signal: None,
             error: None,
+            stop_requests: vec![],
         },
         program: request.program.clone().into(),
         args: request.args.clone(),
@@ -69,10 +109,11 @@ fn prepare(request: &Submission, record: &mut RunResult) -> Result<Report<()>> {
     Ok(Report::discovered((), &repo.common, vec![]))
 }
 
-fn existing(status: Status) -> Result<Report<Receipt>> {
+pub(super) fn existing(status: Status) -> Result<Report<Receipt>> {
     if let State::StartFailed = status.state
-        && let Some(error) = status.error
+        && let Some(mut error) = status.error
     {
+        error.run_id = Some(status.run_id);
         return Err(error);
     }
     Ok(Report {
@@ -81,28 +122,59 @@ fn existing(status: Status) -> Result<Report<Receipt>> {
     })
 }
 
-pub(super) fn launch(mut request: Submission) -> (Result<Report<Receipt>>, Option<Running>) {
+pub(super) fn launch(
+    mut request: Submission,
+    runs: &ActiveRuns,
+    observer: watch::Receiver<()>,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> (Result<Report<Receipt>>, Option<Running>) {
     let mut record = match initial_record(&request) {
         Ok(record) => record,
         Err(err) => return (Err(err), None),
     };
     // Claim the ID before even running Git. A duplicate can observe preparation in progress.
+    let mut active = runs.blocking_lock();
     match store::claim(&record) {
-        Ok(None) => (),
+        Ok(None) => {
+            active.insert(
+                request.run_id,
+                Control {
+                    done: observer,
+                    stop: None,
+                },
+            );
+        }
         Ok(Some(status)) => return (existing(status), None),
         Err(err) => return (Err(err), None),
     }
+    drop(active);
+    let check = || {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::new(
+                ErrorKind::RunInterrupted,
+                "已取消启动准备，程序未启动",
+                &request.directory,
+            ));
+        }
+        Ok(())
+    };
     let prepared = git::CALLER_ENV.sync_scope(request.environment.clone(), || {
+        check()?;
         prepare(&request, &mut record)
     });
     let (child, mut warnings) = match prepared.and_then(|mut report| {
+        check()?;
         report.warnings.extend(record.capture(Phase::Before));
-        record.program = program::resolve(
+        check()?;
+        let program = program::resolve(
             &record.directory,
             &request.program,
             &mut request.environment,
-        )?;
+        );
+        check()?;
+        record.program = program?;
         store::save(&record)?;
+        check()?;
         spawn(&record, request.environment).map(|child| (child, report.warnings))
     }) {
         Ok(child) => child,
@@ -120,6 +192,8 @@ pub(super) fn launch(mut request: Submission) -> (Result<Report<Receipt>>, Optio
             return (Err(error), None);
         }
     };
+    let (stop, requests) = mpsc::channel(1);
+    runs.blocking_lock().get_mut(&request.run_id).unwrap().stop = Some(stop);
     record.status.state = State::Running;
     record.status.started_at_ms = Some(now_ms());
     if let Err(mut err) = store::save(&record) {
@@ -133,7 +207,14 @@ pub(super) fn launch(mut request: Submission) -> (Result<Report<Receipt>>, Optio
         },
         warnings,
     });
-    (reply, Some(Running { child, record }))
+    (
+        reply,
+        Some(Running {
+            child,
+            requests,
+            record,
+        }),
+    )
 }
 
 fn spawn(
@@ -163,14 +244,73 @@ fn spawn(
 }
 
 impl Running {
+    fn signal_group(&self, signal: i32) -> Result<bool> {
+        // Only the task which owns this child reaps it. The group leader's
+        // PID cannot be reused between this check and killpg.
+        let Some(pid) = self.child.id() else {
+            return Ok(false);
+        };
+        // SAFETY: the child was spawned with process_group(0), and signal is
+        // SIGTERM or SIGKILL selected locally by stop_signal.
+        if unsafe { libc::killpg(pid as libc::pid_t, signal) } == 0 {
+            return Ok(true);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(false);
+        }
+        let mut error = Error::new(
+            ErrorKind::Runtime,
+            "无法向受控进程组发送信号",
+            &self.record.program,
+        )
+        .because(err);
+        error.run_id = Some(self.record.status.run_id.clone());
+        Err(error)
+    }
+
     pub(super) async fn settle(mut self) {
-        if let Ok(exit) = self.child.wait().await {
+        let exit = loop {
+            let request = tokio::select! {
+                biased;
+                exit = self.child.wait() => break exit,
+                Some(request) = self.requests.recv() => request,
+            };
+            let accepted = self.signal_group(request.signal);
+            let mut warnings = vec![];
+            if matches!(accepted, Ok(true)) {
+                self.record.status.stop_requests.push(StopRequest {
+                    signal: request.signal,
+                    accepted_at_ms: now_ms(),
+                });
+                let record = self.record;
+                let (record, persisted) = tokio::task::spawn_blocking(move || {
+                    let saved = store::save(&record);
+                    (record, saved)
+                })
+                .await
+                .unwrap();
+                self.record = record;
+                if let Err(mut error) = persisted {
+                    error.message = "已发送信号，但未能更新运行记录".into();
+                    error.run_id = Some(self.record.status.run_id.clone());
+                    warnings.push(error);
+                }
+            }
+            let _ = request
+                .reply
+                .send(accepted.map(|value| Report { value, warnings }));
+        };
+        drop(self.requests);
+        if let Ok(exit) = exit {
             self.record.status.exited_at_ms = Some(now_ms());
             self.record.status.exit_code = exit.code();
             self.record.status.signal = exit.signal();
-            self.record.status.state = State::Finished;
             let _ = tokio::task::spawn_blocking(move || {
+                self.record.status.state = State::Settling;
+                let _ = store::save(&self.record);
                 self.record.capture(Phase::After);
+                self.record.status.state = State::Finished;
                 store::save(&self.record)
             })
             .await;
