@@ -2,12 +2,14 @@ mod config;
 mod create;
 mod git;
 mod index;
+mod register;
 mod storage;
 mod workspace;
 
 pub use config::*;
 pub use create::*;
 pub use index::list_projects;
+pub use register::*;
 pub use workspace::*;
 
 use std::path::{Path, PathBuf};
@@ -24,7 +26,9 @@ pub struct Error {
 pub enum ErrorKind {
     Config,
     ResearchDirInRepository,
+    ResearchDirRegistration,
     InvalidDirectory,
+    InvalidProjectName,
     InvalidDirectoryName,
     PathAlreadyExists,
     UserInterventionRequired,
