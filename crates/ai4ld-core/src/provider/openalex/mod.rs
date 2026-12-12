@@ -315,6 +315,23 @@ fn verify(item: &Value, group: &mut Group, seen: &mut HashSet<String>) -> Row {
         return invalid(group, Problem::UnexpectedWork);
     }
     let mut evidence = mapping::work(item, work, group.observed_at, selected);
+    // The preferred DOI and primary location may come from different
+    // publications. A DOI lookup must never update the other publication.
+    if let Some(TargetKey::Doi(target)) = direct.as_ref().map(|t| &t.key)
+        && evidence.doi.as_ref() != Some(target)
+    {
+        let index = evidence.discovery.openalex.as_ref().and_then(|a| {
+            a.positions
+                .iter()
+                .position(|p| p.doi.as_ref() == Some(target))
+        });
+        if let Some(i) = index {
+            evidence = mapping::work(item, work, group.observed_at, Some(i));
+        } else {
+            evidence.doi = None;
+            evidence.lookups.clear();
+        }
+    }
     if let Some(problem) = group.problems.iter().find(|p| {
         matches!(
             p,

@@ -477,3 +477,33 @@ async fn conflicting_location_identifiers_cannot_assign_a_foreign_publication_or
     assert_eq!(ev.discovery.locations[1].target, None);
     assert!(ev.discovery.gaps.contains(&"location_doi".to_string()));
 }
+
+#[tokio::test]
+async fn a_top_doi_query_cannot_write_into_a_different_primary_publication() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let Admission::Created(primary) = lib
+        .admit(Publication {
+            doi: Some("10.1234/primary"),
+            title: Some("Primary"),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let (history,_)=search(&lib,session,query(&[],&["10.1234/top"]),&[(200,br#"{"meta":{"count":1},"results":[{
+        "id":"W88","title":"Work","doi":"10.1234/top","type":"article","locations_count":2,
+        "primary_location":{"id":"doi:10.1234/primary"},
+        "locations":[{"id":"doi:10.1234/primary","doi":"10.1234/primary","source":{"type":"journal"}},
+                     {"id":"doi:10.1234/top","doi":"10.1234/top","source":{"type":"conference"}}]
+    }]}"#)]).await;
+    assert_eq!(history.summary.matched_papers, 0);
+    assert_eq!(lib.get("10.1234/primary").unwrap(), primary);
+    let candidate = lib
+        .candidates(session, Default::default())
+        .unwrap()
+        .remove(0);
+    assert_eq!(candidate.doi.as_deref(), Some("10.1234/top"));
+}
