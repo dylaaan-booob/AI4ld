@@ -81,16 +81,35 @@ pub(super) fn conflict(
     while offset < related.len() {
         let e = &related[offset];
         offset += 1;
-        let Some(own) = e
-            .doi
-            .as_deref()
-            .and_then(library::normalize_doi)
-            .filter(|_| e.publication_type.is_some())
-        else {
+        if e.publication_type.is_none() {
             continue;
-        };
+        }
         let mut candidates = peers(db, session, e)?;
-        if !page.is_empty() {
+        // A declaration reserves no identity, but an unobserved DOI cannot
+        // simultaneously denote a release and a formal publication.
+        for target in endpoints(e) {
+            let mut stmt=db.prepare("SELECT current_id FROM candidate_versions JOIN candidates USING(candidate_id,session_id)
+                WHERE session_id=?1 AND target=?2 AND toward_preprint=0")?;
+            for row in stmt.query_map(params![session, target], |r| r.get(0))? {
+                candidates.push(row?);
+            }
+        }
+        if !e.published_dois.is_empty()
+            && e.publication_type == Some(library::PublicationType::Preprint)
+        {
+            for target in e.with_publication(|r| r.published_targets(&r.identifiers())) {
+                let mut stmt = db.prepare(
+                    "SELECT current_id FROM revision_links JOIN candidates USING(candidate_id)
+                    WHERE session_id=?1 AND target=?2",
+                )?;
+                for row in stmt.query_map(params![session, target], |r| r.get(0))? {
+                    candidates.push(row?);
+                }
+            }
+        }
+        if !page.is_empty()
+            && let Some(own) = e.doi.as_deref().and_then(library::normalize_doi)
+        {
             let targets = endpoints(e);
             for (i, item) in page.iter().enumerate() {
                 let Some(other) = item

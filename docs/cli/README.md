@@ -291,6 +291,14 @@ ai4ld search exact "$session_id" --provider crossref --doi 10.26434/chemrxiv.590
 
 用 `search result` 查看 `evidence.source.record_id` 和 `evidence.relations`。Crossref 的 `is-version-of` 与 `has-version` 均能提供修订声明。`kind` 和 `target` 记录实际方向与目标，有登记方时 `asserted_by` 保留 `subject` 或 `object`。一端声明即可，两端均须另有自身直接身份和预印本角色，且整组没有竞争声明或身份冲突。单独查到一端时，声明不占用另一端 DOI。普通引用、评论和补充材料关系不能确认修订。
 
+可继续在同一调查核对 ChemRxiv 的原生键和正式论文。
+
+```sh
+ai4ld search exact "$session_id" --provider europe-pmc --key PPR:PPR36064 PPR:PPR97325 MED:31012313
+```
+
+PPR36064 和 PPR97325 分别给出 v1、v3 的自身 DOI。两种来源无论先后，都可在 `library show` 的 `preprints[].revisions` 中按 `record` 核对相应键、编号和 DOI。只在版本列表见到 PPR97290 时，保留它的 v2 编号和键，不能据此填写 DOI 或认定该键已查。原生版本列表补入的首发日期及更正见 `timeline`。晋升后，预印本书目和各次查证的覆盖仍可从该条预印本的 `bibliography` 读取。
+
 OpenAlex Exact 至少需要一个 Work ID 或 DOI。可同时使用两种标识，先查 Work ID，再查 DOI。Work ID 接受 `W` 加数字或 `https://openalex.org/W…`，忽略大小写。各类标识分别按首次出现顺序规范化并去重，查询不限制出版来源。[列表过滤](https://help.openalex.org/api/filtering/)按原生 OR 数量和编码后的请求长度分组，含过滤分隔符的 DOI 单独查询。续页需要 OpenAlex Key。返回的 Work ID 和顶层 DOI 分别与相应目标核对。
 
 [OpenAlex 的 DOI 过滤](https://help.openalex.org/data/works/dois/)也能匹配其他位置。若同一 Work 的正式出版位置和预印本位置都明确给出各自 DOI，并能核实两者的类型，检索会呈现正式版候选，保留 `evidence.linked_preprints` 和各自的位置依据。例如按 `10.48550/arxiv.1102.1523` 查询 W2146292423 时，候选使用正式版 DOI `10.1109/mcse.2011.37`。`location_matches` 列出命中的 Work ID 和原位置下标。成功核实的预印本 DOI 查询可以完成，缺少预印本独立书目不会使 Complete 重复该查询。正式版的题名、作者、日期或摘要不会填到预印本记录上。
@@ -498,7 +506,7 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 
 Europe PMC 的 `Preprint of` 指明正式目标，`Preprint in` 指向预印本。PPR 的版本列表中出现 MED 或 PMC 键时，只有明确的发表声明指向该键，才用列表补充正式目标的证据。根据题名和第一作者相似性推断的链接只作线索，其原始 note 仍在 `discovery.europe_pmc.comments`。
 
-预印本声明的正式版 DOI 见 `published_dois`，正式 PMID 和 PMCID 见 `published_ids`，正式版声明的预印本见 `bibliography.has_preprints`。声明本身不占用目标标识。多条有可靠直接身份的预印本明确指向同一正式 DOI、PMID 或 PMCID 且没有冲突时，即可共用 UUID 和笔记，正式记录取得前仍不能用声明中的标识定位文献。共同发表不能证明预印本互为修订或内容相同。若存在竞争声明、版本冲突或多个已有 UUID，文献库保留原有归属。
+预印本声明的正式版 DOI 见 `published_dois`，正式 PMID 和 PMCID 见 `published_ids`，正式版声明的预印本见 `bibliography.has_preprints`。声明本身不占用目标标识。多条有可靠直接身份的预印本明确指向同一正式 DOI、PMID 或 PMCID 且没有冲突时，即可共用 UUID 和笔记，正式记录取得前仍不能用声明中的标识定位文献。共同发表不能证明预印本互为修订或内容相同。后来取得可靠修订证据时，同一 UUID 下仅合并已核实属于同一预印本的记录。两条声明都指向尚未取得的第三次发布时，仍需核实该次发布的直接身份和角色。若存在竞争声明、版本冲突或多个已有 UUID，文献库保留原有归属。
 
 一条声明可同时给出正式 DOI 和 PMID。同一条 Europe PMC 记录中彼此独立、尚无共同标识的声明在 `discovery.europe_pmc.separate_targets` 中分组保留，核实前不据此归并。若不同声明各自只给其中一项，在同一调查或文献库中有相同来源身份或规范化题名等配对线索时，选入前可按 PMID 定向请求 PubMed EFetch。内部核验不新增 Search。`publication.status` 为 `verified` 表示查回正式记录且自身 DOI 相同，`distinct` 表示两篇预印本对应的正式 DOI 不同。`unresolved` 的 `reason` 区分查询不可用（`efetch_unavailable`）、缺少自身 DOI（`missing_article_doi`）、缺少正式出版角色（`missing_article_role`）和核验未完成（`verification_incomplete`）。关系未决时合格记录可独立收录，日后可能发生 UUID 冲突。角色矛盾或多个已有 UUID 时不自动合并。
 
