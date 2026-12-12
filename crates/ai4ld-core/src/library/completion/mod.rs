@@ -52,6 +52,13 @@ pub struct Refresh {
 }
 
 impl Refresh {
+    fn spellings(&self) -> impl Iterator<Item = &String> {
+        self.reverse
+            .iter()
+            .chain(&self.doi)
+            .chain(&self.openalex_doi)
+    }
+
     fn selectors(&self) -> impl Iterator<Item = (&str, &str, Option<LookupTarget>)> {
         [
             ("crossref", "exact", &self.doi),
@@ -591,24 +598,46 @@ impl Library {
         let paper_id = summary.paper_id;
         let mut next = summary.current.clone();
         while let Some(target) = next {
+            let refresh = match &summary.mode {
+                Mode::Refresh(r) => Some(r),
+                _ => None,
+            };
+            let spellings = || refresh.into_iter().flat_map(Refresh::spellings);
             let mut records: Vec<super::Evidence> = vec![];
-            let mut repeated = vec![];
+            let mut disputed = std::collections::HashSet::new();
             let mut collect = |page: &crossref::Page| {
                 for row in &page.rows {
                     if target.purpose == "reverse"
-                        && row.problem == Some(crossref::Problem::Duplicate)
+                        && matches!(
+                            row.problem,
+                            Some(crossref::Problem::Duplicate | crossref::Problem::UnexpectedDoi)
+                        )
                     {
-                        repeated.push(row.doi.clone());
+                        // A rejected hit may be the same draft claiming a
+                        // different publication under another spelling.
+                        disputed.insert(row.doi.clone());
                     }
                     if let Some(record) = &row.evidence {
                         if target.purpose == "reverse"
                             && let Some(existing) = records.iter().find(|r| r.doi == record.doi)
                         {
-                            if existing.published_dois != record.published_dois {
-                                repeated.push(record.doi.clone());
+                            let targets = |r: &super::Evidence| {
+                                r.published_dois
+                                    .iter()
+                                    .cloned()
+                                    .collect::<std::collections::HashSet<_>>()
+                            };
+                            if targets(existing) != targets(record) {
+                                disputed.insert(record.doi.clone());
                             }
                         } else {
-                            records.push(record.clone());
+                            let mut record = record.clone();
+                            if let Some(doi) = &record.doi {
+                                for raw in spellings() {
+                                    record.discovery.observe_doi(raw, doi);
+                                }
+                            }
+                            records.push(record);
                         }
                     }
                 }
@@ -620,13 +649,9 @@ impl Library {
                         .optional()
                         .map_err(|e| self.problem(e))?;
                     let stored = paper.iter().flat_map(|p| &p.bibliography.doi_spellings);
-                    let requested = match &summary.mode {
-                        Mode::Refresh(refresh) => refresh.reverse.as_slice(),
-                        _ => &[],
-                    };
                     crossref::reverse(
                         doi,
-                        requested.iter().chain(stored),
+                        spellings().chain(stored),
                         client,
                         wait.clone(),
                         collect,
@@ -654,9 +679,13 @@ impl Library {
                 }
             };
             let mut groups = groups;
-            if !repeated.is_empty() && !groups[0].problems.contains(&crossref::Problem::Duplicate) {
-                groups[0].problems.push(crossref::Problem::Duplicate);
-                groups[0].targets[0].status = LookupStatus::Partial;
+            if records.iter().any(|record| disputed.contains(&record.doi)) {
+                if !groups[0].problems.contains(&crossref::Problem::Duplicate) {
+                    groups[0].problems.push(crossref::Problem::Duplicate);
+                }
+                if groups[0].targets[0].status != LookupStatus::Cancelled {
+                    groups[0].targets[0].status = LookupStatus::Partial;
+                }
             }
             let group = &groups[0];
             let tx = db
@@ -684,7 +713,7 @@ impl Library {
                     .find(|(t, _)| t.same_probe(&attempt.target))
             {
                 for record in records {
-                    if repeated.contains(&record.doi) {
+                    if disputed.contains(&record.doi) {
                         continue;
                     }
                     if matches!(attempt.target.key, LookupTarget::OpenAlex(_))
@@ -707,9 +736,7 @@ impl Library {
                         attempt.reject(Problem::InsufficientEvidence);
                         continue;
                     }
-                    let result = record
-                        .apply_to(&tx, paper_id)
-                        .map_err(|e| self.problem(e))?;
+                    let result = record.apply_to(&tx, &paper).map_err(|e| self.problem(e))?;
                     match result {
                         super::Admission::Conflict(conflict) => {
                             attempt.reject(Problem::Conflict(conflict));

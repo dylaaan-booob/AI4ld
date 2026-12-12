@@ -941,3 +941,108 @@ async fn reverse_spelling_variants_share_one_verified_target() {
         old
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn reverse_competing_targets_across_spellings_cannot_bind_the_draft() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let good=br#"{"status":"ok","message-type":"work-list","message":{"total-results":1,"items":[{"DOI":"10.1234/d","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/A"}]}}]}}"#;
+    let wrong=br#"{"status":"ok","message-type":"work-list","message":{"total-results":1,"items":[{"DOI":"10.1234/d","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/b"}],"is-version-of":[{"id-type":"doi","id":"10.1234/a"}]}}]}}"#;
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(200, HIT), (200, good), (200, wrong), (200, OA_EMPTY)],
+    )
+    .await;
+    assert_eq!(done.attempts[1].status, LookupStatus::Partial);
+    assert!(lib.get("10.1234/a").unwrap().preprints.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_reuses_mixed_case_refresh_selectors_once_even_if_exact_returns_lowercase() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let Admission::Created(p) = lib
+        .admit(Publication {
+            title: Some("Article"),
+            doi: Some("10.1234/ab"),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Journal),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let exact=br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/ab","type":"journal-article","title":["Article"]}}"#;
+    let mode = Mode::Refresh(Refresh {
+        doi: vec!["10.1234/Ab".into()],
+        reverse: vec!["10.1234/ab".into()],
+        ..Default::default()
+    });
+    let (done, requests) = probe(
+        &lib,
+        p.paper_id,
+        mode,
+        &[
+            (200, exact),
+            (200, REVERSE_EMPTY),
+            (200, REVERSE_EMPTY),
+            (200, REVERSE_EMPTY),
+        ],
+    )
+    .await;
+    assert_eq!(done.attempts.len(), 2);
+    let filters: Vec<_> = requests
+        .iter()
+        .flat_map(|r| r.query_pairs())
+        .filter(|(k, _)| k == "filter")
+        .map(|(_, v)| v.split("relation.object:").last().unwrap().to_owned())
+        .collect();
+    assert_eq!(filters, ["10.1234/ab", "10.1234/Ab", "10.1234/AB"]);
+    assert!(
+        lib.get("10.1234/ab")
+            .unwrap()
+            .bibliography
+            .doi_spellings
+            .contains(&"10.1234/Ab".to_string())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_keeps_verified_drafts_after_another_spelling_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let good=br#"{"status":"ok","message-type":"work-list","message":{"total-results":1,"items":[{"DOI":"10.1234/d","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/A"}]}}]}}"#;
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[
+            (200, HIT),
+            (403, b""),
+            (200, good),
+            (404, b"Resource not found."),
+            (200, OA_EMPTY),
+            (200, OA_EMPTY),
+        ],
+    )
+    .await;
+    assert_eq!(done.state, State::Partial);
+    assert_eq!(done.attempts[1].status, LookupStatus::Partial);
+    assert!(done.attempts[1].problem.is_some());
+    let saved = lib.get("10.1234/d").unwrap();
+    assert_eq!(saved.paper_id, paper);
+    assert!(
+        !saved
+            .bibliography
+            .coverage
+            .iter()
+            .any(|c| c.lookup.purpose == "reverse")
+    );
+}
