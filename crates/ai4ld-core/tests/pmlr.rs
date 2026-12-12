@@ -31,15 +31,16 @@ fn article(source: &Observation) -> Publication<'_> {
 }
 
 #[test]
-fn publisher_key_and_canonical_article_url_confirm_a_doi_free_paper() {
+fn publisher_key_and_url_preserve_the_publication_date_after_linking_arxiv() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::in_app_dir(dir.path());
     let source = publisher();
+    let published = EventDate::Day(2026, 8, 30);
     let date = PublicationEvent {
-        date: EventDate::Day(2026, 8, 30),
+        date: published,
         raw: "2026/08/30".into(),
         label: "citation_publication_date".into(),
-        kind: EventKind::SourceDate,
+        kind: EventKind::Published,
         native: true,
         revision: None,
         first_version: false,
@@ -66,6 +67,38 @@ fn publisher_key_and_canonical_article_url_confirm_a_doi_free_paper() {
     for key in [KEY, URL, "pmlr:pmlr-v300-hirose26a"] {
         assert_eq!(library.get(key).unwrap(), paper);
     }
+    let standalone = library.get(KEY).unwrap().timeline();
+    assert_eq!(standalone.publication_date, Some(published));
+    assert_eq!(standalone.first_public, Some(published));
+
+    let posted = EventDate::Day(2026, 4, 8);
+    library
+        .admit(Publication {
+            arxiv_claims: &[ArxivClaim::Comment("Accepted at AISTATS 2026".into())],
+            proceedings: Some(proceedings()),
+            source: Some(&Observation {
+                provider: "arxiv".into(),
+                record_id: "2604.07191v1".into(),
+                observed_at: 101,
+            }),
+            metadata: Metadata {
+                dates: &[PublicationEvent {
+                    date: posted,
+                    raw: "2026-04-08".into(),
+                    label: "published".into(),
+                    kind: EventKind::Posted,
+                    native: true,
+                    revision: Some(1),
+                    first_version: true,
+                }],
+                ..Default::default()
+            },
+            ..draft()
+        })
+        .unwrap();
+    let linked = library.get(KEY).unwrap().timeline();
+    assert_eq!(linked.publication_date, Some(published));
+    assert_eq!(linked.first_public, Some(posted));
 }
 
 fn draft() -> Publication<'static> {

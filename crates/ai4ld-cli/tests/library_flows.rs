@@ -32,10 +32,10 @@ fn create(lib: &Library, record: Publication<'_>) -> String {
     paper.paper_id.to_string()
 }
 
-fn prepare_edit<'a>(s: &Sandbox, id: &'a str, text: &str) -> [&'a str; 8] {
-    let base = s.json(".", &["library", "note", "read", id, "--base"]);
-    fs::write(s.path("base.json"), base.to_string()).unwrap();
-    fs::write(s.path("draft.md"), text).unwrap();
+fn prepare_edit<'a>(s: &Sandbox, cwd: &str, id: &'a str, text: &str) -> [&'a str; 8] {
+    let base = s.json(cwd, &["library", "note", "read", id, "--base"]);
+    fs::write(s.path(cwd).join("base.json"), base.to_string()).unwrap();
+    fs::write(s.path(cwd).join("draft.md"), text).unwrap();
     [
         "library",
         "note",
@@ -68,10 +68,10 @@ fn concurrent_promotion_and_note_save_preserve_both_changes() {
         },
     );
     s.failure(".", &["library", "show", DOI], "paper_not_found");
-    let initial = prepare_edit(&s, &id, "原有批注");
+    let initial = prepare_edit(&s, ".", &id, "原有批注");
     assert_eq!(s.json(".", &initial)["status"], "saved");
     let text = "原有批注\n\n复核了附录中的证明。\n";
-    let save = prepare_edit(&s, &id, text);
+    let save = prepare_edit(&s, ".", &id, text);
 
     let exe = env::current_exe().unwrap();
     let mut promotion = s.command(exe.to_str().unwrap(), APP);
@@ -113,7 +113,7 @@ fn late_relation_keeps_each_paper_and_its_own_note() {
         (DOI, &published, "正式版已补齐条件。\n"),
     ];
     for (_, id, text) in papers {
-        let save = prepare_edit(&s, id, text);
+        let save = prepare_edit(&s, ".", id, text);
         assert_eq!(s.json(".", &save)["status"], "saved");
     }
 
@@ -133,4 +133,101 @@ fn late_relation_keeps_each_paper_and_its_own_note() {
             json!({"paper_id": id, "markdown": text})
         );
     }
+}
+
+#[test]
+fn another_project_recovers_the_note_and_first_posting_after_promotion() {
+    use ai4ld_core::library::{EventDate, EventKind, Metadata, Observation, PublicationEvent};
+
+    let s = Sandbox::new();
+    let lib = Library::in_app_dir(&s.path(APP));
+    s.json(".", &["project", "create", "A"]);
+    let a = "Research/A/main";
+    let arxiv = "2401.10001v1";
+    let id = create(
+        &lib,
+        Publication {
+            preprint: Some(NativePreprint::Arxiv(arxiv)),
+            source: Some(&Observation {
+                provider: "arxiv".into(),
+                record_id: arxiv.into(),
+                observed_at: 1710000000000,
+            }),
+            metadata: Metadata {
+                dates: &[PublicationEvent {
+                    date: EventDate::Day(2024, 1, 18),
+                    raw: "2024-01-18".into(),
+                    label: "published".into(),
+                    kind: EventKind::Posted,
+                    native: true,
+                    revision: Some(1),
+                    first_version: true,
+                }],
+                ..Default::default()
+            },
+            ..draft()
+        },
+    );
+    let text = "预印本第 3 页给出了可复用的证明。\n";
+    let save = prepare_edit(&s, a, &id, text);
+    assert_eq!(s.json(a, &save)["status"], "saved");
+
+    s.json(".", &["project", "create", "B"]);
+    let b = "Research/B/main";
+    let formal = Publication {
+        has_preprint: Some("10.48550/arXiv.2401.10001"),
+        source: Some(&Observation {
+            provider: "crossref".into(),
+            record_id: DOI.into(),
+            observed_at: 1750000000000,
+        }),
+        metadata: Metadata {
+            dates: &[PublicationEvent {
+                date: EventDate::Month(2025, 3),
+                raw: "[2025,3]".into(),
+                label: "published-print".into(),
+                kind: EventKind::Published,
+                native: true,
+                revision: None,
+                first_version: false,
+            }],
+            ..Default::default()
+        },
+        ..article()
+    };
+    assert!(matches!(
+        lib.admit(formal).unwrap(),
+        Admission::Promoted { .. }
+    ));
+
+    let detail = s.json(b, &["library", "show", arxiv]);
+    assert_eq!(detail, s.json(b, &["library", "show", DOI]));
+    assert_eq!(detail["paper_id"], id);
+    assert_eq!(detail["title"], "正式版");
+    assert_eq!(
+        detail["bibliography"]["title_source"]["provider"],
+        "crossref"
+    );
+    assert_eq!(
+        s.cli(b, &["library", "note", "read", &id]).stdout,
+        text.as_bytes()
+    );
+
+    let timeline = &detail["timeline"];
+    assert_eq!(timeline["publication_date"], json!({"month": [2025, 3]}));
+    assert_eq!(timeline["first_public"], json!({"day": [2024, 1, 18]}));
+    let selected = timeline["assessments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["first_public"] == "selected")
+        .unwrap();
+    assert_eq!(selected["version"], json!({"arxiv":"2401.10001"}));
+    assert_eq!(selected["publication_date"], "other_version");
+    let index = selected["index"].as_u64().unwrap() as usize;
+    let fact = &detail["preprints"][0]["bibliography"]["dates"][index];
+    assert_eq!(fact["source"]["provider"], "arxiv");
+    assert_eq!(fact["source"]["record_id"], arxiv);
+    assert_eq!(fact["event"]["label"], "published");
+    assert_eq!(fact["event"]["revision"], 1);
 }
