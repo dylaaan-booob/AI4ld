@@ -1,6 +1,7 @@
 use super::Library;
-use crate::{Error, ErrorKind, Result};
+use crate::{Error, ErrorKind, Result, git};
 use rusqlite::{Connection, OptionalExtension};
+use std::fs;
 use uuid::Uuid;
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -42,6 +43,8 @@ pub enum NoteSave {
     NeedsReview {
         current: PaperNote,
         proposed: String,
+        candidate: String,
+        conflicted: bool,
     },
 }
 
@@ -65,13 +68,22 @@ impl Library {
             .because(format!("目标 {id}，基准 {}", base.paper_id)));
         }
         if current.markdown != base.markdown {
-            return Ok(NoteSave::NeedsReview {
-                current,
-                proposed: proposed.to_owned(),
-            });
+            tx.rollback().map_err(|e| self.problem(e))?;
+            return merge_note(current, &base.markdown, proposed);
         }
         if current.markdown == proposed {
             return Ok(NoteSave::Unchanged);
+        }
+        if proposed
+            .lines()
+            .any(|line| matches!(line.trim(), "<<<<<<< Current" | ">>>>>>> Proposed"))
+        {
+            return Err(Error::new(
+                ErrorKind::UnresolvedNoteConflict,
+                "提案仍含合并冲突标记，请解决冲突后再次提交",
+                &self.path,
+            )
+            .because(id));
         }
         tx.execute(
             "UPDATE papers SET note = ?1 WHERE paper_id = ?2",
@@ -81,4 +93,55 @@ impl Library {
         tx.commit().map_err(|e| self.problem(e))?;
         Ok(NoteSave::Saved)
     }
+}
+
+fn merge_note(current: PaperNote, base: &str, proposed: &str) -> Result<NoteSave> {
+    let dir = tempfile::tempdir().map_err(|e| Error::io(&std::env::temp_dir(), e))?;
+    for (name, text) in [
+        ("Current", current.markdown.as_str()),
+        ("Base", base),
+        ("Proposed", proposed),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, text).map_err(|e| Error::io(&path, e))?;
+    }
+    let failure = || {
+        Error::new(
+            ErrorKind::NoteMergeFailed,
+            "Git 无法合并文献笔记，提案未保存",
+            dir.path(),
+        )
+    };
+    let output = git::command(dir.path())
+        .args([
+            "-c",
+            "merge.conflictStyle=merge",
+            "merge-file",
+            "-p",
+            "Current",
+            "Base",
+            "Proposed",
+        ])
+        .output()
+        .map_err(|e| failure().because(e))?;
+    let candidate = String::from_utf8(output.stdout).map_err(|e| failure().because(e))?;
+    // Git returns the conflict count (capped at 127). A failed launcher
+    // can use the same exit codes without producing a conflict block.
+    let conflicted = match output.status.code() {
+        Some(0) => false,
+        Some(1..=127) if candidate.lines().any(|line| line == "<<<<<<< Current") => true,
+        _ => {
+            return Err(failure().because(format!(
+                "{} {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+    };
+    Ok(NoteSave::NeedsReview {
+        current,
+        proposed: proposed.to_owned(),
+        candidate,
+        conflicted,
+    })
 }

@@ -293,7 +293,7 @@ Usage: ai4ld library note [OPTIONS] <COMMAND>
 
 Commands:
   read  输出文献笔记的 Markdown 原文
-  save  按编辑基准保存文献笔记
+  save  按编辑基准保存文献笔记，正文已变化时返回待复核的合并候选
   help  Print this message or the help of the given subcommand(s)
 
 Options:
@@ -333,7 +333,7 @@ Options:
 ## `ai4ld library note save`
 
 ```text
-按编辑基准保存文献笔记
+按编辑基准保存文献笔记，正文已变化时返回待复核的合并候选
 
 Usage: ai4ld library note save [OPTIONS] --base <FILE> --proposed <FILE> <PAPER_ID>
 
@@ -343,7 +343,7 @@ Arguments:
 
 Options:
       --base <FILE>
-          read --base 取得的 JSON 文件
+          read --base 返回的 JSON 对象，或上次待复核结果中的 current 对象
 
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录

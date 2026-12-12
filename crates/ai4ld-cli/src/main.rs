@@ -257,6 +257,8 @@ fn diagnose(level: &str, error: &core::Error) {
         LibraryStore => "library_store_error",
         PaperNotFound => "paper_not_found",
         InvalidNoteBase => "invalid_note_base",
+        UnresolvedNoteConflict => "unresolved_note_conflict",
+        NoteMergeFailed => "note_merge_failed",
         WorkspaceNoteCommitFailed => "workspace_note_commit_failed",
         WorkspaceNoteIgnored => "workspace_note_ignored",
         WorkspaceNoteConflict => "workspace_note_conflict",

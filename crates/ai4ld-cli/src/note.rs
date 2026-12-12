@@ -18,10 +18,10 @@ pub enum Note {
         #[arg(long)]
         base: bool,
     },
-    /// 按编辑基准保存文献笔记
+    /// 按编辑基准保存文献笔记，正文已变化时返回待复核的合并候选
     Save {
         paper_id: Uuid,
-        /// read --base 取得的 JSON 文件
+        /// read --base 返回的 JSON 对象，或上次待复核结果中的 current 对象
         #[arg(long, value_name = "FILE")]
         base: PathBuf,
         /// 编辑后的完整 UTF-8 Markdown 文件

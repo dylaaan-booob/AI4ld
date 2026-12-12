@@ -44,6 +44,8 @@ pub enum ErrorKind {
     LibraryStore,
     PaperNotFound,
     InvalidNoteBase,
+    UnresolvedNoteConflict,
+    NoteMergeFailed,
     InvalidBranchName,
     BranchAlreadyExists,
     InvalidStartPoint,
