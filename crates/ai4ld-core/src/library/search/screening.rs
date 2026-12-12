@@ -457,7 +457,8 @@ impl Library {
             return Ok(None);
         }
         let exact = openalex::Exact::new(std::slice::from_ref(&original.source.record_id), &[])
-            .map_err(|_| self.problem("无效的 Work ID"))?;
+            .map_err(|_| self.problem("无效的 Work ID"))?
+            .for_candidate(original.source_id.clone());
         let mut hit = None;
         let lookup = exact.fetch_progress(client, wait, |page, _| {
             hit = page.rows.first().and_then(|r| r.evidence.clone());
@@ -475,11 +476,17 @@ impl Library {
             res=lookup=>res?,
             e=deleted=>return Err(e),
         };
-        if let Some(problem) = groups[0].problems.first() {
+        // A verified secondary DOI can identify this publication even though
+        // the response cannot establish complete Work coverage.
+        if let Some(problem) = groups[0]
+            .problems
+            .iter()
+            .find(|p| **p != pages::Problem::IncompleteWork)
+        {
             return Ok(Some(*problem));
         }
         let Some(hit) = hit.filter(|e| e.doi.is_some() && same_publication(&original, e)) else {
-            return Ok(None);
+            return Ok(groups[0].problems.first().copied());
         };
         let mut db = self
             .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?

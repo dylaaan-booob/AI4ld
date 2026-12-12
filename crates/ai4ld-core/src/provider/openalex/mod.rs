@@ -12,6 +12,7 @@ use std::{collections::HashSet, time::SystemTime};
 pub struct Exact {
     works: Vec<String>,
     dois: Vec<String>,
+    candidate_source: Option<String>,
 }
 
 pub fn work_id(raw: &str) -> Option<String> {
@@ -86,8 +87,14 @@ impl Exact {
         Ok(Self {
             works: normalize(works, work_id)?,
             dois: normalize(dois, doi)?,
+            candidate_source: None,
         })
     }
+    pub(crate) fn for_candidate(mut self, source: Option<String>) -> Self {
+        self.candidate_source = source;
+        self
+    }
+
     pub fn dois(&self) -> impl Iterator<Item = &String> {
         self.dois.iter()
     }
@@ -174,7 +181,14 @@ impl Exact {
                     let rows = batch
                         .items
                         .iter()
-                        .map(|item| verify(item, &mut group, &mut seen))
+                        .map(|item| {
+                            verify(
+                                item,
+                                &mut group,
+                                &mut seen,
+                                self.candidate_source.as_deref(),
+                            )
+                        })
                         .collect();
                     emit(
                         &Page {
@@ -261,7 +275,12 @@ pub(crate) fn parse(response: super::Response, single: bool) -> Result<Works, Pr
     })
 }
 
-fn verify(item: &Value, group: &mut Group, seen: &mut HashSet<String>) -> Row {
+fn verify(
+    item: &Value,
+    group: &mut Group,
+    seen: &mut HashSet<String>,
+    candidate_source: Option<&str>,
+) -> Row {
     use crate::library::{Lookup, LookupTarget};
     let work = item["id"].as_str().and_then(work_id);
     let top = item["doi"].as_str().and_then(doi);
@@ -317,7 +336,20 @@ fn verify(item: &Value, group: &mut Group, seen: &mut HashSet<String>) -> Row {
             _ => (),
         }
     }
-    let selected = if direct.is_some() { None } else { location };
+    let selected = if let Some(source) = candidate_source {
+        item["locations"].as_array().and_then(|positions| {
+            positions.iter().position(|value| {
+                let p = mapping::position(value);
+                p.source_id.as_deref() == Some(source)
+                    && p.doi.is_some()
+                    && p.version.as_deref() != Some("submittedVersion")
+            })
+        })
+    } else if direct.is_some() {
+        None
+    } else {
+        location
+    };
     if direct.is_none() && selected.is_none() {
         return invalid(group, Problem::UnexpectedWork);
     }

@@ -1131,3 +1131,32 @@ async fn screening_rechecks_live_owners_for_promotion_supplement_and_conflict_in
     assert_eq!(result[2].outcome, Outcome::Supplemented);
     assert_eq!(result[2].paper_id, Some(c));
 }
+
+#[tokio::test]
+async fn screening_verifies_the_unique_conference_position_even_if_the_primary_record_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let rows=records(&lib,s,work_query(),br#"{"meta":{"count":1},"results":[{"id":"W1","title":"Article","authorships":[],"locations_count":1,"primary_location":{"source":{"id":"S1","type":"conference"}},"locations":[{"source":{"id":"S1","type":"conference"}}]}]}"#).await;
+    let id = rows[0].candidate_id.unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, ()) = tokio::join!(
+        lib.verify_candidate(s, id, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply.send(Ok(response(200,br#"{"meta":{"count":1},"results":[{"id":"W1","title":"Article","type":"article","doi":"10.1234/a","authorships":[],"locations_count":2,"primary_location":{"id":"doi:10.1234/a","source":{"type":"journal"}},"locations":[{"id":"doi:10.1234/a","source":{"type":"journal"}},{"doi":"10.1234/b","version":"publishedVersion","source":{"type":"conference","id":"S1"}}]}]}"#))).unwrap();
+        }
+    );
+    assert_eq!(done.unwrap(), None);
+    assert_eq!(lib.candidate(id).unwrap().doi.as_deref(), Some("10.1234/b"));
+    let selected = lib
+        .screen(s, Decision::Selected, &[id])
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        selected[0].paper_id,
+        Some(lib.get("10.1234/b").unwrap().paper_id)
+    );
+    assert!(lib.lookup("10.1234/a").unwrap().is_none());
+}
