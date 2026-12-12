@@ -10,7 +10,8 @@ fi
 repo=$(git rev-parse --show-toplevel)
 commit=$(git rev-parse --verify --end-of-options "$1^{commit}")
 echo "Reviewing ai4ld at $commit" >&2
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/ai4ld-review.XXXXXXXX")
+# Leave room for macOS Unix socket paths under the sample HOME.
+tmp=$(mktemp -d /tmp/ai4ld-review.XXXXXXXX)
 cleanup() {
     # A failed probe can leave a non-empty, read-only sample. Skip symlinks.
     if [ -d "$tmp/samples" ]; then
