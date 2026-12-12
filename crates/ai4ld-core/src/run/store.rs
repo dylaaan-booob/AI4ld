@@ -17,7 +17,7 @@ pub(super) fn root() -> Result<PathBuf> {
         .join("runs"))
 }
 
-pub(super) fn insert(record: &RunResult) -> Result<()> {
+pub(super) fn claim(record: &RunResult) -> Result<bool> {
     let dir = root()?;
     fs::DirBuilder::new()
         .recursive(true)
@@ -32,12 +32,13 @@ pub(super) fn insert(record: &RunResult) -> Result<()> {
     )
     .map_err(|e| problem(&path, e))?;
     let data = serde_json::to_string(record).map_err(|e| problem(&path, e))?;
-    db.execute(
-        "INSERT INTO runs VALUES (?1, ?2)",
-        params![record.status.run_id, data],
-    )
-    .map_err(|e| problem(&path, e))?;
-    Ok(())
+    let inserted = db
+        .execute(
+            "INSERT INTO runs (run_id, record) VALUES (?1, ?2) ON CONFLICT(run_id) DO NOTHING",
+            params![record.status.run_id, data],
+        )
+        .map_err(|e| problem(&path, e))?;
+    Ok(inserted == 1)
 }
 
 pub(super) fn save(record: &RunResult) -> Result<()> {
@@ -63,6 +64,9 @@ pub(super) fn read(id: &str) -> Result<RunResult> {
     if !path.try_exists().map_err(|e| problem(&path, e))? {
         return Err(missing());
     }
+    let id = super::RunId::parse_str(id)
+        .map_err(|_| missing())?
+        .to_string();
     let data: String = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .and_then(|db| {
             db.query_row("SELECT record FROM runs WHERE run_id = ?1", [id], |row| {

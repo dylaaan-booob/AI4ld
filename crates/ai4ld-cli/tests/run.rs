@@ -167,7 +167,7 @@ fn git_status_uses_the_callers_ignore_rules_on_a_reused_service() {
 }
 
 #[test]
-fn invalid_workspace_git_or_store_prevents_program_side_effects() {
+fn invalid_workspace_or_git_prevents_program_side_effects() {
     let s = RunSandbox::new();
     let root = "Research/study/main";
     let reject = |directory, code| {
@@ -206,8 +206,26 @@ fn invalid_workspace_git_or_store_prevents_program_side_effects() {
     reject("copy", "unsupported_repository_layout");
     fs::write(s.path(root).join(".git/index"), "damaged").unwrap();
     reject(root, "git_error");
+}
+
+#[test]
+fn unavailable_run_store_prevents_program_side_effects() {
+    let s = RunSandbox::new();
     fs::write(s.path("Library/Application Support/AI4ld/runs"), "occupied").unwrap();
-    reject("external", "run_store_error");
+    let error = s.failure(
+        "Research/study/main",
+        &[
+            "run",
+            "start",
+            "--",
+            "/bin/sh",
+            "-c",
+            "touch \"$HOME/wrong\"",
+        ],
+        "run_store_error",
+    );
+    assert!(error["run_id"].is_string());
+    assert!(!s.path("wrong").exists());
 }
 
 #[test]

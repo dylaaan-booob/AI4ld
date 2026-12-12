@@ -12,10 +12,11 @@ use std::{
 };
 
 pub use ipc::{SERVICE_MODE, serve};
+pub use uuid::Uuid as RunId;
 
 #[derive(Serialize, Deserialize)]
 struct Submission {
-    run_id: uuid::Uuid,
+    run_id: RunId,
     directory: PathBuf,
     program: String,
     args: Vec<String>,
@@ -23,8 +24,10 @@ struct Submission {
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Receipt {
-    pub run_id: String,
+#[serde(untagged)]
+pub enum Receipt {
+    Existing(Status),
+    Started { run_id: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,15 +56,21 @@ pub struct RunResult {
     #[serde(flatten)]
     pub status: Status,
     pub directory: PathBuf,
+    #[serde(flatten)]
+    pub workspace: Option<RunWorkspace>,
+    pub stdout: PathBuf,
+    pub stderr: PathBuf,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct RunWorkspace {
     pub project: Project,
     pub worktree: Worktree,
     pub has_uncommitted_changes: bool,
     pub has_untracked_files: bool,
-    pub stdout: PathBuf,
-    pub stderr: PathBuf,
     pub git_common_dir: PathBuf,
-    pub program: PathBuf,
-    pub args: Vec<String>,
 }
 
 fn now_ms() -> u64 {
@@ -71,8 +80,13 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-pub fn start(directory: &Path, program: String, args: Vec<String>) -> Result<Report<Receipt>> {
-    let run_id = uuid::Uuid::new_v4();
+pub fn start(
+    directory: &Path,
+    program: String,
+    args: Vec<String>,
+    run_id: Option<RunId>,
+) -> Result<Report<Receipt>> {
+    let run_id = run_id.unwrap_or_else(RunId::new_v4);
     let location = env::current_dir()
         .map_err(|e| Error::io(directory, e))?
         .join(directory);

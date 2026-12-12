@@ -148,7 +148,7 @@ ai4ld -C "$HOME/Documents" project register Thesis --name '概率 研究' --work
 ai4ld -C "$HOME/proof/计算" run start -- /bin/sh ./train.sh '样本 1'
 ```
 
-CLI 在发送前生成 UUID，程序成功启动后返回类似 `{"run_id":"43dc2c03-29da-451e-a066-e2cba8b7ac48"}` 的回执。从任意有效目录使用该标识查询。
+CLI 默认在发送前生成 UUID，程序成功启动后返回类似 `{"run_id":"43dc2c03-29da-451e-a066-e2cba8b7ac48"}` 的回执。从任意有效目录使用该标识查询。
 
 ```sh
 ai4ld run status 43dc2c03-29da-451e-a066-e2cba8b7ac48
@@ -156,7 +156,22 @@ ai4ld run result 43dc2c03-29da-451e-a066-e2cba8b7ac48
 ```
 
 - `status` 返回 `state`（`preparing`、`start_failed`、`running` 或 `finished`），以及已知的记录、启动和退出时间（Unix 毫秒）、程序退出码 `exit_code` 或信号编号 `signal`。成功查询时 CLI 退出 0，即使程序自身以非零状态退出。尚未观察到的结果为 `null`。
-- `result` 还返回实际的 `directory`、`project`、`worktree` 和 `git_common_dir`。启动前记录分支、完整 HEAD、是否有未提交修改 `has_uncommitted_changes` 和是否有未忽略的未跟踪文件 `has_untracked_files`。存在此类文件时两项均为真。该记录不能还原文件内容。缺失或冲突的工作区笔记不阻止启动，收录项目失败仅警告。
+- 工作空间检查完成后，`result` 还返回实际的 `directory`、`project`、`worktree` 和 `git_common_dir`。启动前记录分支、完整 HEAD、是否有未提交修改 `has_uncommitted_changes` 和是否有未忽略的未跟踪文件 `has_untracked_files`。存在此类文件时两项均为真。该记录不能还原文件内容。缺失或冲突的工作区笔记不阻止启动，收录项目失败仅警告。
 - 提交使用调用方环境和普通用户权限。标准输入为 EOF，程序在独立进程组中运行。需要解释 Shell 语法时显式运行 Shell。实际程序、参数和两路输出会保存，请通过环境、凭据存储或合适的文件传递凭据。AI4ld 不把整份环境写入运行记录。
 - Run Store 位于 `~/Library/Application Support/AI4ld/runs/`。SQLite 保存运行记录，`stdout`、`stderr` 分别指向两路日志文件。主进程退出后即可结算。仍持有文件描述符的派生进程可能继续写入日志。
 - 提交失败时 stdout 为空，stderr 诊断附可用的 `run_id`。未形成记录时查询报告 `run_not_found`。程序启动失败报告 `program_start_failed`，可查看已保存的尝试及失败原因。若通信中断，先按已有 ID 查询，避免重复执行。历史查询直接读取 Run Store，服务空闲退出后仍可用。
+
+### 回执丢失后找回原提交
+
+调用方可以在发送之前生成并保存一个全局唯一的 UUID。下面的示例用 `mktemp` 创建独立文件，请记下打印的文件路径。
+
+```sh
+id_file=$(mktemp) && uuidgen > "$id_file" && printf '%s\n' "$id_file" &&
+  ai4ld -C "$HOME/proof/计算" run start --run-id "$(cat "$id_file")" -- /bin/sh ./train.sh '样本 1'
+```
+
+失联后从该文件读出 ID，用 `ai4ld run status "$(cat "$id_file")"` 核查。UUID 的大小写不影响查找。断开连接不会取消提交。若查询时还没有记录，可以用同一 ID 重发提交。
+
+执行服务在检查工作空间之前登记 ID。并发或稍后重提同一 ID 只返回原运行的 `status`，其中 `preparing` 表示仍在准备，尚未确认程序启动。若原尝试启动失败，重提仍以退出码 1 返回原诊断。工作空间检查未完成时，记录中的目录和程序来自提交请求，项目与 Git 信息尚不可用。
+
+重提不会比较或替换目录、程序、参数和环境，也不会再次准备或执行。修正错误后重试或重复相同实验均需使用新 ID。

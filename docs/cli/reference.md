@@ -262,6 +262,9 @@ Options:
 
           [default: .]
 
+      --run-id <UUID>
+          预先保存的 UUID，省略时自动生成。失联后用原 ID 查询或重提，重新执行请换新 ID
+
   -h, --help
           Print help
 ```
@@ -275,7 +278,7 @@ Usage: ai4ld run status [OPTIONS] <RUN_ID>
 
 Arguments:
   <RUN_ID>
-          提交时返回的运行标识
+          提交前保存或提交时返回的运行标识
 
 Options:
   -C, --directory <DIR>
@@ -296,7 +299,7 @@ Usage: ai4ld run result [OPTIONS] <RUN_ID>
 
 Arguments:
   <RUN_ID>
-          提交时返回的运行标识
+          提交前保存或提交时返回的运行标识
 
 Options:
   -C, --directory <DIR>
