@@ -188,11 +188,11 @@ fn invalid_clients_are_disconnected_without_interrupting_an_active_run() {
     let s = RunSandbox::new();
     let script = r#"echo "$$ $PPID" >> "$HOME/pids"; /bin/sleep 1.5; echo done >> "$HOME/effects""#;
     let receipt = s.json(ROOT, &["run", "start", "--", "/bin/bash", "-c", script]);
-    for payload in [
-        &[255][..],
-        &[10, 0, 0],
-        &[10, 0, 64, 0, 1],
-        &[10, 0, 0, 0, 1, b'{'],
+    for frame in [
+        None,
+        Some(&[0, 0][..]),
+        Some(&[0, 64, 0, 1]),
+        Some(&[0, 0, 0, 1, b'{']),
     ] {
         let mut client = UnixStream::connect(s.path(SOCKET)).unwrap();
         client
@@ -201,7 +201,11 @@ fn invalid_clients_are_disconnected_without_interrupting_an_active_run() {
         let mut version = [0];
         client.read_exact(&mut version).unwrap();
         assert_eq!(version, [11]);
-        client.write_all(payload).unwrap();
+        let payload = match frame {
+            None => vec![255],
+            Some(bytes) => [version.as_slice(), bytes].concat(),
+        };
+        client.write_all(&payload).unwrap();
         if payload.len() == 3 {
             client.shutdown(std::net::Shutdown::Write).unwrap();
         }
