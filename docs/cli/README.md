@@ -134,9 +134,28 @@ python3 -c 'import json,sys; sys.stdout.buffer.write(json.load(sys.stdin)["markd
 ai4ld library note save "$id" --base base.json --proposed draft.md
 ```
 
-`save` 以本次工作目录解析两个文件的相对路径，提案应包含完整的 UTF-8 Markdown。返回 JSON 的 `status` 为 `saved` 表示已保存，`unchanged` 表示无需变更。当前正文已偏离基准时返回 `needs_review`，未保存。此时 `current` 包含新的基准和当前原文，`proposed` 保留提案。复核后使用新基准再次提交。三种结果均退出 0。
+`save` 以本次工作目录解析两个文件的相对路径，提案应包含完整的 UTF-8 Markdown。命令退出 0 时，先检查 JSON 中的 `status`。
 
-基准无法读取、格式错误或属于另一篇文献时，命令退出 1，报告 `invalid_note_base` 和重新读取方式。目标已不存在时报告 `paper_not_found`，不会重新创建。
+| status | 保存结果 |
+|---|---|
+| `saved` | 已保存提案。 |
+| `unchanged` | 提案与当前笔记相同，无需变更。 |
+| `needs_review` | 当前正文已偏离编辑基准，提案和候选均未保存。 |
+
+收到 `needs_review` 时，`current` 是新的编辑基准，包含 UUID 和生成候选时的完整正文。`proposed` 保留原提案，`candidate` 是系统 Git 对当前正文、旧基准和提案的三方合并结果。`conflicted` 为 `true` 时，解决 `<<<<<<< Current` 和 `>>>>>>> Proposed` 之间的文本冲突，移除冲突标记。即使 `conflicted` 为 `false`，发起修改的外部 AI 也应结合最新正文复核科研语义。
+
+假设已将待复核结果保存在 `review.json`，可提取其中的 `current` 和 `candidate` 分别作为新基准和草稿。
+
+```sh
+python3 -c 'import json,sys; json.dump(json.load(sys.stdin)["current"], sys.stdout)' < review.json > latest.json
+python3 -c 'import json,sys; sys.stdout.buffer.write(json.load(sys.stdin)["candidate"].encode())' < review.json > merged.md
+# 复核并编辑 merged.md 后再次提交
+ai4ld library note save "$id" --base latest.json --proposed merged.md
+```
+
+再次提交时仍会核对目标和基准。若有人在合并或复核期间修改了笔记，按新返回的 `needs_review` 继续协调。目标已不存在时报告 `paper_not_found`，不会重新创建。
+
+基准无法读取、格式错误或属于另一篇文献时，命令报告 `invalid_note_base` 和重新读取方式。保存的提案中残留上述起止标记行时报告 `unresolved_note_conflict`。Git 无法执行合并时报告 `note_merge_failed`。以上业务失败均退出 1，stdout 为空。
 
 ## 结果和诊断
 

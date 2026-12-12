@@ -98,16 +98,7 @@ fn an_unusable_base_reports_how_to_reread_the_target_and_never_writes() {
     let s = Sandbox::new();
     let id = admit(&s, "10.1234/abc");
     let other = admit(&s, "10.1234/other");
-    let save = [
-        "library",
-        "note",
-        "save",
-        &id,
-        "--base",
-        "base.json",
-        "--proposed",
-        "draft.md",
-    ];
+    let save = save_args(&id);
     s.expect_exit(".", &save[..6], 2);
     fs::write(s.path("draft.md"), "提案").unwrap();
     let reread = format!("ai4ld library note read {id} --base");
@@ -193,4 +184,167 @@ fn independent_projects_and_old_commits_refer_to_the_same_live_note() {
         s.json(".", &read),
         json!({"paper_id":id,"markdown":"复核后\n"})
     );
+}
+
+fn save_args(id: &str) -> [&str; 8] {
+    [
+        "library",
+        "note",
+        "save",
+        id,
+        "--base",
+        "base.json",
+        "--proposed",
+        "draft.md",
+    ]
+}
+
+fn submit(s: &Sandbox, id: &str, base: &serde_json::Value, text: &str) -> serde_json::Value {
+    fs::write(s.path("base.json"), base.to_string()).unwrap();
+    fs::write(s.path("draft.md"), text).unwrap();
+    s.json(".", &save_args(id))
+}
+
+#[test]
+fn clean_merge_needs_review_and_a_third_edit_requires_another_review() {
+    let s = Sandbox::new();
+    let id = admit(&s, "10.1234/abc");
+    let read = ["library", "note", "read", &id, "--base"];
+    let empty = s.json(".", &read);
+    let original = "假设\r\n\r\n实验\r\n\r\n结果";
+    assert_eq!(submit(&s, &id, &empty, original)["status"], "saved");
+    let base = s.json(".", &read);
+    let first = "新假设\r\n\r\n实验\r\n\r\n结果";
+    assert_eq!(submit(&s, &id, &base, first)["status"], "saved");
+    let proposed = "假设\r\n\r\n实验\r\n\r\n新结果";
+    let candidate = "新假设\r\n\r\n实验\r\n\r\n新结果";
+    let review = submit(&s, &id, &base, proposed);
+    assert_eq!(
+        review,
+        json!({
+            "status":"needs_review", "current":{"paper_id":id, "markdown":first},
+            "proposed": proposed, "candidate":candidate, "conflicted":false
+        })
+    );
+    assert_eq!(s.json(".", &read), review["current"]);
+    let third = "新假设\r\n\r\n新实验\r\n\r\n结果";
+    assert_eq!(
+        submit(&s, &id, &review["current"], third)["status"],
+        "saved"
+    );
+    let next = submit(&s, &id, &review["current"], candidate);
+    let combined = "新假设\r\n\r\n新实验\r\n\r\n新结果";
+    assert_eq!(next["status"], "needs_review");
+    assert_eq!(next["candidate"], combined);
+    assert_eq!(next["current"]["markdown"], third);
+    assert_eq!(s.json(".", &read), next["current"]);
+    assert_eq!(
+        submit(&s, &id, &next["current"], combined)["status"],
+        "saved"
+    );
+    assert_eq!(s.json(".", &read)["markdown"], combined);
+}
+
+#[test]
+fn conflicting_paragraphs_return_a_candidate_for_resolution() {
+    let s = Sandbox::new();
+    let id = admit(&s, "10.1234/abc");
+    let read = ["library", "note", "read", &id, "--base"];
+    let empty = s.json(".", &read);
+    let original = "样本 A\n\n第1段\n第2段\n第3段\n\n结论 A\n\n";
+    submit(&s, &id, &empty, original);
+    let base = s.json(".", &read);
+    let first = "样本 B\n\n第1段\n第2段\n第3段\n\n结论 B\n\n";
+    submit(&s, &id, &base, first);
+    let proposed = "样本 C\n\n第1段\n第2段\n第3段\n\n结论 C\n\n";
+    let review = submit(&s, &id, &base, proposed);
+    assert_eq!(
+        review,
+        json!({
+            "status":"needs_review", "current":{"paper_id":id, "markdown":first},
+            "proposed": proposed, "conflicted":true,
+            "candidate":"<<<<<<< Current\n样本 B\n=======\n样本 C\n>>>>>>> Proposed\n\n第1段\n第2段\n第3段\n\n<<<<<<< Current\n结论 B\n=======\n结论 C\n>>>>>>> Proposed\n\n"
+        })
+    );
+    assert_eq!(s.json(".", &read), review["current"]);
+    fs::write(s.path("base.json"), review["current"].to_string()).unwrap();
+    fs::write(s.path("draft.md"), review["candidate"].as_str().unwrap()).unwrap();
+    s.failure(".", &save_args(&id), "unresolved_note_conflict");
+    assert_eq!(s.json(".", &read), review["current"]);
+    let resolved = "分别讨论样本 B 和 C\n\n";
+    assert_eq!(
+        submit(&s, &id, &review["current"], resolved)["status"],
+        "saved"
+    );
+    assert_eq!(s.json(".", &read)["markdown"], resolved);
+}
+
+#[test]
+fn a_failed_merge_tool_does_not_report_a_conflict_or_save() {
+    let s = Sandbox::new();
+    let id = admit(&s, "10.1234/abc");
+    let read = ["library", "note", "read", &id, "--base"];
+    let base = s.json(".", &read);
+    submit(&s, &id, &base, "Current");
+    let latest = s.json(".", &read);
+    let save = save_args(&id);
+    fs::write(s.path("draft.md"), "提案").unwrap();
+    fs::create_dir(s.path("bin")).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/false", s.path("bin/git")).unwrap();
+    let out = s
+        .command(env!("CARGO_BIN_EXE_ai4ld"), ".")
+        .env("PATH", s.path("bin"))
+        .args(save)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "note_merge_failed");
+    fs::write(s.path("draft.md"), "Git 遇到二进制内容\0").unwrap();
+    s.failure(".", &save, "note_merge_failed");
+    assert_eq!(s.json(".", &read), latest);
+}
+
+#[test]
+fn another_writer_can_save_while_git_runs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let s = Sandbox::new();
+    let id = admit(&s, "10.1234/abc");
+    let read = ["library", "note", "read", &id, "--base"];
+    let empty = s.json(".", &read);
+    submit(&s, &id, &empty, "第一稿");
+    fs::write(s.path("latest.json"), s.cli(".", &read).stdout).unwrap();
+    fs::write(s.path("draft.md"), "并发提案").unwrap();
+    fs::write(s.path("third.md"), "第三人的修改").unwrap();
+    // Complete a second CLI write before letting system Git finish the merge.
+    let wrapper = s.path("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -e
+export PATH="$SYSTEM_PATH"
+"$CLI" -C "$HOME" library note save "$PAPER" --base latest.json --proposed third.md > "$HOME/result"
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = s
+        .command(env!("CARGO_BIN_EXE_ai4ld"), ".")
+        .env("PATH", s.path(""))
+        .env("SYSTEM_PATH", std::env::var_os("PATH").unwrap())
+        .env("CLI", env!("CARGO_BIN_EXE_ai4ld"))
+        .env("PAPER", &id)
+        .args(save_args(&id))
+        .output()
+        .unwrap();
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let review: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(review["status"], "needs_review");
+    assert_eq!(s.json(".", &read)["markdown"], "第三人的修改");
+    let next = submit(&s, &id, &review["current"], "已复核");
+    assert_eq!(next["status"], "needs_review");
+    assert_eq!(next["current"]["markdown"], "第三人的修改");
 }
