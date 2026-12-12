@@ -656,3 +656,98 @@ fn a_different_named_preprint_blocks_the_cross_check_in_either_order() {
         assert!(library.get(KEY).unwrap().preprints.is_empty());
     }
 }
+
+#[test]
+fn adding_a_pmlr_key_to_an_article_already_linked_to_arxiv_requires_proof() {
+    let source = publisher();
+    for formal_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::in_app_dir(dir.path());
+        let generic = Publication {
+            title: Some(TITLE),
+            authors: AUTHORS,
+            wos: Some("WOS:101"),
+            has_preprint: Some("2604.07191"),
+            ..Default::default()
+        };
+        let claims = [ArxivClaim::Comment("AISTATS 2026".into())];
+        let draft = Publication {
+            arxiv_claims: &claims,
+            ..draft()
+        };
+        let (first, second) = if formal_first {
+            (generic, draft)
+        } else {
+            (draft, generic)
+        };
+        library.admit(first).unwrap();
+        library.admit(second).unwrap();
+        let linked = library.get("WOS:101").unwrap();
+        assert_eq!(library.get("2604.07191").unwrap(), linked);
+        let late = Publication {
+            wos: generic.wos,
+            ..article(&source)
+        };
+        assert!(matches!(
+            library.match_record(late).unwrap(),
+            RecordMatch::Conflict(_)
+        ));
+        assert!(matches!(
+            library.admit(late).unwrap(),
+            Admission::Conflict(_)
+        ));
+        assert!(library.lookup(KEY).unwrap().is_none());
+        assert_eq!(library.get("WOS:101").unwrap(), linked);
+        let verified = Publication {
+            proceedings: Some(proceedings()),
+            ..late
+        };
+        assert!(matches!(
+            library.admit(verified).unwrap(),
+            Admission::Supplemented { .. }
+        ));
+        let saved = library.get(KEY).unwrap();
+        assert_eq!(saved.paper_id, linked.paper_id);
+        assert_eq!(
+            saved
+                .bibliography
+                .conference_match
+                .as_ref()
+                .unwrap()
+                .article,
+            Identifier::Pmlr(KEY.into())
+        );
+    }
+}
+
+#[test]
+fn a_late_pmlr_key_must_match_the_archived_arxiv_byline() {
+    let source = publisher();
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::in_app_dir(dir.path());
+    let generic = Publication {
+        title: Some(TITLE),
+        authors: AUTHORS,
+        wos: Some("WOS:101"),
+        has_preprint: Some("2604.07191"),
+        ..Default::default()
+    };
+    library.admit(generic).unwrap();
+    library
+        .admit(Publication {
+            authors: &[AUTHORS[1], AUTHORS[0], AUTHORS[2]],
+            arxiv_claims: &[ArxivClaim::Comment("AISTATS 2026".into())],
+            ..draft()
+        })
+        .unwrap();
+    let late = Publication {
+        wos: generic.wos,
+        proceedings: Some(proceedings()),
+        ..article(&source)
+    };
+    assert!(matches!(
+        library.admit(late).unwrap(),
+        Admission::Conflict(_)
+    ));
+    assert!(library.lookup(KEY).unwrap().is_none());
+}

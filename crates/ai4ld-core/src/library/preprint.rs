@@ -277,12 +277,14 @@ pub(super) fn supplement(
         }
         (saved, changed)
     } else {
-        (
-            paper
-                .preprints
-                .push_mut(incoming.expect("new native family")),
-            true,
-        )
+        let mut family = incoming.expect("new native family");
+        if !archived {
+            extend(
+                &mut family.direct_identifiers,
+                paper.direct_identifiers.iter().cloned(),
+            );
+        }
+        (paper.preprints.push_mut(family), true)
     };
     if archived {
         if saved.title.is_none() {

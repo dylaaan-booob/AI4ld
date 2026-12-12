@@ -452,3 +452,31 @@ fn incompatible_arxiv_family_and_datacite_doi_report_both_claims() {
     assert_eq!(library.get("2301.01001").unwrap(), a);
     assert_eq!(library.get("2301.01002").unwrap(), b);
 }
+
+#[test]
+fn a_shared_doi_cannot_transfer_revisions_between_rxiv_platforms() {
+    let app = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(app.path());
+    let doi = "10.1101/2024.01.02.123456";
+    let original = Publication {
+        title: Some("Sample"),
+        preprint: Some(NativePreprint::Biorxiv {
+            doi,
+            version: Some("1"),
+        }),
+        ..Default::default()
+    };
+    let Admission::Created(paper) = lib.admit(original).unwrap() else {
+        panic!()
+    };
+    let wrong = Publication {
+        preprint: Some(NativePreprint::Medrxiv {
+            doi,
+            version: Some("2"),
+        }),
+        ..original
+    };
+    assert!(matches!(lib.admit(wrong).unwrap(), Admission::Conflict(_)));
+    assert_eq!(lib.get(doi).unwrap(), paper);
+    assert!(lib.lookup(&format!("medrxiv:{doi}")).unwrap().is_none());
+}

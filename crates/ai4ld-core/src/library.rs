@@ -206,7 +206,7 @@ impl Library {
         };
         let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
         pmlr::verify(&tx, record)
-            .and_then(|proof| resolve(&tx, ids, record, proof.as_ref()))
+            .and_then(|proof| resolve(&tx, ids, record, proof.as_ref(), None))
             .map_err(|e| self.problem(e))
     }
 
@@ -336,20 +336,10 @@ fn admit_record(
     target: Option<Uuid>,
 ) -> rusqlite::Result<Admission> {
     let proof = pmlr::verify(db, record)?;
-    match resolve(db, ids.clone(), record, proof.as_ref())? {
+    match resolve(db, ids.clone(), record, proof.as_ref(), target)? {
         RecordMatch::CluesOnly => Ok(Admission::InsufficientEvidence),
         RecordMatch::Conflict(conflict) => Ok(Admission::Conflict(conflict)),
         RecordMatch::Matched(mut paper) => {
-            if target.is_some_and(|target| target != paper.paper_id) {
-                let owners = ids
-                    .into_iter()
-                    .map(|key| Ok((key.clone(), owner(db, &key)?)))
-                    .collect::<rusqlite::Result<_>>()?;
-                return Ok(Admission::Conflict(IdentityConflict {
-                    reason: ConflictReason::TargetMismatch,
-                    owners,
-                }));
-            }
             let promoted =
                 paper.is_preprint() && !ids.iter().any(|id| paper.direct_identifiers.contains(id));
             if promoted {
@@ -478,9 +468,16 @@ fn owner(db: &Connection, identity: &Identifier) -> rusqlite::Result<Option<Uuid
 }
 
 fn incompatible(a: &Identifier, b: &Identifier) -> bool {
+    let platform_id = |id: &Identifier| {
+        matches!(
+            id,
+            Identifier::Arxiv(_) | Identifier::Biorxiv(_) | Identifier::Medrxiv(_)
+        )
+    };
     a != b
         && !(preprint::is_ppr(a) && preprint::is_ppr(b))
-        && std::mem::discriminant(a) == std::mem::discriminant(b)
+        && ((platform_id(a) && platform_id(b))
+            || std::mem::discriminant(a) == std::mem::discriminant(b))
 }
 
 fn inconsistent(ids: &[Identifier]) -> bool {
@@ -504,7 +501,11 @@ fn resolve(
     ids: Vec<Identifier>,
     record: Publication<'_>,
     proof: Option<&ConferenceMatch>,
+    target: Option<Uuid>,
 ) -> rusqlite::Result<RecordMatch> {
+    if ids.is_empty() {
+        return Ok(RecordMatch::CluesOnly);
+    }
     let publication_type = record.metadata.publication_type;
     let mut owners: Vec<_> = ids
         .iter()
@@ -541,20 +542,20 @@ fn resolve(
             owners.push((target.clone(), Some(related)));
         }
     }
+    // A native family can also collide with an earlier claim naming its DOI as formal.
     let mut candidates = db.prepare(
-        "SELECT source,paper_id FROM version_targets WHERE target=?1 AND toward_preprint=?2",
+        "SELECT source,paper_id,toward_preprint FROM version_targets
+         WHERE target=?1 AND (toward_preprint=0 OR ?2)",
     )?;
     for key in &ids {
         for result in candidates.query_map(params![key, draft.is_some()], |r| {
-            Ok((r.get(0)?, Some(r.get(1)?)))
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, bool>(2)?))
         })? {
-            let candidate = result?;
-            if let Some(id) = candidate.1
-                && draft.is_some()
-                && read_paper(db, id)?.has_pmlr_identity()
-            {
+            let (source, id, toward_preprint) = result?;
+            if toward_preprint && read_paper(db, id)?.has_pmlr_identity() {
                 continue;
             }
+            let candidate = (source, Some(id));
             if !owners.contains(&candidate) {
                 owners.push(candidate);
             }
@@ -577,11 +578,21 @@ fn resolve(
         .preprints
         .iter()
         .find(|f| f.direct_identifiers.iter().any(|k| ids.contains(k)));
-    let incoming_preprint = draft.is_some() || family.is_some();
-    let formal_ids = paper.formal_ids().collect::<Vec<_>>();
+    let current_preprint = paper.is_preprint();
+    let direct_hit = ids.iter().any(|key| paper.direct_identifiers.contains(key));
+    let incoming_preprint = draft.is_some() || family.is_some() || (current_preprint && direct_hit);
+    let formal_ids: Vec<_> = paper
+        .direct_identifiers
+        .iter()
+        .filter(|id| !current_preprint && paper.family_of(id).is_none())
+        .collect();
     let formal_hit = formal_ids.iter().any(|key| ids.contains(key));
-    if ((incoming_preprint || !targets.is_empty()) && formal_hit)
-        || targets.iter().any(|key| paper.family_of(key).is_some())
+    if !paper.verified_pmlr_links(&ids, proof)
+        || ((incoming_preprint || !targets.is_empty()) && formal_hit)
+        || (current_preprint && paper.preprints.is_empty() && !direct_hit)
+        || targets
+            .iter()
+            .any(|key| paper.direct_identifiers.contains(key) && !formal_ids.contains(&key))
         || reverse
             .as_ref()
             .is_some_and(|key| incoming_preprint || formal_ids.contains(&key))
@@ -595,13 +606,13 @@ fn resolve(
             owners,
         }));
     }
-    let unconfirmed_formal = !incoming_preprint && !paper.is_preprint() && !formal_hit;
+    let unconfirmed_formal = !incoming_preprint && !current_preprint && !formal_hit;
     let mut competing = unconfirmed_formal;
     for key in targets
         .iter()
         .chain(paper.preprints.iter().flat_map(|p| &p.published_dois))
     {
-        if (incoming_preprint && paper.is_preprint())
+        if (incoming_preprint && current_preprint && !ids.contains(key))
             || formal_ids.contains(&key)
             || (!incoming_preprint && ids.contains(key))
         {
@@ -625,7 +636,9 @@ fn resolve(
     }
     let before = owners.len();
     for saved in &paper.direct_identifiers {
-        if (draft.is_some() && family.is_none()) || paper.family_of(saved) != family {
+        if (draft.is_some() && family.is_none() && !current_preprint)
+            || paper.family_of(saved) != family
+        {
             continue;
         }
         if !ids.contains(saved) && ids.iter().any(|claim| incompatible(claim, saved)) {
@@ -657,10 +670,26 @@ fn resolve(
             owners,
         }));
     }
+    if target.is_some_and(|target| target != id) {
+        return Ok(RecordMatch::Conflict(IdentityConflict {
+            reason: ConflictReason::TargetMismatch,
+            owners,
+        }));
+    }
     Ok(RecordMatch::Matched(paper))
 }
 
 impl Paper {
+    fn verified_pmlr_links(&self, ids: &[Identifier], proof: Option<&ConferenceMatch>) -> bool {
+        let all = self.direct_identifiers.iter().chain(ids);
+        let Some(article) = all.clone().find(|id| matches!(id, Identifier::Pmlr(_))) else {
+            return true;
+        };
+        let proof = proof.or(self.bibliography.conference_match.as_ref());
+        all.filter(|id| matches!(id, Identifier::Arxiv(_)))
+            .all(|arxiv| proof.is_some_and(|p| &p.article == article && &p.arxiv == arxiv))
+    }
+
     fn has_pmlr_identity(&self) -> bool {
         self.direct_identifiers
             .iter()
@@ -673,14 +702,14 @@ impl Paper {
             .find(|family| family.direct_identifiers.contains(key))
     }
 
-    fn formal_ids(&self) -> impl Iterator<Item = &Identifier> {
-        self.direct_identifiers
-            .iter()
-            .filter(|key| self.family_of(key).is_none())
-    }
-
     fn is_preprint(&self) -> bool {
         self.family_of(&self.primary_identity).is_some()
+            || (self.preprints.is_empty()
+                && self
+                    .bibliography
+                    .publication_type
+                    .as_ref()
+                    .is_some_and(|fact| fact.value == PublicationType::Preprint))
     }
 
     fn promote(

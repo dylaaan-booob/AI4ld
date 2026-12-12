@@ -457,3 +457,166 @@ fn a_native_claim_on_an_existing_preprint_doi_is_checked_even_without_platform_f
     assert!(matches!(lib.admit(rival).unwrap(), Admission::Conflict(_)));
     assert_eq!(lib.get("10.1101/123456").unwrap(), paper);
 }
+
+#[test]
+fn a_reverse_link_without_a_direct_identity_cannot_promote_a_paper() {
+    let app = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(app.path());
+    let original = create(&lib, draft());
+    let link = Publication {
+        title: article().title,
+        has_preprint: Some("2401.10001"),
+        ..Default::default()
+    };
+    assert_eq!(lib.match_record(link).unwrap(), RecordMatch::CluesOnly);
+    assert_eq!(
+        lib.complete(original.paper_id, link).unwrap(),
+        Admission::InsufficientEvidence
+    );
+    assert_eq!(lib.get("2401.10001").unwrap(), original);
+}
+
+#[test]
+fn a_misdirected_completion_reports_the_owner_of_the_publication_claim() {
+    let app = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(app.path());
+    let published = create(&lib, article());
+    let other = create(
+        &lib,
+        Publication {
+            doi: Some("10.1234/other"),
+            ..article()
+        },
+    );
+    let evidence = Publication {
+        published_doi: article().doi,
+        ..draft()
+    };
+    let Admission::Conflict(conflict) = lib.complete(other.paper_id, evidence).unwrap() else {
+        panic!()
+    };
+    assert_eq!(conflict.reason, ConflictReason::TargetMismatch);
+    assert!(
+        conflict
+            .owners
+            .contains(&(published.primary_identity.clone(), Some(published.paper_id)))
+    );
+    assert_eq!(lib.get("10.1234/published").unwrap(), published);
+    assert_eq!(lib.get("10.1234/other").unwrap(), other);
+}
+
+#[test]
+fn a_partial_preprint_alias_cannot_claim_the_declared_formal_doi() {
+    let app = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(app.path());
+    let original = create(
+        &lib,
+        Publication {
+            wos: Some("WOS:101"),
+            published_doi: article().doi,
+            title: draft().title,
+            preprint: draft().preprint,
+            ..Default::default()
+        },
+    );
+    let mixed = Publication {
+        wos: Some("WOS:101"),
+        doi: article().doi,
+        ..Default::default()
+    };
+    assert!(matches!(
+        lib.match_record(mixed).unwrap(),
+        RecordMatch::Conflict(_)
+    ));
+    assert!(matches!(lib.admit(mixed).unwrap(), Admission::Conflict(_)));
+    assert_eq!(lib.get("WOS:101").unwrap(), original);
+    assert!(lib.lookup("10.1234/published").unwrap().is_none());
+}
+
+fn doi_preprint() -> Publication<'static> {
+    Publication {
+        title: Some("Working paper"),
+        doi: Some("10.1101/123456"),
+        wos: Some("WOS:101"),
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Preprint),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_preprint_identified_by_doi_can_gain_its_native_family_and_promote() {
+    let app = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(app.path());
+    let original = create(&lib, doi_preprint());
+    let native = Publication {
+        preprint: Some(NativePreprint::Biorxiv {
+            doi: "10.1101/123456",
+            version: Some("2"),
+        }),
+        published_doi: article().doi,
+        ..Default::default()
+    };
+    let Admission::Supplemented { paper, .. } = lib.complete(original.paper_id, native).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        paper.preprints[0].family,
+        Identifier::Biorxiv("10.1101/123456".into())
+    );
+    assert_eq!(paper.preprints[0].revisions[0].version, "v2");
+    let Admission::Promoted { paper, .. } = lib.admit(article()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(paper.paper_id, original.paper_id);
+    assert_eq!(paper.preprints[0].bibliography, original.bibliography);
+    for id in &original.direct_identifiers {
+        assert!(paper.preprints[0].direct_identifiers.contains(id));
+    }
+    assert_eq!(lib.get("biorxiv:10.1101/123456").unwrap(), paper);
+}
+
+#[test]
+fn a_preprint_doi_cannot_also_be_a_formal_target_in_either_order() {
+    let native = Publication {
+        preprint: Some(NativePreprint::Biorxiv {
+            doi: "10.1101/123456",
+            version: Some("1"),
+        }),
+        ..doi_preprint()
+    };
+    let claim = Publication {
+        published_doi: doi_preprint().doi,
+        ..draft()
+    };
+    for (first, second) in [
+        (doi_preprint(), claim),
+        (claim, doi_preprint()),
+        (claim, native),
+    ] {
+        let app = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(app.path());
+        let original = create(&lib, first);
+        assert!(matches!(lib.admit(second).unwrap(), Admission::Conflict(_)));
+        assert_eq!(lib.get(&original.paper_id.to_string()).unwrap(), original);
+        assert_eq!(lib.list().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_new_native_family_cannot_publish_under_its_existing_preprint_doi() {
+    let app = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(app.path());
+    let original = create(&lib, doi_preprint());
+    let record = Publication {
+        preprint: draft().preprint,
+        wos: doi_preprint().wos,
+        published_doi: doi_preprint().doi,
+        ..Default::default()
+    };
+    assert!(matches!(lib.admit(record).unwrap(), Admission::Conflict(_)));
+    assert_eq!(lib.get("10.1101/123456").unwrap(), original);
+}

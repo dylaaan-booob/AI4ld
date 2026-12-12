@@ -193,23 +193,27 @@ pub(super) fn verify(
     {
         return Ok(None);
     }
-    if normalized(record.title.unwrap()) != normalized(&saved.title)
-        || !saved
-            .bibliography
-            .authors
-            .as_ref()
-            .is_some_and(|a| byline(&a.value) == byline(record.authors))
-    {
-        return Ok(None);
-    }
-    let (conference, claims) = if formal {
+    let (conference, claims, title, book) = if formal {
         let Some(draft) = saved.family_of(&proof.arxiv) else {
             return Ok(None);
         };
         if !draft.published_dois.is_empty() {
             return Ok(None);
         }
-        (record.metadata.source_name, draft.arxiv_claims.clone())
+        let (title, book) = if saved.is_preprint() {
+            (saved.title.as_str(), &saved.bibliography)
+        } else {
+            (
+                draft.title.as_deref().unwrap_or_default(),
+                &draft.bibliography,
+            )
+        };
+        (
+            record.metadata.source_name,
+            draft.arxiv_claims.clone(),
+            title,
+            book,
+        )
     } else {
         if !matches!(record.preprint, Some(super::NativePreprint::Arxiv(_)))
             || !record
@@ -235,11 +239,16 @@ pub(super) fn verify(
                 .as_ref()
                 .map(|f| f.value.as_str()),
             claims,
+            saved.title.as_str(),
+            &saved.bibliography,
         )
     };
-    Ok(
-        (conference.is_some_and(|name| normalized(name) == normalized(&proof.conference))
-            && proof.declared(&claims))
-        .then_some(proof),
-    )
+    Ok((normalized(record.title.unwrap()) == normalized(title)
+        && book
+            .authors
+            .as_ref()
+            .is_some_and(|a| byline(&a.value) == byline(record.authors))
+        && conference.is_some_and(|name| normalized(name) == normalized(&proof.conference))
+        && proof.declared(&claims))
+    .then_some(proof))
 }

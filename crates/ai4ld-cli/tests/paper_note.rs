@@ -307,10 +307,35 @@ fn a_failed_merge_tool_does_not_report_a_conflict_or_save() {
     assert_eq!(s.json(".", &read), latest);
 }
 
-#[test]
-fn another_writer_can_save_while_git_runs() {
+fn save_with_concurrent_cli(s: &Sandbox, id: &str, action: &str) -> std::process::Command {
     use std::os::unix::fs::PermissionsExt;
 
+    let wrapper = s.path("git");
+    fs::write(
+        &wrapper,
+        format!(
+            r#"#!/bin/sh
+set -e
+export PATH="$SYSTEM_PATH"
+"$CLI" -C "$HOME" {action} > "$HOME/result"
+exec git "$@"
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut command = s.command(env!("CARGO_BIN_EXE_ai4ld"), ".");
+    command
+        .env("PATH", s.path(""))
+        .env("SYSTEM_PATH", std::env::var_os("PATH").unwrap())
+        .env("CLI", env!("CARGO_BIN_EXE_ai4ld"))
+        .env("PAPER", id)
+        .args(save_args(id));
+    command
+}
+
+#[test]
+fn another_writer_can_save_while_git_runs() {
     let s = Sandbox::new();
     let id = admit(&s, "10.1234/abc");
     let read = ["library", "note", "read", &id, "--base"];
@@ -320,27 +345,13 @@ fn another_writer_can_save_while_git_runs() {
     fs::write(s.path("draft.md"), "并发提案").unwrap();
     fs::write(s.path("third.md"), "第三人的修改").unwrap();
     // Complete a second CLI write before letting system Git finish the merge.
-    let wrapper = s.path("git");
-    fs::write(
-        &wrapper,
-        r#"#!/bin/sh
-set -e
-export PATH="$SYSTEM_PATH"
-"$CLI" -C "$HOME" library note save "$PAPER" --base latest.json --proposed third.md > "$HOME/result"
-exec git "$@"
-"#,
+    let out = save_with_concurrent_cli(
+        &s,
+        &id,
+        r#"library note save "$PAPER" --base latest.json --proposed third.md"#,
     )
+    .output()
     .unwrap();
-    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o700)).unwrap();
-    let out = s
-        .command(env!("CARGO_BIN_EXE_ai4ld"), ".")
-        .env("PATH", s.path(""))
-        .env("SYSTEM_PATH", std::env::var_os("PATH").unwrap())
-        .env("CLI", env!("CARGO_BIN_EXE_ai4ld"))
-        .env("PAPER", &id)
-        .args(save_args(&id))
-        .output()
-        .unwrap();
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
     let review: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(review["status"], "needs_review");
@@ -443,8 +454,6 @@ fn a_later_note_write_requires_authorization_again_even_if_text_was_restored() {
 
 #[test]
 fn deletion_during_merge_prevents_reviewed_candidates_from_recreating_the_note() {
-    use std::os::unix::fs::PermissionsExt;
-
     let s = Sandbox::new();
     let id = admit(&s, "10.1234/abc");
     let read = ["library", "note", "read", &id, "--base"];
@@ -456,28 +465,14 @@ fn deletion_during_merge_prevents_reviewed_candidates_from_recreating_the_note()
     fs::write(s.path("draft.md"), "甲\n\n乙改").unwrap();
 
     // Simulate the authorized host deleting the paper before system Git returns.
-    let wrapper = s.path("git");
-    fs::write(
-        &wrapper,
-        r#"#!/bin/sh
-set -e
-export PATH="$SYSTEM_PATH"
-"$CLI" -C "$HOME" library delete "$PAPER" --authorized-revision "$REVISION" > "$HOME/deleted"
-exec git "$@"
-"#,
+    let out = save_with_concurrent_cli(
+        &s,
+        &id,
+        r#"library delete "$PAPER" --authorized-revision "$REVISION""#,
     )
+    .env("REVISION", preview["revision"].as_str().unwrap())
+    .output()
     .unwrap();
-    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o700)).unwrap();
-    let out = s
-        .command(env!("CARGO_BIN_EXE_ai4ld"), ".")
-        .env("PATH", s.path(""))
-        .env("SYSTEM_PATH", std::env::var_os("PATH").unwrap())
-        .env("CLI", env!("CARGO_BIN_EXE_ai4ld"))
-        .env("PAPER", &id)
-        .env("REVISION", preview["revision"].as_str().unwrap())
-        .args(save_args(&id))
-        .output()
-        .unwrap();
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
     let review: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(review["status"], "needs_review");
