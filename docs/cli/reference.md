@@ -1,0 +1,83 @@
+# AI4ld CLI 0.1.0
+
+由 clap 原生帮助生成。在仓库根目录运行 `AI4LD_UPDATE_REFERENCE=1 cargo test --locked -p ai4ld-cli cli_reference_is_current` 以更新。
+
+## `ai4ld`
+
+```text
+定位科研工作空间
+
+Usage: ai4ld [OPTIONS] <COMMAND>
+
+Commands:
+  context   返回当前目录、科研项目、工作树和工作区笔记位置
+  worktree  管理当前科研项目的工作树
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+```
+
+## `ai4ld context`
+
+```text
+返回当前目录、科研项目、工作树和工作区笔记位置
+
+Usage: ai4ld context [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld worktree`
+
+```text
+管理当前科研项目的工作树
+
+Usage: ai4ld worktree [OPTIONS] <COMMAND>
+
+Commands:
+  list  列出可用工作树并标记当前工作树
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld worktree list`
+
+```text
+列出可用工作树并标记当前工作树
+
+Usage: ai4ld worktree list [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```

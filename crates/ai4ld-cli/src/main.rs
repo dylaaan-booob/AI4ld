@@ -1,0 +1,107 @@
+use ai4ld_core as core;
+use clap::{Parser, Subcommand};
+use std::{path::PathBuf, process::ExitCode};
+
+#[derive(Parser)]
+#[command(name = "ai4ld", version, about = "定位科研工作空间")]
+struct Cli {
+    /// 本次调用的工作目录，默认为进程当前目录
+    #[arg(
+        short = 'C',
+        long,
+        global = true,
+        value_name = "DIR",
+        default_value = "."
+    )]
+    directory: PathBuf,
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// 返回当前目录、科研项目、工作树和工作区笔记位置
+    Context,
+    /// 管理当前科研项目的工作树
+    #[command(subcommand)]
+    Worktree(Worktree),
+}
+
+#[derive(Subcommand)]
+enum Worktree {
+    /// 列出可用工作树并标记当前工作树
+    List,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Context => print_result(core::context(&cli.directory)),
+        Commands::Worktree(Worktree::List) => print_result(core::list_worktrees(&cli.directory)),
+    }
+}
+
+fn print_result<T: serde::Serialize>(result: core::Result<core::Report<T>>) -> ExitCode {
+    match result {
+        Ok(core::Report { value, warnings }) => {
+            for warning in warnings {
+                diagnose("warning", &warning)
+            }
+            println!("{}", serde_json::to_string(&value).unwrap());
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            diagnose("error", &err);
+            failure_status(&err.kind)
+        }
+    }
+}
+
+fn failure_status(kind: &core::ErrorKind) -> ExitCode {
+    match kind {
+        core::ErrorKind::UserInterventionRequired => ExitCode::from(4),
+        _ => ExitCode::FAILURE,
+    }
+}
+
+fn diagnose(level: &str, error: &core::Error) {
+    use core::ErrorKind::*;
+    let code = match error.kind {
+        WorktreeUnavailable => "worktree_unavailable",
+        InvalidDirectory => "invalid_directory",
+        UserInterventionRequired => "user_intervention_required",
+        IndexUpdateFailed => "index_update_failed",
+        WorkspaceNoteConflict => "workspace_note_conflict",
+        NotARepository => "not_a_repository",
+        NotAWorktree => "not_a_worktree",
+        UnsupportedRepositoryLayout => "unsupported_repository_layout",
+        NestedRepository => "nested_repository",
+        ProjectNotRegistered => "project_not_registered",
+        Git => "git_error",
+        Io => "io_error",
+    };
+    let mut diagnostic = serde_json::json!({"level":level,"code":code,"message":error.message});
+    if let Some(path) = &error.path {
+        diagnostic["path"] = path.to_string_lossy().into();
+    }
+    if let Some(cause) = &error.cause {
+        diagnostic["cause"] = cause.as_str().into();
+    }
+    eprintln!("{diagnostic}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_explicit_intervention_requires_exit_four() {
+        assert_eq!(
+            failure_status(&core::ErrorKind::UserInterventionRequired),
+            ExitCode::from(4)
+        );
+        assert_eq!(failure_status(&core::ErrorKind::Git), ExitCode::FAILURE);
+    }
+}
+
+#[cfg(test)]
+mod reference;

@@ -1,0 +1,53 @@
+# AI4ld 科研工作空间
+
+在 Apple Silicon macOS 上使用系统 Git 和 Rust Stable。从仓库根目录运行 `cargo build --workspace --locked` 后，可直接调用 `target/debug/ai4ld`。下文假定 `ai4ld` 在 PATH 中。完整语法见[命令参考](reference.md)，也可运行 `ai4ld --help`、`ai4ld worktree list --help` 和 `ai4ld --version`。
+
+## 从任一工作树定位
+
+假设一个已注册的科研项目有主工作树 `~/Research/概率/main`，以及在其他位置由 Git 创建的关联工作树 `~/proof`。从任一工作树根目录或其中的子目录执行以下命令。
+
+```sh
+ai4ld context
+ai4ld -C "$HOME/proof/计算" context
+ai4ld --directory "$HOME/Research/概率/main" worktree list
+```
+
+每次调用独立解析目录。相对的 `-C` 或 `--directory` 以进程当前目录为基准，其他相对输入以本次指定的目录为基准。目录无效时命令失败。容器目录不会自动进入 `main`，独立嵌套仓库也不会沿用外层项目身份。支持标准非裸仓库及其原生关联工作树。
+
+`context` 在 stdout 返回单行 JSON 对象。例如，从尚无提交的主工作树子目录执行时，结果可以是
+
+```json
+{"directory":"/Users/me/Research/概率/main/计算","project":{"name":"概率","main_worktree":"/Users/me/Research/概率/main"},"worktree":{"path":"/Users/me/Research/概率/main","branch":"trunk","head":null},"workspace_note":{"path":"/Users/me/Research/概率/main/WORKSPACE.md","exists":false}}
+```
+
+- `directory` 保留实际子目录，`worktree.path` 和 `project.main_worktree` 分别指向当前、主工作树根目录。路径均为绝对路径。
+- `branch` 是本地分支短名，detached HEAD 时为 `null`。`head` 是完整提交 SHA，尚无提交时为 `null`。查询不检查文件变更。
+- `WORKSPACE.md` 是普通科研文件。查询只检查路径本身，缺失时保留固定路径并返回 `exists: false`，不会读取或创建文件。由研究者和 AI 使用宿主工具直接读写。
+- `worktree list` 输出工作树对象数组，每项比 `context` 中的 `worktree` 多一个布尔字段 `current`。列表包含有效的外部和锁定工作树，忽略笔记冲突。失效项逐项警告，不清理或修复 Git。
+
+## 共享配置和项目索引
+
+同一仓库的所有工作树共享 `ai4ld.name` 和 `ai4ld.worktreeRoot`。前者是项目名称及注册标记，后者是相对于**主工作树根目录**的新增关联工作树默认存放目录。后者缺失或无效不影响查询和收录。可在任一工作树中查看配置。确认需要修改后，再执行示例中对应的写入命令。
+
+```sh
+git config --local --get-all ai4ld.name
+git config --local --get-all ai4ld.worktreeRoot
+git config --local --replace-all ai4ld.name '概率 研究'
+git config --local --replace-all ai4ld.worktreeRoot ..
+```
+
+`..` 指主工作树父目录。修改配置不移动已有工作树。用户全局或单个工作树的同名配置不提供项目身份。
+
+查询成功时，AI4ld 将规范化的 Git Common Directory 路径收录到 `~/Library/Application Support/AI4ld/projects.json`。索引丢失后可再次访问项目以恢复收录。查询不会创建默认科研目录。
+
+## 结果和诊断
+
+成功时退出码为 0，默认 stderr 为空。业务诊断只写入 stderr，每行一个 JSON 对象，含 `level`、`code` 和 `message`，可附 `path` 和 `cause`。警告 `worktree_unavailable` 和 `index_update_failed` 不影响退出码及成功结果。失败时 stdout 为空。
+
+| 退出码 | 含义 |
+| --- | --- |
+| 1 | 业务失败。目录和仓库诊断包括 `invalid_directory`、`not_a_repository`、`not_a_worktree`、`project_not_registered`、`nested_repository`、`unsupported_repository_layout`。笔记路径被目录、符号链接或特殊文件占用时报告 `workspace_note_conflict`，其他访问和 Git 故障分别报告 `io_error`、`git_error`。 |
+| 2 | 参数或用法错误，使用 clap 原生诊断。 |
+| 4 | 预留给明确需要用户介入的业务情况，诊断将说明原因。 |
+
+普通 `cargo test --workspace --locked` 会比较命令参考和实际 clap 定义。更新方式见[命令参考](reference.md)。

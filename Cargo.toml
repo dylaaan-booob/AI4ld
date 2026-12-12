@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/ai4ld-core", "crates/ai4ld-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+ai4ld-core = { path = "crates/ai4ld-core" }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
