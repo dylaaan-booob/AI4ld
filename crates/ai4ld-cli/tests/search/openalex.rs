@@ -316,3 +316,224 @@ fn keyword_guide_describes_the_independent_channel_filters_and_acquisition_limit
         assert!(text.contains(option), "{option}");
     }
 }
+
+#[test]
+fn count_guide_and_empty_journals_distinguish_no_request_from_zero_works() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let help = String::from_utf8(s.cli(".", &["search", "count", "--help"]).stdout).unwrap();
+    assert!(
+        help.contains("--primary-topic-id")
+            && help.contains("--search-exact")
+            && !help.contains("--limit")
+    );
+    let guide = s.json(".", &["search", "guide"]);
+    let count = guide
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["provider"] == "openalex" && e["kind"] == "count")
+        .unwrap();
+    assert!(
+        count["limitations"]
+            .as_str()
+            .unwrap()
+            .contains("work_count")
+    );
+    let base = [
+        "search",
+        "count",
+        id,
+        "--provider",
+        "openalex",
+        "--scope",
+        "journal",
+    ];
+    for extra in [
+        &["--sort", "publication_date"][..],
+        &["--limit", "1"],
+        &["--search", "x", "--search-exact", "x"],
+        &["--issn", "--source-id", "S1"],
+    ] {
+        s.expect_exit(".", &[base.as_slice(), extra].concat(), 2);
+    }
+    for extra in [
+        ["--from", "2024-02-30"],
+        ["--search", "machin*"],
+        ["--topic-id", "S1"],
+    ] {
+        s.failure(".", &[base.as_slice(), &extra].concat(), "invalid_query");
+    }
+    assert_eq!(s.json(".", &["search", "history", id]), json!([]));
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+    network::cool_services(&s, std::time::Duration::from_secs(3600));
+    for args in [base.to_vec(), [base.as_slice(), &["--issn"]].concat()] {
+        let result = s.json(".", &args);
+        assert_eq!(result["state"], "completed");
+        assert_eq!(result["empty_scope"], true);
+        assert_eq!(result["aggregate"]["planned"], 0);
+        assert!(result["aggregate"]["work_count"].is_null());
+        let search = result["search_id"].as_str().unwrap();
+        assert_eq!(s.json(".", &["search", "counts", search]), json!([]));
+        assert_eq!(
+            s.json(".", &["search", "show", search])["effective_scope"]["issn"],
+            json!([])
+        );
+        s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
+    }
+    let limited = s.failure(".", &base, "search_failed");
+    let search = limited["search_id"].as_str().unwrap();
+    let rows = s.json(".", &["search", "counts", search]);
+    assert_eq!(rows[0]["problem"], json!({"transport":"service_limit"}));
+    assert_eq!(
+        s.json(".", &["search", "history", id])
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn offline_count_reopens_native_requests_and_rejects_late_results_after_deletion() {
+    let s = RunSandbox::new();
+    let project = "Research/study/main";
+    let app = s.path("Library/Application Support/AI4ld");
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let topics = (1..=101).map(|i| format!("t{i}")).collect::<Vec<_>>();
+    let raw = json!({"scope":"journal","search_exact":"machin* AND learning","primary_topic_id":topics,"from":"2024-01-01"});
+    use ai4ld_core::provider::openalex_count_sample;
+    let conditions = || serde_json::from_value(raw.clone()).unwrap();
+    s.json(".", &["config", "sources", "set", "--issn", "14764687"]);
+    let completed = openalex_count_sample(&app, id.parse().unwrap(), conditions(), || {}).unwrap();
+    let search = completed.search_id.to_string();
+    s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
+    let detail = s.json(project, &["search", "show", &search]);
+    assert_eq!(detail["query"]["kind"], "openalex_count");
+    assert!(detail["query"]["issn"].is_null());
+    assert_eq!(detail["query"]["primary_topic_id"][0], "t1");
+    assert_eq!(detail["effective_scope"]["issn"], json!(["1476-4687"]));
+    assert_eq!(detail["state"], "completed");
+    assert_eq!(detail["aggregate"]["work_count"], 42);
+    assert!(
+        detail["finished_at_ms"].as_u64().unwrap() >= detail["started_at_ms"].as_u64().unwrap()
+    );
+    let history = s.json(".", &["search", "history", id]);
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["aggregate"], detail["aggregate"]);
+    assert_eq!(s.json(project, &["search", "results", &search]), json!([]));
+    assert_eq!(s.json(".", &["search", "candidates", id]), json!([]));
+    s.failure(project, &["search", "sources", &search], "invalid_query");
+    for (offset, total) in [("0", 42), ("1", 0)] {
+        let parts = s.json(
+            project,
+            &[
+                "search", "counts", &search, "--offset", offset, "--limit", "1",
+            ],
+        );
+        assert_eq!(parts.as_array().unwrap().len(), 1);
+        assert_eq!(parts[0]["work_count"], total);
+        let params = &parts[0]["params"];
+        assert_eq!(params["search.exact"], raw["search_exact"]);
+        assert_eq!(params["corpus"], "core");
+        assert_eq!(params["select"], "id");
+        assert!(
+            params["filter"]
+                .as_str()
+                .unwrap()
+                .contains("primary_location.source.issn:1476-4687")
+        );
+        assert!(
+            params["filter"]
+                .as_str()
+                .unwrap()
+                .contains("from_publication_date:2024-01-01")
+        );
+    }
+    let late = openalex_count_sample(&app, id.parse().unwrap(), conditions(), || {
+        s.json(project, &["search", "session", "delete", id]);
+    });
+    assert!(late.is_err());
+    assert_eq!(s.json(".", &["search", "session", "list"]), json!([]));
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+fn count_background_cancellation_keeps_the_submitted_scope_and_plan() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
+    hold_for_cancel(&s);
+    let queued = s.json(
+        ".",
+        &[
+            "search",
+            "count",
+            id,
+            "--provider",
+            "openalex",
+            "--scope",
+            "journal",
+            "--issn",
+            "14764687",
+            "--search",
+            "climate",
+            "--background",
+        ],
+    );
+    let search = queued["search_id"].as_str().unwrap();
+    s.json(".", &["search", "cancel", search]);
+    let done = s.json(".", &["search", "wait", search]);
+    assert_eq!(queued["state"], "running");
+    assert_eq!(queued["aggregate"]["planned"], 1);
+    assert_eq!(done["state"], "cancelled");
+    assert_eq!(done["first_problem"], json!({"transport":"cancelled"}));
+    assert!(done["aggregate"]["work_count"].is_null());
+    s.wait_for_exit();
+    let detail = s.json("Research/study/main", &["search", "show", search]);
+    assert_eq!(detail["query"]["issn"], json!(["14764687"]));
+    assert_eq!(detail["effective_scope"]["issn"], json!(["1476-4687"]));
+    assert_eq!(
+        s.json(".", &["search", "counts", search])[0]["params"]["search"],
+        "climate"
+    );
+    assert_eq!(s.json(".", &["search", "candidates", id]), json!([]));
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+#[ignore = "anonymous live OpenAlex Works request"]
+fn online_openalex_count_nature_works() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let done = s.json(
+        ".",
+        &[
+            "search",
+            "count",
+            id,
+            "--provider",
+            "openalex",
+            "--scope",
+            "journal",
+            "--issn",
+            "0028-0836",
+            "1476-4687",
+            "--from",
+            "2024-01-01",
+            "--to",
+            "2024-12-31",
+        ],
+    );
+    let search = done["search_id"].as_str().unwrap();
+    assert_eq!(done["state"], "completed");
+    assert!(done["aggregate"]["work_count"].as_u64().unwrap() > 0);
+    let parts = s.json("Research/study/main", &["search", "counts", search]);
+    assert_eq!(parts.as_array().unwrap().len(), 1);
+    assert_eq!(parts[0]["work_count"], done["aggregate"]["work_count"]);
+    assert_eq!(s.json(".", &["search", "candidates", id]), json!([]));
+}

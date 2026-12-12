@@ -96,7 +96,8 @@ impl Scope {
         // https://help.openalex.org/api/authentication/#rate-limits
         if matches!(
             request,
-            Request::OpenAlexSources(_)
+            Request::OpenAlexTerms(_)
+                | Request::OpenAlexSources(_)
                 | Request::OpenAlexSource(_)
                 | Request::OpenAlexWork(_)
                 | Request::OpenAlexReferences(_)

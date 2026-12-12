@@ -373,3 +373,412 @@ async fn keyword_relevance_walk_records_skip_risk_even_when_counts_match() {
     );
     assert_eq!(history.summary.retrieved, 2);
 }
+
+#[tokio::test]
+async fn count_uses_keyword_predicates_without_retrieving_bibliographies_or_candidates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let expression = "(machin* OR \"neural nets\") AND NOT wom?n";
+    let query = json!({"kind":"openalex_count", "scope":"preprint", "search_exact":expression,
+        "from":"2020-02-29","to":"2024-03-02","keyword_id":["machine-learning","biology"],
+        "topic_id":["T10283"],"primary_topic_id":["T10284"]});
+    let (result, requests) = run(&lib,query,
+        vec![json!({"meta":{"count":123456,"per_page":1,"timed_out":false},"results":[{"id":"https://openalex.org/W1"}]})],false).await;
+    let s = result.summary;
+    assert_eq!(s.kind, "count");
+    assert_eq!(s.state, State::Completed);
+    assert_eq!(
+        serde_json::to_value(&s).unwrap()["aggregate"]["work_count"],
+        123456
+    );
+    assert_eq!(s.retrieved, 0);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path(), "/works");
+    let pairs: std::collections::HashMap<_, _> = requests[0].query_pairs().collect();
+    assert_eq!(pairs["corpus"], "core");
+    assert_eq!(pairs["search.exact"], expression);
+    assert_eq!(pairs["per_page"], "1");
+    assert_eq!(pairs["select"], "id");
+    assert!(!pairs.contains_key("cursor"));
+    assert_eq!(
+        pairs["filter"],
+        "type:preprint,from_publication_date:2020-02-29,to_publication_date:2024-03-02,keywords.id:machine-learning|biology,topics.id:T10283,primary_topic.id:T10284"
+    );
+    assert!(
+        lib.search_results(s.search_id, false, Default::default())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        lib.candidates(s.session_id, Default::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+fn count_response(total: u64) -> Value {
+    let results = if total > 0 {
+        json!([{"id":format!("https://openalex.org/W{total}")}])
+    } else {
+        json!([])
+    };
+    json!({"meta":{"count":total,"per_page":1},"results":results})
+}
+
+#[tokio::test]
+async fn count_sums_disjoint_primary_topics_and_keeps_request_counts_in_one_search() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let mut topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    topics.push("https://openalex.org/T1".into());
+    let query = json!({"kind":"openalex_count","scope":"journal","issn":["00280836","14764687"],
+        "search":"deep learning","primary_topic_id":topics});
+    let (result, requests) = run(
+        &lib,
+        query,
+        vec![count_response(11), count_response(37)],
+        false,
+    )
+    .await;
+    let s = result.summary;
+    assert_eq!(s.state, State::Completed);
+    assert_eq!(s.aggregate.unwrap().work_count, Some(48));
+    assert_eq!(
+        lib.search_history(s.session_id, Default::default())
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(requests.len(), 2);
+    let parts = lib.search_counts(s.search_id, Default::default()).unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].work_count, Some(11));
+    assert_eq!(parts[1].work_count, Some(37));
+    for (part, request) in parts.iter().zip(&requests) {
+        assert_eq!(part.params, request.query_pairs().into_owned().collect());
+        assert_eq!(part.params["search"], "deep learning");
+        assert!(part.params["filter"].starts_with("primary_location.source.issn:0028-0836|1476-4687,primary_location.source.type:journal,primary_location.version:!submittedVersion,type:!preprint|paratext,primary_topic.id:"));
+        assert!(part.observed_at_ms > 0);
+        assert_eq!(part.problem, None);
+    }
+    assert!(parts[0].params["filter"].ends_with("|T100"));
+    assert!(parts[1].params["filter"].ends_with("primary_topic.id:T101"));
+}
+
+#[tokio::test]
+async fn count_keeps_the_total_unknown_for_overlapping_issns_locations_and_terms() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let sources = (1..=101).map(|i| format!("S{i}")).collect::<Vec<_>>();
+    std::fs::write(
+        tmp.path().join("config.toml"),
+        format!("[sources]\nconference={sources:?}"),
+    )
+    .unwrap();
+    // The two verified Nature numbers fall on opposite sides of the OR limit.
+    let mut numbers = vec!["0028-0836".to_owned()];
+    numbers.extend(
+        (1..)
+            .filter_map(|i| normalize_issn(&format!("{i:08}")))
+            .take(99),
+    );
+    numbers.push("1476-4687".into());
+    let keywords = (1..=101)
+        .map(|i| format!("keyword-{i}"))
+        .collect::<Vec<_>>();
+    let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    for (query, last) in [
+        (
+            json!({"kind":"openalex_count","scope":"journal","issn":numbers}),
+            "primary_location.source.issn:1476-4687",
+        ),
+        (
+            json!({"kind":"openalex_count","scope":"conference","source_id":sources}),
+            "locations.source.id:S101",
+        ),
+        (
+            json!({"kind":"openalex_count","scope":"preprint","keyword_id":keywords}),
+            "keywords.id:keyword-101",
+        ),
+        (
+            json!({"kind":"openalex_count","scope":"preprint","topic_id":topics}),
+            "topics.id:T101",
+        ),
+    ] {
+        let (result, requests) = run(
+            &lib,
+            query,
+            vec![count_response(11), count_response(3)],
+            false,
+        )
+        .await;
+        let s = result.summary;
+        assert_eq!(s.state, State::Partial);
+        let agg = serde_json::to_value(s.aggregate).unwrap();
+        assert!(agg["work_count"].is_null());
+        assert_eq!(agg["possible_overlap"], true);
+        assert_eq!(agg["verified"], 2);
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests[1]
+                .query_pairs()
+                .any(|(k, v)| k == "filter" && v.contains(last))
+        );
+        let parts = lib.search_counts(s.search_id, Default::default()).unwrap();
+        assert_eq!(parts[0].work_count, Some(11));
+        assert_eq!(parts[1].work_count, Some(3));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn count_multi_axis_split_tests_only_nonempty_intersections_for_overlap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let keywords = (1..=101).map(|i| format!("letter-{i}")).collect::<Vec<_>>();
+    let primary = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    let query = json!({"kind":"openalex_count","scope":"preprint","keyword_id":keywords,"primary_topic_id":primary});
+    for (counts, expected) in [
+        ([3, 0, 0, 9], Some(12)),
+        ([3, 0, 9, 0], None),
+        ([0, 0, 0, 0], Some(0)),
+    ] {
+        let (result, requests) = run(
+            &lib,
+            query.clone(),
+            counts.map(count_response).to_vec(),
+            false,
+        )
+        .await;
+        let aggregate = result.summary.aggregate.unwrap();
+        assert_eq!(aggregate.work_count, expected);
+        assert_eq!(aggregate.verified, 4);
+        assert_eq!(aggregate.possible_overlap, expected.is_none());
+        let mut covered = std::collections::HashSet::new();
+        for request in requests {
+            let filter = request
+                .query_pairs()
+                .find(|(k, _)| k == "filter")
+                .unwrap()
+                .1;
+            assert!(filter.starts_with("type:preprint,keywords.id:"));
+            covered.insert((
+                filter.contains("keywords.id:letter-101,"),
+                filter.ends_with("primary_topic.id:T101"),
+            ));
+        }
+        assert_eq!(covered.len(), 4);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn count_preserves_verified_parts_when_a_later_response_cannot_confirm_its_total() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let topics = (1..=201).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    let query = json!({"kind":"openalex_count","scope":"preprint","primary_topic_id":topics});
+    for (bad, problem) in [
+        (
+            json!({"meta":{"count":0,"timed_out":true},"results":[]}),
+            Problem::TimedOut,
+        ),
+        (
+            json!({"meta":{"count":0,"timed_out":"false"},"results":[]}),
+            Problem::InvalidResponse,
+        ),
+        (
+            json!({"meta":{"count":-1},"results":[]}),
+            Problem::InvalidResponse,
+        ),
+        (
+            json!({"meta":{"count":1.2},"results":[]}),
+            Problem::InvalidResponse,
+        ),
+        (
+            json!({"meta":{"count":"0"},"results":[]}),
+            Problem::InvalidResponse,
+        ),
+        (
+            json!({"meta":{"count":0},"results":[{"id":"W1"}]}),
+            Problem::InvalidResponse,
+        ),
+        (
+            json!({"meta":{"count":1},"results":[]}),
+            Problem::InvalidResponse,
+        ),
+        (
+            json!({"meta":{"count":1},"results":[{"id":"S1"}]}),
+            Problem::InvalidResponse,
+        ),
+        (json!({"meta":{},"results":[]}), Problem::InvalidResponse),
+    ] {
+        let (result, _) = run(&lib, query.clone(), vec![count_response(0), bad], false).await;
+        let s = result.summary;
+        assert_eq!(s.state, State::Partial);
+        assert_eq!(s.first_problem, Some(problem));
+        let aggregate = s.aggregate.unwrap();
+        assert_eq!(aggregate.work_count, None);
+        assert_eq!((aggregate.planned, aggregate.verified), (3, 1));
+        let parts = lib.search_counts(s.search_id, Default::default()).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].work_count, Some(0));
+        assert_eq!(parts[1].work_count, None);
+        assert_eq!(parts[1].problem, Some(problem));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn count_commits_before_waiting_for_the_next_request_and_retains_access_failures() {
+    for failure in [
+        Failure::Cancelled,
+        Failure::BudgetExhausted,
+        Failure::NoAccess,
+        Failure::ServiceLimit,
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let (client, mut wire) = controlled(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let id = Uuid::new_v4();
+        let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+        let query = serde_json::from_value(
+            json!({"kind":"openalex_count","scope":"preprint","primary_topic_id":topics}),
+        )
+        .unwrap();
+        let wait = Wait {
+            deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5)),
+            ..Default::default()
+        };
+        let cancel = wait.cancel.clone();
+        let (done, ()) = tokio::join!(
+            lib.execute_search(session, id, query, &client, wait),
+            async {
+                let (_, reply) = wire.recv().await.unwrap();
+                reply
+                    .send(Ok(response(200, count_response(12).to_string().as_bytes())))
+                    .unwrap();
+                let (_, reply) = wire.recv().await.unwrap();
+                let reopened = Library::in_app_dir(tmp.path());
+                assert_eq!(reopened.search_status(id).unwrap().state, State::Running);
+                assert_eq!(
+                    reopened.search_counts(id, Default::default()).unwrap()[0].work_count,
+                    Some(12)
+                );
+                match failure {
+                    Failure::Cancelled => cancel.cancel(),
+                    Failure::BudgetExhausted => {
+                        tokio::time::advance(std::time::Duration::from_secs(6)).await
+                    }
+                    Failure::NoAccess => reply.send(Ok(response(403, b""))).unwrap(),
+                    Failure::ServiceLimit => {
+                        let mut limited = response(429, b"");
+                        limited
+                            .headers
+                            .insert("retry-after", "3600".parse().unwrap());
+                        reply.send(Ok(limited)).unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        );
+        let s = done.unwrap();
+        assert_eq!(
+            s.state,
+            if failure == Failure::Cancelled {
+                State::Cancelled
+            } else {
+                State::Partial
+            }
+        );
+        assert_eq!(s.first_problem, Some(Problem::Transport(failure)));
+        assert_eq!(s.aggregate.unwrap().work_count, None);
+        let parts = lib.search_counts(id, Default::default()).unwrap();
+        assert_eq!(parts[0].work_count, Some(12));
+        assert_eq!(parts[1].problem, Some(Problem::Transport(failure)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn count_reopens_as_partial_after_executor_loss_even_with_zero_verified_matches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let (client, mut wire) = controlled(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    let query = serde_json::from_value(
+        json!({"kind":"openalex_count","scope":"preprint","primary_topic_id":topics}),
+    )
+    .unwrap();
+    tokio::select! {
+        result=lib.execute_search(session,id,query,&client,Wait::default())=>panic!("unexpected settlement: {result:?}"),
+        _=async{
+            let (_,reply)=wire.recv().await.unwrap();
+            reply.send(Ok(response(200,count_response(0).to_string().as_bytes()))).unwrap();
+            wire.recv().await.unwrap()
+        }=>{}
+    }
+    let reopened = Library::in_app_dir(tmp.path());
+    let s = reopened.search_status(id).unwrap();
+    assert_eq!(s.state, State::Partial);
+    assert_eq!(s.aggregate.unwrap().work_count, None);
+    assert_eq!(
+        reopened.search_counts(id, Default::default()).unwrap()[0].work_count,
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn count_does_not_accept_keyword_row_limits_or_sorting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let (client, _wire) = controlled(tmp.path());
+    for (name, value) in [
+        ("limit", json!(1)),
+        ("sort", json!("publication_date:desc")),
+    ] {
+        let mut query = json!({"kind":"openalex_count","scope":"journal","issn":[]});
+        query[name] = value;
+        let error = lib
+            .execute_search(
+                session,
+                Uuid::new_v4(),
+                serde_json::from_value(query).unwrap(),
+                &client,
+                Wait::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, crate::ErrorKind::InvalidQuery);
+    }
+    assert!(
+        lib.search_history(session, Default::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn count_cannot_sum_distinct_primary_topics_when_the_same_work_is_observed_twice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    let query = json!({"kind":"openalex_count","scope":"preprint","primary_topic_id":topics});
+    let (result, _) = run(
+        &lib,
+        query,
+        vec![count_response(12), count_response(12)],
+        false,
+    )
+    .await;
+    let s = result.summary;
+    assert_eq!(s.state, State::Partial);
+    assert_eq!(s.first_problem, Some(Problem::Duplicate));
+    assert_eq!(s.aggregate.unwrap().work_count, None);
+    assert_eq!(
+        lib.search_counts(s.search_id, Default::default())
+            .unwrap()
+            .len(),
+        2
+    );
+}

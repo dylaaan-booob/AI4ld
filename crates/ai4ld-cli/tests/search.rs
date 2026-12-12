@@ -1155,3 +1155,6 @@ fn offline_pubmed_elink_mixed_history_selection_and_late_efetch() {
 
 #[path = "search/sources.rs"]
 mod sources;
+
+#[path = "search/concept.rs"]
+mod concept;

@@ -1,5 +1,6 @@
 //! OpenAlex Works queries. A Work is a discovery clue, not a publication identity.
 mod keyword;
+pub mod vocabulary;
 pub(crate) use keyword::KeywordPlan;
 pub use keyword::{Keyword, Scope};
 pub(crate) mod cursor;
@@ -445,3 +446,6 @@ pub use relations::{Citation, Endpoints};
 
 mod sources;
 pub(crate) use sources::fetch_sources;
+mod aggregate;
+pub(crate) use aggregate::count;
+pub use aggregate::{Aggregate, RequestCount};

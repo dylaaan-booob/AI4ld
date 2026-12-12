@@ -125,9 +125,12 @@ pub enum Problem {
     EntrezError,
     EntrezWarning,
     UnexpectedWork,
+    UnexpectedTerm,
+    IncompleteTerm,
     MissingWork,
     UnresolvedWork,
     PossiblyTruncated,
+    PossibleOverlap,
     OutOfScope,
     RevisionMismatch {
         target: usize,

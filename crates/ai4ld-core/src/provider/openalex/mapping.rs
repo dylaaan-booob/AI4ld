@@ -253,7 +253,16 @@ pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<u
     } else {
         (None, None, vec![])
     };
+    use super::vocabulary::related;
+    use crate::provider::concept::Vocabulary;
     discovery.openalex = Some(WorkAssociation {
+        keywords: array(&item["keywords"])
+            .filter_map(|k| related(k, Vocabulary::Keyword))
+            .collect(),
+        topics: array(&item["topics"])
+            .filter_map(|t| related(t, Vocabulary::Topic))
+            .collect(),
+        primary_topic: related(&item["primary_topic"], Vocabulary::Topic).map(Box::new),
         top_doi,
         pmid: match ids["pmid"].as_str().and_then(normalize_pmid) {
             Some(Identifier::Pmid(id)) => Some(id),

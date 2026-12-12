@@ -29,7 +29,7 @@ fn search_sample(
     assert_eq!(done.valid, 1);
 }
 
-pub(super) fn delayed_sample(
+pub fn delayed_sample(
     app: &std::path::Path,
     session: uuid::Uuid,
     query: crate::library::search::Query,
@@ -167,6 +167,22 @@ pub fn source_sample(
         crate::library::search::Query::SourceLookup(lookup),
         body,
         before_response,
+    )
+}
+
+pub fn openalex_count_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    conditions: super::openalex::Keyword,
+    before_last: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    delayed_sequence(
+        app,
+        session,
+        crate::library::search::Query::OpenAlexCount(Box::new(conditions)),
+        &[br#"{"meta":{"count":42,"per_page":1},"results":[{"id":"https://openalex.org/W1"}]}"#],
+        br#"{"meta":{"count":0,"per_page":1},"results":[]}"#,
+        before_last,
     )
 }
 
