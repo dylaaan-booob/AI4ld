@@ -17,6 +17,8 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    #[serde(rename = "openalex_keyword")]
+    OpenAlexKeyword(Box<openalex::Keyword>),
     CrossrefExact {
         doi: Vec<String>,
     },
@@ -55,6 +57,10 @@ pub enum ExecutionProblem {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_scope: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
     pub delivery: Delivery,
     pub execution_problem: Option<ExecutionProblem>,
     pub session_id: Uuid,
@@ -73,8 +79,17 @@ pub struct Summary {
     pub first_problem: Option<pages::Problem>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct RecordedQuery {
+    #[serde(flatten)]
+    query: Query,
+    effective_scope: Option<openalex::Scope>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Search {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_scope: Option<openalex::Scope>,
     #[serde(flatten)]
     pub summary: Summary,
     pub query: Query,
@@ -179,7 +194,13 @@ impl Library {
         search_id: Uuid,
         query: Query,
     ) -> Result<tempfile::NamedTempFile> {
-        query.validate()?;
+        let effective_scope = match &query {
+            Query::OpenAlexKeyword(q) => {
+                Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
+            }
+            _ => None,
+        };
+        let plan = query.validate(effective_scope.as_ref())?;
         let mut db = self
             .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
             .ok_or_else(|| self.missing_session(session_id))?;
@@ -191,7 +212,9 @@ impl Library {
             session_id,
             search_id,
             provider: query.provider().into(),
-            kind: "exact".into(),
+            kind: query.kind().into(),
+            empty_scope: matches!(&plan, Plan::Keyword(q) if q.empty()),
+            limited: false,
             state: State::Recorded,
             started_at_ms: now(),
             finished_at_ms: None,
@@ -214,7 +237,11 @@ impl Library {
                     search_id,
                     session_id,
                     encode(&summary).map_err(|e| self.problem(e))?,
-                    encode(&query).map_err(|e| self.problem(e))?
+                    encode(&RecordedQuery {
+                        query,
+                        effective_scope
+                    })
+                    .map_err(|e| self.problem(e))?
                 ],
             )
             .map_err(|e| self.problem(e))?;
@@ -239,14 +266,14 @@ impl Library {
         if summary.state != State::Recorded {
             return Err(self.problem("不能重复接管检索"));
         }
-        let query: Query = tx
+        let query: RecordedQuery = tx
             .query_row(
                 "SELECT query FROM searches WHERE search_id=?1",
                 [search_id],
                 |r| decode(r, 0),
             )
             .map_err(|e| self.problem(e))?;
-        let exact = query.validate()?;
+        let exact = query.query.validate(query.effective_scope.as_ref())?;
         let mut original = HashMap::new();
         for doi in exact.dois() {
             if let Some(owner) =
@@ -389,9 +416,11 @@ impl Library {
                     )?
                     .query_map([id], |r| decode(r, 0))?
                     .collect::<rusqlite::Result<_>>()?;
+                    let recorded: RecordedQuery = decode(r, 1)?;
                     Ok(Search {
+                        effective_scope: recorded.effective_scope,
                         summary: decode(r, 0)?,
-                        query: decode(r, 1)?,
+                        query: recorded.query,
                         groups,
                     })
                 },
@@ -679,6 +708,7 @@ fn save_group(
 }
 
 pub(crate) enum Plan {
+    Keyword(openalex::KeywordPlan),
     Crossref(crossref::Exact),
     OpenAlex(openalex::Exact),
 }
@@ -686,6 +716,7 @@ pub(crate) enum Plan {
 impl Plan {
     fn dois(&self) -> Box<dyn Iterator<Item = &String> + '_> {
         match self {
+            Self::Keyword(_) => Box::new(std::iter::empty()),
             Self::Crossref(q) => Box::new(q.groups().flatten()),
             Self::OpenAlex(q) => Box::new(q.dois()),
         }
@@ -693,15 +724,25 @@ impl Plan {
 }
 
 impl Query {
-    fn provider(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         match self {
-            Self::CrossrefExact { .. } => "crossref",
-            Self::OpenAlexExact { .. } => "openalex",
+            Self::OpenAlexKeyword(_) => "keyword",
+            _ => "exact",
         }
     }
 
-    pub(crate) fn validate(&self) -> Result<Plan> {
+    fn provider(&self) -> &'static str {
         match self {
+            Self::CrossrefExact { .. } => "crossref",
+            Self::OpenAlexKeyword(_) | Self::OpenAlexExact { .. } => "openalex",
+        }
+    }
+
+    fn validate(&self, scope: Option<&openalex::Scope>) -> Result<Plan> {
+        match self {
+            Self::OpenAlexKeyword(q) => {
+                return q.plan(scope).map(Plan::Keyword);
+            }
             Self::CrossrefExact { doi } => crossref::Exact::new(doi).map(Plan::Crossref),
             Self::OpenAlexExact { work_id, doi } => {
                 openalex::Exact::new(work_id, doi).map(Plan::OpenAlex)
@@ -776,6 +817,7 @@ impl Execution<'_> {
         };
         let fetch = async {
             match exact {
+                Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Crossref(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::OpenAlex(q) => q.fetch_progress(client, wait, emit).await,
             }
@@ -784,6 +826,7 @@ impl Execution<'_> {
             error = watch_deletion => return Err(error),
             fetched = fetch => fetched?,
         };
+        summary.limited = groups.iter().any(|g| g.limited);
         summary.first_problem = groups.iter().flat_map(|g| &g.problems).next().copied();
         summary.state = if groups.iter().any(|g| {
             g.problems.contains(&pages::Problem::Transport(
@@ -793,7 +836,11 @@ impl Execution<'_> {
             State::Cancelled
         } else if summary.first_problem.is_none() {
             State::Completed
-        } else if summary.valid > 0 || groups.iter().any(|g| g.problems.is_empty()) {
+        } else if summary.valid > 0
+            || groups
+                .iter()
+                .any(|g| g.observed_at > 0 && g.problems.is_empty())
+        {
             State::Partial
         } else {
             State::Failed

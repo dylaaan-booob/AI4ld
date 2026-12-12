@@ -31,6 +31,10 @@ pub struct Row {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Group {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relevance_paging_risk: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
     pub provider: String,
     pub problems: Vec<Problem>,

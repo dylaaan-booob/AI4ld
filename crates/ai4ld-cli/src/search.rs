@@ -12,6 +12,8 @@ pub enum Search {
     /// 管理本机跨项目的文献调查
     #[command(subcommand)]
     Session(Session),
+    /// 按指定出版范围检索 OpenAlex Works
+    Keyword(Box<KeywordArgs>),
     /// 精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
     Exact {
         session_id: Uuid,
@@ -110,6 +112,88 @@ impl From<Pagination> for Page {
     }
 }
 
+#[derive(clap::Args)]
+pub struct KeywordArgs {
+    session_id: Uuid,
+    #[arg(long,value_parser=["openalex"])]
+    provider: String,
+    #[arg(long,value_parser=["journal","conference","preprint"])]
+    scope: String,
+    /// 期刊 ISSN 或 eISSN，省略用配置，显式空列表不发请求
+    #[arg(long,num_args=0..)]
+    issn: Option<Vec<String>>,
+    /// 会议范围需显式指定已配置的 OpenAlex Source ID
+    #[arg(long,num_args=1..)]
+    source_id: Vec<String>,
+    /// Works 原生文本检索，支持大写 AND、OR、NOT
+    #[arg(long, conflicts_with = "search_exact")]
+    search: Option<String>,
+    /// 保留词形，支持布尔式和通配符
+    #[arg(long)]
+    search_exact: Option<String>,
+    /// 出版日期下界，含当日
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    from: Option<String>,
+    /// 出版日期上界，含当日
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    to: Option<String>,
+    #[arg(long,num_args=1..)]
+    keyword_id: Vec<String>,
+    #[arg(long,num_args=1..)]
+    topic_id: Vec<String>,
+    #[arg(long,num_args=1..)]
+    primary_topic_id: Vec<String>,
+    /// OpenAlex 原生排序，多键以逗号分隔
+    #[arg(long)]
+    sort: Option<String>,
+    /// 跨组原始行数上限，省略则持续翻页
+    #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
+    limit: Option<u64>,
+    /// 执行服务接管后返回检索身份，默认同步等待
+    #[arg(long)]
+    background: bool,
+}
+
+impl KeywordArgs {
+    fn execute(
+        self,
+    ) -> ai4ld_core::Result<ai4ld_core::Report<ai4ld_core::library::search::Summary>> {
+        use ai4ld_core::provider::openalex::{Keyword, Scope};
+        let scope = match self.scope.as_str() {
+            "journal" if self.source_id.is_empty() => Scope::Journal { issn: self.issn },
+            "conference" if self.issn.is_none() && !self.source_id.is_empty() => {
+                Scope::Conference {
+                    source_id: self.source_id,
+                }
+            }
+            "preprint" if self.source_id.is_empty() && self.issn.is_none() => Scope::Preprint,
+            _ => {
+                use clap::CommandFactory;
+                crate::Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "期刊可选 --issn，会议必须指定 --source-id，预印本不接受来源列表",
+                    )
+                    .exit()
+            }
+        };
+        let query = Query::OpenAlexKeyword(Box::new(Keyword {
+            scope,
+            search: self.search,
+            search_exact: self.search_exact,
+            from: self.from,
+            to: self.to,
+            keyword_id: self.keyword_id,
+            topic_id: self.topic_id,
+            primary_topic_id: self.primary_topic_id,
+            sort: self.sort,
+            limit: self.limit,
+        }));
+
+        ai4ld_core::run::search(self.session_id, query, self.background)
+    }
+}
+
 impl Search {
     pub fn execute(self, directory: &Path) -> ExitCode {
         let library = resolve_directory(directory).and_then(|_| Library::local());
@@ -122,6 +206,13 @@ impl Search {
                     "execution":"默认同步联网，--background 在接管后返回 search_id。按组保留原生顺序，不限制取得量",
                     "limitations":"仅核实返回记录自身的 DOI，逐目标状态及未完成原因见 search show"
                 },{
+                    "provider":"openalex","kind":"keyword",
+                    "usage":"search keyword <SESSION_ID> --provider openalex --scope journal|conference|preprint [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--sort KEYS] [--limit N] [--background]",
+                    "scope":"journal 默认用 config sources show 的 ISSN，--issn [ISSN...] 全部替换，空列表不联网。conference 必须用 --source-id ID... 指定已配置会议。preprint 单独查预印本。均用 core 语料",
+                    "filters":"同一字段内 OR、各字段间 AND，可纯过滤。--search 有词干处理，--search-exact 保留词形并支持 machin* 或 wom?n。两者均支持大写 AND、OR、NOT",
+                    "execution":"默认同步，按来源顺序逐组取完。--limit 限制跨组原始行数，重复和过滤行也计数。各组保留原生排序，例 publication_date:desc",
+                    "limitations":"文本检索默认按相关度降序，跨页可重复或遗漏。续页需 Key。各组可重叠，无法保证全局前 N。用 search show 查看生效范围、各组总数与未查部分"
+                },{
                     "provider":"openalex","kind":"exact","any_of":["work_id","doi"],
                     "usage":"search exact <SESSION_ID> --provider openalex [--work-id <WORK_ID>...] [--doi <DOI>...] [--background]",
                     "scope":"至少一个 Work ID 或 DOI，先查 Work ID 再查 DOI，各自按首次出现顺序去重，不限制出版来源",
@@ -129,6 +220,7 @@ impl Search {
                     "limitations":"位置关联保留发现证据，不能证明直接命中。用 search show 查看目标状态"
                 }])
             })),
+            Self::Keyword(args) => print_result(library.and_then(|_| args.execute())),
             Self::Exact {
                 session_id,
                 provider, work_id, doi, background,

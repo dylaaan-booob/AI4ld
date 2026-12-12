@@ -17,6 +17,11 @@ pub(crate) async fn fetch(
         total: None,
         retrieved: 0,
         limited: false,
+        relevance_paging_risk: false,
+        filter: params
+            .iter()
+            .find(|(k, _)| k == "filter")
+            .map(|(_, v)| v.clone()),
         targets: vec![],
     };
     let mut cursor = "*".to_owned();
@@ -24,6 +29,16 @@ pub(crate) async fn fetch(
     let mut seen = HashSet::new();
     loop {
         let index = cursors.len();
+        if index > 0
+            && params
+                .iter()
+                .any(|(k, _)| matches!(k.as_str(), "search" | "search.exact"))
+        {
+            group.relevance_paging_risk = params
+                .iter()
+                .find(|(k, _)| k == "sort")
+                .is_none_or(|(_, v)| v.contains("relevance_score"));
+        }
         cursors.insert(cursor.clone());
         let size = limit.map_or(100, |n| (n - group.retrieved).min(100));
         let mut query = params.clone();
