@@ -60,6 +60,10 @@ pub fn run(cwd: &Path, args: &[&str]) -> Result<Output> {
 }
 
 pub fn failure(cwd: &Path, out: &Output) -> Error {
+    // Git stderr may contain commands and credentials from user filters.
+    if CALLER_ENV.try_with(|_| ()).is_ok() {
+        return Error::new(ErrorKind::Git, "启动准备期间 Git 操作失败", cwd).because(out.status);
+    }
     Error::new(ErrorKind::Git, "Git 操作失败", cwd)
         .because(String::from_utf8_lossy(&out.stderr).trim_end())
 }
@@ -81,7 +85,7 @@ pub fn output(cwd: &Path, out: Output) -> Result<String> {
     Ok(s)
 }
 
-// Only the discovery probe needs a stable locale. Mutating Git operations
+// Discovery and Run status need a stable locale. Mutating Git operations
 // (including user hooks) continue to inherit the caller's locale.
 pub fn probe(cwd: &Path) -> Result<Option<String>> {
     let out = command(cwd)

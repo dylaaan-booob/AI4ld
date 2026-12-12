@@ -313,3 +313,68 @@ fn ordinary_commands_and_history_do_not_boot_the_service() {
     s.expect_exit(".", &["run", "start", "/usr/bin/true"], 2);
     assert!(!s.path(".ai4ld").exists());
 }
+
+#[test]
+fn incomplete_git_status_never_counts_as_clean() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = RunSandbox::new();
+    let root = "Research/study/main";
+    let dir = s.path(root).join("private");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("untracked"), "data").unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = s
+        .command(env!("CARGO_BIN_EXE_ai4ld"), root)
+        .args(["run", "start", "--wait", "--", "/usr/bin/touch", "ran"])
+        .output()
+        .unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["code"], "git_error");
+    assert!(!s.path(root).join("ran").exists());
+}
+
+#[test]
+fn git_filter_output_stays_out_of_diagnostics_and_run_records() {
+    let s = RunSandbox::new();
+    let root = "Research/study/main";
+    fs::write(
+        s.path(root).join(".gitattributes"),
+        "WORKSPACE.md filter=observe\n",
+    )
+    .unwrap();
+    fs::write(s.path(root).join("WORKSPACE.md"), "changed").unwrap();
+    s.git(root, &["config", "filter.observe.required", "true"]);
+    s.git(
+        root,
+        &[
+            "config",
+            "filter.observe.clean",
+            r#"echo "$TOKEN" >&2; exit 1"#,
+        ],
+    );
+    let out = s
+        .command(env!("CARGO_BIN_EXE_ai4ld"), root)
+        .env("TOKEN", "synthetic-test-only")
+        .args(["run", "start", "--", "/usr/bin/true"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["code"], "git_error");
+    let result = s.json(".", &["run", "result", err["run_id"].as_str().unwrap()]);
+    for diagnostic in [err, result] {
+        assert!(!diagnostic.to_string().contains("synthetic-test-only"));
+        assert!(!diagnostic.to_string().contains("TOKEN"));
+    }
+    s.git(
+        root,
+        &[
+            "config",
+            "filter.observe.clean",
+            "echo 'warning: optional filter notice' >&2; cat",
+        ],
+    );
+    s.json(root, &["run", "start", "--wait", "--", "/usr/bin/true"]);
+}

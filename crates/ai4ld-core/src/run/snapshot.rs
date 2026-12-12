@@ -29,7 +29,11 @@ fn command(root: &Path) -> Command {
 }
 
 fn text(root: &Path, cmd: &mut Command) -> Result<String> {
-    git::output(root, cmd.output().map_err(|e| Error::io(root, e))?)
+    let out = cmd.output().map_err(|e| Error::io(root, e))?;
+    if !out.status.success() {
+        return Err(Error::new(ErrorKind::Git, "Git 快照操作失败", root).because(out.status));
+    }
+    git::output(root, out)
 }
 
 fn input(root: &Path, bytes: &[u8]) -> Result<fs::File> {

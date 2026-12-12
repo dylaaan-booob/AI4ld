@@ -83,19 +83,39 @@ fn prepare(request: &Submission, record: &mut RunResult) -> Result<Report<()>> {
     let project = repo.project()?;
     let worktree = Worktree::read(repo.root)?;
     // Disable rename pairing so every NUL-separated entry has a status prefix.
-    let changes = git::run(
-        &worktree.path,
-        &[
+    let changes = git::command(&worktree.path)
+        .env("LC_ALL", "C")
+        .args([
             "--no-optional-locks",
             "status",
             "--porcelain=v1",
             "-z",
             "--untracked-files=normal",
             "--no-renames",
-        ],
-    )?;
+        ])
+        .output()
+        .map_err(|e| {
+            Error::new(ErrorKind::Git, "无法查询启动前 Git 状态", &worktree.path).because(e)
+        })?;
     if !changes.status.success() {
-        return Err(git::failure(&worktree.path, &changes));
+        return Err(
+            Error::new(ErrorKind::Git, "无法查询启动前 Git 状态", &worktree.path)
+                .because(changes.status),
+        );
+    }
+    // Git can exit successfully after skipping inaccessible directories or
+    // ignore files. Do not treat arbitrary filter output as a status failure.
+    if changes.stderr.split(|b| *b == b'\n').any(|line| {
+        line.starts_with(b"warning: could not open directory ")
+            || line.starts_with(b"warning: unable to access ")
+            || line.starts_with(b"warning: could not read ")
+            || line.starts_with(b"error: ")
+    }) {
+        return Err(Error::new(
+            ErrorKind::Git,
+            "未能完整读取启动前 Git 状态",
+            &worktree.path,
+        ));
     }
     record.directory = directory;
     record.workspace = Some(RunWorkspace {
