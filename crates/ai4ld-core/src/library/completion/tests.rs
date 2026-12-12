@@ -1463,7 +1463,10 @@ async fn rxiv_refresh_checks_only_its_server_and_follows_new_publication() {
     };
     let mode = || {
         Mode::Refresh(Refresh {
-            biorxiv: vec![RX_DOI.into()],
+            rxiv: Box::new(RxivRefresh {
+                biorxiv: vec![RX_DOI.into()],
+                ..Default::default()
+            }),
             ..Default::default()
         })
     };

@@ -61,6 +61,12 @@ pub struct Refresh {
     pub pmlr: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arxiv: Vec<String>,
+    #[serde(flatten)]
+    pub rxiv: Box<RxivRefresh>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct RxivRefresh {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub biorxiv: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -78,8 +84,8 @@ impl Refresh {
 
     fn selectors(&self) -> impl Iterator<Item = (&str, String, Option<LookupTarget>)> {
         [
-            ("biorxiv", "exact", &self.biorxiv),
-            ("medrxiv", "exact", &self.medrxiv),
+            ("biorxiv", "exact", &self.rxiv.biorxiv),
+            ("medrxiv", "exact", &self.rxiv.medrxiv),
             ("crossref", "exact", &self.doi),
             ("crossref", "reverse", &self.reverse),
             ("openalex", "exact", &self.openalex_doi),
