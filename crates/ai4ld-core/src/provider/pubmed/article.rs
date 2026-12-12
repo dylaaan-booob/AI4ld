@@ -126,6 +126,7 @@ fn article(node: Node, at: u64) -> Option<Evidence> {
                     e.has_preprints.push(format!("pmid:{target}"));
                 }
                 e.relations.push(crate::library::Relation {
+                    asserted_by: None,
                     kind: kind.into(),
                     namespace: "pmid".into(),
                     target,

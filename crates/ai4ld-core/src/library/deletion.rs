@@ -54,6 +54,7 @@ impl Library {
                 &self.path,
             ).because(id));
         }
+        super::search::revisions::withdraw(&tx, id).map_err(|e| self.problem(e))?;
         tx.execute("DELETE FROM papers WHERE paper_id=?1", [id])
             .map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))

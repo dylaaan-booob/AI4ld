@@ -184,6 +184,7 @@ fn provider_counts_can_fall_and_set_evidence_is_idempotent() {
     let app = tempfile::tempdir().unwrap();
     let lib = Library::in_app_dir(app.path());
     let relation = Relation {
+        asserted_by: None,
         kind: "references".into(),
         namespace: "doi".into(),
         target: "10.1234/b".into(),

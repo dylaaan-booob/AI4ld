@@ -244,6 +244,7 @@ fn late_relation_preserves_both_owners_and_rejects_all_new_evidence() {
     let app = tempfile::tempdir().unwrap();
     let lib = Library::in_app_dir(app.path());
     let link = Relation {
+        asserted_by: None,
         kind: "is-preprint-of".into(),
         namespace: "doi".into(),
         target: article().doi.unwrap().into(),

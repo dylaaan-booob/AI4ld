@@ -289,13 +289,13 @@ async fn automatic_handoff_is_recorded_with_admission_and_only_includes_new_targ
 }
 
 const WORK: &[u8] = br#"{"meta":{"count":1},"results":[{"id":"https://openalex.org/W42","title":"A","doi":"https://doi.org/10.1234/A","authorships":[],"locations_count":1,"locations":[{"id":"doi:10.1234/a","doi":"10.1234/a"}],"primary_location":{"id":"doi:10.1234/a"},"related_works":["W99"],"referenced_works":["W100"]}]}"#;
-const OA_EMPTY: &[u8] = br#"{"meta":{"count":0},"results":[]}"#;
+pub(in crate::library) const OA_EMPTY: &[u8] = br#"{"meta":{"count":0},"results":[]}"#;
 
-async fn probe(
+pub(in crate::library) async fn probe(
     lib: &Library,
     paper: Uuid,
     mode: Mode,
-    responses: &[(u16, &'static [u8])],
+    responses: &[(u16, &[u8])],
 ) -> (Summary, Vec<reqwest::Url>) {
     let (client, mut wire) = controlled(lib.path.parent().unwrap());
     let mut requests = vec![];
@@ -394,6 +394,7 @@ async fn declarations_promote_then_add_another_draft_without_platform_or_referen
             (200, DRAFT),
             (200, FINAL),
             (200, second),
+            (404, b"Resource not found."),
             (200, OA_EMPTY),
             (200, OA_EMPTY),
             (200, OA_EMPTY),
@@ -440,17 +441,36 @@ async fn verified_absence_of_a_declared_target_covers_the_probe_without_binding_
     let tmp = tempfile::tempdir().unwrap();
     let lib = Library::in_app_dir(tmp.path());
     let paper = seed(&lib);
-    let (done, _) = probe(
+    let (done, requests) = probe(
         &lib,
         paper,
         Mode::Complete,
-        &[(200, DRAFT), (404, b"Resource not found."), (200, OA_EMPTY)],
+        &[
+            (200, DRAFT),
+            (404, b"Resource not found."),
+            (404, b"Resource not found."),
+            (200, OA_EMPTY),
+        ],
     )
     .await;
     assert_eq!(done.state, State::Completed);
     let p = lib.get("10.1234/a").unwrap();
-    assert_eq!(p.preprints[0].bibliography.coverage.len(), 3);
-    assert!(lib.get("10.1234/b").is_err());
+    assert!(requests[2].path().ends_with("10.1234%2Fv"));
+    assert_eq!(p.preprints[0].bibliography.coverage.len(), 4);
+    for key in ["10.1234/b", "10.1234/v"] {
+        assert!(lib.lookup(key).unwrap().is_none());
+        assert!(
+            p.preprints[0]
+                .bibliography
+                .coverage
+                .iter()
+                .any(
+                    |c| c.lookup.target == LookupTarget::Direct(Identifier::Doi(key.into()))
+                        && c.source.provider == "crossref"
+                        && c.lookup.status == LookupStatus::Empty
+                )
+        );
+    }
     assert!(
         probe(&lib, paper, Mode::Complete, &[])
             .await
@@ -531,6 +551,7 @@ async fn refresh_checks_each_requested_capability_once_even_across_a_promotion()
             (200, second),
             (200, REVERSE_EMPTY),
             (200, REVERSE_EMPTY),
+            (404, b"Resource not found."),
             (200, WORK),
             (200, OA_EMPTY),
             (200, PUBMED_EMPTY),
@@ -538,7 +559,7 @@ async fn refresh_checks_each_requested_capability_once_even_across_a_promotion()
     )
     .await;
     assert_eq!(done.state, State::Completed, "{done:?}");
-    assert_eq!(done.attempts.len(), 6);
+    assert_eq!(done.attempts.len(), 7);
     let (again, _) = probe(
         &lib,
         paper,

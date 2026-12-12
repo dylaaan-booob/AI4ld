@@ -52,6 +52,10 @@ fn today() -> EventDate {
 }
 
 impl EventDate {
+    pub(super) fn precedes(self, other: Self) -> bool {
+        self.order() < other.start()
+    }
+
     fn start(self) -> (u16, u8, u8) {
         match self {
             Self::Year(y) => (y, 1, 1),

@@ -409,3 +409,24 @@ impl Group {
         }
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod revisions;
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn revision_sample(app: &std::path::Path, session: uuid::Uuid, later: bool) -> uuid::Uuid {
+    let work = if later {
+        revisions::late()
+    } else {
+        revisions::early()
+    };
+    let query = crate::library::search::Query::CrossrefExact {
+        doi: vec![work["DOI"].as_str().unwrap().to_string()],
+    };
+    let body = serde_json::json!({"status":"ok","message-type":"work","message":work});
+    let done =
+        super::delayed_sample(app, session, query, body.to_string().as_bytes(), || {}).unwrap();
+    assert_eq!(done.valid, 1);
+    done.search_id
+}

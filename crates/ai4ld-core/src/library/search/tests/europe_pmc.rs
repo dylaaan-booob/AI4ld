@@ -2,7 +2,12 @@ use super::*;
 use crate::library::{EventDate, LookupStatus, LookupTarget};
 use serde_json::{Value, json};
 
-async fn search(lib: &Library, session: Uuid, keys: &[&str], replies: &[Value]) -> Search {
+pub(super) async fn search(
+    lib: &Library,
+    session: Uuid,
+    keys: &[&str],
+    replies: &[Value],
+) -> Search {
     let tmp = tempfile::tempdir().unwrap();
     let (client, mut wire) = controlled(tmp.path());
     let id = Uuid::new_v4();

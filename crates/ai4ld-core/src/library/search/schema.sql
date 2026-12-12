@@ -4,6 +4,15 @@ CREATE TABLE IF NOT EXISTS searches (
     summary TEXT NOT NULL,
     query TEXT NOT NULL
 );
+-- Crossref can reveal the other DOI only after the request returns.
+-- Retain a deletion guard only for requests already in flight.
+CREATE INDEX IF NOT EXISTS active_crossref ON searches(search_id)
+    WHERE json_extract(summary,'$.state')='running' AND json_extract(summary,'$.provider')='crossref';
+CREATE TABLE IF NOT EXISTS withdrawn_revisions (
+    search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    doi_hash BLOB NOT NULL,
+    PRIMARY KEY(search_id,doi_hash)
+);
 CREATE TABLE IF NOT EXISTS search_groups (
     search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
     position INTEGER NOT NULL,
@@ -53,9 +62,23 @@ CREATE TABLE IF NOT EXISTS candidate_versions (
     target TEXT NOT NULL,
     toward_preprint INTEGER NOT NULL,
     candidate_id BLOB NOT NULL REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+    disputed INTEGER NOT NULL,
     PRIMARY KEY(session_id,target,toward_preprint,candidate_id)
 );
 CREATE INDEX IF NOT EXISTS declarations_by_candidate ON candidate_versions(candidate_id);
+-- A revision declaration is a lookup clue, never an identity binding.
+CREATE TABLE IF NOT EXISTS revision_links (
+    paper_id BLOB REFERENCES papers(paper_id) ON DELETE CASCADE,
+    candidate_id BLOB REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    target TEXT NOT NULL,
+    evidence TEXT,
+    CHECK ((paper_id IS NULL) <> (candidate_id IS NULL)),
+    UNIQUE(paper_id,source,target),
+    UNIQUE(candidate_id,source,target)
+);
+CREATE INDEX IF NOT EXISTS revision_targets ON revision_links(target);
+CREATE INDEX IF NOT EXISTS revision_sources ON revision_links(source) WHERE paper_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS search_relations (
     search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
     source_group INTEGER NOT NULL,

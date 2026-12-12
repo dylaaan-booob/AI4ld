@@ -23,6 +23,8 @@ pub enum PublicationType {
 /// A link to another record is not evidence of ownership or version equivalence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asserted_by: Option<String>,
     pub kind: String,
     pub namespace: String,
     pub target: String,
@@ -211,6 +213,23 @@ fn union<T: PartialEq>(
     }
 }
 
+fn observe<T: PartialEq + Clone>(
+    facts: &mut Vec<Fact<T>>,
+    value: &T,
+    source: Option<&Observation>,
+) {
+    if !facts.iter().any(|saved| {
+        saved.value == *value
+            && saved.source.as_ref().map(|o| (&o.provider, &o.record_id))
+                == source.map(|o| (&o.provider, &o.record_id))
+    }) {
+        facts.push(Fact {
+            value: value.clone(),
+            source: source.cloned(),
+        });
+    }
+}
+
 fn terms<'a>(values: &'a [&'a str]) -> impl Iterator<Item = String> + 'a {
     values
         .iter()
@@ -280,7 +299,7 @@ impl Bibliography {
         }
     }
 
-    fn retain_coverage(&mut self, completed: Coverage) -> bool {
+    pub(super) fn retain_coverage(&mut self, completed: Coverage) -> bool {
         let old = self.coverage.iter_mut().find(|c| {
             c.source.provider == completed.source.provider
                 && c.lookup.target == completed.lookup.target
@@ -294,13 +313,7 @@ impl Bibliography {
         true
     }
 
-    pub(super) fn merge(
-        &mut self,
-        title: &str,
-        version: &Identifier,
-        record: Publication<'_>,
-        current: bool,
-    ) {
+    pub(super) fn merge_observation(&mut self, version: &Identifier, record: Publication<'_>) {
         let source = record.source;
         // A bare re-selection is not another Provider observation.
         if let Some(raw) = record.doi.and_then(super::doi_spelling)
@@ -325,23 +338,7 @@ impl Bibliography {
                 }
             }
         }
-        if current && self.title_source.is_none() && text(record.title) == Some(title) {
-            self.title_source = source.cloned();
-        }
-        if current
-            && self.authors.is_none()
-            && !record.authors.is_empty()
-            && record.authors.iter().all(|s| !s.trim().is_empty())
-        {
-            self.authors = Some(Fact {
-                value: record.authors.iter().map(|s| s.trim().to_owned()).collect(),
-                source: source.cloned(),
-            });
-        }
         let meta = record.metadata;
-        if current {
-            fill(&mut self.abstract_text, meta.abstract_text, source);
-        }
         if let Some(source) = source {
             for event in meta.dates.iter().filter(|event| event.date.valid()) {
                 if let Some(saved) = self.dates.iter_mut().find(|d| {
@@ -370,17 +367,8 @@ impl Bibliography {
         {
             self.cover(record, source);
         }
-        if let Some(discovery) = meta.discovery
-            && !self.discovery.iter().any(|saved| {
-                saved.value == *discovery
-                    && saved.source.as_ref().map(|o| (&o.provider, &o.record_id))
-                        == source.map(|o| (&o.provider, &o.record_id))
-            })
-        {
-            self.discovery.push(Fact {
-                value: discovery.clone(),
-                source: source.cloned(),
-            });
+        if let Some(discovery) = meta.discovery {
+            observe(&mut self.discovery, discovery, source);
         }
 
         union(
@@ -388,7 +376,17 @@ impl Bibliography {
             record.preprint_targets().into_iter(),
             source,
         );
-        union(&mut self.relations, meta.relations.iter().cloned(), source);
+        for relation in meta.relations {
+            if matches!(relation.kind.as_str(), "is-version-of" | "has-version") {
+                observe(&mut self.relations, relation, source);
+            } else {
+                union(
+                    &mut self.relations,
+                    std::iter::once(relation.clone()),
+                    source,
+                );
+            }
+        }
         if let (Some(count), Some(source)) = (meta.citation_count, source)
             && self
                 .citation_counts
@@ -403,9 +401,24 @@ impl Bibliography {
                 },
             );
         }
-        if !current {
-            return;
+    }
+
+    pub(super) fn merge_book(&mut self, title: &str, record: Publication<'_>) {
+        let source = record.source;
+        if self.title_source.is_none() && text(record.title) == Some(title) {
+            self.title_source = source.cloned();
         }
+        if self.authors.is_none()
+            && !record.authors.is_empty()
+            && record.authors.iter().all(|s| !s.trim().is_empty())
+        {
+            self.authors = Some(Fact {
+                value: record.authors.iter().map(|s| s.trim().to_owned()).collect(),
+                source: source.cloned(),
+            });
+        }
+        let meta = record.metadata;
+        fill(&mut self.abstract_text, meta.abstract_text, source);
         union(&mut self.keywords, terms(meta.keywords), source);
         union(&mut self.subjects, terms(meta.subjects), source);
         if self.compatible_venue(record) {
@@ -457,7 +470,8 @@ pub(super) fn supplement(
     if let Some(proof) = proof {
         book.conference_match.get_or_insert(proof);
     }
-    book.merge(&paper.title, &paper.primary_identity, record, true);
+    book.merge_observation(&paper.primary_identity, record);
+    book.merge_book(&paper.title, record);
     if paper.bibliography == book {
         return Ok(false);
     }

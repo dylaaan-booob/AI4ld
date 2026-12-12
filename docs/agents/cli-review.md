@@ -127,6 +127,35 @@ fn duplicate_project_preserves_the_original() {
 
 工作目录检查只约束子进程的起始目录。写入文件、传入 `-C` 或指定 Git 目标时，也要让实际路径留在样本内。只运行可信的提交和用例。
 
+### Crossref 单向修订声明验收
+
+```sh
+scripts/review-cli "$sha" --case offline_crossref_revision_preserves_note_across_sessions \
+  --case online_crossref_chemrxiv_unilateral_revision
+```
+
+离线例以受控 Crossref 响应驱动 Search，跨目录和调查通过真实 CLI 检查选入、笔记、旧结果和 UUID。在线例匿名按 `10.26434/chemrxiv.5901226.v3`、`10.26434/chemrxiv.5901226.v1` 先后精查，核对 `has-version`、`asserted_by`、单一候选、书目和日期。两例均隔离选入后的联网补全，只核对交付和失败结算。执行 `cargo test --locked -p ai4ld-core --lib crossref_revisions` 可另核对两种方向与顺序、同批、历史候选、冲突和删除重收录。
+
+### Crossref、PPR 与正式版验收
+
+```sh
+scripts/review-cli "$sha" --case offline_crossref_and_ppr_reuse_each_revision_across_processes \
+  --case online_crossref_and_ppr_chemrxiv_then_article
+```
+
+离线例用受控 Search 按两种来源顺序写入两个调查，真实 CLI 跨目录选入及回读，检查原生键、两条 DOI、三个修订号、首发日期、书目和四次查证的覆盖。在线例在同一调查依次匿名精查 Crossref 的 `10.26434/chemrxiv.5901226.v3`、`10.26434/chemrxiv.5901226.v1` 和 Europe PMC 的 PPR36064、PPR97325、MED:31012313，核对共同候选、选入后的正式版和修订依据。两例均限制选入后的联网补全，只验证交付和失败结算。另用 `cargo test --locked -p ai4ld-core --lib crossref_revisions` 检验晋升前后取得修订声明、独立预印本、竞争编号及角色、日期更正和历史笔记。
+
+### Crossref 修订补全验收
+
+```sh
+scripts/review-cli "$sha" --case offline_crossref_revision_completion_tracks_the_unbound_target_and_retry \
+  --case online_crossref_chemrxiv_revision_completion_and_promotion
+```
+
+离线例预置访问失败，检查真实 IPC 自动补查和定向刷新结局、未绑定 DOI、笔记与历史。在线例匿名精查并选入 `10.26434/chemrxiv.5901226.v3`。实际样本中，正式版 `10.1021/acsinfecdis.9b00099` 指向 v3 和 v2，二者各自指向 v1。检查自动补查三项目标、同一 UUID 下的三次修订及晋升，再单独刷新 v1。预置 OpenAlex、NCBI 和 Europe PMC 冷却，自动补全整体为 `partial`，单独核对 Crossref 各项目标。上游登记变化可能影响样本。
+
+执行 `cargo test --locked -p ai4ld-core --lib -- crossref_revisions::completion library::completion` 核对受控补全、增量与覆盖、循环、角色和编号冲突、取消、并发重收录以及正式 DOI 多拼写反查。
+
 ### arXiv 与 PMLR 会议关系验收
 
 ```sh

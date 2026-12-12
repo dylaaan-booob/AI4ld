@@ -361,6 +361,13 @@ impl Library {
                 evidence TEXT NOT NULL,
                 PRIMARY KEY (paper_id, primary_identity)
             );
+            CREATE TABLE IF NOT EXISTS pending_revision_fields (
+                paper_id BLOB NOT NULL REFERENCES papers(paper_id) ON DELETE CASCADE,
+                doi TEXT NOT NULL,
+                title TEXT,
+                fields TEXT NOT NULL,
+                PRIMARY KEY (paper_id, doi)
+            );
             CREATE TABLE IF NOT EXISTS completions (
                 completion_id BLOB PRIMARY KEY NOT NULL,
                 paper_id BLOB NOT NULL,
@@ -572,7 +579,9 @@ fn unmatched(mut ids: Vec<Identifier>, record: Publication<'_>) -> RecordMatch {
     let draft = record.preprint_evidence();
     let targets = record.published_targets(&ids);
     let reverse = record.preprint_targets();
-    let reason = if (draft.is_some() && !reverse.is_empty())
+    let reason = if draft
+        .as_ref()
+        .is_some_and(|d| !reverse.is_empty() || d.competing_ppr_keys(d))
         || (record
             .metadata
             .publication_type
@@ -642,17 +651,44 @@ fn resolve(
     for target in targets.iter().chain(&reverse).chain(conference_target) {
         owners.push((target.clone(), owner(db, target)?));
     }
+    let revisions = record.revision_targets();
+    let mut revision_role_conflict = false;
+    if publication_type.is_some() {
+        for key in &revisions {
+            let existing = owner(db, key)?;
+            if let Some(id) = existing
+                && read_paper(db, id)?.preprint_of(key).is_none()
+            {
+                revision_role_conflict = true;
+            }
+            owners.push((key.clone(), existing));
+        }
+        let mut incoming = db.prepare(
+            "SELECT source,paper_id FROM revision_links WHERE target=?1 AND paper_id IS NOT NULL",
+        )?;
+        for key in ids.iter().chain(&targets) {
+            for row in incoming.query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))? {
+                revision_role_conflict |= draft.is_none() || targets.contains(key);
+                owners.push(row?);
+            }
+        }
+    }
     // Check both roles even for an unbound target. Two forward declarations
     // may share a formal DOI, but that DOI cannot itself be a preprint.
     let mut candidates =
         db.prepare("SELECT source,paper_id,toward_preprint FROM version_targets WHERE target=?1")?;
     let mut roles = vec![];
-    for key in ids.iter().chain(&targets).chain(&reverse) {
+    for key in ids.iter().chain(&targets).chain(&reverse).chain(&revisions) {
         for result in
             candidates.query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, bool>(2)?)))?
         {
             let (source, id, toward_preprint) = result?;
             if toward_preprint && read_paper(db, id)?.has_pmlr_identity() {
+                continue;
+            }
+            if revisions.contains(key) && !ids.contains(key) {
+                revision_role_conflict |= !toward_preprint;
+                // A shared, unbound preprint target cannot join two publications.
                 continue;
             }
             roles.push((key, toward_preprint));
@@ -661,6 +697,12 @@ fn resolve(
                 owners.push(candidate);
             }
         }
+    }
+    if revision_role_conflict || revisions.iter().any(|k| targets.contains(k)) {
+        return Ok(RecordMatch::Conflict(IdentityConflict {
+            reason: ConflictReason::IncompatibleVersion,
+            owners,
+        }));
     }
     let Some(id) = owners.iter().find_map(|(_, id)| *id) else {
         return Ok(unmatched(ids, record));
@@ -691,10 +733,11 @@ fn resolve(
             owners,
         }));
     }
-    let matched_draft = paper
+    let matches = paper
         .preprints
         .iter()
-        .find(|f| f.direct_identifiers.iter().any(|k| ids.contains(k)));
+        .filter(|p| p.matches(&ids, record))
+        .collect::<Vec<_>>();
     let confirming_type = draft.is_some()
         && paper.preprints.is_empty()
         && paper.bibliography.publication_type.is_none()
@@ -702,7 +745,7 @@ fn resolve(
         && !paper.has_pmlr_identity()
         && ids.iter().any(|key| paper.direct_identifiers.contains(key));
     let current_preprint = paper.is_preprint() || confirming_type;
-    let incoming_preprint = draft.is_some() || matched_draft.is_some();
+    let incoming_preprint = draft.is_some() || !matches.is_empty();
     let formal_ids: Vec<_> = paper
         .direct_identifiers
         .iter()
@@ -712,25 +755,14 @@ fn resolve(
     let formal_type_missing = if current_preprint {
         !incoming_preprint && publication_type.is_none()
     } else {
-        incoming_preprint
-            && matched_draft.is_none()
-            && paper.bibliography.publication_type.is_none()
+        incoming_preprint && matches.is_empty() && paper.bibliography.publication_type.is_none()
     };
     let incompatible_role = roles.into_iter().any(|(key, toward_preprint)| {
         let preprint = reverse.contains(key) || (ids.contains(key) && incoming_preprint);
         toward_preprint != preprint
     });
-    let conflicting_revision = matched_draft.zip(draft.as_ref()).is_some_and(|(old, new)| {
-        new.revisions.iter().any(|v| {
-            preprint::is_ppr(&v.record)
-                && old
-                    .revisions
-                    .iter()
-                    .any(|other| v.record == other.record && v.version != other.version)
-        })
-    });
     if incompatible_role
-        || conflicting_revision
+        || preprint::conflicting_revisions(&matches, draft.as_ref(), record)
         || (formal_type_missing && proof.is_none())
         || (!incoming_preprint && !targets.is_empty())
         || !paper.verified_pmlr_links(&ids, proof)
@@ -741,10 +773,6 @@ fn resolve(
         || reverse
             .iter()
             .any(|key| incoming_preprint || formal_ids.contains(&key))
-        || ids
-            .iter()
-            .filter_map(|key| paper.preprint_of(key))
-            .any(|other| Some(other) != matched_draft)
     {
         return Ok(RecordMatch::Conflict(IdentityConflict {
             reason: ConflictReason::IncompatibleVersion,
@@ -797,26 +825,34 @@ fn resolve(
             owners,
         }));
     }
-    // A DOI alone cannot identify a PPR revision. Require a shared
-    // accession, including members from either native version list.
-    let unrelated_ppr = ids.iter().any(preprint::is_ppr)
-        && matched_draft.is_some_and(|d| {
-            !d.direct_identifiers
-                .iter()
-                .any(|id| preprint::is_ppr(id) && ids.contains(id))
-        });
+    // PPR keys must share a native accession or independently identify
+    // distinct numbered releases already verified by their own DOIs.
     let before = owners.len();
     for saved in &paper.direct_identifiers {
-        if (draft.is_some() && matched_draft.is_none() && !current_preprint)
-            || paper.preprint_of(saved) != matched_draft
+        let saved_draft = paper.preprint_of(saved);
+        if (draft.is_some() && matches.is_empty() && !current_preprint)
+            || saved_draft.map_or(!matches.is_empty(), |d| !matches.contains(&d))
         {
             continue;
         }
+        let unrelated_ppr = ids.iter().any(preprint::is_ppr)
+            && saved_draft.is_some_and(|d| {
+                !d.direct_identifiers
+                    .iter()
+                    .any(|id| preprint::is_ppr(id) && ids.contains(id))
+                    && !d.distinct_ppr(saved, record)
+            });
         if !ids.contains(saved)
             && ((unrelated_ppr && preprint::is_ppr(saved))
                 || ids.iter().any(|claim| {
                     incompatible(claim, saved)
-                        && !matched_draft.is_some_and(|d| d.distinct_revision(saved, claim, record))
+                        && !saved_draft.is_some_and(|d| {
+                            d.distinct_revision(saved, claim, record)
+                                || (matches!(
+                                    (claim, saved),
+                                    (Identifier::Doi(_), Identifier::Doi(_))
+                                ) && d.linked_revision(&ids, record))
+                        })
                 }))
         {
             owners.push((saved.clone(), Some(id)));

@@ -2,7 +2,7 @@
 //! Recording the next target or settling in that same transaction closes
 //! the gap between the final plan and a concurrent admission.
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 use super::{
     Identifier, Library, LookupStatus, LookupTarget, Paper, read_paper,
     search::{decode, encode, now},
@@ -174,13 +174,27 @@ impl Refresh {
 }
 
 impl Target {
+    fn same_query(&self, other: &Target) -> bool {
+        self.key == other.key && self.provider == other.provider && self.purpose == other.purpose
+    }
+
     // A pending DOI can become a direct identity in this same round.
     // A Work ID, in contrast, can be associated with multiple publications.
     fn same_probe(&self, other: &Target) -> bool {
-        self.key == other.key
-            && self.provider == other.provider
-            && self.purpose == other.purpose
+        self.same_query(other)
             && (matches!(self.key, LookupTarget::Direct(_)) || self.version == other.version)
+    }
+
+    // A verified link can consolidate two preprint records. Changing the
+    // representative version does not make that record's existing queries new.
+    fn was_planned(&self, paper: &Paper, prior: &[Target]) -> bool {
+        prior.iter().any(|old| {
+            self.same_query(old)
+                && (self.version == old.version
+                    || paper
+                        .preprint_of(&old.version)
+                        .is_some_and(|draft| draft.primary_identity == self.version))
+        })
     }
 
     fn automatic(&self, paper: &Paper) -> bool {
@@ -342,18 +356,23 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
                 .flat_map(|d| {
                     d.published_dois
                         .iter()
-                        .map(move |id| (&d.primary_identity, &d.bibliography, id))
+                        .map(move |id| (&d.primary_identity, &d.bibliography, id.clone()))
                 })
                 .chain(
                     p.bibliography
                         .has_preprints
                         .iter()
-                        .map(|f| (&p.primary_identity, &p.bibliography, &f.value)),
+                        .map(|f| (&p.primary_identity, &p.bibliography, f.value.clone())),
                 )
+                .chain(p.preprints.iter().flat_map(|d| {
+                    d.revision_links()
+                        .filter(|(_, target)| super::preprint::datacite(target).is_none())
+                        .map(move |(_, target)| (&d.primary_identity, &d.bibliography, target))
+                }))
             {
                 if matches!(doi, Identifier::Doi(_))
-                    && !p.direct_identifiers.contains(doi)
-                    && !declarations.contains(doi)
+                    && !p.direct_identifiers.contains(&doi)
+                    && !declarations.contains(&doi)
                 {
                     add(
                         version,
@@ -362,7 +381,7 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
                         "exact",
                         LookupTarget::Direct(doi.clone()),
                     );
-                    declarations.push(doi.clone());
+                    declarations.push(doi);
                 }
             }
         }
@@ -583,14 +602,14 @@ impl Summary {
             let wanted = match &self.mode {
                 Mode::Complete => !covered && target.automatic(p),
                 Mode::Automatic { excluded } => {
-                    !covered && target.automatic(p) && !excluded.contains(&target)
+                    !covered && target.automatic(p) && !target.was_planned(p, excluded)
                 }
                 Mode::Refresh(refresh) => {
                     refresh.selectors().next().is_none()
                         || refresh.selectors().any(|s| target.selected(s))
                         || (!covered
                             && target.automatic(p)
-                            && initial.is_some_and(|ts| !ts.contains(&target)))
+                            && initial.is_some_and(|ts| !target.was_planned(p, ts)))
                 }
             };
             (wanted
@@ -729,7 +748,7 @@ impl Library {
         let excluded: Vec<_> = before.into_iter().flat_map(plan).map(|(t, _)| t).collect();
         if !plan(after)
             .iter()
-            .any(|(t, covered)| !*covered && t.automatic(after) && !excluded.contains(t))
+            .any(|(t, covered)| !*covered && t.automatic(after) && !t.was_planned(after, &excluded))
         {
             return Ok(None);
         }
