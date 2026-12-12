@@ -1920,3 +1920,31 @@ async fn keyword_raw_limit_counts_overlap_rejections_and_skipped_groups_in_order
     assert_eq!(rows[0].candidate_id, rows[2].candidate_id);
     assert_eq!((rows[1].page, rows[2].group, rows[2].page), (1, 1, 0));
 }
+
+#[tokio::test(start_paused = true)]
+async fn untyped_medical_version_peers_do_not_establish_a_shared_publication() {
+    for (src, key) in [("MED", "123"), ("PMC", "PMC567")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let s = lib.create_session(None).unwrap().session_id;
+        let pair = ["PPR1", "PPR2"].map(|id| core(json!({
+            "source":"PPR","id":id,"title":id,
+            "versionList":{"version":[{"source":src,"id":key,"doi":"10.1234/related"}]},
+            "commentCorrectionList":{"commentCorrection":[{"type":"Preprint of","source":src,"id":key,"note":"Link created based on a title-first author match"}]}
+        })));
+        let h = search(&lib, s, &["PPR:PPR1", "PPR:PPR2"], &pair).await;
+        assert_eq!(h.summary.new_candidates, 2);
+        let id = select(&lib, s).await;
+        let paper = lib.get(&id.to_string()).unwrap();
+        let draft = &paper.preprints[0];
+        assert!(draft.published_dois.is_empty() && draft.published_ids.is_empty());
+        let link = &draft.bibliography.discovery[0]
+            .value
+            .europe_pmc
+            .as_ref()
+            .unwrap()
+            .versions[0];
+        assert_eq!(link.role, crate::library::VersionRole::Related);
+        assert_eq!(link.doi.as_deref(), Some("10.1234/related"));
+    }
+}

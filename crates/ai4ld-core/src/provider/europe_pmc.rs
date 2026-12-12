@@ -475,7 +475,11 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
         let role = match (ppr, preprint, peer_ppr) {
             (true, _, true) => VersionRole::Revision,
             (_, false, true) => VersionRole::Preprint,
-            (true, _, false) => VersionRole::Published,
+            // MED and PMC also index preprints. A version-list entry only
+            // supplements an explicit Preprint of declaration for that key.
+            (true, _, false) if medical_key(&peer).is_some_and(|key| relations.contains(&key)) => {
+                VersionRole::Published
+            }
             _ => VersionRole::Related,
         };
         let event = date(
@@ -506,12 +510,7 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
                 }
                 dates.extend(event.clone());
             }
-            VersionRole::Published => {
-                if queried_doi.is_none() || peer_doi.as_ref() != queried_doi {
-                    relations.extend(medical_key(&peer));
-                }
-                published_dois.extend(peer_doi.clone());
-            }
+            VersionRole::Published => published_dois.extend(peer_doi.clone()),
             VersionRole::Preprint => {
                 if queried_doi.is_none() || peer_doi.as_ref() != queried_doi {
                     has_preprints.push(format!("europe_pmc:{peer}"));
