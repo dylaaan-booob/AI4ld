@@ -29,7 +29,7 @@ fn search_sample(
     assert_eq!(done.valid, 1);
 }
 
-fn delayed_sample(
+pub(super) fn delayed_sample(
     app: &std::path::Path,
     session: uuid::Uuid,
     query: crate::library::search::Query,
