@@ -65,3 +65,16 @@ git config --local --replace-all ai4ld.worktreeRoot ..
 | 4 | 预留给明确需要用户介入的业务情况，诊断将说明原因。 |
 
 普通 `cargo test --workspace --locked` 会比较命令参考和实际 clap 定义。更新方式见[命令参考](reference.md)。
+
+## 新建科研项目
+
+```sh
+ai4ld project create '概率 研究'
+ai4ld -C "$(ai4ld config get research-dir)/概率 研究/main" context
+```
+
+项目名是单个目录名，支持中文和空格。空白名称、路径分隔符、`.` 和 `..` 会触发 `invalid_directory_name`。容器路径已存在时返回 `path_already_exists`。创建时可按需建立初始目录 `~/Research`。显式配置的目录失效时，创建命令会失败，保留原配置。
+
+命令在容器的 `main/` 中运行 `git init`，初始分支遵循 Git 的 `init.defaultBranch`。随后将共享配置 `ai4ld.worktreeRoot` 设为 `..`，写入 `ai4ld.name`，创建空的 `WORKSPACE.md` 并只提交这份笔记。成功时返回主工作树根目录的 Context，其中 `head` 是初始化后的实际提交 SHA。
+
+遇到忽略规则时报告 `workspace_note_ignored`，暂存或提交失败时报告 `workspace_note_commit_failed`。命令保留已有文件、配置和暂存状态。项目身份已写入时，可用上面的 `context` 命令核实现场。若 Git 尚未完成首次提交，`branch` 仍是实际分支名，`head` 为 `null`。

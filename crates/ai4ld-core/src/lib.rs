@@ -1,10 +1,12 @@
 mod config;
+mod create;
 mod git;
 mod index;
 mod storage;
 mod workspace;
 
 pub use config::*;
+pub use create::*;
 pub use workspace::*;
 
 use std::path::{Path, PathBuf};
@@ -22,10 +24,14 @@ pub enum ErrorKind {
     Config,
     ResearchDirInRepository,
     InvalidDirectory,
+    InvalidDirectoryName,
+    PathAlreadyExists,
     UserInterventionRequired,
     IndexUpdateFailed,
     WorktreeUnavailable,
     WorkspaceNoteConflict,
+    WorkspaceNoteIgnored,
+    WorkspaceNoteCommitFailed,
     NotARepository,
     NotAWorktree,
     UnsupportedRepositoryLayout,

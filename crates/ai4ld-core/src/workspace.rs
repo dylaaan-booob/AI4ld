@@ -91,7 +91,7 @@ impl WorkspaceNote {
 }
 
 impl Worktree {
-    fn read(path: PathBuf) -> Result<Self> {
+    pub(crate) fn read(path: PathBuf) -> Result<Self> {
         let symbolic = git::run(&path, &["symbolic-ref", "--quiet", "HEAD"])?;
         let branch = if symbolic.status.code() == Some(1) {
             None

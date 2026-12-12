@@ -11,6 +11,7 @@ Usage: ai4ld [OPTIONS] <COMMAND>
 
 Commands:
   context   返回当前目录、科研项目、工作树和工作区笔记位置
+  project   管理科研项目
   worktree  管理当前科研项目的工作树
   config    管理用户全局配置
   help      Print this message or the help of the given subcommand(s)
@@ -34,6 +35,48 @@ Options:
 返回当前目录、科研项目、工作树和工作区笔记位置
 
 Usage: ai4ld context [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld project`
+
+```text
+管理科研项目
+
+Usage: ai4ld project [OPTIONS] <COMMAND>
+
+Commands:
+  create  在默认科研目录中新建项目，提交空工作区笔记并返回主工作树上下文
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld project create`
+
+```text
+在默认科研目录中新建项目，提交空工作区笔记并返回主工作树上下文
+
+Usage: ai4ld project create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+          单个目录名，允许中文和空格
 
 Options:
   -C, --directory <DIR>

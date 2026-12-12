@@ -22,12 +22,24 @@ struct Cli {
 enum Commands {
     /// 返回当前目录、科研项目、工作树和工作区笔记位置
     Context,
+    /// 管理科研项目
+    #[command(subcommand)]
+    Project(Project),
     /// 管理当前科研项目的工作树
     #[command(subcommand)]
     Worktree(Worktree),
     /// 管理用户全局配置
     #[command(subcommand)]
     Config(Config),
+}
+
+#[derive(Subcommand)]
+enum Project {
+    /// 在默认科研目录中新建项目，提交空工作区笔记并返回主工作树上下文
+    Create {
+        /// 单个目录名，允许中文和空格
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -79,6 +91,9 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Commands::Project(Project::Create { name }) => print_result(
+            core::resolve_directory(&cli.directory).and_then(|_| core::create_project(&name)),
+        ),
         Commands::Context => print_result(core::context(&cli.directory)),
         Commands::Worktree(Worktree::List) => print_result(core::list_worktrees(&cli.directory)),
     }
@@ -113,9 +128,13 @@ fn diagnose(level: &str, error: &core::Error) {
         ResearchDirInRepository => "research_dir_in_repository",
         Config => "config_error",
         WorktreeUnavailable => "worktree_unavailable",
+        PathAlreadyExists => "path_already_exists",
+        InvalidDirectoryName => "invalid_directory_name",
         InvalidDirectory => "invalid_directory",
         UserInterventionRequired => "user_intervention_required",
         IndexUpdateFailed => "index_update_failed",
+        WorkspaceNoteCommitFailed => "workspace_note_commit_failed",
+        WorkspaceNoteIgnored => "workspace_note_ignored",
         WorkspaceNoteConflict => "workspace_note_conflict",
         NotARepository => "not_a_repository",
         NotAWorktree => "not_a_worktree",
