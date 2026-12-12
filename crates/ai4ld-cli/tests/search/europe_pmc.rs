@@ -539,3 +539,101 @@ fn online_europe_pmc_keyword_nature_and_preprints() {
         }
     }
 }
+
+#[test]
+fn offline_medical_declarations_reopen_automatic_complete_and_targeted_refresh() {
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let project = "Research/study/main";
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    ai4ld_core::provider::medical_declarations_sample(&app, session.parse().unwrap());
+    let history = s.json(".", &["search", "history", session]);
+    let search = history[0]["search_id"].as_str().unwrap();
+    let rows = s.json(project, &["search", "results", search]);
+    let result = rows[0]["result_id"].as_str().unwrap();
+    let original = s.json(".", &["search", "result", result]);
+    let candidate = rows[0]["candidate_id"].as_str().unwrap();
+    block_services(&s);
+    let receipt = s.json(".", &["search", "select", session, candidate]);
+    let paper = receipt[0]["paper_id"].as_str().unwrap();
+    assert_eq!(receipt[0]["delivery"], "accepted");
+    let automatic = s.json(
+        project,
+        &[
+            "completion",
+            "wait",
+            receipt[0]["completion_id"].as_str().unwrap(),
+        ],
+    );
+    let complete = s.json(".", &["library", "complete", paper, "--wait"]);
+    let keys = [
+        (
+            "--pubmed-pmid",
+            "123",
+            "pubmed",
+            "efetch",
+            json!({"pmid":"123"}),
+        ),
+        (
+            "--europe-pmc",
+            "PMC:PMC456",
+            "europe_pmc",
+            "core",
+            json!({"europe_pmc":"PMC:PMC456"}),
+        ),
+    ];
+    for done in [&automatic, &complete] {
+        assert_cooled_completion(done);
+        let attempts = done["attempts"].as_array().unwrap();
+        assert_eq!(attempts.len(), 3);
+        for (_, _, provider, purpose, key) in &keys {
+            assert!(
+                attempts.iter().any(|a| {
+                    let t = &a["target"];
+                    t["provider"] == *provider
+                        && t["purpose"] == *purpose
+                        && t["version"]["europe_pmc"] == "PPR:PPR3"
+                        && t["key"]["direct"] == *key
+                }),
+                "{done}"
+            );
+        }
+    }
+    let mut expected = vec![automatic, complete];
+    for (flag, value, _, _, key) in keys {
+        let done = s.json(
+            project,
+            &["library", "refresh", paper, flag, value, "--wait"],
+        );
+        assert_cooled_completion(&done);
+        assert_eq!(done["attempts"].as_array().unwrap().len(), 1);
+        assert_eq!(done["attempts"][0]["target"]["key"]["direct"], key);
+        expected.push(done);
+    }
+    s.wait_for_exit();
+    assert_eq!(
+        s.json(".", &["completion", "history", paper]),
+        json!(expected)
+    );
+    for (flag, value) in [
+        ("--pubmed-summary", "123"),
+        ("--pubmed-pmid", "77"),
+        ("--europe-pmc-reverse", "123"),
+    ] {
+        s.failure(
+            ".",
+            &["library", "refresh", paper, flag, value],
+            "invalid_query",
+        );
+    }
+    for key in ["pmid:123", "PMC456"] {
+        s.failure(project, &["library", "show", key], "paper_not_found");
+    }
+    assert_eq!(s.json(project, &["search", "history", session]), history);
+    assert_eq!(s.json(project, &["search", "result", result]), original);
+    assert_eq!(
+        s.json(".", &["search", "select", session, candidate])[0]["completion_id"],
+        serde_json::Value::Null
+    );
+}

@@ -547,6 +547,10 @@ ai4ld completion wait "$completion_id"
 ai4ld completion cancel "$completion_id"
 ```
 
+已收录的预印本用 `PreprintOf` 或 `Preprint of` 明确指出正式 PMID 或 PMCID 时，补全分别通过 PubMed EFetch 或 Europe PMC 的 PMC 来源键查证。正式版用 `PreprintIn` 或 `Preprint in` 指出预印本 PMID 时，补全也会用 EFetch 查证。普通关联编号、推测性匹配、引用和相似性关系不会触发这类补查。声明本身不授予标识。确认目标自身标识、出版角色和归属后，才晋升或补入预印本。Europe PMC 将几个目标分列在没有共同标识的声明里时，需要同一正式记录的自身标识分别印证每组声明。遇到竞争声明、角色冲突或多个 UUID 时，查看 `attempts[].problem` 中的冲突依据。
+
+即使目标尚未绑定，也可以用 `library refresh "$paper_id" --pubmed-pmid 123 --wait` 或 `library refresh "$paper_id" --europe-pmc PMC:PMC456 --wait` 重查适用的声明。`attempts[].target.version` 标明发起查证的记录，查实的书目和命中覆盖归返回的出版记录。多条预印本共同声明一个正式 PMCID 时，确认查无的覆盖分别归各条声明记录。EFetch 未返回所查 PMID 时仍保留缺口，可用 `library complete "$paper_id" --wait` 补查。内部补查不会增改原调查结果。
+
 Europe PMC 对已确认的正式 PMID 查询 MED core，按明确声明查证 PPR。反查的 `reverse` 覆盖归正式记录和该 PMID，预印本的书目及 `core` 覆盖归预印本自身。确认零命中只关闭所查用途的缺口。缺少可用关系字段时反查为 `partial` 并报告 `missing_relation_fields`，失败或不完整的刷新仍保留旧覆盖。已关联预印本时默认不穷尽反查，仍可执行 `library refresh "$paper_id" --europe-pmc-reverse 31012313 --wait`。
 
 Europe PMC 按来源键补全。已取回的完整 PPR core 满足对应键的查证，新增兄弟键另行补查。OpenAlex 的 PMCID 线索须有同一出版记录的 DOI 等独立标识可核对，查得的记录交叉核对一致才可补入身份。单独执行 `library refresh "$paper_id" --europe-pmc MED:31452104 --wait` 可强制重查适用键。失败时保留原有可靠覆盖和其他已核实成果。
@@ -578,10 +582,10 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 | `--biorxiv`、`--medrxiv` | 按已确认或有可靠线索的平台刷新预印本自身 DOI 的全部修订 |
 | `--arxiv` | arXiv 裸号刷新最新版，附 `vN` 重查已有对应精查覆盖的修订 |
 | `--pubmed-doi` | 查证符合条件或曾经查证的期刊正式 DOI |
-| `--pubmed-pmid` | EFetch 已确认的 PMID 或有独立核对依据的 Work 线索 |
+| `--pubmed-pmid` | EFetch 已确认的 PMID、版本声明中的正式版或预印本 PMID、具备独立核对依据的 Work 线索 |
 | `--pubmed-summary` | 按已确认的 PMID 刷新 ESummary |
 | `--europe-pmc-reverse` | 按已确认的正式 PMID 反查预印本 |
-| `--europe-pmc` | 按已知来源键或具备独立核对依据的 PMC 线索刷新 Europe PMC core |
+| `--europe-pmc` | 按已知来源键、版本声明中的正式 PMCID 或具备独立核对依据的 PMC 线索刷新 Europe PMC core |
 | `--pmlr` | PMLR 按已确认的文章键或规范文章 URL 精查 |
 
 普通读取、修改笔记和重启均不发起补全。每批写入时重新核实原 UUID 和记录归属。指定刷新只强制查询所选目标，执行期间新增的适用目标按补缺规则继续处理。已删除的文献即使以相同 DOI 重新收录，也不会接收原补全的迟到证据。内部查证不会在调查中新增 Search。

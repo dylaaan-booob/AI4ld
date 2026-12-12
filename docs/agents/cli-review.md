@@ -196,6 +196,15 @@ scripts/review-cli "$sha" --case publication_pair_guide_and_targeted_refresh_are
 
 离线用例核对原生帮助与 guide。受控 Search 和 PMID EFetch 核验后，由真实 CLI 跨目录选入两篇预印本，复查共同 UUID、历史和旧 ID 改判。预置冷却仅检查定向反查的 IPC 与失败结算。在线用例匿名查询 Europe PMC 的 PPR36064、PPR97325 和 MED:31012313，再隔离后续补全，验证 ChemRxiv 两个实测 DOI 对应同一条预印本及正式论文。运行 `scripts/test-offline -p ai4ld-core --lib europe_pmc` 核对受控的正反向声明、角色冲突、核验期间所有者变更、反查覆盖及预印本书目。
 
+### PMID 和 PMCID 版本声明验收
+
+```sh
+scripts/review-cli "$sha" --case medical_version_help_distinguishes_declarations_from_reverse_discovery \
+  --case europe_pmc::offline_medical_declarations_reopen_automatic_complete_and_targeted_refresh
+```
+
+两例均离线。第一例核对帮助和 Query Guide。第二例用受控 Europe PMC core 写入含正式 PMID 和 PMCID 的预印本声明，跨目录用真实 CLI 选入、等待自动补全、补缺和定向刷新。预置服务冷却核对 IPC 交付、`service_limit`、历史回读和重选，不验证线上取回。另用 `scripts/test-offline -p ai4ld-core --lib medical_completion` 核对双向声明、晋升、覆盖、竞争身份及迟到响应。
+
 ### Europe PMC 引用验收
 
 ```sh

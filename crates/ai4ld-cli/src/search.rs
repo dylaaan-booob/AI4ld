@@ -584,7 +584,7 @@ impl Search {
                     "usage":"search exact <SESSION_ID> --provider pubmed [--pmid <PMID>...] [--doi <DOI>...] [--background]",
                     "scope":"至少一个 PMID 或 DOI。支持 PubMed 文章 URL。先查 PMID 再查 DOI，各自按首次出现顺序去重，不限制期刊",
                     "execution":"默认同步。PMID 每组最多 100 项。匿名或通过标准输入 config provider set ncbi-key，带 Key 由表单 POST 发送",
-                    "limitations":"PMID 用 EFetch。DOI 按 [aid] 查找，经 ESummary 和必要的 EFetch 核实唯一正式记录。多个竞争记录、应用警告和缺失项不记为空。用 search show 查看逐目标结局"
+                    "limitations":"PMID 用 EFetch。DOI 按 [aid] 查找，经 ESummary 和必要的 EFetch 核实唯一正式记录。多个竞争记录、应用警告和缺失项不记为空。用 search show 查看逐目标结局。选入后按 PreprintOf 或 PreprintIn 版本声明补查另一端的 PMID，可用 library refresh --pubmed-pmid 重查"
                 },{
                     "provider":"europe_pmc","kind":"keyword","required":["scope"],
                     "usage":"search keyword <SESSION_ID> --provider europe-pmc --scope journal|preprint [--search EXPR] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--issn [ISSN...]] [--limit N] [--background]",
@@ -603,7 +603,7 @@ impl Search {
                     "usage":"search exact <SESSION_ID> --provider europe-pmc (--key <SOURCE:ID>... | --doi <DOI>...) [--background]",
                     "scope":"来源键如 MED:31452104、PMC:PMC123、PPR:PPR97325，来源名转大写，记录号区分大小写。也可按 DOI 精查。不限期刊",
                     "execution":"公开 REST，无需凭据。默认同步，按首次出现顺序去重后逐项取 core，DOI 按游标核对全部命中",
-                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 关联编号不作为直接身份。DOI 有争议或取证未完成时保留可确认的原生记录，不分配 DOI 或记空覆盖。用 search show 查看逐项目标和问题。明确的 Preprint of / in 声明支持跨阶段归属，相似推断仅作线索。library refresh --europe-pmc 刷新 core，--europe-pmc-reverse 按正式 PMID 反查预印本"
+                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 关联编号不作为直接身份。DOI 有争议或取证未完成时保留可确认的原生记录，不分配 DOI 或记空覆盖。用 search show 查看逐项目标和问题。选入后按明确的 Preprint of / in 版本声明补查另一端的 PMID 或正式 PMCID。相似推断仅作线索。library refresh --europe-pmc 刷新 core（如 PMC:PMC456），--pubmed-pmid 查 PMID，--europe-pmc-reverse 按正式 PMID 反查预印本"
                 },{
                     "provider":"pmlr","kind":"exact","required":["article"],
                     "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",

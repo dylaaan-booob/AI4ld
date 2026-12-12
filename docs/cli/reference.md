@@ -306,13 +306,13 @@ Options:
           用 PubMed 核实正式出版记录自身的 DOI
 
       --pubmed-pmid <PMID>...
-          用 PubMed EFetch 按 PMID 刷新完整书目
+          用 PubMed EFetch 按 PMID 刷新完整书目，包括版本声明所指的正式版或预印本
 
       --pubmed-summary <PMID>...
           仅用 PubMed ESummary 更新指定 PMID 的概要
 
       --europe-pmc <KEY>...
-          用 Europe PMC 来源键（如 MED:31452104）刷新 core
+          用 Europe PMC 来源键刷新 core，含版本声明所指的正式 PMCID（如 PMC:PMC456）
 
       --europe-pmc-reverse <PMID>...
           用 Europe PMC 按已确认的正式 PMID 反查预印本

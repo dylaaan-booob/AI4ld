@@ -8,7 +8,7 @@ pub use crossref::crossref_sample;
 mod europe_pmc;
 pub use europe_pmc::{
     europe_pmc_citation_sample, europe_pmc_disputed_sample, europe_pmc_keyword_sample,
-    europe_pmc_sample,
+    europe_pmc_sample, medical_declarations_sample,
 };
 mod opencitations;
 pub use opencitations::opencitations_sample;

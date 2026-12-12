@@ -30,6 +30,22 @@ pub struct Relation {
     pub target: String,
 }
 
+impl Relation {
+    pub(super) fn preprint_of(target: &Identifier) -> Option<Self> {
+        let (namespace, value) = match target {
+            Identifier::Pmid(value) => ("pmid", value),
+            Identifier::Pmcid(value) => ("pmcid", value),
+            _ => return None,
+        };
+        Some(Self {
+            asserted_by: None,
+            kind: "PreprintOf".into(),
+            namespace: namespace.into(),
+            target: value.clone(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CitationCount {
     pub count: u64,
@@ -535,35 +551,39 @@ pub(super) fn apply_empty(
             owners: vec![(key.clone(), super::owner(db, key)?)],
         }));
     }
-    record_coverage(db, paper, key, empty)
+    record_coverage(db, paper, [key], empty)
 }
 
-/// The caller has verified the target against this Paper inside the transaction.
-/// A relation lookup belongs to its originating version, even if no record exists.
-pub(super) fn record_coverage(
+/// The caller has verified each target in this transaction. Multiple drafts
+/// can name the same formal record, even when the lookup finds no article.
+pub(super) fn record_coverage<'a>(
     db: &Connection,
     mut paper: Paper,
-    key: &Identifier,
+    versions: impl IntoIterator<Item = &'a Identifier>,
     coverage: &Coverage,
 ) -> rusqlite::Result<super::Admission> {
     use super::Admission;
-    if let Some(draft) = paper
-        .preprints
-        .iter_mut()
-        .find(|d| d.direct_identifiers.contains(key))
-    {
-        if !draft.bibliography.retain_coverage(coverage.clone()) {
-            return Ok(Admission::Reused(paper));
+    let mut changed = false;
+    for key in versions {
+        if let Some(draft) = paper
+            .preprints
+            .iter_mut()
+            .find(|d| d.direct_identifiers.contains(key))
+        {
+            if draft.bibliography.retain_coverage(coverage.clone()) {
+                draft.save(db, paper.paper_id)?;
+                if draft.primary_identity == paper.primary_identity {
+                    paper.bibliography = draft.bibliography.clone();
+                }
+                changed = true;
+            }
+        } else if paper.bibliography.retain_coverage(coverage.clone()) {
+            save(db, &paper)?;
+            changed = true;
         }
-        draft.save(db, paper.paper_id)?;
-        if draft.primary_identity == paper.primary_identity {
-            paper.bibliography = draft.bibliography.clone();
-        }
-    } else {
-        if !paper.bibliography.retain_coverage(coverage.clone()) {
-            return Ok(Admission::Reused(paper));
-        }
-        save(db, &paper)?;
+    }
+    if !changed {
+        return Ok(Admission::Reused(paper));
     }
     db.execute(
         "UPDATE papers SET revision=?1 WHERE paper_id=?2",
