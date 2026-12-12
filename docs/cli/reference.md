@@ -5,7 +5,7 @@
 ## `ai4ld`
 
 ```text
-管理科研工作空间与本地程序
+管理科研工作空间、共享文献和本地程序
 
 Usage: ai4ld [OPTIONS] <COMMAND>
 
@@ -13,6 +13,7 @@ Commands:
   context   返回当前目录、科研项目、工作树和工作区笔记位置
   project   管理科研项目
   worktree  管理当前科研项目的工作树
+  library   访问本机跨项目共享的文献库
   run       独立托管本地程序并查询结果
   config    管理用户全局配置
   help      Print this message or the help of the given subcommand(s)
@@ -211,6 +212,66 @@ Options:
 列出可用工作树并标记当前工作树
 
 Usage: ai4ld worktree list [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library`
+
+```text
+访问本机跨项目共享的文献库
+
+Usage: ai4ld library [OPTIONS] <COMMAND>
+
+Commands:
+  list  列出文献 UUID、题名和主要身份
+  show  按文献 UUID 或 DOI 精确读取书目和直接标识
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library list`
+
+```text
+列出文献 UUID、题名和主要身份
+
+Usage: ai4ld library list [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library show`
+
+```text
+按文献 UUID 或 DOI 精确读取书目和直接标识
+
+Usage: ai4ld library show [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>
+
 
 Options:
   -C, --directory <DIR>

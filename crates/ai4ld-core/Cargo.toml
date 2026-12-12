@@ -10,7 +10,9 @@ serde_json.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 libc = "0.2"
-rusqlite = { version = "0.44", default-features = false }
+rusqlite = { version = "0.44", default-features = false, features = ["uuid"] }
 uuid = { version = "1", features = ["v4","serde"] }
 tokio = { version = "1", features = ["io-util", "net", "process", "rt", "macros", "time", "sync", "signal"] }
 sha2 = "0.10"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
+caseless = "0.2"

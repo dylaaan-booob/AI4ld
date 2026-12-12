@@ -98,6 +98,24 @@ ai4ld -C "$HOME/proof/计算" project unregister
 
 命令依次移除共享配置中的 `ai4ld.worktreeRoot`、`ai4ld.name` 和索引记录，保留其他配置、文件、暂存状态、分支、工作树及历史。位置配置缺失和笔记冲突不影响解除注册。身份移除后若索引清理失败，命令仍成功并报告 `index_update_failed`，下次列举时可清理失效记录。
 
+## 查询共享文献库
+
+本机所有项目共享同一份文献库，存放在 `~/Library/Application Support/AI4ld/library.sqlite`。研究者可在任意有效目录查询已收录的文献。相对的 `-C` 或 `--directory` 以进程当前目录为基准。查询无需项目索引、工作区笔记或执行服务。
+
+```sh
+ai4ld library list
+ai4ld library show 'https://doi.org/10.1234/Paper.7'
+ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
+```
+
+`list` 按收录时间从新到旧返回 JSON 数组，每项包含稳定的文献 UUID（`paper_id`）、题名（`title`）和主要身份（`primary_identity`）。空库返回 `[]`。`show` 按 UUID 或 DOI 精确读取一篇文献，另含直接标识（`direct_identifiers`）。例如
+
+```json
+{"paper_id":"c0452074-63ab-4204-b9c2-555d4bd7b8aa","title":"边界条件","primary_identity":{"doi":"10.1234/paper.7"},"direct_identifiers":[{"doi":"10.1234/paper.7"}]}
+```
+
+DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTPS 链接。匹配时忽略首尾空白和大小写，保留后缀中的标点。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
+
 ## 结果和诊断
 
 成功时退出码为 0，默认 stderr 为空。业务诊断只写入 stderr，每行一个 JSON 对象，含 `level`、`code` 和 `message`，可附 `path` 和 `cause`。警告 `worktree_unavailable`、`project_unavailable` 和 `index_update_failed` 不影响退出码及成功结果。失败时 stdout 为空。

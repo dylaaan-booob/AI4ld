@@ -5,7 +5,11 @@ use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
-#[command(name = "ai4ld", version, about = "管理科研工作空间与本地程序")]
+#[command(
+    name = "ai4ld",
+    version,
+    about = "管理科研工作空间、共享文献和本地程序"
+)]
 struct Cli {
     /// 本次调用的工作目录，默认为进程当前目录
     #[arg(
@@ -30,12 +34,23 @@ enum Commands {
     /// 管理当前科研项目的工作树
     #[command(subcommand)]
     Worktree(Worktree),
+    /// 访问本机跨项目共享的文献库
+    #[command(subcommand)]
+    Library(Library),
     /// 独立托管本地程序并查询结果
     #[command(subcommand)]
     Run(run::Run),
     /// 管理用户全局配置
     #[command(subcommand)]
     Config(Config),
+}
+
+#[derive(Subcommand)]
+enum Library {
+    /// 列出文献 UUID、题名和主要身份
+    List,
+    /// 按文献 UUID 或 DOI 精确读取书目和直接标识
+    Show { key: String },
 }
 
 #[derive(Subcommand)]
@@ -108,6 +123,14 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     match cli.command {
+        Commands::Library(command) => {
+            let library = core::resolve_directory(&cli.directory)
+                .and_then(|_| core::library::Library::local());
+            match command {
+                Library::List => print_value(library.and_then(|lib| lib.list())),
+                Library::Show { key } => print_value(library.and_then(|lib| lib.get(&key))),
+            }
+        }
         Commands::Run(command) => command.execute(&cli.directory),
         Commands::Project(Project::Register {
             dir,
@@ -173,6 +196,13 @@ fn main() -> ExitCode {
     }
 }
 
+fn print_value<T: serde::Serialize>(result: core::Result<T>) -> ExitCode {
+    print_result(result.map(|value| core::Report {
+        value,
+        warnings: Vec::new(),
+    }))
+}
+
 fn print_result<T: serde::Serialize>(result: core::Result<core::Report<T>>) -> ExitCode {
     match result {
         Ok(core::Report { value, warnings }) => {
@@ -214,6 +244,8 @@ fn diagnose(level: &str, error: &core::Error) {
         UserInterventionRequired => "user_intervention_required",
         IndexReadFailed => "index_read_failed",
         IndexUpdateFailed => "index_update_failed",
+        LibraryStore => "library_store_error",
+        PaperNotFound => "paper_not_found",
         WorkspaceNoteCommitFailed => "workspace_note_commit_failed",
         WorkspaceNoteIgnored => "workspace_note_ignored",
         WorkspaceNoteConflict => "workspace_note_conflict",
