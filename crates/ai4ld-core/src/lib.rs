@@ -58,6 +58,7 @@ pub enum ErrorKind {
     RunInterrupted,
     RunStore,
     RunFile,
+    RunSnapshot,
     Runtime,
     ProgramStart,
     Git,

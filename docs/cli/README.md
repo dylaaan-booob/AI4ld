@@ -214,6 +214,24 @@ id_file=$(mktemp) && uuidgen > "$id_file" && printf '%s\n' "$id_file" &&
 
 重提不会比较或替换目录、程序、参数、环境和文件声明，也不会再次准备或执行。修正错误后重试或重复相同实验均需使用新 ID。
 
+### 留存启动前版本
+
+在提交时加上 `--snapshot`，可在程序改写工作树前将版本留在原 Git 仓库中。将 `id` 设为回执中的 Run ID，即可从任意有效目录核对记录。
+
+```sh
+ai4ld -C "$HOME/proof/计算" run start --snapshot -- /bin/sh ./train.sh
+ai4ld run result "$id"
+```
+
+快照覆盖工作树根目录下当前索引跟踪的路径，取启动准备期间的磁盘字节、执行位、符号链接目标和删除情况。暂存新增会纳入。暂存删除后重建的同名文件、其他未跟踪文件和忽略的未跟踪文件均排除。采集不冻结工作树，不能证明程序实际读取了哪些数据，也不保存外部依赖或运行环境。
+
+完整树与 HEAD 相同时，专用 Ref 保护该提交。其余情况保护独立的 Git 树，不改变 HEAD、普通分支、用户索引或工作树。尚无首次提交时须有可留存的跟踪内容，已有 HEAD 时可以留存空树。明确请求的快照失败会报告 `run_snapshot_failed` 并阻止程序启动。后续程序启动失败仍保留已发布的快照。
+
+- `run result` 中的 `worktree.head` 和快照的 `snapshot.oid` 是历史标识。`head_available` 和 `snapshot.available` 分别核对原 `git_common_dir` 中对应版本的树和文件对象是否仍可取得。`snapshot.reference` 是这个 Run 的专用 Ref，`snapshot.protected` 表示它当前仍指向记录的对象。`snapshot.retained_at_ms` 记录实际留存时间。移除关联工作树或删除普通分支不会移除该 Ref，移动或删除原仓库可能导致版本无法访问。
+- 普通 Run 不写快照对象或 Ref。如果有 HEAD 且 Git 未报告跟踪文件变动，启动前会读取跟踪内容，将原始字节的 Git 哈希、路径和模式与当时 HEAD 的完整树比较。`head_matches_disk` 为 `true` 表示确认一致，`false` 表示确认不同，`null` 表示未确认。事后可用 `ai4ld run snapshot "$id"` 保护已核实一致且仍可读取的原提交。若已经留存过，也可按记录中的确切对象恢复缺失的专用 Ref。证据不足或原对象不可用时操作失败。
+
+在原仓库中用 `git ls-tree -r "$oid"` 列举快照，用 `git cat-file blob "$oid:计算/train.sh"` 读取原始字节。其中 `oid` 取 `snapshot.oid`，文件路径相对于工作树根目录。普通检出可能应用 Git 过滤器或换行转换。
+
 ### 关联运行文件
 
 在提交时用 `--before` 和 `--after` 分别声明要在程序启动前、主进程退出后采集的普通文件。两项都可以重复指定，支持工作树内外的路径。相对路径以提交时的执行目录为基准。下面的命令在程序覆盖 `data` 前后各采集一次，另声明一份可能尚未生成的报告。
