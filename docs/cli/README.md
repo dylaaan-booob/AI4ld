@@ -125,11 +125,11 @@ ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 `show` 的 `timeline` 根据已保存的事件计算两个日期。没有合格证据的日期为 `null`。
 
 - `publication_date` 是当前版本的书目日期。正式版采用出版或书目来源日期，仅有在线发表日期时采用该日期。晋升后不沿用预印本日期。
-- `first_public` 是正式出版、在线发表和已确认预印本家族首次公开中最早的日期。普通来源日期、收稿、接收、会议举办、后续修订和未来日期均不能证明已公开。是否属于未来按本机当前日期判断。同一家族的后续修订明确早于声称的 v1 时，系统撤销该 v1 对首次公开日期的贡献并重新计算。先后不明时保留该证据。
+- `first_public` 是正式出版、在线发表和各条已确认预印本记录首次公开中最早的日期。普通来源日期、收稿、接收、会议举办、后续修订和未来日期均不能证明已公开。是否属于未来按本机当前日期判断。同一条预印本记录的后续修订明确早于声称的 v1 时，系统撤销该 v1 对首次公开日期的贡献并重新计算。先后不明时保留该证据。
 
 日期保留原精度。能确定先后时取较早者，范围重叠时取更精确者。例如 `{"day":[2026,6,7]}` 优先于 `{"year":2026}`，而 `{"month":[2026,4]}` 早于六月七日。
 
-`timeline.assessments` 逐条给出两个日期的判定。按 `version` 找到当前版本或对应的预印本家族，再用从 0 开始的 `index` 读取该版本的 `bibliography.dates`。其中 `source` 记录来源，`event` 保留原始日期、标签、精度及修订等限定。`selected` 表示采用，`replaced_by_native` 表示同版本原生出版或首次发布证据已替代该聚合日期，`contradicted_by_revision` 表示后续修订推翻了这条 v1 声明。同日的其他独立证据分别判断。
+`timeline.assessments` 逐条给出两个日期的判定。按 `version` 找到当前版本或对应的预印本记录，再用从 0 开始的 `index` 读取该版本的 `bibliography.dates`。其中 `source` 记录来源，`event` 保留原始日期、标签、精度及修订等限定。`selected` 表示采用，`replaced_by_native` 表示同版本原生出版或首次发布证据已替代该聚合日期，`contradicted_by_revision` 表示后续修订推翻了这条 v1 声明。同日的其他独立证据分别判断。
 
 DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTPS 链接。匹配时忽略首尾空白和大小写，保留后缀中的标点。其他可查标识见下表。
 
@@ -141,15 +141,15 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 | Europe PMC | `MED:2991`、`europe_pmc:MED:2991` | 来源和记录号均由英文字母或数字组成。仅来源忽略大小写。来源与其他前缀重名时加 `europe_pmc:` |
 | PMLR | `pmlr-v300-hirose26a`、`https://proceedings.mlr.press/v300/hirose26a.html` | 完整文章键或出版方文章链接，可加 `pmlr:` 前缀。卷号和区分大小写的文章键必须一致 |
 | arXiv | `2301.01001`、`arxiv:math.AG/0101234v2` | 新旧编号、arxiv.org 的 `/abs/` 链接或相应的 DataCite DOI（如 `10.48550/arXiv.2301.01001`） |
-| bioRxiv、medRxiv | `biorxiv:10.1101/123456v2`、`medrxiv:10.64898/2025.12.07.123456` | 平台前缀和原生 DOI，末尾可带修订号。家族自身的 DOI 也可按 DOI 查询 |
+| bioRxiv、medRxiv | `biorxiv:10.1101/123456v2`、`medrxiv:10.64898/2025.12.07.123456` | 平台前缀和原生 DOI，末尾可带修订号。预印本自身的 DOI 也可按 DOI 查询 |
 
-查询带修订号的标识会定位整篇预印本。详情的 `preprints` 分别列出已确认家族的 `family`、直接标识和已观察到的修订（`revisions`）。只有列出的修订有相应记录。先凭 DOI 收录且明确标为预印本的记录，可以在确认原生平台后补入家族及修订。bioRxiv 与 medRxiv 的修订按平台区分。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一家族。普通关联、引用和托管地址不提供直接标识。
+查询带修订号的标识会定位整篇文献。详情的 `preprints` 按收录顺序列出各条预印本记录。每条记录有自己的 `primary_identity`、`direct_identifiers`、`title`、`bibliography` 和已知修订（`revisions`）。预印本自身的 DOI 属于其直接标识，包括 arXiv 的 DataCite DOI。明确标为预印本时，可先凭 DOI 确认身份，平台标识和修订只在取得相应证据后补入。bioRxiv 与 medRxiv 的修订按平台区分。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一条预印本记录。
 
-预印本自身的 DOI 属于该家族的 `direct_identifiers`，包括 arXiv 的 DataCite DOI。预印本声明的正式版 DOI 见 `published_dois`，正式版声明的预印本见 `bibliography.has_preprints`。仅有声明时，目标标识仍归目标版本。收到另一版本的记录并确认关系后，两个版本的直接标识都能定位同一篇文献。若声明指向互相竞争的出版记录，或两个版本已各有 UUID，文献库会保留原有归属。
+预印本声明的正式版 DOI 见 `published_dois`，正式版声明的预印本见 `bibliography.has_preprints`。声明本身不占用目标标识。多条有可靠直接身份的预印本明确指向同一正式 DOI 且没有冲突时，即可共用 UUID 和笔记，正式记录取得前仍不能用该 DOI 查询。共同发表不能证明预印本互为修订或内容相同。若存在竞争声明、版本冲突或多个已有 UUID，文献库保留原有归属。
+
+仅有预印本时，`list` 和 `show` 采用首次收录的合格记录作为当前书目，题名、作者、摘要、主要身份和出版日期都取自这条记录。其他记录的可靠证据可以改变首次公开日期。取得正式版且版本声明、双方身份与出版类型均核实后，当前书目改用正式版，原 UUID 和笔记保持不变。正式版先收录时适用相同的归属规则。加上 `--abstract` 可查看各版本已有的摘要。
 
 出版方确认的无 DOI 的 PMLR 文章可单独收录。文章链接可用于查询，单凭托管位置无法确认身份。关联 arXiv 时，文献库核对原生会议与年份声明（`preprints[].arxiv_claims`），并要求官方卷中规范化题名和完整有序作者唯一匹配且指向该文章。若已通过其他来源关联 arXiv，后到的 PMLR 文章键也须与该预印本的题名和作者逐项核验。核验通过后，`bibliography.conference_match` 记录双方身份、会议、年份和卷地址。声明矛盾或匹配不唯一时仍可查询已确认的正式记录。
-
-无论哪一版先收录，确认关系后都保留原 UUID 和笔记。`show` 的顶层题名、主要身份和书目采用正式出版记录。预印本的题名和书目分别保存在相应家族的 `title` 和 `bibliography` 中。`--abstract` 同时显示各版本已有的摘要。
 
 题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
 

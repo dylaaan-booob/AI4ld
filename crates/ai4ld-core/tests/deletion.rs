@@ -4,13 +4,17 @@ fn draft() -> Publication<'static> {
     Publication {
         title: Some("Early draft"),
         preprint: Some(NativePreprint::Arxiv("2401.10001v1")),
-        published_doi: Some("10.1234/article"),
+        published_dois: &["10.1234/article"],
         ..Default::default()
     }
 }
 
 fn article() -> Publication<'static> {
     Publication {
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Journal),
+            ..Default::default()
+        },
         title: Some("Published article"),
         doi: Some("10.1234/article"),
         pmid: Some("2991"),

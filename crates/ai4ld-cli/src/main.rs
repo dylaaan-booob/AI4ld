@@ -50,11 +50,11 @@ enum Commands {
 enum Library {
     /// 列出文献 UUID、题名和主要身份
     List,
-    /// 按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
+    /// 按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
     Show {
         /// 文献 UUID 或直接标识，PMLR 可用完整文章键或出版方文章链接
         key: String,
-        /// 包含摘要及其来源
+        /// 包含当前书目与各条预印本记录的摘要及其来源
         #[arg(long = "abstract")]
         include_abstract: bool,
     },

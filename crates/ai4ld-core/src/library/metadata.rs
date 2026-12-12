@@ -313,7 +313,7 @@ impl Bibliography {
         union(&mut self.subjects, terms(meta.subjects), source);
         union(
             &mut self.has_preprints,
-            record.preprint_target().into_iter(),
+            record.preprint_targets().into_iter(),
             source,
         );
         union(&mut self.relations, meta.relations.iter().cloned(), source);
@@ -383,11 +383,10 @@ pub(super) fn supplement(
     if paper.bibliography == book {
         return Ok(false);
     }
-    if let Some(target) = record.preprint_target()
-        && !paper.has_pmlr_identity()
-        && record.pmlr_identity().is_none()
-    {
-        db.execute("INSERT OR IGNORE INTO version_targets(target,paper_id,source,toward_preprint) VALUES (?1,?2,?3,1)",params![target,paper.paper_id,paper.primary_identity])?;
+    if !paper.has_pmlr_identity() && record.pmlr_identity().is_none() {
+        for target in record.preprint_targets() {
+            db.execute("INSERT OR IGNORE INTO version_targets(target,paper_id,source,toward_preprint) VALUES (?1,?2,?3,1)",params![target,paper.paper_id,paper.primary_identity])?;
+        }
     }
     let data = serde_json::to_string(&book)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
