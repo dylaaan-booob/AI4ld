@@ -168,6 +168,12 @@ pub(super) async fn confirm(
         return Err(Problem::InvalidResponse);
     }
     if ids.is_empty() {
+        if result
+            .get("querytranslation")
+            .is_some_and(|value| *value != term)
+        {
+            return Err(Problem::UnexpectedDoi);
+        }
         return Ok(None);
     }
     let mut found = None;
@@ -200,8 +206,10 @@ pub(super) async fn confirm(
                 }
                 e = full;
             }
-            if e.publication_type != Some(PublicationType::Journal) {
-                continue;
+            match e.publication_type {
+                Some(PublicationType::Journal) => (),
+                Some(PublicationType::Preprint) => continue,
+                _ => return Err(Problem::UnconfirmedDoi),
             }
             match &e.doi {
                 None => return Err(Problem::MissingDoi),

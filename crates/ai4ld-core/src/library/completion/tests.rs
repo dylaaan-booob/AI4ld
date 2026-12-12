@@ -1209,6 +1209,10 @@ async fn pubmed_only_a_confirmed_zero_for_the_requested_aid_closes_the_gap() {
             ..Default::default()
         })
     };
+    let rewritten = br#"{"esearchresult":{"count":"0","retstart":"0","idlist":[],"querytranslation":"\"10.1234/other\"[aid]"}}"#;
+    let (done, _) = probe(&lib, p.paper_id, mode(), &[(200, rewritten)]).await;
+    assert_eq!(done.attempts[0].status, LookupStatus::Failed);
+    assert!(lib.get(query).unwrap().bibliography.coverage.is_empty());
     let (done, _) = probe(&lib, p.paper_id, mode(), &[(200, ABSENT)]).await;
     assert_eq!(done.attempts[0].status, LookupStatus::Empty);
     let (done,_)=probe(&lib,p.paper_id,mode(),&[(200,br#"{"esearchresult":{"count":"0","retstart":"0","idlist":[],"warninglist":{"quotedphrasesnotfound":["other"]}}}"#)]).await;

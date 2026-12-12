@@ -907,3 +907,21 @@ async fn pubmed_elink_cancellation_preserves_facts_and_the_first_verified_batch(
         Some(pages::Problem::UnresolvedWork)
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_doi_needs_to_rule_out_other_claimants_after_efetch() {
+    let ids = r#"{"esearchresult":{"count":"2","retstart":"0","idlist":["123","456"]}}"#;
+    let summary = r#"{"result":{"uids":["123","456"],
+        "123":{"uid":"123","pubtype":["Journal Article"],"articleids":[{"idtype":"doi","value":"10.1234/example"}]},
+        "456":{"uid":"456","articleids":[{"idtype":"doi","value":"10.1234/example"}]}}}"#;
+    let xml = r#"<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>456</PMID><Article>
+        <ArticleTitle>Another record</ArticleTitle><ELocationID EIdType="doi">10.1234/example</ELocationID>
+    </Article></MedlineCitation></PubmedArticle></PubmedArticleSet>"#;
+    let (history, rows) = run(doi(), &[ids, summary, xml]).await;
+    assert_eq!(history.groups[0].targets[0].status, LookupStatus::Failed);
+    assert!(rows.is_empty());
+    let preprint = xml.replace("</Article>", "<PublicationTypeList><PublicationType>Preprint</PublicationType></PublicationTypeList></Article>");
+    let (history, rows) = run(doi(), &[ids, summary, &preprint]).await;
+    assert_eq!(history.groups[0].targets[0].status, LookupStatus::Matched);
+    assert_eq!(rows[0].source.record_id, "123");
+}
