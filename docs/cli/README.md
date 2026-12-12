@@ -226,6 +226,19 @@ ai4ld search show "$search_id"
 
 `limited` 表示显式限量截断，`observed_at: 0` 表示未访问。单日仍超窗时取窗口内记录并报告 `native_window`。遇到 `missing_history`、`entrez_error`、`entrez_warning` 或批次缺失时，通过 `groups[].problems` 和 `search results` 复核受影响区间及已提交成果。存在这些问题时不能推断已取得全量。
 
+## Europe PMC Keyword
+
+```sh
+ai4ld search keyword "$session_id" --provider europe-pmc --scope journal --issn 0028-0836 --search 'TITLE:cancer OR ABSTRACT:tumour' --from 2024-01-01 --to 2024-12-31 --limit 20
+ai4ld search keyword "$session_id" --provider europe-pmc --scope preprint --search 'TITLE:cancer' --limit 2 --background
+```
+
+使用公开 REST 的 core 记录，无需凭据。必须指定范围。期刊检索按提交时配置的 ISSN 和 eISSN 查询，显式 `--issn` 列表全部替换配置。实际列表为空时记录 `empty_scope: true`，不发请求。每组最多 100 个期刊号，逐条核实期刊及出版角色。预印本固定使用 `SRC:PPR`，不接受 `--issn`，也不读取期刊配置。可单独按范围检索。原生表达式用括号整体保留，和范围及可选的 [FIRST_PDATE](https://europepmc.org/doc/EBI_Europe_PMC_Web_Service_Reference.pdf#page=56) 取交集。起止日期均含当日，未指定的一端用 `*`。上游可能估算不完整的日期。
+
+默认同步，按组内原生顺序从 `cursorMark=*` 逐页读取。省略 `--limit` 时继续至取完或遇到限制。显式上限按跨页、跨组的原始行计数，重复和范围外记录同样占名额。`search show` 保留原始 `query`、提交时的 `effective_scope` 和各组实际表达式 `filter`。各组可能重叠，`total` 不能相加。未访问组的 `observed_at` 为 0。总量变化或超出预期数量时撤销该组总量，异常页不写入候选。游标停滞、异常响应或取消时保留已提交页，按 `groups[].problems` 复核未完成部分。
+
+`search result` 回读当时的原始证据，`search candidate` 查看当前筛选决定，`library show` 查看已有 Paper 吸收的增量。可靠 core 记录可按来源键选入并满足对应键的查证，无需另跑 DOI Exact。
+
 ## 精查与接续调查
 
 `ai4ld search guide` 在本地列出可用查询、必填参数、范围与限制。以下示例使用同一调查的 UUID。每次 `exact` 都向执行服务提交新的检索，默认同步等待，即使该目标在以前的检索中已经命中。等价的在途请求可以共用一次网络访问。

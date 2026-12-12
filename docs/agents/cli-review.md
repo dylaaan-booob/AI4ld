@@ -147,3 +147,14 @@ scripts/review-cli "$sha" --case publication_pair_guide_and_targeted_refresh_are
 ```
 
 离线用例核对原生帮助与 guide。受控 Search 和 PMID EFetch 核验后，由真实 CLI 跨目录选入两篇预印本，复查共同 UUID、历史和旧 ID 改判。预置冷却仅检查定向反查的 IPC 与失败结算。在线用例匿名查询 Europe PMC 的 PPR36064、PPR97325 和 MED:31012313，再隔离后续补全，验证 ChemRxiv 两个实测 DOI 对应同一条预印本及正式论文。运行 `cargo test --locked -p ai4ld-core --lib europe_pmc` 核对受控的正反向声明、角色冲突、核验期间所有者变更、反查覆盖及预印本书目。
+
+### Europe PMC Keyword 验收
+
+```sh
+scripts/review-cli "$sha" --case europe_pmc_keyword_guide_validation_and_empty_journals_stay_local \
+  --case europe_pmc_keyword_background_cancellation_keeps_scope_until_session_deletion \
+  --case offline_europe_pmc_keyword_reloads_increment_and_blocks_late_page_after_deletion \
+  --case online_europe_pmc_keyword_nature_and_preprints
+```
+
+前三例离线。用预置服务冷却检查范围替换、IPC 取消和调查删除。受控 core 写入后，跨目录选入、变更配置、补入摘要并复查原始结果和 Paper，覆盖调查删除后的迟到响应。自动补全仅检查失败结算。最后一例通过公开 REST 在同一调查按 `TITLE:cancer` 和 2024 年首次出版日期分别查询 Nature（0028-0836）与 PPR，各取前两行。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc::keyword` 核对角色与修订、跨组重叠、游标、总量变化和异常页。

@@ -587,6 +587,10 @@ pub fn arxiv_sample(app: &std::path::Path, session: uuid::Uuid) {
 // Preserve native field syntax. A closing delimiter must never end the
 // operand before its last token, even when the net bracket count is zero.
 fn valid_operand(text: &str, negation: &str) -> bool {
+    check_operand(text, negation, false)
+}
+
+fn check_operand(text: &str, negation: &str, allow_unary: bool) -> bool {
     let mut depth = 0;
     let mut quoted = false;
     let mut escaped = false;
@@ -605,7 +609,7 @@ fn valid_operand(text: &str, negation: &str) -> bool {
         } else if !quoted && (c.is_whitespace() || matches!(c, '(' | ')')) {
             if !word.is_empty() {
                 if matches!(word.as_str(), "AND" | "OR") || word == negation {
-                    if !operand {
+                    if !operand && !(allow_unary && word == negation) {
                         return false;
                     }
                     operand = false;
@@ -864,4 +868,36 @@ pub fn publication_sample(app: &std::path::Path, session: uuid::Uuid) {
             );
             assert_eq!(done.unwrap(), None);
         });
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn europe_pmc_keyword_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    refresh: bool,
+    before_response: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    use crate::library::search::Query;
+    let query = Query::EuropePmcKeyword(Box::new(europe_pmc::Keyword {
+        scope: openalex::Scope::Journal {
+            issn: refresh.then(|| vec!["00368075".into()]),
+        },
+        search: Some("TITLE:Brain".into()),
+        from: None,
+        to: None,
+        limit: Some(1),
+    }));
+    let mut article = serde_json::json!({"source":"MED","id":"12","pmid":"12","title":"Brain","journalInfo":{"journal":{"title":"Science","issn":"0036-8075","essn":"1095-9203"}}});
+    if refresh {
+        article["abstractText"] = "New abstract".into();
+    }
+    let body = serde_json::json!({"hitCount":1,"resultList":{"result":[article]}});
+    delayed_sample(
+        app,
+        session,
+        query,
+        body.to_string().as_bytes(),
+        before_response,
+    )
 }

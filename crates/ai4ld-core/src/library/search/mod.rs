@@ -303,7 +303,8 @@ impl Library {
             provider: query.provider().into(),
             kind: query.kind().into(),
             empty_scope: matches!(&plan, Plan::Keyword(q) if q.empty())
-                || matches!(&plan, Plan::PubmedKeyword(q) if q.empty()),
+                || matches!(&plan, Plan::PubmedKeyword(q) if q.empty())
+                || matches!(&plan, Plan::EuropePmcKeyword(q) if q.empty()),
             limited: false,
             state: State::Recorded,
             started_at_ms: now(),

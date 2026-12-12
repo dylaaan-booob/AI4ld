@@ -1278,3 +1278,230 @@ async fn keyword_journal_verifies_native_role_aliases_and_eissn_before_selection
     assert_eq!(paper, p.paper_id);
     assert_eq!(p.bibliography.coverage[0].lookup.purpose, "core");
 }
+
+#[tokio::test(start_paused = true)]
+async fn keyword_preprints_require_ppr_and_keep_revision_and_native_core_coverage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let q = keyword(openalex::Scope::Preprint, None);
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, q, &client, Wait::default()),
+        async {
+            let (req, reply) = tokio::time::timeout(std::time::Duration::from_secs(3), wire.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let p = req.url().query_pairs().collect::<HashMap<_, _>>();
+            assert_eq!(
+                p["query"],
+                r#"SRC:PPR AND (TITLE:"stem cell" OR ABSTRACT:brain) AND FIRST_PDATE:[2024-02-29 TO 2024-03-01]"#
+            );
+            let body = json!({"hitCount":2,"resultList":{"result":[
+                {"source":"MED","id":"10","pubTypeList":{"pubType":["Preprint"]}},
+                {"source":"PPR","id":"PPR12","title":"Second version","pmid":"10","versionNumber":2,
+                 "versionList":{"version":[{"source":"PPR","id":"PPR11","versionNumber":1,"firstPublishDate":"2023-12-25"}]}}
+            ]}});
+            reply
+                .send(Ok(response(200, body.to_string().as_bytes())))
+                .unwrap();
+        }
+    );
+    let done = done.unwrap();
+    assert_eq!((done.retrieved, done.valid), (2, 1));
+    assert_eq!(done.first_problem, Some(pages::Problem::OutOfScope));
+    let uuid = select(&lib, session).await;
+    let paper = lib.get("PPR:PPR11").unwrap();
+    assert_eq!(paper.paper_id, uuid);
+    assert!(lib.lookup("pmid:10").unwrap().is_none());
+    assert_eq!(
+        paper.timeline().first_public,
+        Some(EventDate::Day(2023, 12, 25))
+    );
+    let coverage = &paper.bibliography.coverage[0].lookup;
+    assert_eq!(
+        coverage.target,
+        LookupTarget::Direct(Identifier::EuropePmc("PPR:PPR12".into()))
+    );
+    assert_eq!(coverage.purpose, "core");
+    assert_eq!(coverage.status, LookupStatus::Matched);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keyword_pagination_preserves_first_page_and_checks_progress_totals_and_size() {
+    use pages::Problem::*;
+    let first = json!({"source":"PPR","id":"PPR1","title":"First"});
+    let second = json!({"source":"PPR","id":"PPR2","title":"Second"});
+    for (last, problem, total, retrieved, valid) in [
+        (
+            json!({"hitCount":4,"nextCursorMark":"*","resultList":{"result":[second]}}),
+            NoProgress,
+            Some(4),
+            2,
+            2,
+        ),
+        (
+            json!({"hitCount":4,"nextCursorMark":"c","resultList":{"result":[]}}),
+            NoProgress,
+            Some(4),
+            1,
+            1,
+        ),
+        (
+            json!({"hitCount":3,"resultList":{"result":[second]}}),
+            TotalChanged,
+            None,
+            2,
+            1,
+        ),
+        (
+            json!({"hitCount":4,"resultList":{"result":[second,second,second]}}),
+            TotalExceeded,
+            None,
+            4,
+            1,
+        ),
+        (
+            json!({"error":"malformed","hitCount":0,"resultList":{"result":[]}}),
+            InvalidResponse,
+            Some(4),
+            1,
+            1,
+        ),
+        (
+            json!({"hitCount":4,"resultList":{}}),
+            InvalidResponse,
+            Some(4),
+            1,
+            1,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (client, mut wire) = controlled(tmp.path());
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let id = Uuid::new_v4();
+        let q = keyword(openalex::Scope::Preprint, Some(3));
+        let (done, ()) = tokio::join!(
+            lib.execute_search(session, id, q, &client, Wait::default()),
+            async {
+                for (cursor, size, body) in [
+                    (
+                        "*",
+                        "3",
+                        json!({"hitCount":4,"nextCursorMark":"abc+/=","resultList":{"result":[first]}}),
+                    ),
+                    ("abc+/=", "2", last),
+                ] {
+                    let (req, reply) =
+                        tokio::time::timeout(std::time::Duration::from_secs(5), wire.recv())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    let p = req.url().query_pairs().collect::<HashMap<_, _>>();
+                    assert_eq!(p["cursorMark"], cursor);
+                    assert_eq!(p["pageSize"], size);
+                    reply
+                        .send(Ok(response(200, body.to_string().as_bytes())))
+                        .unwrap();
+                }
+            }
+        );
+        let done = done.unwrap();
+        assert_eq!(done.state, State::Partial);
+        assert_eq!(done.first_problem, Some(problem));
+        assert_eq!((done.retrieved, done.valid), (retrieved, valid));
+        let reopened = Library::in_app_dir(tmp.path());
+        let g = &reopened.search(id).unwrap().groups[0];
+        assert_eq!(g.total, total);
+        assert!(g.filter.as_ref().unwrap().contains("SRC:PPR"));
+        let results = reopened.search_results(id, false, Page::default()).unwrap();
+        assert_eq!(results[0].title.as_deref(), Some("First"));
+        assert_eq!(results.len(), valid as usize);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn keyword_raw_limit_counts_overlap_rejections_and_skipped_groups_in_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let mut journals = vec!["1095-9203".to_owned()];
+    journals.extend(
+        (0..)
+            .filter_map(|n| crate::library::normalize_issn(&format!("{n:08}")))
+            .take(99),
+    );
+    journals.push("0036-8075".to_owned());
+    journals.extend(
+        (10000..)
+            .filter_map(|n| crate::library::normalize_issn(&format!("{n:08}")))
+            .take(100),
+    );
+    let q = keyword(
+        openalex::Scope::Journal {
+            issn: Some(journals),
+        },
+        Some(3),
+    );
+    let article = json!({"source":"MED","id":"15","title":"Article","journalInfo":{"journal":{"issn":"0036-8075","essn":"1095-9203"}}});
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, q, &client, Wait::default()),
+        async {
+            for (cursor, size, issn, body) in [
+                (
+                    "*",
+                    "3",
+                    "1095-9203",
+                    json!({"hitCount":2,"nextCursorMark":"b","resultList":{"result":[article]}}),
+                ),
+                (
+                    "b",
+                    "2",
+                    "1095-9203",
+                    json!({"hitCount":2,"resultList":{"result":[{"source":"MED","id":"34","journalIssn":"0036-8075"}]}}),
+                ),
+                (
+                    "*",
+                    "1",
+                    "0036-8075",
+                    json!({"hitCount":2,"resultList":{"result":[article]}}),
+                ),
+            ] {
+                let (req, reply) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), wire.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let p = req.url().query_pairs().collect::<HashMap<_, _>>();
+                assert_eq!(p["cursorMark"], cursor);
+                assert_eq!(p["pageSize"], size);
+                assert!(p["query"].contains(issn));
+                assert!(p["query"].contains("FIRST_PDATE"));
+                reply
+                    .send(Ok(response(200, body.to_string().as_bytes())))
+                    .unwrap();
+            }
+        }
+    );
+    let done = done.unwrap();
+    assert_eq!(
+        (done.retrieved, done.valid, done.distinct_candidates),
+        (3, 2, 1)
+    );
+    assert!(done.limited);
+    let groups = lib.search(id).unwrap().groups;
+    assert_eq!(
+        groups.iter().map(|g| g.total).collect::<Vec<_>>(),
+        [Some(2), Some(2), None]
+    );
+    assert_eq!(groups[2].observed_at, 0);
+    let rows = lib.search_results(id, false, Page::default()).unwrap();
+    assert_eq!(rows[1].problem, Some(pages::Problem::OutOfScope));
+    assert_eq!(rows[0].candidate_id, rows[2].candidate_id);
+    assert_eq!((rows[1].page, rows[2].group, rows[2].page), (1, 1, 0));
+}

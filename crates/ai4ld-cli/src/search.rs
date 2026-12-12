@@ -18,7 +18,7 @@ pub enum Search {
     /// 管理本机跨项目的文献调查
     #[command(subcommand)]
     Session(Session),
-    /// 按原生条件检索 OpenAlex Works、arXiv 预印本或 PubMed 期刊文献
+    /// 按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
     Keyword(Box<KeywordArgs>),
     /// 按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
     Interval {
@@ -314,10 +314,10 @@ impl From<Pagination> for Page {
 #[derive(clap::Args)]
 pub struct KeywordArgs {
     session_id: Uuid,
-    #[arg(long,value_parser=["openalex","arxiv","pubmed"])]
+    #[arg(long,value_parser=["openalex","arxiv","pubmed","europe-pmc"])]
     provider: String,
-    /// OpenAlex 必填。arXiv 固定 preprint，PubMed 固定 journal
-    #[arg(long,value_parser=["journal","conference","preprint"],required_if_eq("provider","openalex"))]
+    /// OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 固定 journal
+    #[arg(long,value_parser=["journal","conference","preprint"],required_if_eq_any([("provider","openalex"),("provider","europe-pmc")]))]
     scope: Option<String>,
     /// arXiv 类别，例如 cs.LG。可单独查询，不自动套用关注来源
     #[arg(long)]
@@ -334,7 +334,7 @@ pub struct KeywordArgs {
     /// 会议范围需显式指定已配置的 OpenAlex Source ID
     #[arg(long,num_args=1..)]
     source_id: Vec<String>,
-    /// OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
+    /// Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
     #[arg(
         long,
         conflicts_with = "search_exact",
@@ -344,7 +344,7 @@ pub struct KeywordArgs {
     /// 仅 OpenAlex，保留词形，支持布尔式和通配符
     #[arg(long)]
     search_exact: Option<String>,
-    /// 出版日期下界（PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
+    /// 出版日期下界（Europe PMC 用 FIRST_PDATE，PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
     #[arg(long, value_name = "YYYY-MM-DD")]
     from: Option<String>,
     /// 出版日期上界，arXiv 按 GMT 提交日期，含当日
@@ -412,22 +412,24 @@ impl KeywordArgs {
                 )
                 .exit()
         }
-        if self.provider == "pubmed" {
-            if self.scope.as_deref().is_some_and(|s| s != "journal")
+        if matches!(self.provider.as_str(), "pubmed" | "europe-pmc")
+            && (self.scope.as_deref() == Some("conference")
+                || (self.provider == "pubmed" && self.scope.as_deref() == Some("preprint"))
                 || !self.source_id.is_empty()
                 || self.search_exact.is_some()
                 || !self.keyword_id.is_empty()
                 || !self.topic_id.is_empty()
                 || !self.primary_topic_id.is_empty()
-                || self.sort.is_some()
-            {
-                crate::Cli::command()
-                    .error(
-                        clap::error::ErrorKind::ArgumentConflict,
-                        "PubMed 仅支持期刊范围、原生检索式、出版日期与取得量上限",
-                    )
-                    .exit()
-            }
+                || self.sort.is_some())
+        {
+            crate::Cli::command()
+                .error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "PubMed 只支持期刊，Europe PMC 支持期刊和预印本。均不支持 OpenAlex 专用条件",
+                )
+                .exit()
+        }
+        if self.provider == "pubmed" {
             let query = Query::PubmedKeyword(Box::new(ai4ld_core::provider::pubmed::Keyword {
                 search: self.search.unwrap_or_default(),
                 issn: self.issn,
@@ -455,6 +457,17 @@ impl KeywordArgs {
                     .exit()
             }
         };
+        if self.provider == "europe-pmc" {
+            let query =
+                Query::EuropePmcKeyword(Box::new(ai4ld_core::provider::europe_pmc::Keyword {
+                    scope,
+                    search: self.search,
+                    from: self.from,
+                    to: self.to,
+                    limit: self.limit,
+                }));
+            return ai4ld_core::run::search(self.session_id, query, self.background);
+        }
         let query = Query::OpenAlexKeyword(Box::new(Keyword {
             scope,
             search: self.search,
@@ -540,6 +553,13 @@ impl Search {
                     "scope":"至少一个 PMID 或 DOI。支持 PubMed 文章 URL。先查 PMID 再查 DOI，各自按首次出现顺序去重，不限制期刊",
                     "execution":"默认同步。PMID 每组最多 100 项。匿名或通过标准输入 config provider set ncbi-key，带 Key 由表单 POST 发送",
                     "limitations":"PMID 用 EFetch。DOI 按 [aid] 查找，经 ESummary 和必要的 EFetch 核实唯一正式记录。多个竞争记录、应用警告和缺失项不记为空。用 search show 查看逐目标结局"
+                },{
+                    "provider":"europe_pmc","kind":"keyword","required":["scope"],
+                    "usage":"search keyword <SESSION_ID> --provider europe-pmc --scope journal|preprint [--search EXPR] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--issn [ISSN...]] [--limit N] [--background]",
+                    "scope":"journal 省略 --issn 使用提交时的 ISSN 和 eISSN，显式列表全部替换，空范围不联网。preprint 固定 SRC:PPR，不接受 --issn",
+                    "filters":"Europe PMC 原生检索式整体与范围及 FIRST_PDATE 取交集，含首尾两日",
+                    "execution":"公开 REST，无需凭据，默认同步。core 按来源键核实并记录覆盖。--limit 跨组、跨页按原始行计，含重复、异常和范围外记录",
+                    "limitations":"各组独立按 cursorMark 翻页，范围可能重叠，总量不能相加。游标停滞、总量变化及范围外记录见 search show 的 groups[].problems"
                 },{
                     "provider":"europe_pmc","kind":"exact","one_of":["key","doi"],
                     "usage":"search exact <SESSION_ID> --provider europe-pmc (--key <SOURCE:ID>... | --doi <DOI>...) [--background]",
