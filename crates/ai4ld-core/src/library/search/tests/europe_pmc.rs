@@ -1099,3 +1099,35 @@ async fn citations_cancel_during_a_disputed_lookup_keeps_both_the_dispute_and_in
             ))
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn citations_require_the_expected_direction_even_for_an_empty_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let (client, mut wire) = controlled(tmp.path());
+    for (container, state) in [
+        (json!({"citationList":{"citation":[]}}), State::Completed),
+        (json!({"referenceList":{"reference":[]}}), State::Failed),
+    ] {
+        let query = citation(
+            pages::TargetKey::EuropePmc("PPR:PPR97325".into()),
+            opencitations::Direction::Citations,
+            Some(1),
+        );
+        let mut data = json!({"version":"6.9","hitCount":0,"request":{"id":"PPR97325","source":"PPR","offSet":0,"pageSize":1}});
+        data.as_object_mut()
+            .unwrap()
+            .extend(container.as_object().unwrap().clone());
+        let (done, ()) = tokio::join!(
+            lib.execute_search(session, Uuid::new_v4(), query, &client, Wait::default()),
+            async {
+                let (_, reply) = wire.recv().await.unwrap();
+                reply
+                    .send(Ok(response(200, data.to_string().as_bytes())))
+                    .unwrap();
+            }
+        );
+        assert_eq!(done.unwrap().state, state);
+    }
+}

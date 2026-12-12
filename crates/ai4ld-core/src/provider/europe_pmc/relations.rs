@@ -287,7 +287,6 @@ impl Relations {
             .unwrap_or_default()
         {
             Value::Array(rows) if rows.len() as u64 <= size => rows,
-            Value::Null if total == 0 => vec![],
             _ => return Err(Problem::InvalidResponse),
         };
         Ok((total, rows))
