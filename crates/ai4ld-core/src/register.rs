@@ -75,7 +75,18 @@ pub fn register_project(
         initialize_repository(&target)?;
         &target
     };
-    let created = initialize_note(root, false)?;
+    let after_init = |mut error: Error| {
+        if repo.is_none() {
+            error
+                .message
+                .insert_str(0, &format!("已初始化 Git 仓库 {}。", root.display()));
+        }
+        error
+    };
+    let created = initialize_note(root, false).map_err(|mut error| {
+        error.message.insert_str(0, "未能完成工作区笔记初始化。");
+        after_init(error)
+    })?;
     configure_project(root, location, name).map_err(|mut error| {
         if created {
             error.message.push_str(&format!(
@@ -83,7 +94,7 @@ pub fn register_project(
                 root.join("WORKSPACE.md").display()
             ));
         }
-        error
+        after_init(error)
     })?;
     context(&target)
 }

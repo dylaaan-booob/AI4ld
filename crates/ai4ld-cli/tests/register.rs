@@ -388,3 +388,31 @@ fn initialization_cannot_enclose_the_configured_research_directory() {
         json!(s.path("Research/sub/valid/main"))
     );
 }
+
+#[test]
+fn register_reports_completed_git_initialization_when_note_setup_fails() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path("template")).unwrap();
+    fs::write(s.path("template/index"), "broken").unwrap();
+    s.git(
+        ".",
+        &[
+            "config",
+            "--global",
+            "init.templateDir",
+            s.path("template").to_str().unwrap(),
+        ],
+    );
+    fs::create_dir(s.path("study")).unwrap();
+    let error = s.failure(".", &["project", "register", "study"], "git_error");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("已初始化") && message.contains("笔记"),
+        "{error}"
+    );
+    assert_eq!(error["path"], json!(s.path("study")));
+    assert!(error["cause"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(fs::read(s.path("study/.git/index")).unwrap(), b"broken");
+    assert!(!s.path("study/WORKSPACE.md").exists());
+    s.failure("study", &["context"], "project_not_registered");
+}
