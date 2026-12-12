@@ -1,3 +1,4 @@
+mod completion;
 use super::*;
 use crate::library::{ConflictReason, EventDate};
 use serde_json::{Value, json};

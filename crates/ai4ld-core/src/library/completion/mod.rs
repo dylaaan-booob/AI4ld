@@ -2,7 +2,7 @@
 //! Recording the next target or settling in that same transaction closes
 //! the gap between the final plan and a concurrent admission.
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 use super::{
     Identifier, Library, LookupStatus, LookupTarget, Paper, read_paper,
     search::{decode, encode, now},
@@ -342,18 +342,23 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
                 .flat_map(|d| {
                     d.published_dois
                         .iter()
-                        .map(move |id| (&d.primary_identity, &d.bibliography, id))
+                        .map(move |id| (&d.primary_identity, &d.bibliography, id.clone()))
                 })
                 .chain(
                     p.bibliography
                         .has_preprints
                         .iter()
-                        .map(|f| (&p.primary_identity, &p.bibliography, &f.value)),
+                        .map(|f| (&p.primary_identity, &p.bibliography, f.value.clone())),
                 )
+                .chain(p.preprints.iter().flat_map(|d| {
+                    d.revision_links()
+                        .filter(|(_, target)| super::preprint::datacite(target).is_none())
+                        .map(move |(_, target)| (&d.primary_identity, &d.bibliography, target))
+                }))
             {
                 if matches!(doi, Identifier::Doi(_))
-                    && !p.direct_identifiers.contains(doi)
-                    && !declarations.contains(doi)
+                    && !p.direct_identifiers.contains(&doi)
+                    && !declarations.contains(&doi)
                 {
                     add(
                         version,
@@ -362,7 +367,7 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
                         "exact",
                         LookupTarget::Direct(doi.clone()),
                     );
-                    declarations.push(doi.clone());
+                    declarations.push(doi);
                 }
             }
         }

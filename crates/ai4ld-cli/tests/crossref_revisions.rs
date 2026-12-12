@@ -34,6 +34,25 @@ fn select(s: &RunSandbox, session: &str, candidate: &str) -> String {
     r[0]["paper_id"].as_str().unwrap().into()
 }
 
+fn save_note(s: &RunSandbox, id: &str, text: &str) {
+    let base = s.json(".", &["library", "note", "read", id, "--base"]);
+    fs::write(s.path("base.json"), base.to_string()).unwrap();
+    fs::write(s.path("note.md"), text).unwrap();
+    s.json(
+        ".",
+        &[
+            "library",
+            "note",
+            "save",
+            id,
+            "--base",
+            "base.json",
+            "--proposed",
+            "note.md",
+        ],
+    );
+}
+
 fn assert_pair(s: &RunSandbox, id: &str) {
     let p = s.json(PROJECT, &["library", "show", EARLY, "--abstract"]);
     assert_eq!(p, s.json(".", &["library", "show", LATE, "--abstract"]));
@@ -77,22 +96,7 @@ fn offline_crossref_revision_preserves_note_across_sessions() {
     let original = s.json(".", &["search", "result", first]);
     let id = select(&s, session, rows[0]["candidate_id"].as_str().unwrap());
     s.failure(".", &["library", "show", LATE], "paper_not_found");
-    let base = s.json(".", &["library", "note", "read", &id, "--base"]);
-    fs::write(s.path("base.json"), base.to_string()).unwrap();
-    fs::write(s.path("note.md"), "Keep the early citation").unwrap();
-    s.json(
-        ".",
-        &[
-            "library",
-            "note",
-            "save",
-            &id,
-            "--base",
-            "base.json",
-            "--proposed",
-            "note.md",
-        ],
-    );
+    save_note(&s, &id, "Keep the early citation");
     fs::remove_file(app.join("private")).unwrap();
     fs::remove_file(app.join("provider-cooldowns.json")).unwrap();
     let other = s.json(PROJECT, &["search", "session", "create"]);
@@ -137,4 +141,56 @@ fn online_crossref_chemrxiv_unilateral_revision() {
     s.wait_for_exit();
     let id = select(&s, session, candidates[0]["candidate_id"].as_str().unwrap());
     assert_pair(&s, &id);
+}
+
+#[test]
+fn offline_crossref_revision_completion_tracks_the_unbound_target_and_retry() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let session = session["session_id"].as_str().unwrap();
+    let search = ai4ld_core::provider::crossref::revision_sample(
+        &s.path(APP),
+        session.parse().unwrap(),
+        true,
+    )
+    .to_string();
+    let rows = s.json(PROJECT, &["search", "results", &search]);
+    let first = rows[0]["result_id"].as_str().unwrap();
+    let original = s.json(".", &["search", "result", first]);
+    let id = select(&s, session, rows[0]["candidate_id"].as_str().unwrap());
+    let auto = s.json(".", &["completion", "history", &id]);
+    let target = json!({"direct":{"doi":EARLY}});
+    assert!(
+        auto[0]["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["target"]["provider"] == "crossref" && a["target"]["key"] == target)
+    );
+    save_note(&s, &id, "Trace earlier results");
+    let done = s.json(
+        PROJECT,
+        &["library", "refresh", &id, "--doi", EARLY, "--wait"],
+    );
+    assert_eq!(done["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(done["attempts"][0]["target"]["key"], target);
+    assert_eq!(done["attempts"][0]["status"], "failed");
+    s.wait_for_exit();
+    assert_eq!(
+        s.json(".", &["completion", "history", &id]),
+        json!([auto[0], done])
+    );
+    s.failure(".", &["library", "show", EARLY], "paper_not_found");
+    assert_eq!(
+        s.json(PROJECT, &["search", "history", session])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(s.json(".", &["search", "result", first]), original);
+    assert_eq!(
+        s.cli(PROJECT, &["library", "note", "read", &id]).stdout,
+        b"Trace earlier results"
+    );
 }
