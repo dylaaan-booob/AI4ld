@@ -35,6 +35,18 @@ scripts/review-cli "$sha" --case arxiv_exact_guide_and_local_validation_distingu
 
 前两例离线。跨目录用例由受控 Atom 写入候选，在隔离 HOME 预置服务冷却，验证真实 CLI 的选入、补全交付、指定修订刷新及失败结局。在线例通过公开 API 按裸号查 `1706.03762`，选入后再精查 `1706.03762v1`。运行期间避免并发使用 arXiv 旧版 API。限流时记录原样本和已完成步骤。执行 `cargo test --locked -p ai4ld-core --lib arxiv` 可核对受控的修订匹配、晋升、日期更正、单连接限速及请求共享。
 
+arXiv Keyword 可另选以下用例。
+
+```sh
+scripts/review-cli "$sha" --case arxiv_keyword_guide_and_validation_keep_native_options_separate \
+  --case arxiv_source_settings_keep_native_categories_and_other_sources_independent \
+  --case arxiv_keyword_interrupt_preserves_the_background_query_until_session_deletion \
+  --case offline_arxiv_keyword_reloads_occurrences_and_blocks_a_late_page_after_cli_deletion \
+  --case online_arxiv_keyword_category_keeps_native_order_and_raw_limit
+```
+
+前四例离线核对参数、类别设置、真实 IPC 中断与删除，以及受控 Atom 写入后的跨目录回读、选入和迟到页保护。预置冷却下的自动补全验证失败结算。最后一例在隔离 HOME 后台查询 `cat:cs.LG`，按上游顺序取两条并逐条复查类别和修订。样本随上游变化。不要同时运行其他 arXiv 联网用例。分页异常、30000 条窗口、修订归并与共享节奏由 `cargo test --locked -p ai4ld-core --lib arxiv` 的受控用例覆盖。
+
 ### OpenCitations 验收
 
 ```sh

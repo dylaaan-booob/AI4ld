@@ -67,3 +67,71 @@ fn arxiv_exact_guide_and_local_validation_distinguish_revisions() {
     }
     assert_eq!(s.json(".", &["search", "history", session]), json!([]));
 }
+
+#[test]
+fn arxiv_keyword_guide_and_validation_keep_native_options_separate() {
+    let s = Sandbox::new();
+    let created = s.json(".", &["search", "session", "create"]);
+    let id = created["session_id"].as_str().unwrap();
+    let guide = s.json(".", &["search", "guide"]);
+    let q = guide
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["provider"] == "arxiv" && q["kind"] == "keyword")
+        .unwrap();
+    let help = String::from_utf8(s.cli(".", &["search", "keyword", "--help"]).stdout).unwrap();
+    for option in [
+        "--category",
+        "--sort-by",
+        "--sort-order",
+        "--search",
+        "--from",
+        "--to",
+    ] {
+        assert!(q["usage"].as_str().unwrap().contains(option) && help.contains(option));
+    }
+    let args = ["search", "keyword", id, "--provider", "arxiv"];
+    for extra in [
+        &["--scope", "journal"][..],
+        &["--issn"],
+        &["--search-exact", "abc"],
+        &["--topic-id", "T1"],
+        &["--sort", "publication_date:desc"],
+        &["--primary-topic-id", "T1"],
+        &["--source-id", "S1"],
+        &["--keyword-id", "abc"],
+    ] {
+        s.expect_exit(
+            ".",
+            &[&args[..], &["--category", "cs.LG"], extra].concat(),
+            2,
+        );
+    }
+    s.expect_exit(
+        ".",
+        &[
+            "search",
+            "keyword",
+            id,
+            "--provider",
+            "openalex",
+            "--scope",
+            "preprint",
+            "--category",
+            "cs.LG",
+        ],
+        2,
+    );
+    s.failure(".", &args, "invalid_query");
+    s.failure(
+        ".",
+        &[
+            &args[..],
+            &["--search", "ti:a) OR (au:b", "--category", "cs.LG"],
+        ]
+        .concat(),
+        "invalid_query",
+    );
+    assert_eq!(s.json(".", &["search", "history", id]), json!([]));
+}

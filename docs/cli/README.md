@@ -170,6 +170,25 @@ ai4ld search keyword "$session_id" --provider openalex --scope preprint --search
 
 `search keyword --limit N` 限制跨页、跨组取得的原始行数，重复和范围复核未通过的行都占用名额。前组可能用完全部名额，后组完全未查。`limited: true` 表示由此提前停止，结果不保证是全范围排序的前 N 篇。`search results --limit` 只调节显示页长。省略取得量会继续[游标分页](https://help.openalex.org/api/paging/)，续页需要 Key。若遇访问限制、超时、游标无进展、总数变化或取消，可在 `groups[].problems` 查看原因。已保存的页仍可查阅。
 
+## arXiv Keyword
+
+```sh
+ai4ld config sources set --arxiv cs.LG cs.CL physics.data-an
+ai4ld search keyword "$session_id" --provider arxiv --category cs.LG --limit 2
+ai4ld search keyword "$session_id" --provider arxiv --from 2024-01-01 --to 2024-01-01 --background
+ai4ld search keyword "$session_id" --provider arxiv --search 'ti:"neural nets" OR (au:Vaswani ANDNOT abs:survey)' --category cs.LG --from 2017-06-01 --to 2017-06-30 --sort-by submittedDate --sort-order descending --limit 20
+```
+
+arXiv 只检索预印本，使用[公开 Atom API](https://info.arxiv.org/help/api/user-manual.html)，无需凭据。至少给出原生表达式、一个类别或提交日期的任一边界。可用 `config sources show` 查看保存的类别，用 `--category` 显式指定已保存或临时选取的类别。省略时不增加类别条件。期刊和会议范围不适用。
+
+`--search` 接受字段、引号、括号和大写 AND、OR、ANDNOT。CLI 将整段表达式放在括号内，与 `cat:` 和 `submittedDate` 取交集。日期按 GMT 从下界的 00:00 到上界的 23:59，含首尾两天。只指定一端时，缺少的下界用 1991-01-01，上界用 9999-12-31。`--sort-by` 可选 `relevance`、`lastUpdatedDate`、`submittedDate`，`--sort-order` 可选 `ascending` 或 `descending`。省略的参数交由上游决定。
+
+默认同步等待，`--background` 在服务接管后返回。Keyword 和 Exact、补全共享单连接及至少三秒的请求间隔。用 `search show` 查看原条件、`groups[].filter` 对应的实际表达式、上游总量 `total` 和原始取得量 `retrieved`。每页至多 1000 条，按实际条数推进。`--limit` 按上游顺序跨页计数，重复、类别不符及标识异常的条目也占名额。`search results --limit` 只限制展示页长。
+
+用户限量提前停止时返回 `limited: true`。未设限量时持续翻页，直至取完或遇到限制。超出 30000 条的原生窗口会报告 `native_window`。遇到重复页、空页无进展、起点不符或总量变化时，检查 `groups[].problems` 和已保存的结果。总量变化后 `total` 为 null。分页元数据矛盾的响应仍计入原始取得量，该页不生成候选。
+
+用 `search result` 回读当时的修订、类别和声明，按编号在同一调查中发起 Exact 可继续核实。Keyword 的有效条目只确认实际返回的修订。选入后，尚未覆盖最新版时会按裸号补查。补全不增加调查历史。
+
 ## 精查与接续调查
 
 `ai4ld search guide` 在本地列出可用查询、必填参数、范围与限制。以下示例使用同一调查的 UUID。每次 `exact` 都向执行服务提交新的检索，默认同步等待，即使该目标在以前的检索中已经命中。等价的在途请求可以共用一次网络访问。

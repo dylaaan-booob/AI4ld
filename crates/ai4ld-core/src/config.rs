@@ -159,6 +159,8 @@ struct SourceSettings {
 pub struct Sources {
     pub issn: Vec<String>,
     pub conference: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub arxiv: Vec<String>,
 }
 
 pub(crate) fn source_id(raw: &str) -> Option<String> {
@@ -192,6 +194,9 @@ impl Sources {
             issn: normalized(&self.issn, crate::library::normalize_issn).ok_or_else(|| {
                 Error::new(ErrorKind::Config, "需要有效的期刊 ISSN 或 eISSN", path)
             })?,
+            arxiv: normalized(&self.arxiv, crate::provider::arxiv::category).ok_or_else(|| {
+                Error::new(ErrorKind::Config, "需要有效的 arXiv 类别，例如 cs.LG", path)
+            })?,
             conference: normalized(&self.conference, source_id).ok_or_else(|| {
                 Error::new(ErrorKind::Config, "需要有效的会议 OpenAlex Source ID", path)
             })?,
@@ -207,7 +212,11 @@ pub fn sources() -> Result<Sources> {
     Sources::read(&config_path()?)
 }
 
-pub fn set_sources(issn: Option<Vec<String>>, conference: Option<Vec<String>>) -> Result<Sources> {
+pub fn set_sources(
+    issn: Option<Vec<String>>,
+    conference: Option<Vec<String>>,
+    arxiv: Option<Vec<String>>,
+) -> Result<Sources> {
     let path = config_path()?;
     let error = || Error::new(ErrorKind::Config, "无法保存关注来源", &path);
     let _lock = storage::write_lock(&path).map_err(|e| error().because(e))?;
@@ -215,6 +224,7 @@ pub fn set_sources(issn: Option<Vec<String>>, conference: Option<Vec<String>>) -
     let previous = &mut settings.sources.get_or_insert_default().known;
     let value = Sources {
         issn: issn.unwrap_or_else(|| previous.issn.clone()),
+        arxiv: arxiv.unwrap_or_else(|| previous.arxiv.clone()),
         conference: conference.unwrap_or_else(|| previous.conference.clone()),
     }
     .checked(&path)?;

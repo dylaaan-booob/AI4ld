@@ -607,3 +607,515 @@ async fn arxiv_corrected_first_posting_replaces_earlier_v1_dates() {
         Some(EventDate::Day(2017, 6, 18))
     );
 }
+
+use crate::provider::arxiv::Keyword;
+
+fn keyword_feed(entries: &str, start: u32, size: u32, total: u32) -> String {
+    feed(entries, total)
+        .replace(">0</os:startIndex>", &format!(">{start}</os:startIndex>"))
+        .replace(
+            ">10</os:itemsPerPage>",
+            &format!(">{size}</os:itemsPerPage>"),
+        )
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_keyword_wraps_the_entire_expression_and_records_the_actual_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let (client, mut wire) = controlled(tmp.path());
+    let id = Uuid::new_v4();
+    let expression = r#"ti:"neural nets" OR (au:Vaswani ANDNOT abs:survey)"#;
+    let filter =
+        format!("({expression}) AND cat:cs.LG AND submittedDate:[201706010000 TO 201706302359]");
+    let query = Query::ArxivKeyword(Box::new(Keyword {
+        search: Some(expression.into()),
+        category: Some("cs.LG".into()),
+        from: Some("2017-06-01".into()),
+        to: Some("2017-06-30".into()),
+        sort_by: Some("submittedDate".into()),
+        sort_order: Some("descending".into()),
+        limit: Some(1),
+    }));
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            let (request, reply) = wire.recv().await.unwrap();
+            assert_eq!(request.url().host_str(), Some("export.arxiv.org"));
+            assert_eq!(request.url().path(), "/api/query");
+            assert_eq!(request.headers()["accept"], "application/atom+xml");
+            let params = request.url().query_pairs().collect::<HashMap<_, _>>();
+            assert_eq!(params["search_query"], filter);
+            assert_eq!(params["sortBy"], "submittedDate");
+            assert_eq!(params["sortOrder"], "descending");
+            assert_eq!(params["start"], "0");
+            assert_eq!(params["max_results"], "1");
+            let atom = entry(
+                "1706.03762v7",
+                "Latest",
+                r#"<category term="cs.CL"/><category term="cs.LG"/><ax:primary_category term="cs.CL"/>"#,
+            );
+            reply
+                .send(Ok(response(200, keyword_feed(&atom, 0, 1, 4).as_bytes())))
+                .unwrap();
+        }
+    );
+    let done = done.unwrap();
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(
+        (done.valid, done.new_candidates, done.limited),
+        (1, 1, true)
+    );
+    let search = lib.search(id).unwrap();
+    assert!(matches!(search.query,Query::ArxivKeyword(q) if q.search.as_deref()==Some(expression)));
+    assert_eq!(search.groups[0].filter.as_ref(), Some(&filter));
+    assert_eq!(search.groups[0].total, Some(4));
+    let row = lib
+        .search_results(id, false, Page::default())
+        .unwrap()
+        .remove(0);
+    let evidence = lib.search_result(row.result_id).unwrap().evidence.unwrap();
+    assert_eq!(evidence.source.record_id, "1706.03762v7");
+    assert_eq!(
+        evidence.discovery.arxiv.unwrap().categories,
+        ["cs.CL", "cs.LG"]
+    );
+}
+
+async fn keyword_search(
+    lib: &Library,
+    session: Uuid,
+    keyword: Keyword,
+    pages: &[(u64, u64, String)],
+) -> Search {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let id = Uuid::new_v4();
+    let task = lib.execute_search(
+        session,
+        id,
+        Query::ArxivKeyword(Box::new(keyword)),
+        &client,
+        Wait::default(),
+    );
+    tokio::pin!(task);
+    for (start, size, body) in pages {
+        let (request, reply) = tokio::select! {
+            result=&mut task => panic!("missing page starting at {start}: {result:?}"),
+            call=wire.recv()=>call.unwrap()
+        };
+        let params = request.url().query_pairs().collect::<HashMap<_, _>>();
+        assert_eq!(params["start"], start.to_string());
+        assert_eq!(params["max_results"], size.to_string());
+        reply.send(Ok(response(200, body.as_bytes()))).unwrap();
+    }
+    tokio::select! {
+        result=&mut task=>result.unwrap(),
+        call=wire.recv()=>panic!("unexpected page {:?}",call.unwrap().0.url())
+    };
+    lib.search(id).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_keyword_counts_occurrences_even_when_rejected_or_repeated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let category = r#"<category term="cs.LG"/>"#;
+    let first = entry("1706.03762v1", "First", category);
+    let a = first.clone() + &entry("1706.03763v1", "Other", r#"<category term="cs.AI"/>"#);
+    let b = first
+        + &entry("1706.03764", "Missing revision", category)
+        + &entry("bad", "Bad ID", category)
+        + &entry("1706.03765v2", "Second", category);
+    let search = keyword_search(
+        &lib,
+        session,
+        Keyword {
+            category: Some("cs.LG".into()),
+            limit: Some(6),
+            ..Default::default()
+        },
+        &[
+            (0, 6, keyword_feed(&a, 0, 6, 8)),
+            (2, 4, keyword_feed(&b, 2, 4, 8)),
+        ],
+    )
+    .await;
+    let s = search.summary;
+    assert_eq!(s.state, State::Partial);
+    assert_eq!(
+        (
+            s.retrieved,
+            s.valid,
+            s.confirmed,
+            s.new_candidates,
+            s.distinct_candidates,
+            s.limited
+        ),
+        (6, 3, 3, 2, 2, true)
+    );
+    assert_eq!(search.groups[0].total, Some(8));
+    let rows = lib
+        .search_results(s.search_id, false, Page::default())
+        .unwrap();
+    assert_eq!(rows[1].problem, Some(pages::Problem::OutOfScope));
+    assert_eq!(rows[2].problem, Some(pages::Problem::Duplicate));
+    assert_eq!(rows[2].candidate_id, rows[0].candidate_id);
+    assert!(
+        rows[3..5]
+            .iter()
+            .all(|r| r.candidate_id.is_none() && r.problem.is_some())
+    );
+    assert_eq!((rows[5].page, rows[5].index), (1, 3));
+    let short = lib
+        .search_results(
+            s.search_id,
+            true,
+            Page {
+                offset: 1,
+                limit: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(short[0].title.as_deref(), Some("Second"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_keyword_reports_broken_pagination_without_losing_successful_pages() {
+    use pages::Problem::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let first = entry("1706.03762v1", "First", r#"<category term="cs.LG"/>"#);
+    let other = entry("1706.03763v1", "Other", r#"<category term="cs.LG"/>"#);
+    let query = Keyword {
+        category: Some("cs.LG".into()),
+        ..Default::default()
+    };
+    for (second, problem) in [
+        (keyword_feed(&other, 0, 1000, 3), InvalidResponse),
+        (keyword_feed(&other, 1, 1000, 4), TotalChanged),
+        (keyword_feed(&other, 1, 0, 3), InvalidResponse),
+        (
+            keyword_feed(&other, 1, 1000, 3).replace("opensearch/1.1", "opensearch/0.2"),
+            InvalidResponse,
+        ),
+        (keyword_feed(&other.repeat(3), 1, 1000, 3), TotalExceeded),
+        (keyword_feed("", 1, 1000, 3), NoProgress),
+        (keyword_feed(&first, 1, 1000, 3), NoProgress),
+        (
+            keyword_feed(
+                &first.replace(
+                    "arxiv.org/abs/1706.03762v1",
+                    "arxiv.org/api/errors#badquery",
+                ),
+                1,
+                1000,
+                3,
+            ),
+            InvalidResponse,
+        ),
+    ] {
+        let search = keyword_search(
+            &lib,
+            session,
+            query.clone(),
+            &[
+                (0, 1000, keyword_feed(&first, 0, 1000, 3)),
+                (1, 1000, second),
+            ],
+        )
+        .await;
+        assert_eq!(search.summary.state, State::Partial);
+        assert!(search.groups[0].problems.contains(&problem));
+        assert_eq!(search.summary.distinct_candidates, 1);
+        let rows = lib
+            .search_results(search.summary.search_id, false, Page::default())
+            .unwrap();
+        assert_eq!(rows[0].title.as_deref(), Some("First"));
+        if problem == TotalChanged {
+            assert_eq!(search.groups[0].total, None);
+        }
+        if search.groups[0].problems.contains(&Duplicate) {
+            assert_eq!(rows.len(), 2);
+        }
+    }
+    let good = keyword_search(
+        &lib,
+        session,
+        query,
+        &[
+            (0, 1000, keyword_feed(&first, 0, 1000, 2)),
+            (1, 1000, keyword_feed(&other, 1, 1000, 2)),
+        ],
+    )
+    .await;
+    assert_eq!(
+        (good.summary.state, good.summary.valid, good.summary.limited),
+        (State::Completed, 2, false)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_keyword_stops_at_the_native_window_even_without_a_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let pages = (0..30)
+        .map(|n| {
+            let rows = entry(&format!("1706.{n:05}v1"), "Verified", "") + &"<entry/>".repeat(999);
+            (
+                u64::from(n) * 1000,
+                1000,
+                keyword_feed(&rows, n * 1000, 1000, 30001),
+            )
+        })
+        .collect::<Vec<_>>();
+    let search = keyword_search(
+        &lib,
+        session,
+        Keyword {
+            from: Some("2017-06-12".into()),
+            ..Default::default()
+        },
+        &pages,
+    )
+    .await;
+    assert_eq!(
+        (
+            search.summary.state,
+            search.summary.retrieved,
+            search.summary.valid,
+            search.summary.limited
+        ),
+        (State::Partial, 30000, 30, false)
+    );
+    assert_eq!(
+        search.groups[0].filter.as_deref(),
+        Some("submittedDate:[201706120000 TO 999912312359]")
+    );
+    assert!(
+        search.groups[0]
+            .problems
+            .contains(&pages::Problem::NativeWindow)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_keyword_rejects_invalid_conditions_before_recording_or_network() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let (client, mut wire) = controlled(tmp.path());
+    let base = Keyword {
+        category: Some("cs.LG".into()),
+        ..Default::default()
+    };
+    for query in [
+        Keyword::default(),
+        Keyword {
+            limit: Some(0),
+            ..base.clone()
+        },
+        Keyword {
+            category: Some("cs.LG OR cat:cs.AI".into()),
+            ..Default::default()
+        },
+        Keyword {
+            category: Some("".into()),
+            ..Default::default()
+        },
+        Keyword {
+            sort_order: Some("desc".into()),
+            ..base.clone()
+        },
+        Keyword {
+            sort_by: Some("publication_date".into()),
+            ..base.clone()
+        },
+        Keyword {
+            from: Some("2017-02-29".into()),
+            ..base.clone()
+        },
+        Keyword {
+            from: Some("2018-02-01".into()),
+            to: Some("2017-02-01".into()),
+            ..base.clone()
+        },
+    ]
+    .into_iter()
+    .chain(
+        [
+            " ",
+            "ti:x) OR (au:y",
+            "au:\"incomplete",
+            "x\\",
+            "()",
+            "ti:x OR",
+            "AND au:y",
+        ]
+        .map(|text| Keyword {
+            search: Some(text.into()),
+            ..base.clone()
+        }),
+    ) {
+        let request = lib.execute_search(
+            session,
+            Uuid::new_v4(),
+            Query::ArxivKeyword(Box::new(query)),
+            &client,
+            Wait::default(),
+        );
+        tokio::select! {
+            result=request=>assert_eq!(result.unwrap_err().kind,ErrorKind::InvalidQuery),
+            _=wire.recv()=>panic!("invalid keyword reached the provider"),
+        }
+    }
+    assert!(
+        lib.search_history(session, Page::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_keyword_shares_pacing_and_candidate_with_exact_and_completion() {
+    use crate::library::completion::Mode;
+    use tokio::time::{Duration, Instant};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let (client, mut wire) = controlled(tmp.path());
+    let id = Uuid::new_v4();
+    let keyword = || {
+        Query::ArxivKeyword(Box::new(Keyword {
+            to: Some("2017-06-12".into()),
+            limit: Some(1),
+            ..Default::default()
+        }))
+    };
+    let flow = async {
+        lib.execute_search(session, id, keyword(), &client, Wait::default())
+            .await
+            .unwrap();
+        let c = lib.candidates(session, Page::default()).unwrap()[0].candidate_id;
+        let exact = Query::ArxivExact {
+            id: vec!["1706.03762v1".into()],
+        };
+        let found = lib
+            .execute_search(session, Uuid::new_v4(), exact, &client, Wait::default())
+            .await
+            .unwrap();
+        assert_eq!(found.new_candidates, 0);
+        let receipt = lib.screen(session, Decision::Selected, &[c]).await.unwrap();
+        let paper = receipt.value[0].paper_id.unwrap();
+        let done = lib
+            .execute_completion(paper, Mode::Complete, &client, Wait::default())
+            .await
+            .unwrap();
+        assert_eq!(done.state, State::Completed);
+        assert_eq!(lib.get("1706.03762").unwrap().title, "Updated");
+        let latest = lib
+            .execute_search(session, Uuid::new_v4(), keyword(), &client, Wait::default())
+            .await
+            .unwrap();
+        assert_eq!((latest.new_candidates, latest.matched_papers), (0, 1));
+        let reopened = Library::in_app_dir(tmp.path());
+        assert_eq!(reopened.get("1706.03762").unwrap().title, "Later");
+        assert_eq!(
+            reopened
+                .search_history(session, Page::default())
+                .unwrap()
+                .len(),
+            3
+        );
+        let rows = reopened.search_results(id, true, Page::default()).unwrap();
+        assert_eq!(rows[0].title.as_deref(), Some("Initial"));
+        assert_eq!(rows[0].candidate_id, Some(c));
+        assert_eq!(
+            reopened.candidates(session, Page::default()).unwrap()[0].decision,
+            Decision::Selected
+        );
+    };
+    let replies = async {
+        let mut last: Option<Instant> = None;
+        for (field, value, version, title) in [
+            (
+                "search_query",
+                "submittedDate:[199101010000 TO 201706122359]",
+                1,
+                "Initial",
+            ),
+            ("id_list", "1706.03762v1", 1, "Initial"),
+            ("id_list", "1706.03762", 2, "Updated"),
+            (
+                "search_query",
+                "submittedDate:[199101010000 TO 201706122359]",
+                3,
+                "Later",
+            ),
+        ] {
+            let (req, reply) = wire.recv().await.unwrap();
+            if let Some(time) = last {
+                assert!(time.elapsed() >= Duration::from_secs(3));
+            }
+            last = Some(Instant::now());
+            assert!(
+                req.url()
+                    .query_pairs()
+                    .any(|(k, v)| k == field && v == value)
+            );
+            let row = entry(
+                &format!("1706.03762v{version}"),
+                title,
+                r#"<category term="cs.LG"/>"#,
+            );
+            reply
+                .send(Ok(response(200, keyword_feed(&row, 0, 1, 1).as_bytes())))
+                .unwrap();
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(flow, replies)
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn arxiv_keyword_continues_after_a_rejected_page_with_new_ids() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let a = entry(
+        "1706.03762v1",
+        "Wrong category",
+        r#"<category term="cs.AI"/>"#,
+    );
+    let b = entry("1706.03763v1", "In scope", r#"<category term="cs.LG"/>"#);
+    let search = keyword_search(
+        &lib,
+        session,
+        Keyword {
+            category: Some("cs.LG".into()),
+            limit: Some(2),
+            ..Default::default()
+        },
+        &[
+            (0, 2, keyword_feed(&a, 0, 2, 3)),
+            (1, 1, keyword_feed(&b, 1, 1, 3)),
+        ],
+    )
+    .await;
+    assert_eq!(
+        (
+            search.summary.state,
+            search.summary.retrieved,
+            search.summary.valid,
+            search.summary.limited
+        ),
+        (State::Partial, 2, 1, true)
+    );
+}

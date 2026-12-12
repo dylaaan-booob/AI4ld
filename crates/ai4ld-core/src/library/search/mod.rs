@@ -27,6 +27,7 @@ pub enum Query {
     },
     #[serde(rename = "openalex_keyword")]
     OpenAlexKeyword(Box<openalex::Keyword>),
+    ArxivKeyword(Box<arxiv::Keyword>),
     ArxivExact {
         id: Vec<String>,
     },
@@ -877,6 +878,7 @@ fn save_group(
 
 pub(crate) enum Plan {
     Keyword(openalex::KeywordPlan),
+    ArxivKeyword(arxiv::KeywordPlan),
     Arxiv(arxiv::Exact),
     Pmlr(pmlr::Exact),
     Crossref(crossref::Exact),
@@ -890,7 +892,7 @@ impl Plan {
         match self {
             Self::Arxiv(q) => Box::new(q.identities()),
             Self::Pmlr(q) => Box::new(q.identities()),
-            Self::Keyword(_) => Box::new(std::iter::empty()),
+            Self::Keyword(_) | Self::ArxivKeyword(_) => Box::new(std::iter::empty()),
             Self::Crossref(q) => Box::new(q.groups().flatten().cloned().map(Identifier::Doi)),
             Self::OpenAlex(q) => Box::new(q.dois().cloned().map(Identifier::Doi)),
             Self::Relations(_) | Self::OpenCitations(_) => Box::new(std::iter::empty()),
@@ -901,7 +903,7 @@ impl Plan {
 impl Query {
     fn kind(&self) -> &'static str {
         match self {
-            Self::OpenAlexKeyword(_) => "keyword",
+            Self::OpenAlexKeyword(_) | Self::ArxivKeyword(_) => "keyword",
             Self::OpenAlexCitation { .. } | Self::OpenCitationsCitation { .. } => "citation",
             Self::OpenAlexRelated { .. } => "related",
             _ => "exact",
@@ -910,7 +912,7 @@ impl Query {
 
     fn provider(&self) -> &'static str {
         match self {
-            Self::ArxivExact { .. } => "arxiv",
+            Self::ArxivExact { .. } | Self::ArxivKeyword(_) => "arxiv",
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
             Self::OpenCitationsCitation { .. } => "opencitations",
@@ -926,6 +928,7 @@ impl Query {
             Self::OpenAlexKeyword(q) => {
                 return q.plan(scope).map(Plan::Keyword);
             }
+            Self::ArxivKeyword(q) => return q.plan().map(Plan::ArxivKeyword),
             Self::ArxivExact { id } => arxiv::Exact::new(id).map(Plan::Arxiv),
             Self::PmlrExact { article } => pmlr::Exact::new(article).map(Plan::Pmlr),
             Self::CrossrefExact { doi } => crossref::Exact::new(doi).map(Plan::Crossref),
@@ -1096,6 +1099,7 @@ impl Execution<'_> {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::ArxivKeyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Arxiv(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Pmlr(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Crossref(q) => q.fetch_progress(client, wait, emit).await,

@@ -20,7 +20,7 @@ fn interval(rate: u32) -> Duration {
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
         // https://info.arxiv.org/help/api/tou.html — all legacy API traffic.
-        if matches!(request, Request::ArxivExact(_)) {
+        if matches!(request, Request::ArxivExact(_) | Request::ArxivKeyword(_)) {
             return Self {
                 service: "arxiv-service",
                 pool: "arxiv".into(),

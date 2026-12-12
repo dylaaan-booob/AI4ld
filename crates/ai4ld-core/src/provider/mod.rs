@@ -37,6 +37,7 @@ pub enum Failure {
 #[derive(Clone, Debug)]
 pub enum Request {
     ArxivExact(String),
+    ArxivKeyword(Vec<(String, String)>),
     PmlrArticle(String),
     OpenCitations(opencitations::Direction, String),
     OpenAlexWork(String),
@@ -101,7 +102,9 @@ impl Coordinator {
             .try_acquire()
             .map_err(|_| Failure::LocalResource)?;
         let access = match request {
-            Request::PmlrArticle(_) | Request::ArxivExact(_) => Credentials::default(),
+            Request::PmlrArticle(_) | Request::ArxivExact(_) | Request::ArxivKeyword(_) => {
+                Credentials::default()
+            }
             _ => Credentials::read(&self.0.app).map_err(|_| Failure::NoAccess)?,
         };
         let wire = self.0.request(&request, &access)?;
@@ -173,9 +176,25 @@ impl Shared {
         request: &Request,
         access: &Credentials,
     ) -> Result<reqwest::Request, Failure> {
-        if let Request::ArxivExact(ids) = request {
+        if matches!(request, Request::ArxivExact(_) | Request::ArxivKeyword(_)) {
             let mut url = Url::parse("https://export.arxiv.org/api/query").unwrap();
-            url.query_pairs_mut().append_pair("id_list", ids);
+            match request {
+                Request::ArxivExact(ids) => {
+                    url.query_pairs_mut().append_pair("id_list", ids);
+                }
+                Request::ArxivKeyword(params) => {
+                    for (name, value) in params {
+                        if !matches!(
+                            name.as_str(),
+                            "search_query" | "start" | "max_results" | "sortBy" | "sortOrder"
+                        ) {
+                            return Err(Failure::InvalidRequest);
+                        }
+                        url.query_pairs_mut().append_pair(name, value);
+                    }
+                }
+                _ => unreachable!(),
+            }
             return self
                 .client
                 .get(url)
@@ -217,7 +236,9 @@ impl Shared {
         })
         .unwrap();
         match request {
-            Request::PmlrArticle(_) | Request::ArxivExact(_) => unreachable!(),
+            Request::PmlrArticle(_) | Request::ArxivExact(_) | Request::ArxivKeyword(_) => {
+                unreachable!()
+            }
             Request::OpenCitations(..) => unreachable!(),
             Request::OpenAlexReferences(id) => {
                 url.path_segments_mut().unwrap().push(id).push("references");
@@ -355,31 +376,11 @@ fn search_sample(
     query: crate::library::search::Query,
     body: &[u8],
 ) {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let (client, mut requests) = fixture::controlled(app);
-            let lib = crate::library::Library::in_app_dir(app);
-            let (done, ()) = tokio::join!(
-                lib.execute_search(
-                    session,
-                    uuid::Uuid::new_v4(),
-                    query,
-                    &client,
-                    Wait::default()
-                ),
-                async move {
-                    let (_, reply) = requests.recv().await.unwrap();
-                    reply.send(Ok(fixture::response(200, body))).unwrap();
-                }
-            );
-            assert_eq!(done.unwrap().valid, 1);
-        });
+    let done = delayed_sample(app, session, query, body, || {}).unwrap();
+    assert_eq!(done.valid, 1);
 }
 
-pub(crate) mod arxiv;
+pub mod arxiv;
 pub mod crossref;
 pub mod openalex;
 pub mod opencitations;
@@ -425,7 +426,49 @@ pub fn opencitations_sample(
     session: uuid::Uuid,
     before_response: impl FnOnce(),
 ) -> crate::Result<crate::library::search::Summary> {
-    use crate::library::{Library, search::Query};
+    use crate::library::search::Query;
+    let query = Query::OpenCitationsCitation {
+        seed: opencitations::Seed::Doi("10.7717/peerj-cs.421".into()),
+        direction: opencitations::Direction::References,
+        limit: None,
+    };
+    delayed_sample(
+        app,
+        session,
+        query,
+        opencitations::REFERENCES_SAMPLE,
+        before_response,
+    )
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn arxiv_keyword_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    before_response: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    let query = crate::library::search::Query::ArxivKeyword(Box::new(arxiv::Keyword {
+        category: Some("cs.LG".into()),
+        limit: Some(1),
+        ..Default::default()
+    }));
+    delayed_sample(app,session,query,br#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:os="http://a9.com/-/spec/opensearch/1.1/">
+    <os:startIndex>0</os:startIndex><os:itemsPerPage>1</os:itemsPerPage><os:totalResults>2</os:totalResults>
+    <entry><id>http://arxiv.org/abs/1706.03762v7</id><title>Updated sample</title>
+    <published>2017-06-12T17:57:34Z</published><updated>2023-08-02T00:41:18Z</updated>
+    <category term="cs.LG"/><author><name>Example</name></author></entry></feed>"#, before_response)
+}
+
+#[cfg(feature = "test-support")]
+fn delayed_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    query: crate::library::search::Query,
+    body: &[u8],
+    before_response: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    use crate::library::Library;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -433,11 +476,6 @@ pub fn opencitations_sample(
         .block_on(async {
             let (client, mut requests) = fixture::controlled(app);
             let lib = Library::in_app_dir(app);
-            let query = Query::OpenCitationsCitation {
-                seed: opencitations::Seed::Doi("10.7717/peerj-cs.421".into()),
-                direction: opencitations::Direction::References,
-                limit: None,
-            };
             let (done, ()) = tokio::join!(
                 lib.execute_search(
                     session,
@@ -449,8 +487,7 @@ pub fn opencitations_sample(
                 async move {
                     let (_, reply) = requests.recv().await.unwrap();
                     before_response();
-                    let _ =
-                        reply.send(Ok(fixture::response(200, opencitations::REFERENCES_SAMPLE)));
+                    let _ = reply.send(Ok(fixture::response(200, body)));
                 }
             );
             done
@@ -468,4 +505,34 @@ pub fn arxiv_sample(app: &std::path::Path, session: uuid::Uuid) {
     <entry><id>http://arxiv.org/abs/1706.03762v1</id><title>Sample</title>
     <published>2017-06-12T17:57:34Z</published><updated>2017-06-12T17:57:34Z</updated>
     <author><name>Example</name></author></entry></feed>"#);
+}
+
+pub(super) fn valid_date(text: &str) -> bool {
+    let parts: Vec<_> = text.split('-').collect();
+    let [y, m, d] = parts.as_slice() else {
+        return false;
+    };
+    y.len() == 4
+        && m.len() == 2
+        && d.len() == 2
+        && parts.iter().all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        && crate::library::EventDate::Day(
+            y.parse().unwrap_or(0),
+            m.parse().unwrap_or(0),
+            d.parse().unwrap_or(0),
+        )
+        .valid()
+}
+
+pub(super) fn invalid(message: &str) -> crate::Error {
+    use crate::{Error, ErrorKind};
+    Error {
+        kind: ErrorKind::InvalidQuery,
+        message: message.into(),
+        path: None,
+        cause: None,
+        run_id: None,
+        search_id: None,
+        completion_id: None,
+    }
 }
