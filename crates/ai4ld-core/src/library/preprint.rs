@@ -23,6 +23,10 @@ pub enum NativePreprint<'a> {
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preprint {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "super::Bibliography::is_empty")]
+    pub bibliography: Box<super::Bibliography>,
     pub family: Identifier,
     pub direct_identifiers: Vec<Identifier>,
     pub revisions: Vec<Revision>,
@@ -108,13 +112,16 @@ impl Publication<'_> {
             }
         }
         extend(&mut evidence.direct_identifiers, self.other_identifiers());
-        if let Some(doi) = self.published_doi.and_then(normalize_doi)
-            && datacite(&doi).is_none()
-            && !evidence.direct_identifiers.contains(&doi)
-        {
-            extend(&mut evidence.published_dois, [doi]);
-        }
+        extend(
+            &mut evidence.published_dois,
+            self.published_target(&evidence.direct_identifiers),
+        );
         Some(evidence)
+    }
+
+    pub(super) fn published_target(self, ids: &[Identifier]) -> Option<Identifier> {
+        let doi = normalize_doi(self.published_doi?)?;
+        (datacite(&doi).is_none() && !ids.contains(&doi)).then_some(doi)
     }
 }
 
@@ -199,6 +206,8 @@ pub(super) fn rxiv(
 impl Preprint {
     fn new(family: Identifier, version: Option<String>) -> Self {
         Self {
+            title: None,
+            bibliography: Box::default(),
             direct_identifiers: vec![family.clone()],
             revisions: version
                 .map(|version| Revision {
@@ -213,6 +222,9 @@ impl Preprint {
     }
 
     pub(super) fn save(&self, db: &Connection, id: Uuid) -> rusqlite::Result<()> {
+        for target in &self.published_dois {
+            db.execute("INSERT OR IGNORE INTO version_targets(target,paper_id,source,toward_preprint) VALUES (?1,?2,?3,0)", params![target,id,self.family])?;
+        }
         let evidence = serde_json::to_string(self)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         db.execute(
@@ -241,23 +253,49 @@ pub(super) fn read(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Preprint>>
 pub(super) fn supplement(
     db: &Connection,
     paper: &mut Paper,
-    incoming: Option<Preprint>,
+    ids: &[Identifier],
+    record: Publication<'_>,
 ) -> rusqlite::Result<bool> {
-    let Some(incoming) = incoming else {
-        return Ok(false);
+    let archived = !paper.is_preprint();
+    let incoming = record.preprint_evidence();
+    let saved = paper
+        .preprints
+        .iter_mut()
+        .find(|p| p.direct_identifiers.iter().any(|id| ids.contains(id)));
+    let (saved, mut changed) = if let Some(saved) = saved {
+        let mut changed = extend(&mut saved.direct_identifiers, ids.iter().cloned());
+        if let Some(incoming) = incoming {
+            changed |= extend(&mut saved.revisions, incoming.revisions)
+                | extend(&mut saved.published_dois, incoming.published_dois);
+        } else {
+            changed |= extend(&mut saved.published_dois, record.published_target(ids));
+        }
+        (saved, changed)
+    } else {
+        (
+            paper
+                .preprints
+                .push_mut(incoming.expect("new native family")),
+            true,
+        )
     };
-    let Some(saved) = paper.preprints.iter_mut().find(|p| {
-        p.direct_identifiers
-            .iter()
-            .any(|id| incoming.direct_identifiers.contains(id))
-    }) else {
-        incoming.save(db, paper.paper_id)?;
-        paper.preprints.push(incoming);
-        return Ok(true);
-    };
-    let changed = extend(&mut saved.revisions, incoming.revisions)
-        | extend(&mut saved.direct_identifiers, incoming.direct_identifiers)
-        | extend(&mut saved.published_dois, incoming.published_dois);
+    if archived {
+        if saved.title.is_none() {
+            saved.title = record
+                .title
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            changed |= saved.title.is_some();
+        }
+        let before = saved.bibliography.clone();
+        saved.bibliography.merge(
+            saved.title.as_deref().unwrap_or_default(),
+            &saved.family,
+            record,
+        );
+        changed |= saved.bibliography != before;
+    }
     if changed {
         saved.save(db, paper.paper_id)?;
     }

@@ -147,6 +147,9 @@ fn main() -> ExitCode {
                     let mut paper = lib.get(&key)?;
                     if !include_abstract {
                         paper.bibliography.abstract_text = None;
+                        for preprint in &mut paper.preprints {
+                            preprint.bibliography.abstract_text = None;
+                        }
                     }
                     Ok(paper)
                 })),

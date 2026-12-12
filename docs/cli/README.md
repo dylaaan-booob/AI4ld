@@ -136,7 +136,9 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 
 查询带修订号的标识会定位整篇预印本。详情的 `preprints` 分别列出已确认家族的 `family`、直接标识和已观察到的修订（`revisions`）。只有列出的修订有相应记录。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一家族。普通关联、引用和托管地址不提供直接标识。
 
-预印本声明的正式版 DOI 见 `published_dois`。这项声明本身不会将该 DOI 绑定到预印本，也不会替换当前书目。
+预印本声明的正式版 DOI 见 `published_dois`，正式版声明的预印本见 `bibliography.has_preprints`。声明只指向一个目标，收到另一版本的记录并确认关系后，两个版本的直接标识才能定位同一篇文献。若声明指向互相竞争的出版记录，或两个版本已各有 UUID，文献库会保留原有归属。
+
+无论哪一版先收录，确认关系后都保留原 UUID 和笔记。`show` 的顶层题名、主要身份和书目采用正式出版记录。预印本的题名和书目分别保存在相应家族的 `title` 和 `bibliography` 中。`--abstract` 同时显示各版本已有的摘要。
 
 题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
 

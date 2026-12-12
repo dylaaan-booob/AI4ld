@@ -56,3 +56,55 @@ fn show_resolves_native_and_datacite_keys_and_distinguishes_version_claims() {
             .is_none()
     );
 }
+
+#[test]
+fn both_versions_reopen_the_same_formal_bibliography_and_keep_abstracts_opt_in() {
+    use ai4ld_core::library::{Metadata, PublicationType};
+    let s = Sandbox::new();
+    let lib = Library::in_app_dir(&s.path("Library/Application Support/AI4ld"));
+    let Admission::Created(draft) = lib
+        .admit(Publication {
+            title: Some("预印本标题"),
+            preprint: Some(NativePreprint::Arxiv("2301.01001v2")),
+            published_doi: Some("10.1234/Paper"),
+            metadata: Metadata {
+                abstract_text: Some("初稿摘要"),
+                publication_type: Some(PublicationType::Preprint),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    lib.admit(Publication {
+        title: Some("正式出版"),
+        doi: Some("10.1234/Paper"),
+        metadata: Metadata {
+            abstract_text: Some("出版摘要"),
+            publication_type: Some(PublicationType::Journal),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let detail = s.json(".", &["library", "show", "arxiv:2301.01001v2"]);
+    assert_eq!(detail, s.json(".", &["library", "show", "10.1234/Paper"]));
+    assert_eq!(detail["title"], "正式出版");
+    assert_eq!(detail["paper_id"], draft.paper_id.to_string());
+    assert_eq!(detail["primary_identity"], json!({"doi":"10.1234/paper"}));
+    assert_eq!(detail["preprints"][0]["title"], "预印本标题");
+    assert_eq!(detail["preprints"][0]["revisions"][0]["version"], "v2");
+    assert_eq!(
+        detail["preprints"][0]["published_dois"][0],
+        detail["primary_identity"]
+    );
+    assert!(!detail.to_string().contains("摘要"));
+    let full = s.json(".", &["library", "show", "2301.01001", "--abstract"]);
+    assert_eq!(full["bibliography"]["abstract_text"]["value"], "出版摘要");
+    assert_eq!(
+        full["preprints"][0]["bibliography"]["abstract_text"]["value"],
+        "初稿摘要"
+    );
+}

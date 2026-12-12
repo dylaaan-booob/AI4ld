@@ -39,7 +39,8 @@ pub struct Publication<'a> {
     pub wos: Option<&'a str>,
     pub europe_pmc: Option<&'a str>,
     pub preprint: Option<NativePreprint<'a>>,
-    /// A native declaration pointing to a separate publication, never a direct alias.
+    /// A native has-preprint relation on a formal record. Ordinary links belong in Metadata.
+    pub has_preprint: Option<&'a str>,
     pub published_doi: Option<&'a str>,
 }
 
@@ -83,6 +84,10 @@ pub enum Admission {
         paper: Paper,
         added: Vec<Identifier>,
     },
+    Promoted {
+        paper: Paper,
+        added: Vec<Identifier>,
+    },
     Conflict(IdentityConflict),
     InsufficientEvidence,
 }
@@ -108,6 +113,7 @@ pub enum ConflictReason {
     IncompatibleIdentifier,
     TargetMismatch,
     IncompatibleVersion,
+    CompetingPublication,
 }
 
 impl Publication<'_> {
@@ -124,6 +130,12 @@ impl Publication<'_> {
             .into_iter()
             .chain(self.other_identifiers())
             .collect()
+    }
+
+    fn preprint_target(self) -> Option<Identifier> {
+        let target = lookup_identifier(self.has_preprint?.trim())?;
+        (self.preprint_evidence().is_none() && !self.identifiers().contains(&target))
+            .then_some(target)
     }
 
     fn other_identifiers(self) -> impl Iterator<Item = Identifier> {
@@ -178,7 +190,7 @@ impl Library {
             return Ok(unmatched(ids));
         };
         let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
-        resolve(&tx, ids, record.metadata.publication_type).map_err(|e| self.problem(e))
+        resolve(&tx, ids, record).map_err(|e| self.problem(e))
     }
 
     pub fn get(&self, key: &str) -> Result<Paper> {
@@ -278,6 +290,13 @@ impl Library {
                 paper_id BLOB NOT NULL REFERENCES papers(paper_id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS paper_identities ON identities(paper_id);
+            CREATE TABLE IF NOT EXISTS version_targets (
+                target TEXT NOT NULL,
+                paper_id BLOB NOT NULL REFERENCES papers(paper_id) ON DELETE CASCADE,
+                source TEXT NOT NULL,
+                toward_preprint INTEGER NOT NULL,
+                PRIMARY KEY (target, source, paper_id)
+            );
             CREATE TABLE IF NOT EXISTS preprints (
                 paper_id BLOB NOT NULL REFERENCES papers(paper_id) ON DELETE CASCADE,
                 family TEXT NOT NULL,
@@ -298,7 +317,7 @@ fn admit_record(
     ids: Vec<Identifier>,
     target: Option<Uuid>,
 ) -> rusqlite::Result<Admission> {
-    match resolve(db, ids.clone(), record.metadata.publication_type)? {
+    match resolve(db, ids.clone(), record)? {
         RecordMatch::CluesOnly => Ok(Admission::InsufficientEvidence),
         RecordMatch::Conflict(conflict) => Ok(Admission::Conflict(conflict)),
         RecordMatch::Matched(mut paper) => {
@@ -312,18 +331,33 @@ fn admit_record(
                     owners,
                 }));
             }
+            let promoted =
+                paper.is_preprint() && !ids.iter().any(|id| paper.direct_identifiers.contains(id));
+            if promoted {
+                let Some(title) = record.title.map(str::trim).filter(|t| !t.is_empty()) else {
+                    return Ok(Admission::InsufficientEvidence);
+                };
+                paper.promote(db, title, &ids[0])?;
+            }
+            let preprint = record.preprint_evidence().is_some()
+                || ids.iter().any(|id| paper.family_of(id).is_some());
+            let archived = preprint && !paper.is_preprint();
+            let updated = preprint && preprint::supplement(db, &mut paper, &ids, record)?;
+            let changed = !archived && metadata::supplement(db, &mut paper, record)?;
             let added: Vec<_> = ids
                 .into_iter()
                 .filter(|id| !paper.direct_identifiers.contains(id))
                 .collect();
-            let updated = preprint::supplement(db, &mut paper, record.preprint_evidence())?;
-            let changed = metadata::supplement(db, &mut paper, record)?;
             if added.is_empty() && !updated && !changed {
                 return Ok(Admission::Reused(paper));
             }
             add_identifiers(db, paper.paper_id, &added)?;
             paper.direct_identifiers.extend_from_slice(&added);
-            Ok(Admission::Supplemented { paper, added })
+            if promoted {
+                Ok(Admission::Promoted { paper, added })
+            } else {
+                Ok(Admission::Supplemented { paper, added })
+            }
         }
         RecordMatch::Unmatched(ids) => {
             let Some(title) = record
@@ -433,12 +467,39 @@ fn unmatched(ids: Vec<Identifier>) -> RecordMatch {
 fn resolve(
     db: &Connection,
     ids: Vec<Identifier>,
-    publication_type: Option<PublicationType>,
+    record: Publication<'_>,
 ) -> rusqlite::Result<RecordMatch> {
+    let publication_type = record.metadata.publication_type;
     let mut owners: Vec<_> = ids
         .iter()
         .map(|key| Ok((key.clone(), owner(db, key)?)))
         .collect::<rusqlite::Result<_>>()?;
+    let draft = record.preprint_evidence();
+    let reverse = record.preprint_target();
+    let partial = record
+        .published_target(&ids)
+        .filter(|_| owners.iter().any(|(_, id)| id.is_some()));
+    let targets = draft
+        .as_ref()
+        .map_or(partial.as_slice(), |p| p.published_dois.as_slice());
+    for target in targets.iter().chain(&reverse) {
+        if let Some(related) = owner(db, target)? {
+            owners.push((target.clone(), Some(related)));
+        }
+    }
+    let mut candidates = db.prepare(
+        "SELECT source,paper_id FROM version_targets WHERE target=?1 AND toward_preprint=?2",
+    )?;
+    for key in &ids {
+        for result in candidates.query_map(params![key, draft.is_some()], |r| {
+            Ok((r.get(0)?, Some(r.get(1)?)))
+        })? {
+            let candidate = result?;
+            if !owners.contains(&candidate) {
+                owners.push(candidate);
+            }
+        }
+    }
     let Some(id) = owners.iter().find_map(|(_, id)| *id) else {
         return Ok(unmatched(ids));
     };
@@ -452,42 +513,84 @@ fn resolve(
         }));
     }
     let paper = read_paper(db, id)?;
+    let family = paper
+        .preprints
+        .iter()
+        .find(|f| f.direct_identifiers.iter().any(|k| ids.contains(k)));
+    let incoming_preprint = draft.is_some() || family.is_some();
+    let formal_ids = paper.formal_ids().collect::<Vec<_>>();
+    let formal_hit = formal_ids.iter().any(|key| ids.contains(key));
+    if ((incoming_preprint || !targets.is_empty()) && formal_hit)
+        || targets.iter().any(|key| paper.family_of(key).is_some())
+        || reverse
+            .as_ref()
+            .is_some_and(|key| incoming_preprint || formal_ids.contains(&key))
+        || ids
+            .iter()
+            .filter_map(|key| paper.family_of(key))
+            .any(|other| Some(other) != family)
+    {
+        return Ok(RecordMatch::Conflict(IdentityConflict {
+            reason: ConflictReason::IncompatibleVersion,
+            owners,
+        }));
+    }
+    let unconfirmed_formal = !incoming_preprint && !paper.is_preprint() && !formal_hit;
+    let mut competing = unconfirmed_formal;
+    for key in targets
+        .iter()
+        .chain(paper.preprints.iter().flat_map(|p| &p.published_dois))
+    {
+        if (incoming_preprint && paper.is_preprint())
+            || formal_ids.contains(&key)
+            || (!incoming_preprint && ids.contains(key))
+        {
+            continue;
+        }
+        competing = true;
+        if !owners.iter().any(|(saved, _)| saved == key) {
+            owners.push((key.clone(), owner(db, key)?));
+        }
+    }
+    if competing {
+        for key in formal_ids {
+            if !owners.iter().any(|(saved, _)| saved == key) {
+                owners.push((key.clone(), Some(id)));
+            }
+        }
+        return Ok(RecordMatch::Conflict(IdentityConflict {
+            reason: ConflictReason::CompetingPublication,
+            owners,
+        }));
+    }
+    let before = owners.len();
     for saved in &paper.direct_identifiers {
+        if (draft.is_some() && family.is_none()) || paper.family_of(saved) != family {
+            continue;
+        }
         if !ids.contains(saved) && ids.iter().any(|claim| incompatible(claim, saved)) {
             owners.push((saved.clone(), Some(id)));
         }
     }
-    if owners.len() > ids.len() || inconsistent(&ids) {
+    if owners.len() > before || inconsistent(&ids) {
         return Ok(RecordMatch::Conflict(IdentityConflict {
             reason: ConflictReason::IncompatibleIdentifier,
             owners,
         }));
     }
-    let current_preprint = paper
-        .preprints
-        .iter()
-        .any(|family| family.direct_identifiers.contains(&paper.primary_identity));
-    let current = if current_preprint {
-        Some(PublicationType::Preprint)
+    let current = if incoming_preprint {
+        Some(true)
+    } else if !paper.preprints.is_empty() {
+        Some(false)
     } else {
         paper
             .bibliography
             .publication_type
             .as_ref()
-            .map(|fact| fact.value)
+            .map(|fact| fact.value == PublicationType::Preprint)
     };
-    let incoming = publication_type.or_else(|| {
-        ids.iter()
-            .any(|id| {
-                matches!(
-                    id,
-                    Identifier::Arxiv(_) | Identifier::Biorxiv(_) | Identifier::Medrxiv(_)
-                ) || preprint::is_ppr(id)
-            })
-            .then_some(PublicationType::Preprint)
-    });
-    if let (Some(old), Some(new)) = (current, incoming)
-        && (old == PublicationType::Preprint) != (new == PublicationType::Preprint)
+    if let (Some(was_preprint), Some(kind)) = (current, publication_type)
+        && was_preprint != (kind == PublicationType::Preprint)
     {
         return Ok(RecordMatch::Conflict(IdentityConflict {
             reason: ConflictReason::IncompatibleVersion,
@@ -495,6 +598,46 @@ fn resolve(
         }));
     }
     Ok(RecordMatch::Matched(paper))
+}
+
+impl Paper {
+    fn family_of(&self, key: &Identifier) -> Option<&Preprint> {
+        self.preprints
+            .iter()
+            .find(|family| family.direct_identifiers.contains(key))
+    }
+
+    fn formal_ids(&self) -> impl Iterator<Item = &Identifier> {
+        self.direct_identifiers
+            .iter()
+            .filter(|key| self.family_of(key).is_none())
+    }
+
+    fn is_preprint(&self) -> bool {
+        self.family_of(&self.primary_identity).is_some()
+    }
+
+    fn promote(
+        &mut self,
+        db: &Connection,
+        title: &str,
+        primary: &Identifier,
+    ) -> rusqlite::Result<()> {
+        let draft = &mut self.preprints[0];
+        draft.title = Some(std::mem::replace(&mut self.title, title.to_owned()));
+        draft.bibliography = std::mem::take(&mut self.bibliography);
+        draft.save(db, self.paper_id)?;
+        db.execute(
+            "DELETE FROM bibliographies WHERE paper_id=?1 AND version=?2",
+            params![self.paper_id, self.primary_identity],
+        )?;
+        self.primary_identity = primary.clone();
+        db.execute(
+            "UPDATE papers SET title=?1, primary_identity=?2 WHERE paper_id=?3",
+            params![title, primary, self.paper_id],
+        )?;
+        Ok(())
+    }
 }
 
 fn read_paper(db: &Connection, paper_id: Uuid) -> rusqlite::Result<Paper> {
