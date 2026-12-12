@@ -292,6 +292,28 @@ pub(crate) fn valid_key(key: &str) -> bool {
         None => false,
     }
 }
+fn inferred(item: &Value) -> bool {
+    let note = text(item, "note").unwrap_or_default().to_ascii_lowercase();
+    note.contains("match")
+        || note.contains("similar")
+        || note.contains("inferred")
+        || note.contains("based on a title")
+}
+
+fn medical_key(key: &str) -> Option<Relation> {
+    let (source, target) = key.split_once(':')?;
+    let namespace = match source {
+        "MED" => "pmid",
+        "PMC" => "pmcid",
+        _ => return None,
+    };
+    Some(Relation {
+        kind: "PreprintOf".into(),
+        namespace: namespace.into(),
+        target: target.into(),
+    })
+}
+
 fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -> Option<Evidence> {
     let (src, id) = key.split_once(':')?;
     if row["source"] != src || row["id"] != id {
@@ -371,9 +393,10 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
             .iter()
             .any(|v| v.eq_ignore_ascii_case("preprint"))
         || items(&row["commentCorrectionList"]["commentCorrection"]).any(|v| {
-            v["type"]
-                .as_str()
-                .is_some_and(|s| s.trim().eq_ignore_ascii_case("Preprint of"))
+            !inferred(v)
+                && v["type"]
+                    .as_str()
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("Preprint of"))
         });
     let mut native = EuropePmcEntry {
         number: number(row),
@@ -387,6 +410,7 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
         native.related_pmcid = text(row, "pmcid");
     }
     let mut published_dois = vec![];
+    let mut relations = vec![];
     let mut has_preprints = vec![];
     for item in items(&row["commentCorrectionList"]["commentCorrection"]) {
         let Some(kind) = text(item, "type") else {
@@ -398,23 +422,33 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
             kind,
             note: text(item, "note"),
         };
+        if inferred(item) {
+            native.comments.push(link);
+            continue;
+        }
         if preprint
             && link.kind.eq_ignore_ascii_case("Preprint of")
             && !link
                 .key
                 .as_deref()
                 .is_some_and(|key| key.starts_with("PPR:"))
-            && let Some(value) = &link.doi
         {
-            published_dois.push(value.clone())
+            // A key in the same declaration as a disputed DOI cannot
+            // independently establish a link, in either direction.
+            if queried_doi.is_none() || link.doi.as_ref() != queried_doi {
+                relations.extend(link.key.as_deref().and_then(medical_key));
+            }
+            published_dois.extend(link.doi.clone());
         }
-        if !preprint && link.kind.eq_ignore_ascii_case("Preprint in") {
-            // A key in the same declaration as the disputed DOI cannot
-            // independently establish a link to that preprint.
+        if link.kind.eq_ignore_ascii_case("Preprint in") {
             if let Some(value) = &link.key
                 && (queried_doi.is_none() || link.doi.as_ref() != queried_doi)
             {
-                has_preprints.push(format!("europe_pmc:{value}"))
+                if let Some(target) = medical_key(value) {
+                    has_preprints.push(format!("{}:{}", target.namespace, target.target))
+                } else {
+                    has_preprints.push(format!("europe_pmc:{value}"))
+                }
             }
             if let Some(value) = &link.doi {
                 if doi.as_ref() == Some(value) {
@@ -468,7 +502,12 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
                 }
                 dates.extend(event.clone());
             }
-            VersionRole::Published => published_dois.extend(peer_doi.clone()),
+            VersionRole::Published => {
+                if queried_doi.is_none() || peer_doi.as_ref() != queried_doi {
+                    relations.extend(medical_key(&peer));
+                }
+                published_dois.extend(peer_doi.clone());
+            }
             VersionRole::Preprint => {
                 if queried_doi.is_none() || peer_doi.as_ref() != queried_doi {
                     has_preprints.push(format!("europe_pmc:{peer}"));
@@ -552,6 +591,24 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
         (source_name.is_some() || !issns.is_empty() || !has_preprints.is_empty())
             .then_some(PublicationType::Journal)
     };
+    let mut lookups = vec![lookup(key, LookupStatus::Matched)];
+    if src == "MED"
+        && !preprint
+        && (!has_preprints.is_empty()
+            || row["commentCorrectionList"]["commentCorrection"]
+                .as_array()
+                .is_some_and(Vec::is_empty))
+    {
+        lookups.push(Lookup {
+            target: LookupTarget::Direct(Identifier::Pmid(id.into())),
+            purpose: "reverse".into(),
+            status: if has_preprints.is_empty() {
+                LookupStatus::Empty
+            } else {
+                LookupStatus::Matched
+            },
+        });
+    }
     Some(Evidence {
         source,
         discovery,
@@ -570,11 +627,11 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
         article_number: None,
         citation_count: row["citedByCount"].as_u64(),
         dates,
-        relations: vec![],
+        relations,
         published_dois,
         has_preprints,
         linked_preprints: vec![],
-        lookups: vec![lookup(key, LookupStatus::Matched)],
+        lookups,
     })
 }
 

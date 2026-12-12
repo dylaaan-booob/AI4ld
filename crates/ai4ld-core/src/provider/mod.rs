@@ -618,6 +618,52 @@ pub fn arxiv_sample(app: &std::path::Path, session: uuid::Uuid) {
     <author><name>Example</name></author></entry></feed>"#);
 }
 
+// Preserve native field syntax. A closing delimiter must never end the
+// operand before its last token, even when the net bracket count is zero.
+fn valid_operand(text: &str, negation: &str) -> bool {
+    let mut depth = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut operand = false;
+    let mut word = String::new();
+    for c in text.chars().chain([' ']) {
+        if escaped {
+            escaped = false;
+            word.push(c);
+        } else if c == '\\' {
+            escaped = true;
+            word.push(c);
+        } else if c == '"' {
+            quoted = !quoted;
+            word.push(c);
+        } else if !quoted && (c.is_whitespace() || matches!(c, '(' | ')')) {
+            if !word.is_empty() {
+                if matches!(word.as_str(), "AND" | "OR") || word == negation {
+                    if !operand {
+                        return false;
+                    }
+                    operand = false;
+                } else {
+                    operand = true;
+                }
+                word.clear();
+            }
+            if c == '(' {
+                depth += 1;
+                operand = false;
+            } else if c == ')' {
+                if depth == 0 || !operand {
+                    return false;
+                }
+                depth -= 1;
+            }
+        } else {
+            word.push(c);
+        }
+    }
+    depth == 0 && !quoted && word.is_empty() && operand
+}
+
 pub(super) fn valid_date(text: &str) -> bool {
     let parts: Vec<_> = text.split('-').collect();
     let [y, m, d] = parts.as_slice() else {
@@ -755,6 +801,39 @@ pub fn europe_pmc_sample(app: &std::path::Path, session: uuid::Uuid) {
 
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
+pub fn pubmed_keyword_sample(app: &std::path::Path, session: uuid::Uuid) -> uuid::Uuid {
+    use crate::library::{Library, search::Query};
+    let ids = br#"{"esearchresult":{"count":"2","retstart":"0","retmax":"2","idlist":["999","123"],"webenv":"fixture","querykey":"1"}}"#;
+    let query = Query::PubmedKeyword(Box::new(pubmed::Keyword {
+        search: "markers[ti]".into(),
+        issn: None,
+        from: None,
+        to: None,
+        limit: None,
+    }));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let lib = Library::in_app_dir(app);
+            let (client, mut wire) = fixture::controlled(app);
+            let search = uuid::Uuid::new_v4();
+            let (done, ()) = tokio::join!(
+                lib.execute_search(session, search, query, &client, Wait::default()),
+                async move {
+                    for body in [&ids[..], include_bytes!("samples/pubmed.xml")] {
+                        let (_, reply) = wire.recv().await.unwrap();
+                        reply.send(Ok(fixture::response(200, body))).unwrap();
+                    }
+                }
+            );
+            done.unwrap().search_id
+        })
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
 pub fn europe_pmc_disputed_sample(app: &std::path::Path, session: uuid::Uuid) {
     let query = crate::library::search::Query::EuropePmcDoiExact {
         doi: vec!["10.1234/X".into()],
@@ -786,4 +865,58 @@ pub fn europe_pmc_citation_sample(
         {"source":"MED","id":"12","title":"Paper","doi":"10.1234/x"}
     ]}}"#;
     delayed_sequence(app, session, query, &[facts], core, before_core)
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn publication_sample(app: &std::path::Path, session: uuid::Uuid) {
+    use crate::library::{
+        Library,
+        search::{Page, Query},
+    };
+    for (id, link) in [
+        (
+            "PPR1",
+            serde_json::json!({"type":"Preprint of","doi":"10.1234/Example"}),
+        ),
+        (
+            "PPR2",
+            serde_json::json!({"type":"Preprint of","source":"MED","id":"123"}),
+        ),
+    ] {
+        let row = serde_json::json!({"source":"PPR","id":id,"title":"Testing markers","commentCorrectionList":{"commentCorrection":[link]}});
+        search_sample(
+            app,
+            session,
+            Query::EuropePmcExact {
+                key: vec![format!("PPR:{id}")],
+            },
+            serde_json::json!({"hitCount":1,"resultList":{"result":[row]}})
+                .to_string()
+                .as_bytes(),
+        );
+    }
+    let lib = Library::in_app_dir(app);
+    let id = lib.candidates(session, Page::default()).unwrap()[0].candidate_id;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (client, mut wire) = fixture::controlled(app);
+            let (done, ()) = tokio::join!(
+                lib.verify_candidate(session, id, &client, Wait::default()),
+                async {
+                    let (request, reply) = wire.recv().await.unwrap();
+                    assert_eq!(request.url().path(), "/entrez/eutils/efetch.fcgi");
+                    reply
+                        .send(Ok(fixture::response(
+                            200,
+                            include_bytes!("samples/pubmed.xml"),
+                        )))
+                        .unwrap();
+                }
+            );
+            assert_eq!(done.unwrap(), None);
+        });
 }

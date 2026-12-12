@@ -13,8 +13,10 @@ use std::{collections::HashMap, fs, os::unix::fs::OpenOptionsExt};
 use uuid::Uuid;
 
 mod conference;
+pub(super) mod publication;
 mod screening;
 pub use conference::ConferenceOutcome;
+pub use publication::PublicationOutcome;
 #[cfg(test)]
 mod tests;
 pub use screening::*;
@@ -29,6 +31,7 @@ pub enum Query {
         direction: opencitations::Direction,
         limit: Option<u64>,
     },
+    PubmedKeyword(Box<pubmed::Keyword>),
     EuropePmcDoiExact {
         doi: Vec<String>,
     },
@@ -285,6 +288,12 @@ impl Library {
         query: Query,
     ) -> Result<tempfile::NamedTempFile> {
         let effective_scope = match &query {
+            Query::PubmedKeyword(q) => Some(
+                openalex::Scope::Journal {
+                    issn: q.issn.clone(),
+                }
+                .resolve(&self.path.with_file_name("config.toml"))?,
+            ),
             Query::OpenAlexKeyword(q) => {
                 Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
             }
@@ -303,7 +312,8 @@ impl Library {
             search_id,
             provider: query.provider().into(),
             kind: query.kind().into(),
-            empty_scope: matches!(&plan, Plan::Keyword(q) if q.empty()),
+            empty_scope: matches!(&plan, Plan::Keyword(q) if q.empty())
+                || matches!(&plan, Plan::PubmedKeyword(q) if q.empty()),
             limited: false,
             state: State::Recorded,
             started_at_ms: now(),
@@ -867,7 +877,8 @@ fn discover(
     verified: Option<Uuid>,
 ) -> rusqlite::Result<(Uuid, bool, Option<IdentityConflict>)> {
     let mut related = verified.into_iter().collect::<Vec<_>>();
-    for key in ids {
+    let mut primary = verified;
+    for (index, key) in ids.iter().enumerate() {
         if let Some(id) = db
             .query_row(
                 "SELECT current_id FROM candidate_identities
@@ -878,6 +889,9 @@ fn discover(
             )
             .optional()?
         {
+            if index == 0 {
+                primary = Some(id);
+            }
             related.push(id);
         }
     }
@@ -915,6 +929,12 @@ fn discover(
             }
         }
     }
+    // Preserve the conflicting occurrence for review without joining
+    // decisions or installing any of the disputed aliases.
+    let disputed = record.is_none() || conflict.is_some();
+    if disputed {
+        related = primary.into_iter().collect();
+    }
     related.sort_unstable();
     related.dedup();
     let mut id = related.first().copied().unwrap_or_else(Uuid::new_v4);
@@ -930,13 +950,19 @@ fn discover(
         params![id,session,encode(&Decision::Pending)?,result],
     )?;
     }
-    for key in ids {
+    let keys = if disputed {
+        ids.first().map_or(&[][..], std::slice::from_ref)
+    } else {
+        ids
+    };
+    for key in keys {
         db.execute(
             "INSERT OR IGNORE INTO candidate_identities (session_id,identity,candidate_id) VALUES (?1,?2,?3)",
             params![session, key, id],
         )?;
     }
     if let Some(e) = record
+        && !disputed
         && !ids.is_empty()
     {
         screening::index_versions(db, session, id, e)?;
@@ -1059,6 +1085,7 @@ pub(crate) enum Plan {
     Arxiv(arxiv::Exact),
     Pmlr(pmlr::Exact),
     Pubmed(pubmed::Exact),
+    PubmedKeyword(pubmed::KeywordPlan),
     Crossref(crossref::Exact),
     OpenAlex(openalex::Exact),
     Relations(openalex::Relations),
@@ -1073,9 +1100,10 @@ impl Plan {
             Self::Pubmed(q) => Box::new(q.identities()),
             Self::EuropePmc(q) => Box::new(q.identities()),
             Self::Pmlr(q) => Box::new(q.identities()),
-            Self::RxivInterval(_) | Self::Keyword(_) | Self::ArxivKeyword(_) => {
-                Box::new(std::iter::empty())
-            }
+            Self::RxivInterval(_)
+            | Self::PubmedKeyword(_)
+            | Self::Keyword(_)
+            | Self::ArxivKeyword(_) => Box::new(std::iter::empty()),
             Self::Crossref(q) => Box::new(q.groups().flatten().cloned().map(Identifier::Doi)),
             Self::OpenAlex(q) => Box::new(q.dois().cloned().map(Identifier::Doi)),
             Self::Relations(_) | Self::OpenCitations(_) | Self::EuropePmcRelations(_) => {
@@ -1089,10 +1117,10 @@ impl Query {
     fn kind(&self) -> &'static str {
         match self {
             Self::RxivInterval(_) => "interval",
-            Self::OpenAlexKeyword(_) | Self::ArxivKeyword(_) => "keyword",
             Self::OpenAlexCitation { .. }
             | Self::OpenCitationsCitation { .. }
             | Self::EuropePmcCitation { .. } => "citation",
+            Self::OpenAlexKeyword(_) | Self::ArxivKeyword(_) | Self::PubmedKeyword(_) => "keyword",
             Self::OpenAlexRelated { .. } => "related",
             _ => "exact",
         }
@@ -1103,10 +1131,10 @@ impl Query {
             Self::RxivInterval(q) => q.server.name(),
             Self::RxivExact { server, .. } => server.name(),
             Self::ArxivExact { .. } | Self::ArxivKeyword(_) => "arxiv",
-            Self::PubmedExact { .. } => "pubmed",
             Self::EuropePmcCitation { .. }
             | Self::EuropePmcDoiExact { .. }
             | Self::EuropePmcExact { .. } => "europe_pmc",
+            Self::PubmedExact { .. } | Self::PubmedKeyword(_) => "pubmed",
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
             Self::OpenCitationsCitation { .. } => "opencitations",
@@ -1122,6 +1150,7 @@ impl Query {
             Self::OpenAlexKeyword(q) => {
                 return q.plan(scope).map(Plan::Keyword);
             }
+            Self::PubmedKeyword(q) => return q.plan(scope).map(Plan::PubmedKeyword),
             Self::ArxivKeyword(q) => return q.plan().map(Plan::ArxivKeyword),
             Self::RxivInterval(q) => return q.checked().map(Plan::RxivInterval),
             Self::RxivExact { server, doi } => rxiv::Exact::new(*server, doi).map(Plan::Rxiv),
@@ -1315,6 +1344,7 @@ impl Execution<'_> {
                 Plan::RxivInterval(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Rxiv(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Arxiv(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::PubmedKeyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Pubmed(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::EuropePmc(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Pmlr(q) => q.fetch_progress(client, wait, emit).await,

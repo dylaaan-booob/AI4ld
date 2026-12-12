@@ -57,6 +57,16 @@ scripts/review-cli "$sha" --case arxiv_keyword_guide_and_validation_keep_native_
 
 前四例离线核对参数、类别设置、真实 IPC 中断与删除，以及受控 Atom 写入后的跨目录回读、选入和迟到页保护。预置冷却下的自动补全验证失败结算。最后一例在隔离 HOME 后台查询 `cat:cs.LG`，按上游顺序取两条并逐条复查类别和修订。样本随上游变化。不要同时运行其他 arXiv 联网用例。分页异常、30000 条窗口、修订归并与共享节奏由 `cargo test --locked -p ai4ld-core --lib arxiv` 的受控用例覆盖。
 
+### PubMed 期刊检索验收
+
+```sh
+scripts/review-cli "$sha" --case pubmed_keyword_guide_validation_and_empty_scopes_are_local \
+  --case offline_pubmed_keyword_scope_pages_and_selection_survive_reopen \
+  --case online_pubmed_keyword_nature_title_and_publication_date
+```
+
+前两例离线核对原生参数、空范围、受控 History 批次写入后跨目录回读生效条件和缺失项、选入与 PMID 复用。预置冷却只验证真实 IPC 后台失败结算和补全交付。最后一例匿名向 NCBI 查询 2024 年 Nature（0028-0836）的 `cancer[ti]`，按 History 复核前两项，避免与其他 E-utilities 联网测试并发。运行 `cargo test --locked -p ai4ld-core --lib pubmed_keyword` 验证受控重叠分段、总量与父样本变化、单日超窗、响应异常、限量和取消。
+
 ### PubMed 精查验收
 
 ```sh
@@ -127,6 +137,16 @@ scripts/review-cli "$sha" --case europe_pmc_exact_guide_and_invalid_keys_are_loc
 ```
 
 前两例离线。受控 REST 响应为同一 DOI 返回 PPR 和 MED，跨目录通过真实 CLI 回读问题、分别选入、核对原始声明和 Library。后续联网补全受阻，未验证其在线成功。第三例匿名查询 `10.26434/chemrxiv.5901226.v3`，核对 `PPR:PPR97325` 和自身 DOI。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc_doi` 验证跨页两种顺序、已有所有者、取消、总量变化、游标、重复与来源错配。
+
+### 共同发表与修订级 DOI 验收
+
+```sh
+scripts/review-cli "$sha" --case publication_pair_guide_and_targeted_refresh_are_local \
+  --case offline_publication_pair_select_pending_and_reverse_refresh \
+  --case online_europe_pmc_chemrxiv_revision_dois_and_article
+```
+
+离线用例核对原生帮助与 guide。受控 Search 和 PMID EFetch 核验后，由真实 CLI 跨目录选入两篇预印本，复查共同 UUID、历史和旧 ID 改判。预置冷却仅检查定向反查的 IPC 与失败结算。在线用例匿名查询 Europe PMC 的 PPR36064、PPR97325 和 MED:31012313，再隔离后续补全，验证 ChemRxiv 两个实测 DOI 对应同一条预印本及正式论文。运行 `cargo test --locked -p ai4ld-core --lib europe_pmc` 核对受控的正反向声明、角色冲突、核验期间所有者变更、反查覆盖及预印本书目。
 
 ### Europe PMC 引用验收
 

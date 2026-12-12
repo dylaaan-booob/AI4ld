@@ -18,7 +18,7 @@ pub enum Search {
     /// 管理本机跨项目的文献调查
     #[command(subcommand)]
     Session(Session),
-    /// 按出版范围检索 OpenAlex Works，或按原生表达式、类别和提交日期检索 arXiv
+    /// 按原生条件检索 OpenAlex Works、arXiv 预印本或 PubMed 期刊文献
     Keyword(Box<KeywordArgs>),
     /// 按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
     Interval {
@@ -131,6 +131,8 @@ pub enum Search {
     ///
     /// PMLR 会议文章与 arXiv 预印本有明确线索时，按需查证官方卷和同一次修订。
     /// conference.status 为 unresolved 时仍可独立收录，日后可能发生 UUID 冲突。
+    /// 预印本声明分别给出正式 DOI 和 PMID 时，按配对线索用 EFetch 核实正式记录自身的 DOI。
+    /// publication.status 为 unresolved 表示关系未决，保留各自独立成立的身份。
     Select(Batch),
     /// 排除候选，保留共享文献和补全
     Exclude(Batch),
@@ -331,9 +333,9 @@ impl From<Pagination> for Page {
 #[derive(clap::Args)]
 pub struct KeywordArgs {
     session_id: Uuid,
-    #[arg(long,value_parser=["openalex","arxiv"])]
+    #[arg(long,value_parser=["openalex","arxiv","pubmed"])]
     provider: String,
-    /// OpenAlex 必填。arXiv 固定检索预印本
+    /// OpenAlex 必填。arXiv 固定 preprint，PubMed 固定 journal
     #[arg(long,value_parser=["journal","conference","preprint"],required_if_eq("provider","openalex"))]
     scope: Option<String>,
     /// arXiv 类别，例如 cs.LG。可单独查询，不自动套用关注来源
@@ -351,13 +353,17 @@ pub struct KeywordArgs {
     /// 会议范围需显式指定已配置的 OpenAlex Source ID
     #[arg(long,num_args=1..)]
     source_id: Vec<String>,
-    /// OpenAlex 文本检索，或 arXiv 原生表达式（支持 ti:、au:、AND、OR、ANDNOT）
-    #[arg(long, conflicts_with = "search_exact")]
+    /// OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
+    #[arg(
+        long,
+        conflicts_with = "search_exact",
+        required_if_eq("provider", "pubmed")
+    )]
     search: Option<String>,
     /// 仅 OpenAlex，保留词形，支持布尔式和通配符
     #[arg(long)]
     search_exact: Option<String>,
-    /// 出版日期下界，arXiv 按 GMT 提交日期，含当日
+    /// 出版日期下界（PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
     #[arg(long, value_name = "YYYY-MM-DD")]
     from: Option<String>,
     /// 出版日期上界，arXiv 按 GMT 提交日期，含当日
@@ -372,7 +378,7 @@ pub struct KeywordArgs {
     /// OpenAlex 原生排序，多键以逗号分隔
     #[arg(long)]
     sort: Option<String>,
-    /// 跨页、跨组原始行数上限，省略则持续翻页。arXiv 原生窗口为 30000 条
+    /// 跨页、跨组原始行数上限，省略则持续翻页。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
     limit: Option<u64>,
     /// 执行服务接管后返回检索身份，默认同步等待
@@ -421,9 +427,34 @@ impl KeywordArgs {
             crate::Cli::command()
                 .error(
                     clap::error::ErrorKind::ArgumentConflict,
-                    "OpenAlex 不接受 --category、--sort-by 或 --sort-order",
+                    "只有 arXiv 接受 --category、--sort-by 或 --sort-order",
                 )
                 .exit()
+        }
+        if self.provider == "pubmed" {
+            if self.scope.as_deref().is_some_and(|s| s != "journal")
+                || !self.source_id.is_empty()
+                || self.search_exact.is_some()
+                || !self.keyword_id.is_empty()
+                || !self.topic_id.is_empty()
+                || !self.primary_topic_id.is_empty()
+                || self.sort.is_some()
+            {
+                crate::Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "PubMed 仅支持期刊范围、原生检索式、出版日期与取得量上限",
+                    )
+                    .exit()
+            }
+            let query = Query::PubmedKeyword(Box::new(ai4ld_core::provider::pubmed::Keyword {
+                search: self.search.unwrap_or_default(),
+                issn: self.issn,
+                from: self.from,
+                to: self.to,
+                limit: self.limit,
+            }));
+            return ai4ld_core::run::search(self.session_id, query, self.background);
         }
         let scope = match self.scope.as_deref().unwrap_or_default() {
             "journal" if self.source_id.is_empty() => Scope::Journal { issn: self.issn },
@@ -516,6 +547,13 @@ impl Search {
                     "execution":"公开 Atom，无需凭据。默认同步。每组至多 10 项，同一编号不同目标分组，单连接且请求间隔至少三秒",
                     "limitations":"修订不符不能确认命中或查无结果。选入后按需补查最新版。原始证据见 search result，当前书目见 library show"
                 },{
+                    "provider":"pubmed","kind":"keyword","required":["search"],
+                    "usage":"search keyword <SESSION_ID> --provider pubmed --search EXPR [--scope journal] [--issn [ISSN...]] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N] [--background]",
+                    "scope":"仅期刊。省略 --issn 使用提交时配置的 ISSN 和 eISSN，显式列表全部替换，空范围不联网",
+                    "filters":"PubMed 原生词组、布尔、字段与 MeSH 表达式整体加括号，与期刊和出版日期 [dp] 取交集，含首尾两天",
+                    "execution":"默认同步。匿名或从标准输入 config provider set ncbi-key。按 ESearch History 分批 EFetch，--limit 跨组按原始 PMID 计，重复、缺失和范围外项也占名额",
+                    "limitations":"需超过 9999 个 PMID 时按出版日期从早到晚分段，段内按原生顺序。分段可能重叠，不能累加总量。单日超窗、样本变化和应用警告见 search show"
+                },{
                     "provider":"pubmed","kind":"exact","any_of":["pmid","doi"],
                     "usage":"search exact <SESSION_ID> --provider pubmed [--pmid <PMID>...] [--doi <DOI>...] [--background]",
                     "scope":"至少一个 PMID 或 DOI。支持 PubMed 文章 URL。先查 PMID 再查 DOI，各自按首次出现顺序去重，不限制期刊",
@@ -532,7 +570,7 @@ impl Search {
                     "usage":"search exact <SESSION_ID> --provider europe-pmc (--key <SOURCE:ID>... | --doi <DOI>...) [--background]",
                     "scope":"来源键如 MED:31452104、PMC:PMC123、PPR:PPR97325，来源名转大写，记录号区分大小写。也可按 DOI 精查。不限期刊",
                     "execution":"公开 REST，无需凭据。默认同步，按首次出现顺序去重后逐项取 core，DOI 按游标核对全部命中",
-                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 关联编号不作为直接身份。DOI 有争议或取证未完成时保留可确认的原生记录，不分配 DOI 或记空覆盖。用 search show 查看逐项目标和问题"
+                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 关联编号不作为直接身份。DOI 有争议或取证未完成时保留可确认的原生记录，不分配 DOI 或记空覆盖。用 search show 查看逐项目标和问题。明确的 Preprint of / in 声明支持跨阶段归属，相似推断仅作线索。library refresh --europe-pmc 刷新 core，--europe-pmc-reverse 按正式 PMID 反查预印本"
                 },{
                     "provider":"pmlr","kind":"exact","required":["article"],
                     "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",
