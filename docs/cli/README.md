@@ -108,6 +108,7 @@ ai4ld library show 'https://doi.org/10.1234/Paper.7'
 ai4ld library show 'pmid:2991' --abstract
 ai4ld library show 'MED:2991'
 ai4ld library show 'arxiv:2301.01001v2'
+ai4ld library show 'pmlr-v300-hirose26a'
 ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 ```
 
@@ -131,12 +132,15 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 | PMCID | `PMC4087`、`pmcid:PMC4087` | PMC 前缀加数字，或 PMC 文章链接。仅链接中的编号可省略 PMC |
 | WoS | `WOS:001` | WOS 前缀后接数字，或至少含一位数字的 15 位英数字登录号 |
 | Europe PMC | `MED:2991`、`europe_pmc:MED:2991` | 来源和记录号均由英文字母或数字组成。仅来源忽略大小写。来源与其他前缀重名时加 `europe_pmc:` |
+| PMLR | `pmlr-v300-hirose26a`、`https://proceedings.mlr.press/v300/hirose26a.html` | 完整文章键或出版方文章链接，可加 `pmlr:` 前缀。卷号和区分大小写的文章键必须一致 |
 | arXiv | `2301.01001`、`arxiv:math.AG/0101234v2` | 新旧编号、arxiv.org 的 `/abs/` 链接或相应的 DataCite DOI（如 `10.48550/arXiv.2301.01001`） |
 | bioRxiv、medRxiv | `biorxiv:10.1101/123456v2`、`medrxiv:10.64898/2025.12.07.123456` | 平台前缀和原生 DOI，末尾可带修订号。家族自身的 DOI 也可按 DOI 查询 |
 
 查询带修订号的标识会定位整篇预印本。详情的 `preprints` 分别列出已确认家族的 `family`、直接标识和已观察到的修订（`revisions`）。只有列出的修订有相应记录。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一家族。普通关联、引用和托管地址不提供直接标识。
 
 预印本声明的正式版 DOI 见 `published_dois`，正式版声明的预印本见 `bibliography.has_preprints`。声明只指向一个目标，收到另一版本的记录并确认关系后，两个版本的直接标识才能定位同一篇文献。若声明指向互相竞争的出版记录，或两个版本已各有 UUID，文献库会保留原有归属。
+
+出版方确认的无 DOI 的 PMLR 文章可单独收录。文章链接可用于查询，单凭托管位置无法确认身份。关联 arXiv 时，文献库核对原生会议与年份声明（`preprints[].arxiv_claims`），并要求官方卷中规范化题名和完整有序作者唯一匹配且指向该文章。核验通过后，`bibliography.conference_match` 记录双方身份、会议、年份和卷地址。声明矛盾或匹配不唯一时仍可查询已确认的正式记录。
 
 无论哪一版先收录，确认关系后都保留原 UUID 和笔记。`show` 的顶层题名、主要身份和书目采用正式出版记录。预印本的题名和书目分别保存在相应家族的 `title` 和 `bibliography` 中。`--abstract` 同时显示各版本已有的摘要。
 

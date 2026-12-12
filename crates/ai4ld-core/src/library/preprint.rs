@@ -30,6 +30,8 @@ pub struct Preprint {
     pub family: Identifier,
     pub direct_identifiers: Vec<Identifier>,
     pub revisions: Vec<Revision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arxiv_claims: Vec<super::ArxivClaim>,
     pub published_dois: Vec<Identifier>,
 }
 
@@ -77,6 +79,7 @@ impl Publication<'_> {
         let mut evidence = match self.preprint {
             Some(NativePreprint::Arxiv(id)) => {
                 let mut native = arxiv(id)?;
+                native.arxiv_claims = self.arxiv_claims.to_vec();
                 if let Some(doi) = self.doi.and_then(normalize_doi) {
                     if let Some(own) = datacite(&doi) {
                         extend(&mut native.direct_identifiers, own.direct_identifiers);
@@ -217,6 +220,7 @@ impl Preprint {
                 .into_iter()
                 .collect(),
             published_dois: vec![],
+            arxiv_claims: vec![],
             family,
         }
     }
@@ -266,6 +270,7 @@ pub(super) fn supplement(
         let mut changed = extend(&mut saved.direct_identifiers, ids.iter().cloned());
         if let Some(incoming) = incoming {
             changed |= extend(&mut saved.revisions, incoming.revisions)
+                | extend(&mut saved.arxiv_claims, incoming.arxiv_claims)
                 | extend(&mut saved.published_dois, incoming.published_dois);
         } else {
             changed |= extend(&mut saved.published_dois, record.published_target(ids));
