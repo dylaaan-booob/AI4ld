@@ -1,5 +1,6 @@
 mod note;
 mod run;
+mod search;
 
 use ai4ld_core as core;
 use clap::{Parser, Subcommand};
@@ -38,6 +39,9 @@ enum Commands {
     /// 访问本机跨项目共享的文献库
     #[command(subcommand)]
     Library(Library),
+    /// 检索文献与管理调查
+    #[command(subcommand)]
+    Search(search::Search),
     /// 独立托管本地程序并查询结果
     #[command(subcommand)]
     Run(run::Run),
@@ -186,6 +190,7 @@ fn main() -> ExitCode {
                 })),
             }
         }
+        Commands::Search(command) => command.execute(&cli.directory),
         Commands::Run(command) => command.execute(&cli.directory),
         Commands::Project(Project::Register {
             dir,
@@ -302,6 +307,7 @@ fn diagnose(level: &str, error: &core::Error) {
         IndexReadFailed => "index_read_failed",
         IndexUpdateFailed => "index_update_failed",
         LibraryStore => "library_store_error",
+        SearchSessionNotFound => "search_session_not_found",
         PaperNotFound => "paper_not_found",
         InvalidNoteBase => "invalid_note_base",
         UnresolvedNoteConflict => "unresolved_note_conflict",

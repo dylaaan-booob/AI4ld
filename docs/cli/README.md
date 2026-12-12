@@ -98,6 +98,29 @@ ai4ld -C "$HOME/proof/计算" project unregister
 
 命令依次移除共享配置中的 `ai4ld.worktreeRoot`、`ai4ld.name` 和索引记录，保留其他配置、文件、暂存状态、分支、工作树及历史。位置配置缺失和笔记冲突不影响解除注册。身份移除后若索引清理失败，命令仍成功并报告 `index_update_failed`，下次列举时可清理失效记录。
 
+## 管理文献调查
+
+在任意有效目录创建 Search Session，无需注册项目。可以用 `--context` 记录简短的研究背景。
+
+```sh
+ai4ld search session create --context '低标注率下的分类风险估计'
+```
+
+创建后返回调查 UUID 和研究背景。省略背景时 `context` 为 `null`。
+
+```json
+{"session_id":"3795fad7-3b1f-44ab-a55e-14d2c1c7c788","context":"低标注率下的分类风险估计"}
+```
+
+调查保存在本机的 `~/Library/Application Support/AI4ld/library.sqlite`。关闭终端、移除工作树或解除项目注册后，仍可以列举调查，再按 UUID 读取。列表按创建顺序从新到旧排列，空列表返回 `[]`。本地读取无需启动执行服务。
+
+```sh
+ai4ld -C "$HOME" search session list
+ai4ld search session show 3795fad7-3b1f-44ab-a55e-14d2c1c7c788
+```
+
+如需整体清理一次调查，运行 `ai4ld search session delete <SESSION_ID>`。成功时返回 `session_id` 和 `"status":"deleted"`，保留其他调查、共享文献、笔记和科研文件。读取或删除不存在的调查时报告 `search_session_not_found` 并退出 1。UUID 格式无效时退出 2。
+
 ## 查询共享文献库
 
 本机所有项目共享同一份文献库，存放在 `~/Library/Application Support/AI4ld/library.sqlite`。研究者可在任意有效目录查询已收录的文献。相对的 `-C` 或 `--directory` 以进程当前目录为基准。查询无需项目索引、工作区笔记或执行服务。

@@ -43,6 +43,7 @@ pub enum ErrorKind {
     IndexUpdateFailed,
     LibraryStore,
     PaperNotFound,
+    SearchSessionNotFound,
     InvalidNoteBase,
     UnresolvedNoteConflict,
     NoteMergeFailed,
