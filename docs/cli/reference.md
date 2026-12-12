@@ -275,6 +275,9 @@ Arguments:
 
 
 Options:
+      --abstract
+          包含摘要及其来源
+
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录
 

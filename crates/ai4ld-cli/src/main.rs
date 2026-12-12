@@ -51,7 +51,12 @@ enum Library {
     /// 列出文献 UUID、题名和主要身份
     List,
     /// 按 UUID、DOI、PMID、PMCID、WoS 或 Europe PMC 记录键精确读取书目和直接标识
-    Show { key: String },
+    Show {
+        key: String,
+        /// 包含摘要及其来源
+        #[arg(long = "abstract")]
+        include_abstract: bool,
+    },
     /// 读取或保存全局共享的文献笔记
     #[command(subcommand)]
     Note(note::Note),
@@ -135,7 +140,16 @@ fn main() -> ExitCode {
             let library = core::library::Library::local();
             match command {
                 Library::List => print_value(library.and_then(|lib| lib.list())),
-                Library::Show { key } => print_value(library.and_then(|lib| lib.get(&key))),
+                Library::Show {
+                    key,
+                    include_abstract,
+                } => print_value(library.and_then(|lib| {
+                    let mut paper = lib.get(&key)?;
+                    if !include_abstract {
+                        paper.bibliography.abstract_text = None;
+                    }
+                    Ok(paper)
+                })),
                 Library::Note(command) => command.execute(library, &directory),
             }
         }

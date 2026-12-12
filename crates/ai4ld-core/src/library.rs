@@ -10,6 +10,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod metadata;
+pub use metadata::*;
 mod note;
 pub use note::*;
 
@@ -21,6 +23,8 @@ pub struct Library {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Publication<'a> {
     pub title: Option<&'a str>,
+    pub source: Option<&'a Observation>,
+    pub metadata: Metadata<'a>,
     pub authors: &'a [&'a str],
     /// Venue identifiers, never paper identities.
     pub issn: Option<&'a str>,
@@ -50,6 +54,8 @@ pub struct Paper {
     pub title: String,
     pub primary_identity: Identifier,
     pub direct_identifiers: Vec<Identifier>,
+    #[serde(skip_serializing_if = "Bibliography::is_empty")]
+    pub bibliography: Box<Bibliography>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -90,6 +96,8 @@ pub struct IdentityConflict {
 pub enum ConflictReason {
     MultipleOwners,
     IncompatibleIdentifier,
+    TargetMismatch,
+    IncompatibleVersion,
 }
 
 impl Publication<'_> {
@@ -148,7 +156,7 @@ impl Library {
             return Ok(RecordMatch::Unmatched(ids));
         };
         let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
-        resolve(&tx, ids).map_err(|e| self.problem(e))
+        resolve(&tx, ids, record.metadata.publication_type).map_err(|e| self.problem(e))
     }
 
     pub fn get(&self, key: &str) -> Result<Paper> {
@@ -189,6 +197,29 @@ impl Library {
             .map_err(|e| self.problem(e))
     }
 
+    /// Apply only evidence matching an existing paper. Never insert or retarget.
+    pub fn complete(&self, target: Uuid, record: Publication<'_>) -> Result<Admission> {
+        let mut db = self
+            .open_existing(OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.missing_paper(target))?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        if !tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM papers WHERE paper_id=?1)",
+                [target],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| self.problem(e))?
+        {
+            return Err(self.missing_paper(target));
+        }
+        let result = admit_record(&tx, record, Some(target)).map_err(|e| self.problem(e))?;
+        tx.commit().map_err(|e| self.problem(e))?;
+        Ok(result)
+    }
+
     pub fn admit(&self, record: Publication<'_>) -> Result<Admission> {
         let ids = record.identifiers();
         let title = record.title.map(str::trim).filter(|t| !t.is_empty());
@@ -213,6 +244,12 @@ impl Library {
                 primary_identity TEXT NOT NULL,
                 note TEXT NOT NULL DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS bibliographies (
+                paper_id BLOB NOT NULL REFERENCES papers(paper_id) ON DELETE CASCADE,
+                version TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY(paper_id,version)
+            );
             CREATE TABLE IF NOT EXISTS identities (
                 identity TEXT PRIMARY KEY NOT NULL,
                 paper_id BLOB NOT NULL REFERENCES papers(paper_id) ON DELETE CASCADE
@@ -220,7 +257,7 @@ impl Library {
             CREATE INDEX IF NOT EXISTS paper_identities ON identities(paper_id);",
         )
         .map_err(|e| self.problem(e))?;
-        let result = admit_record(&tx, title, ids).map_err(|e| self.problem(e))?;
+        let result = admit_record(&tx, record, None).map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;
         Ok(result)
     }
@@ -228,18 +265,30 @@ impl Library {
 
 fn admit_record(
     db: &Connection,
-    title: Option<&str>,
-    ids: Vec<Identifier>,
+    record: Publication<'_>,
+    target: Option<Uuid>,
 ) -> rusqlite::Result<Admission> {
-    match resolve(db, ids.clone())? {
+    let ids = record.identifiers();
+    match resolve(db, ids.clone(), record.metadata.publication_type)? {
         RecordMatch::CluesOnly => Ok(Admission::InsufficientEvidence),
         RecordMatch::Conflict(conflict) => Ok(Admission::Conflict(conflict)),
         RecordMatch::Matched(mut paper) => {
+            if target.is_some_and(|target| target != paper.paper_id) {
+                let owners = ids
+                    .into_iter()
+                    .map(|key| Ok((key.clone(), owner(db, &key)?)))
+                    .collect::<rusqlite::Result<_>>()?;
+                return Ok(Admission::Conflict(IdentityConflict {
+                    reason: ConflictReason::TargetMismatch,
+                    owners,
+                }));
+            }
             let added: Vec<_> = ids
                 .into_iter()
                 .filter(|id| !paper.direct_identifiers.contains(id))
                 .collect();
-            if added.is_empty() {
+            let changed = metadata::supplement(db, &mut paper, record)?;
+            if added.is_empty() && !changed {
                 return Ok(Admission::Reused(paper));
             }
             add_identifiers(db, paper.paper_id, &added)?;
@@ -247,7 +296,11 @@ fn admit_record(
             Ok(Admission::Supplemented { paper, added })
         }
         RecordMatch::Unmatched(ids) => {
-            let Some(title) = title else {
+            let Some(title) = record
+                .title
+                .map(str::trim)
+                .filter(|t| target.is_none() && !t.is_empty())
+            else {
                 return Ok(Admission::InsufficientEvidence);
             };
             let paper_id = Uuid::new_v4();
@@ -257,12 +310,15 @@ fn admit_record(
                 params![paper_id, title, primary_identity],
             )?;
             add_identifiers(db, paper_id, &ids)?;
-            Ok(Admission::Created(Paper {
+            let mut paper = Paper {
+                bibliography: Box::default(),
                 paper_id,
                 title: title.to_owned(),
                 primary_identity,
                 direct_identifiers: ids,
-            }))
+            };
+            metadata::supplement(db, &mut paper, record)?;
+            Ok(Admission::Created(paper))
         }
     }
 }
@@ -313,7 +369,11 @@ fn owner(db: &Connection, identity: &Identifier) -> rusqlite::Result<Option<Uuid
     .optional()
 }
 
-fn resolve(db: &Connection, ids: Vec<Identifier>) -> rusqlite::Result<RecordMatch> {
+fn resolve(
+    db: &Connection,
+    ids: Vec<Identifier>,
+    publication_type: Option<PublicationType>,
+) -> rusqlite::Result<RecordMatch> {
     let mut owners: Vec<_> = ids
         .iter()
         .map(|key| Ok((key.clone(), owner(db, key)?)))
@@ -344,6 +404,14 @@ fn resolve(db: &Connection, ids: Vec<Identifier>) -> rusqlite::Result<RecordMatc
             owners,
         }));
     }
+    if let (Some(old), Some(new)) = (&paper.bibliography.publication_type, publication_type)
+        && (old.value == PublicationType::Preprint) != (new == PublicationType::Preprint)
+    {
+        return Ok(RecordMatch::Conflict(IdentityConflict {
+            reason: ConflictReason::IncompatibleVersion,
+            owners,
+        }));
+    }
     Ok(RecordMatch::Matched(paper))
 }
 
@@ -358,6 +426,7 @@ fn read_paper(db: &Connection, paper_id: Uuid) -> rusqlite::Result<Paper> {
         .query_map([paper_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(Paper {
+        bibliography: metadata::read(db, paper_id, &primary_identity)?,
         paper_id,
         title,
         primary_identity,

@@ -15,7 +15,7 @@ impl Library {
         self.note_on(&db, id)
     }
 
-    fn missing_paper(&self, id: Uuid) -> Error {
+    pub(super) fn missing_paper(&self, id: Uuid) -> Error {
         Error::new(ErrorKind::PaperNotFound, "未找到文献", &self.path).because(id)
     }
 

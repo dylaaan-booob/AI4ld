@@ -105,7 +105,7 @@ ai4ld -C "$HOME/proof/计算" project unregister
 ```sh
 ai4ld library list
 ai4ld library show 'https://doi.org/10.1234/Paper.7'
-ai4ld library show 'pmid:2991'
+ai4ld library show 'pmid:2991' --abstract
 ai4ld library show 'MED:2991'
 ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 ```
@@ -115,6 +115,12 @@ ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 ```json
 {"paper_id":"c0452074-63ab-4204-b9c2-555d4bd7b8aa","title":"边界条件","primary_identity":{"doi":"10.1234/paper.7"},"direct_identifiers":[{"doi":"10.1234/paper.7"}]}
 ```
+
+有增量书目时，`show` 在 `bibliography` 中给出当前版本的有序作者、出版类型、出版来源和卷期页等信息。加上 `--abstract` 可同时读取已有摘要（`abstract_text`）。列表不含书目详情和摘要。
+
+`source_name`、`issn` 和 `source_id` 表示实际出版来源。字段的 `source` 与题名的 `title_source` 记录证据提供方、来源记录号和观测时间（`observed_at`，Unix 毫秒）。引用数 `citation_counts` 按提供方分别保留较新观测，数值可以下降。`coverage` 只记录对具体目标和用途的可靠命中（`matched`）或确认无结果（`empty`）。缺少记录时不能推断查无结果。CLI 查询只读取本地证据。
+
+`dates` 保留各来源的出版事件。每条记录的 `version` 指明所属版本，`event` 包含原始日期、标签、实际年、月或日精度及修订等限定。
 
 DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTPS 链接。匹配时忽略首尾空白和大小写，保留后缀中的标点。其他可查标识见下表。
 
