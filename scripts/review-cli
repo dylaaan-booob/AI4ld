@@ -2,10 +2,11 @@
 set -eu
 unset CDPATH
 
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    echo "Usage: scripts/review-cli <revision> [probe.rs]" >&2
+usage() {
+    echo "Usage: scripts/review-cli <revision> [probe.rs | --offline | --online | --stress | --case <exact-name>] ..." >&2
     exit 2
-fi
+}
+[ "$#" -ge 1 ] || usage
 
 repo=$(git rev-parse --show-toplevel)
 commit=$(git rev-parse --verify --end-of-options "$1^{commit}")
@@ -24,18 +25,46 @@ mkdir "$tmp/src" "$tmp/samples"
 git -C "$repo" archive --format=tar -o "$tmp/source.tar" "$commit"
 tar -xf "$tmp/source.tar" -C "$tmp/src"
 
-if [ "$#" -eq 2 ]; then
-    # Only the extra integration test comes from outside the reviewed commit.
-    cp "$2" "$tmp/src/crates/ai4ld-cli/tests/review_probe.rs"
-    set -- --test review_probe -- --nocapture
-else
-    set --
+shift
+if [ "$#" -eq 1 ] && [ -f "$1" ]; then
+    cp "$1" "$tmp/src/crates/ai4ld-cli/tests/review_probe.rs"
+    set -- --probe
 fi
+[ "$#" -gt 0 ] || set -- --offline
 
-(
-    cd "$tmp"
-    unset AI4LD_UPDATE_REFERENCE
-    export TMPDIR="$PWD/samples" CARGO_TARGET_DIR="$PWD/target"
-    cd ./src
-    cargo test --manifest-path Cargo.toml --locked -p ai4ld-cli "$@"
-)
+cd "$tmp"
+unset AI4LD_UPDATE_REFERENCE
+export TMPDIR="$PWD/samples" CARGO_TARGET_DIR="$PWD/target"
+cd ./src
+cli_tests() {
+    cargo test --locked -p ai4ld-cli --no-fail-fast "$@"
+}
+
+# Native libtest output records executed, ignored and filtered tests. A typo
+# must not be reported as a passing zero-test run.
+failed=0
+while [ "$#" -gt 0 ]; do
+    mode=$1
+    shift
+    echo "Review group $mode" >&2
+    case "$mode" in
+        --offline) cli_tests || failed=1 ;;
+        --online) cli_tests -- --ignored --test-threads=1 online_ || failed=1 ;;
+        --stress) cli_tests --test run_id -- --ignored --exact repeated_concurrent_submissions || failed=1 ;;
+        --case)
+            [ "$#" -gt 0 ] || usage
+            if [ ! -f "$tmp/cases" ]; then
+                cli_tests -- --list > "$tmp/cases.tmp"
+                mv "$tmp/cases.tmp" "$tmp/cases"
+            fi
+            if ! grep -Fqx -- "$1: test" "$tmp/cases"; then
+                echo "Unknown CLI test $1" >&2
+                exit 2
+            fi
+            cli_tests -- --include-ignored --exact "$1" || failed=1
+            shift ;;
+        --probe) cli_tests --test review_probe -- --nocapture || failed=1 ;;
+        *) usage ;;
+    esac
+done
+exit "$failed"

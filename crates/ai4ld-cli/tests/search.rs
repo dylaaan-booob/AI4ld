@@ -905,3 +905,114 @@ fn check_concurrent_selection(s: &RunSandbox, session: &str, doi: &str) {
     );
     assert_eq!(fs::read(research).unwrap(), original);
 }
+
+#[test]
+#[ignore = "requires OpenAlex and Crossref API access"]
+fn online_openalex_preprint_select_and_crossref_completion() {
+    let s = RunSandbox::new();
+    let pre = "10.48550/arxiv.1102.1523";
+    let journal = "10.1109/mcse.2011.37";
+    let session = s.json(".", &["search", "session", "create"]);
+    let session = session["session_id"].as_str().unwrap();
+    let found = s.json(
+        ".",
+        &[
+            "search",
+            "exact",
+            session,
+            "--provider",
+            "openalex",
+            "--doi",
+            pre,
+        ],
+    );
+    let detail = s.json(
+        ".",
+        &["search", "show", found["search_id"].as_str().unwrap()],
+    );
+    let target = &detail["groups"][0]["targets"][0];
+    assert_eq!(target["status"], "matched", "{detail}");
+    assert_eq!(target["location_matches"][0]["work_id"], "W2146292423");
+    let candidates = s.json(".", &["search", "candidates", session]);
+    assert_eq!(candidates.as_array().unwrap().len(), 1);
+    assert_eq!(candidates[0]["doi"], journal);
+    assert_eq!(s.json(".", &["library", "list"]), json!([]));
+    let selected = s.json(
+        ".",
+        &[
+            "search",
+            "select",
+            session,
+            candidates[0]["candidate_id"].as_str().unwrap(),
+        ],
+    );
+    let paper_id = selected[0]["paper_id"].as_str().unwrap();
+    let job = selected[0]["completion_id"].as_str().unwrap();
+    s.json(".", &["search", "session", "delete", session]);
+    let done = s.json("Research/study/main", &["completion", "wait", job]);
+    assert_eq!(done["state"], "completed", "{done}");
+    assert!(
+        done["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["target"]["provider"] == "crossref" && a["status"] == "matched")
+    );
+    let paper = s.json(".", &["library", "show", pre]);
+    assert_eq!(paper["paper_id"], paper_id);
+    assert_eq!(paper["primary_identity"], json!({"doi":journal}));
+    assert_eq!(
+        paper,
+        s.json("Research/study/main", &["library", "show", journal])
+    );
+    let next = s.json(".", &["library", "complete", paper_id, "--wait"]);
+    assert_eq!(next["attempts"], json!([]));
+}
+
+#[test]
+#[ignore = "requires Crossref and OpenAlex API access"]
+fn online_crossref_reverse_finds_optica_preprints_with_uppercase_relation_object() {
+    use ai4ld_core::library::{Admission, Library, Metadata, Publication, PublicationType};
+    let s = RunSandbox::new();
+    let lib = Library::in_app_dir(&s.path("Library/Application Support/AI4ld"));
+    let doi = "10.1364/oe.572415";
+    let Admission::Created(paper) = lib
+        .admit(Publication {
+            title: Some("Optics Express article"),
+            doi: Some(doi),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Journal),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let done = s.json(
+        ".",
+        &[
+            "library",
+            "refresh",
+            &paper.paper_id.to_string(),
+            "--reverse",
+            doi,
+            "--wait",
+        ],
+    );
+    let reverse = done["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["target"]["purpose"] == "reverse")
+        .collect::<Vec<_>>();
+    assert_eq!(reverse.len(), 1);
+    assert_eq!(reverse[0]["status"], "matched", "{done}");
+    for draft in [
+        "10.1364/opticaopen.29459153",
+        "10.1364/opticaopen.29459153.v1",
+    ] {
+        assert_eq!(lib.get(draft).unwrap().paper_id, paper.paper_id);
+    }
+}
