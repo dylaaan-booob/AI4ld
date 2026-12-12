@@ -151,9 +151,8 @@ fn publish_failure_reports_the_existing_directory_and_preserves_the_old_config()
     let app = config.parent().unwrap();
     let mode = app.metadata().unwrap().permissions();
     fs::set_permissions(app, fs::Permissions::from_mode(0o555)).unwrap();
-    let output = s.cli(".", &["config", "set", "research-dir", "new/sub"]);
+    let output = s.expect_exit(".", &["config", "set", "research-dir", "new/sub"], 1);
     fs::set_permissions(app, mode).unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty());
     let err: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(err["code"], "config_error");
@@ -212,8 +211,7 @@ fn only_research_dir_is_supported_and_relative_paths_use_a_valid_directory() {
         &["config", "get", "other"],
         &["config", "set", "research-dir"],
     ] {
-        let out = s.cli(".", args);
-        assert_eq!(out.status.code(), Some(2));
+        let out = s.expect_exit(".", args, 2);
         assert!(out.stdout.is_empty() && !out.stderr.is_empty());
     }
     s.failure(

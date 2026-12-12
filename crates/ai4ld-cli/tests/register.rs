@@ -256,8 +256,7 @@ fn invalid_registration_targets_keep_their_repository_boundaries() {
         assert!(!s.path(target).join("WORKSPACE.md").exists());
     }
     assert_eq!(fs::read_dir(s.path("incomplete/.git")).unwrap().count(), 0);
-    let usage = s.cli(".", &["project", "register"]);
-    assert_eq!(usage.status.code(), Some(2));
+    s.expect_exit(".", &["project", "register"], 2);
 }
 
 #[test]
