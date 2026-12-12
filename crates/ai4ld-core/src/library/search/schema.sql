@@ -62,3 +62,7 @@ CREATE TABLE IF NOT EXISTS search_relations (
     detail TEXT NOT NULL,
     PRIMARY KEY(search_id,position)
 );
+CREATE TABLE IF NOT EXISTS candidate_verifications (
+    result_id BLOB PRIMARY KEY NOT NULL REFERENCES search_results(result_id) ON DELETE CASCADE,
+    evidence TEXT NOT NULL
+);

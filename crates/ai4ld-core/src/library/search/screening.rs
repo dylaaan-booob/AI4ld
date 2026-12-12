@@ -214,7 +214,7 @@ pub(super) fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid>
 
 pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Evidence>> {
     db.prepare(
-        "SELECT r.evidence FROM candidates c JOIN search_results r USING(candidate_id)
+        "SELECT coalesce(v.evidence,r.evidence) FROM candidates c JOIN search_results r USING(candidate_id) LEFT JOIN candidate_verifications v USING(result_id)
                 WHERE c.current_id=?1 ORDER BY r.rowid",
     )?
     .query_map([id], |r| decode(r, 0))?
@@ -406,4 +406,107 @@ pub(super) fn conflict(
         return Ok(None);
     };
     Ok(Some(IdentityConflict { reason, owners }))
+}
+
+impl Library {
+    pub fn candidate_evidence(&self, id: Uuid) -> Result<Evidence> {
+        let db = self.reader()?.ok_or_else(|| self.missing_search(id))?;
+        db.query_row(&format!("{CANDIDATE} WHERE c.candidate_id=(SELECT current_id FROM candidates WHERE candidate_id=?1)"),[id],|r| decode(r,4)).optional().map_err(|e|self.problem(e))?.ok_or_else(||self.missing_search(id))
+    }
+
+    /// Only an unresolved discovery clue needs a Work lookup. A verified
+    /// publication is retained separately from the original SearchResult.
+    pub async fn verify_candidate(
+        &self,
+        session: Uuid,
+        id: Uuid,
+        client: &Coordinator,
+        wait: Wait,
+    ) -> Result<Option<pages::Problem>> {
+        let current = self.candidate(id)?;
+        if current.session_id != session || current.doi.is_some() {
+            return Ok(None);
+        }
+        let original = self.candidate_evidence(id)?;
+        if original.source.provider != "openalex" {
+            return Ok(None);
+        }
+        let exact = openalex::Exact::new(std::slice::from_ref(&original.source.record_id), &[])
+            .map_err(|_| self.problem("无效的 Work ID"))?;
+        let mut hit = None;
+        let lookup = exact.fetch_progress(client, wait, |page, _| {
+            hit = page.rows.first().and_then(|r| r.evidence.clone());
+            Ok(())
+        });
+        let deleted = async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                if let Err(e) = self.session(session) {
+                    break e;
+                }
+            }
+        };
+        let groups = tokio::select! {
+            res=lookup=>res?,
+            e=deleted=>return Err(e),
+        };
+        if let Some(problem) = groups[0].problems.first() {
+            return Ok(Some(*problem));
+        }
+        let Some(hit) = hit.filter(|e| e.doi.is_some() && same_publication(&original, e)) else {
+            return Ok(None);
+        };
+        let mut db = self
+            .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.missing_session(session))?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        let unchanged=tx.execute("INSERT OR IGNORE INTO candidate_verifications(result_id,evidence)
+            SELECT latest_result,?4 FROM candidates WHERE session_id=?1 AND candidate_id=?2 AND current_id=candidate_id AND latest_result=?3",
+            params![session,current.candidate_id,current.latest_result,encode(&hit).map_err(|e|self.problem(e))?]).map_err(|e|self.problem(e))?;
+        if unchanged == 1 {
+            let ids = hit.with_publication(|r| r.identifiers());
+            let matched = resolve(&tx, &hit).map_err(|e| self.problem(e))?;
+            let paper = match &matched {
+                RecordMatch::Matched(p) => Some(p.paper_id),
+                _ => None,
+            };
+            discover(
+                &tx,
+                session,
+                current.latest_result,
+                &ids,
+                paper,
+                (!matches!(matched, RecordMatch::Conflict(_))).then_some(&hit),
+                Some(current.candidate_id),
+            )
+            .map_err(|e| self.problem(e))?;
+        }
+        tx.commit().map_err(|e| self.problem(e))?;
+        Ok(None)
+    }
+}
+
+fn same_publication(clue: &Evidence, hit: &Evidence) -> bool {
+    if clue.publication_type.is_some() && clue.publication_type != hit.publication_type {
+        return false;
+    }
+    if let Some(source) = &clue.source_id {
+        if hit.source_id.as_ref() != Some(source) {
+            return false;
+        }
+        if hit.discovery.version.as_deref() == Some("submittedVersion") {
+            return false;
+        }
+    } else if clue.publication_type == Some(library::PublicationType::Conference) {
+        return false;
+    }
+    let Some(work) = &hit.discovery.openalex else {
+        return false;
+    };
+    work.positions.iter().all(|pos| {
+        (clue.source_id.is_some() && clue.source_id != pos.source_id)
+            || (pos.conflicting_dois.is_empty() && (pos.doi.is_none() || pos.doi == hit.doi))
+    })
 }

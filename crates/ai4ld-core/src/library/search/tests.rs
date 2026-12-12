@@ -959,3 +959,87 @@ async fn screening_rediscovery_promotes_an_excluded_paper_and_only_schedules_new
         );
     }
 }
+
+const CLUE: &[u8] = br#"{"meta":{"count":1},"results":[{"id":"W1","title":"Article"}]}"#;
+#[tokio::test]
+async fn screening_verifies_a_work_clue_once_without_changing_its_original_search() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let rows = records(&lib, s, work_query(), CLUE).await;
+    let id = rows[0].candidate_id.unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, ()) = tokio::join!(
+        lib.verify_candidate(s, id, &client, Wait::default()),
+        async {
+            let (req, reply) = wire.recv().await.unwrap();
+            assert!(
+                req.url()
+                    .query_pairs()
+                    .any(|(k, v)| k == "filter" && v == "ids.openalex:W1")
+            );
+            reply.send(Ok(response(200, WORK))).unwrap();
+        }
+    );
+    assert_eq!(done.unwrap(), None);
+    let selected = lib
+        .screen(s, Decision::Selected, &[id])
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(selected[0].outcome, Outcome::Created);
+    assert_eq!(lib.candidate(id).unwrap().doi.as_deref(), Some("10.1234/a"));
+    assert_eq!(lib.search_history(s, Page::default()).unwrap().len(), 1);
+    assert!(
+        lib.search_result(rows[0].result_id)
+            .unwrap()
+            .evidence
+            .unwrap()
+            .doi
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn screening_never_borrows_the_work_primary_doi_for_a_conference_clue() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let rows=records(&lib,s,work_query(),br#"{"meta":{"count":1},"results":[{"id":"W1","title":"Article","authorships":[],"locations_count":1,"primary_location":{"source":{"id":"S1","type":"conference"}},"locations":[{"source":{"id":"S1","type":"conference"}}]}]}"#).await;
+    let id = rows[0].candidate_id.unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, ()) = tokio::join!(
+        lib.verify_candidate(s, id, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply.send(Ok(response(200, WORK))).unwrap();
+        }
+    );
+    done.unwrap();
+    assert!(lib.candidate(id).unwrap().doi.is_none());
+    assert!(lib.list().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn screening_deletion_withdraws_a_waiting_verification() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let id = records(&lib, s, work_query(), CLUE).await[0]
+        .candidate_id
+        .unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, ()) = tokio::join!(
+        lib.verify_candidate(s, id, &client, Wait::default()),
+        async {
+            let (_, mut reply) = wire.recv().await.unwrap();
+            lib.delete_session(s).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), reply.closed())
+                .await
+                .unwrap();
+        }
+    );
+    assert_eq!(done.unwrap_err().kind, ErrorKind::SearchSessionNotFound);
+    assert!(lib.list().unwrap().is_empty());
+    assert!(lib.candidate(id).is_err());
+}

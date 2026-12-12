@@ -620,6 +620,7 @@ fn save_page(
                 &ids,
                 result.paper_id,
                 result.conflict.is_none().then_some(evidence),
+                None,
             )?;
             result.candidate_id = Some(candidate);
             result.title = evidence.title.clone();
@@ -667,8 +668,9 @@ fn discover(
     ids: &[Identifier],
     paper_id: Option<Uuid>,
     record: Option<&Evidence>,
+    verified: Option<Uuid>,
 ) -> rusqlite::Result<(Uuid, bool)> {
-    let mut related = vec![];
+    let mut related = verified.into_iter().collect::<Vec<_>>();
     for key in ids {
         if let Some(id)=db.query_row(
             "SELECT current_id FROM candidate_identities JOIN candidates USING(candidate_id,session_id) WHERE session_id=?1 AND identity=?2",
@@ -728,8 +730,8 @@ fn resolve(db: &Connection, evidence: &Evidence) -> rusqlite::Result<RecordMatch
     })
 }
 
-const CANDIDATE: &str = "SELECT c.session_id,c.candidate_id,c.decision,c.latest_result,r.evidence
-    FROM candidates c JOIN search_results r ON c.latest_result=r.result_id";
+const CANDIDATE: &str = "SELECT c.session_id,c.candidate_id,c.decision,c.latest_result,coalesce(v.evidence,r.evidence)
+    FROM candidates c JOIN search_results r ON c.latest_result=r.result_id LEFT JOIN candidate_verifications v ON v.result_id=r.result_id";
 
 fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
     let evidence: Evidence = decode(row, 4)?;
