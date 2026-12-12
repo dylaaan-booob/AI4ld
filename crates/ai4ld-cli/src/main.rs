@@ -226,6 +226,8 @@ fn diagnose(level: &str, error: &core::Error) {
         RunInterrupted => "run_interrupted",
         RunNotFound => "run_not_found",
         RunStore => "run_store_error",
+        RunLogMissing => "run_log_missing",
+        RunLogUnreadable => "run_log_unreadable",
         RunSnapshot => "run_snapshot_failed",
         RunFile => "run_file_failed",
         Runtime => "runtime_error",

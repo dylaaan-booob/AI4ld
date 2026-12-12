@@ -1,5 +1,6 @@
 mod files;
 mod ipc;
+mod logs;
 mod runtime;
 mod snapshot;
 mod store;
@@ -16,6 +17,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 
 pub use files::{Association, Current, FilePlan, ManagedCopy, Phase, attach};
 pub use ipc::{SERVICE_MODE, serve};
+pub use logs::{LogStatus, LogStream, Logs, read_log};
 pub use snapshot::{Snapshot, snapshot};
 pub use uuid::Uuid as RunId;
 
@@ -83,6 +85,8 @@ pub struct RunResult {
     pub workspace: Option<RunWorkspace>,
     pub stdout: PathBuf,
     pub stderr: PathBuf,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub logs: Option<Logs>,
     pub program: PathBuf,
     pub args: Vec<String>,
     pub file_plan: FilePlan,
@@ -235,9 +239,30 @@ pub fn result(id: &str, verify: bool) -> Result<Report<RunResult>> {
             warnings.push(err);
         }
     }
+    value.logs = Some(Logs {
+        stdout: logs::inspect(&value.stdout),
+        stderr: logs::inspect(&value.stderr),
+    });
     value.inspect_snapshot();
     value.inspect_files(verify, &mut warnings);
     Ok(Report { value, warnings })
+}
+
+#[derive(Serialize)]
+pub struct RunSummary {
+    #[serde(flatten)]
+    pub status: Status,
+    pub directory: PathBuf,
+    pub program: PathBuf,
+    #[serde(flatten)]
+    pub workspace: Option<RunWorkspace>,
+}
+
+pub fn list() -> Result<Report<Vec<RunSummary>>> {
+    Ok(Report {
+        value: store::list()?,
+        warnings: vec![],
+    })
 }
 
 pub fn status(id: &str) -> Result<Report<Status>> {

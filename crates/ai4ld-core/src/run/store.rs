@@ -1,4 +1,4 @@
-use super::{Association, RunResult, Status};
+use super::{Association, RunResult, RunSummary, Status};
 use crate::{Error, ErrorKind, Result, storage};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
@@ -87,6 +87,34 @@ pub(super) fn read(id: &str) -> Result<RunResult> {
         .map_err(|e| problem(&path, e))?
         .ok_or_else(missing)?;
     serde_json::from_str(&data).map_err(|e| problem(&path, e))
+}
+
+pub(super) fn list() -> Result<Vec<RunSummary>> {
+    let path = root()?.join("runs.sqlite");
+    if !path.try_exists().map_err(|e| problem(&path, e))? {
+        return Ok(vec![]);
+    }
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| problem(&path, e))?;
+    let records = db
+        .prepare("SELECT record FROM runs ORDER BY rowid DESC")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(|e| problem(&path, e))?;
+    records
+        .into_iter()
+        .map(|data| {
+            let record: RunResult = serde_json::from_str(&data).map_err(|e| problem(&path, e))?;
+            Ok(RunSummary {
+                status: record.status,
+                directory: record.directory,
+                program: record.program,
+                workspace: record.workspace,
+            })
+        })
+        .collect()
 }
 
 pub(super) fn create_logs(record: &RunResult) -> Result<(fs::File, fs::File)> {

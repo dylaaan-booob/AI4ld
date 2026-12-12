@@ -57,6 +57,8 @@ pub enum ErrorKind {
     RunNotFound,
     RunInterrupted,
     RunStore,
+    RunLogMissing,
+    RunLogUnreadable,
     RunFile,
     RunSnapshot,
     Runtime,

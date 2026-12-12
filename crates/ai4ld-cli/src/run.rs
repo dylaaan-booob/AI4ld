@@ -1,6 +1,9 @@
 use super::print_result;
 use ai4ld_core::{resolve_directory, run};
-use clap::Subcommand;
+use clap::{
+    Subcommand,
+    builder::{PossibleValuesParser, TypedValueParser},
+};
 use std::{
     path::{Path, PathBuf},
     process::ExitCode,
@@ -69,12 +72,25 @@ pub enum Run {
         /// 提交前保存或提交时返回的运行标识
         run_id: String,
     },
+    /// 从任意有效目录列出本机 Run，按记录创建顺序从新到旧排列
+    List,
+    /// 将指定一路日志的原始字节写入 CLI 标准输出，可直接重定向
+    Log {
+        /// 提交前保存或提交时返回的运行标识
+        run_id: String,
+        /// 程序的标准输出或标准错误
+        #[arg(value_parser = PossibleValuesParser::new(["stdout", "stderr"]).map(|s| match s.as_str() {
+            "stdout" => run::LogStream::Stdout,
+            _ => run::LogStream::Stderr,
+        }))]
+        stream: run::LogStream,
+    },
     /// 按 Run ID 查询启动、运行和退出状态
     Status {
         /// 提交前保存或提交时返回的运行标识
         run_id: String,
     },
-    /// 按 Run ID 读取运行结果、启动时的工作空间信息和托管副本路径
+    /// 按 Run ID 读取运行结果、启动时的工作空间信息、日志状态和托管副本路径
     Result {
         /// 分别校验原文件和托管副本，比较当前与采集时的 SHA-256
         #[arg(long)]
@@ -132,6 +148,18 @@ impl Run {
             }
             Self::Wait { run_id } => {
                 print_result(resolve_directory(directory).and_then(|_| run::wait(&run_id)))
+            }
+            Self::List => print_result(resolve_directory(directory).and_then(|_| run::list())),
+            Self::Log { run_id, stream } => {
+                match resolve_directory(directory)
+                    .and_then(|_| run::read_log(&run_id, stream, std::io::stdout().lock()))
+                {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(err) => {
+                        super::diagnose("error", &err);
+                        super::failure_status(&err.kind)
+                    }
+                }
             }
             Self::Status { run_id } => {
                 print_result(resolve_directory(directory).and_then(|_| run::status(&run_id)))

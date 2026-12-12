@@ -235,8 +235,10 @@ Commands:
   attach    按本次工作目录补充文件关联，记录补充时的内容
   stop      请求停止受控进程组，默认发送 SIGTERM，不自动升级。用 wait 确认实际结果
   wait      等待主进程退出和结果结算，返回实际退出码或信号。Ctrl-C 只中断本次等待
+  list      从任意有效目录列出本机 Run，按记录创建顺序从新到旧排列
+  log       将指定一路日志的原始字节写入 CLI 标准输出，可直接重定向
   status    按 Run ID 查询启动、运行和退出状态
-  result    按 Run ID 读取运行结果、启动时的工作空间信息和托管副本路径
+  result    按 Run ID 读取运行结果、启动时的工作空间信息、日志状态和托管副本路径
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -390,6 +392,49 @@ Options:
           Print help
 ```
 
+## `ai4ld run list`
+
+```text
+从任意有效目录列出本机 Run，按记录创建顺序从新到旧排列
+
+Usage: ai4ld run list [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld run log`
+
+```text
+将指定一路日志的原始字节写入 CLI 标准输出，可直接重定向
+
+Usage: ai4ld run log [OPTIONS] <RUN_ID> <STREAM>
+
+Arguments:
+  <RUN_ID>
+          提交前保存或提交时返回的运行标识
+
+  <STREAM>
+          程序的标准输出或标准错误
+
+          [possible values: stdout, stderr]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld run status`
 
 ```text
@@ -414,7 +459,7 @@ Options:
 ## `ai4ld run result`
 
 ```text
-按 Run ID 读取运行结果、启动时的工作空间信息和托管副本路径
+按 Run ID 读取运行结果、启动时的工作空间信息、日志状态和托管副本路径
 
 Usage: ai4ld run result [OPTIONS] <RUN_ID>
 

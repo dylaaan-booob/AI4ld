@@ -272,9 +272,16 @@ fn settlement_does_not_wait_for_descendant_to_close_log_files() {
     assert_eq!(s.json(".", &["run", "wait", id])["exit_code"], 7);
     let result = s.json(".", &["run", "result", id]);
     assert_eq!(result["exit_code"], 7);
+    assert_eq!(result["logs"]["stdout"]["size"], 0);
+    assert!(s.cli(".", &["run", "log", id, "stdout"]).stdout.is_empty());
     fs::write(s.path("release"), "").unwrap();
     s.wait_for_exit();
     assert!(!s.path("timeout").exists());
+    assert_eq!(s.cli(".", &["run", "log", id, "stdout"]).stdout, b"later\n");
+    assert_eq!(
+        s.json(".", &["run", "result", id])["logs"]["stdout"]["size"],
+        6
+    );
     assert_eq!(
         fs::read_to_string(result["stdout"].as_str().unwrap()).unwrap(),
         "later\n"

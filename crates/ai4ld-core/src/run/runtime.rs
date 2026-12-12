@@ -54,6 +54,7 @@ fn initial_record(request: &Submission) -> Result<RunResult> {
     Ok(RunResult {
         stdout: logs.join("stdout"),
         stderr: logs.join("stderr"),
+        logs: None,
         status: Status {
             run_id: request.run_id.to_string(),
             state: State::Preparing,
