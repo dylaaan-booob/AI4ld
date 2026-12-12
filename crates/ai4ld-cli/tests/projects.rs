@@ -361,7 +361,7 @@ fn inaccessible_git_data_is_not_proof_of_a_stale_project() {
     for entry in ["objects", "refs", "HEAD"] {
         let path = s.path("main/.git").join(entry);
         let original = path.metadata().unwrap().permissions();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         let out = s.cli(".", LIST);
         fs::set_permissions(&path, original).unwrap();
         assert!(out.status.success(), "{out:?}");

@@ -354,7 +354,7 @@ fn inaccessible_git_metadata_does_not_make_subdirectories_available_for_initiali
     fs::create_dir(s.path("main/sub")).unwrap();
     let objects = s.path("main/.git/objects");
     let permissions = objects.metadata().unwrap().permissions();
-    fs::set_permissions(&objects, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&objects, fs::Permissions::from_mode(0o000)).unwrap();
     for args in [
         &["project", "register", "main/sub"][..],
         &["config", "set", "research-dir", "main/config"],
