@@ -14,6 +14,8 @@ mod deletion;
 pub use deletion::*;
 mod metadata;
 pub use metadata::*;
+mod pmlr;
+pub use pmlr::*;
 mod preprint;
 pub use preprint::*;
 mod note;
@@ -37,6 +39,10 @@ pub struct Publication<'a> {
     pub source_id: Option<&'a str>,
     /// Discovery clue. A Work can cover more than one publication.
     pub openalex_work: Option<&'a str>,
+    /// Canonical article URL, if present. Only PMLR’s own BibTeX record_id confirms identity.
+    pub pmlr_url: Option<&'a str>,
+    pub arxiv_claims: &'a [ArxivClaim],
+    pub proceedings: Option<PmlrProceedings<'a>>,
     pub doi: Option<&'a str>,
     pub pmid: Option<&'a str>,
     pub pmcid: Option<&'a str>,
@@ -52,6 +58,7 @@ pub struct Publication<'a> {
 #[serde(rename_all = "snake_case")]
 pub enum Identifier {
     Doi(String),
+    Pmlr(String),
     Pmid(String),
     Pmcid(String),
     Wos(String),
@@ -132,12 +139,16 @@ impl Publication<'_> {
         self.doi
             .and_then(normalize_doi)
             .into_iter()
+            .chain(self.pmlr_identity())
             .chain(self.other_identifiers())
             .collect()
     }
 
     fn preprint_target(self) -> Option<Identifier> {
         let target = lookup_identifier(self.has_preprint?.trim())?;
+        if matches!(target, Identifier::Pmlr(_)) {
+            return None;
+        }
         (self.preprint_evidence().is_none() && !self.identifiers().contains(&target))
             .then_some(target)
     }
@@ -194,7 +205,9 @@ impl Library {
             return Ok(unmatched(ids));
         };
         let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
-        resolve(&tx, ids, record).map_err(|e| self.problem(e))
+        pmlr::verify(&tx, record)
+            .and_then(|proof| resolve(&tx, ids, record, proof.as_ref()))
+            .map_err(|e| self.problem(e))
     }
 
     pub fn get(&self, key: &str) -> Result<Paper> {
@@ -322,7 +335,8 @@ fn admit_record(
     ids: Vec<Identifier>,
     target: Option<Uuid>,
 ) -> rusqlite::Result<Admission> {
-    match resolve(db, ids.clone(), record)? {
+    let proof = pmlr::verify(db, record)?;
+    match resolve(db, ids.clone(), record, proof.as_ref())? {
         RecordMatch::CluesOnly => Ok(Admission::InsufficientEvidence),
         RecordMatch::Conflict(conflict) => Ok(Admission::Conflict(conflict)),
         RecordMatch::Matched(mut paper) => {
@@ -348,7 +362,17 @@ fn admit_record(
                 || ids.iter().any(|id| paper.family_of(id).is_some());
             let archived = preprint && !paper.is_preprint();
             let updated = preprint && preprint::supplement(db, &mut paper, &ids, record)?;
-            let changed = !archived && metadata::supplement(db, &mut paper, record)?;
+            let changed = (!archived || proof.is_some())
+                && metadata::supplement(
+                    db,
+                    &mut paper,
+                    if archived {
+                        Publication::default()
+                    } else {
+                        record
+                    },
+                    proof,
+                )?;
             let added: Vec<_> = ids
                 .into_iter()
                 .filter(|id| !paper.direct_identifiers.contains(id))
@@ -395,7 +419,7 @@ fn admit_record(
                 primary_identity,
                 direct_identifiers: ids,
             };
-            metadata::supplement(db, &mut paper, record)?;
+            metadata::supplement(db, &mut paper, record, None)?;
             Ok(Admission::Created(paper))
         }
     }
@@ -428,6 +452,7 @@ fn lookup_identifier(key: &str) -> Option<Identifier> {
             "medrxiv" => return preprint::rxiv(Identifier::Medrxiv, value, None).map(|p| p.family),
             "arxiv" => return preprint::arxiv(value).map(|p| p.family),
             "doi" => return preprint::lookup_doi(key),
+            "pmlr" => return pmlr::lookup(value),
             "pmid" => return normalize_pmid(value),
             "pmcid" => return normalize_pmcid(value),
             "wos" => return normalize_wos(key),
@@ -437,6 +462,7 @@ fn lookup_identifier(key: &str) -> Option<Identifier> {
     }
     preprint::lookup_doi(key)
         .or_else(|| preprint::arxiv(key).map(|p| p.family))
+        .or_else(|| pmlr::lookup(key))
         .or_else(|| normalize_pmid(key))
         .or_else(|| normalize_pmcid(key))
         .or_else(|| normalize_europe_pmc(key))
@@ -477,6 +503,7 @@ fn resolve(
     db: &Connection,
     ids: Vec<Identifier>,
     record: Publication<'_>,
+    proof: Option<&ConferenceMatch>,
 ) -> rusqlite::Result<RecordMatch> {
     let publication_type = record.metadata.publication_type;
     let mut owners: Vec<_> = ids
@@ -484,14 +511,32 @@ fn resolve(
         .map(|key| Ok((key.clone(), owner(db, key)?)))
         .collect::<rusqlite::Result<_>>()?;
     let draft = record.preprint_evidence();
-    let reverse = record.preprint_target();
+    // Keep native statements as evidence, but a PMLR relationship needs proceedings.
+    let mut reverse = record
+        .preprint_target()
+        .filter(|_| record.pmlr_identity().is_none());
+    if reverse.is_some() {
+        for id in owners.iter().filter_map(|(_, owner)| *owner) {
+            if read_paper(db, id)?.has_pmlr_identity() {
+                reverse = None;
+                break;
+            }
+        }
+    }
     let partial = record
         .published_target(&ids)
         .filter(|_| owners.iter().any(|(_, id)| id.is_some()));
     let targets = draft
         .as_ref()
         .map_or(partial.as_slice(), |p| p.published_dois.as_slice());
-    for target in targets.iter().chain(&reverse) {
+    let conference_target = proof.map(|p| {
+        if draft.is_some() {
+            &p.article
+        } else {
+            &p.arxiv
+        }
+    });
+    for target in targets.iter().chain(&reverse).chain(conference_target) {
         if let Some(related) = owner(db, target)? {
             owners.push((target.clone(), Some(related)));
         }
@@ -504,6 +549,12 @@ fn resolve(
             Ok((r.get(0)?, Some(r.get(1)?)))
         })? {
             let candidate = result?;
+            if let Some(id) = candidate.1
+                && draft.is_some()
+                && read_paper(db, id)?.has_pmlr_identity()
+            {
+                continue;
+            }
             if !owners.contains(&candidate) {
                 owners.push(candidate);
             }
@@ -610,6 +661,12 @@ fn resolve(
 }
 
 impl Paper {
+    fn has_pmlr_identity(&self) -> bool {
+        self.direct_identifiers
+            .iter()
+            .any(|key| matches!(key, Identifier::Pmlr(_)))
+    }
+
     fn family_of(&self, key: &Identifier) -> Option<&Preprint> {
         self.preprints
             .iter()

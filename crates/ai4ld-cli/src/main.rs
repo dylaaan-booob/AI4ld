@@ -52,6 +52,7 @@ enum Library {
     List,
     /// 按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
     Show {
+        /// 文献 UUID 或直接标识，PMLR 可用完整文章键或出版方文章链接
         key: String,
         /// 包含摘要及其来源
         #[arg(long = "abstract")]

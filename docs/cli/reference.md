@@ -274,7 +274,7 @@ Usage: ai4ld library show [OPTIONS] <KEY>
 
 Arguments:
   <KEY>
-
+          文献 UUID 或直接标识，PMLR 可用完整文章键或出版方文章链接
 
 Options:
       --abstract

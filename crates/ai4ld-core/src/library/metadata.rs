@@ -158,6 +158,8 @@ pub struct Bibliography {
     pub relations: Vec<Fact<Relation>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub has_preprints: Vec<Fact<Identifier>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conference_match: Option<super::ConferenceMatch>,
     pub citation_counts: BTreeMap<String, CitationCount>,
     pub title_source: Option<Observation>,
     pub authors: Option<Fact<Vec<String>>>,
@@ -371,13 +373,20 @@ pub(super) fn supplement(
     db: &Connection,
     paper: &mut Paper,
     record: Publication<'_>,
+    proof: Option<super::ConferenceMatch>,
 ) -> rusqlite::Result<bool> {
     let mut book = paper.bibliography.clone();
+    if let Some(proof) = proof {
+        book.conference_match.get_or_insert(proof);
+    }
     book.merge(&paper.title, &paper.primary_identity, record);
     if paper.bibliography == book {
         return Ok(false);
     }
-    if let Some(target) = record.preprint_target() {
+    if let Some(target) = record.preprint_target()
+        && !paper.has_pmlr_identity()
+        && record.pmlr_identity().is_none()
+    {
         db.execute("INSERT OR IGNORE INTO version_targets(target,paper_id,source,toward_preprint) VALUES (?1,?2,?3,1)",params![target,paper.paper_id,paper.primary_identity])?;
     }
     let data = serde_json::to_string(&book)
