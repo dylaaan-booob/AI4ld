@@ -7,6 +7,7 @@ use crate::{
     Result,
     config::source_id,
     provider::{self, Coordinator, Wait, pages::Problem},
+    registry::RegistryQuery,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,15 @@ pub struct SourceEvidence {
     #[serde(flatten)]
     pub source: Source,
     pub observation: Observation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registry_release: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceRoute {
+    Online,
+    Registry,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -62,6 +72,10 @@ pub enum SourceStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceReport {
     pub status: SourceStatus,
+    pub route: SourceRoute,
+    /// Also recorded on an online fallback after an exact local miss.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registry_release: Option<String>,
     pub problems: Vec<Problem>,
     pub total: Option<u64>,
     pub retrieved: u64,
@@ -77,6 +91,26 @@ pub struct SourceResults {
     #[serde(flatten)]
     pub report: SourceReport,
     pub sources: Vec<SourceEvidence>,
+}
+
+impl SourceResults {
+    pub(crate) fn registry_failure(problem: Problem) -> Self {
+        Self {
+            report: SourceReport {
+                status: SourceStatus::Failed,
+                route: SourceRoute::Registry,
+                registry_release: None,
+                total: None,
+                retrieved: 0,
+                observed_at: super::search::now(),
+                limited: false,
+                competing_ids: vec![],
+                previously_known: vec![],
+                problems: vec![problem],
+            },
+            sources: vec![],
+        }
+    }
 }
 
 fn name_key(name: &str) -> SourceTarget {
@@ -121,17 +155,82 @@ impl SourceLookup {
         })
     }
 
-    pub(crate) async fn fetch(&self, client: &Coordinator, wait: Wait) -> SourceResults {
-        provider::openalex::fetch_sources(&self.target, self.limit, client, wait).await
+    fn local(&self, library: &Library) -> Result<Option<SourceResults>> {
+        let (query, limit) = match &self.target {
+            SourceTarget::Name(name) => (RegistryQuery::Name(name), Some(self.limit)),
+            SourceTarget::Issn(number) => (RegistryQuery::Issn(number), None),
+            SourceTarget::Id(id) => (RegistryQuery::Id(id), None),
+        };
+        let Some(found) = library.source_registry().lookup(query, limit)? else {
+            return Ok(None);
+        };
+        let observed_at = super::search::now();
+        let status = if found.total == 0 {
+            SourceStatus::Empty
+        } else if matches!(self.target, SourceTarget::Name(_)) {
+            SourceStatus::Discovery
+        } else {
+            SourceStatus::Confirmed
+        };
+        let report = SourceReport {
+            status,
+            route: SourceRoute::Registry,
+            registry_release: Some(found.release.clone()),
+            total: Some(found.total as u64),
+            retrieved: found.sources.len() as u64,
+            observed_at,
+            limited: found.total > self.limit,
+            competing_ids: vec![],
+            previously_known: vec![],
+            problems: vec![],
+        };
+        let sources = found
+            .sources
+            .into_iter()
+            .map(|source| SourceEvidence {
+                observation: Observation {
+                    provider: "openalex".into(),
+                    record_id: source.id.clone(),
+                    observed_at,
+                },
+                source,
+                registry_release: Some(found.release.clone()),
+            })
+            .collect();
+        Ok(Some(SourceResults { report, sources }))
+    }
+
+    pub(crate) async fn fetch(
+        &self,
+        library: &Library,
+        client: &Coordinator,
+        wait: Wait,
+    ) -> Result<SourceResults> {
+        let release = match self.local(library)? {
+            Some(local) if wait.cancel.is_cancelled() => {
+                let mut result = SourceResults::registry_failure(Problem::Transport(
+                    provider::Failure::Cancelled,
+                ));
+                result.report.registry_release = local.report.registry_release;
+                return Ok(result);
+            }
+            Some(local) if !local.sources.is_empty() => return Ok(local),
+            Some(miss) => miss.report.registry_release,
+            None => None,
+        };
+        let mut results =
+            provider::openalex::fetch_sources(&self.target, self.limit, client, wait).await;
+        results.report.registry_release = release;
+        Ok(results)
     }
 }
 
 fn remember(db: &Connection, item: &SourceEvidence) -> rusqlite::Result<i64> {
     let fact: i64 = db.query_row(
-        "INSERT INTO source_facts(source_id,description,observed_at) VALUES (?1,?2,?3)
-         ON CONFLICT(source_id,description) DO UPDATE SET observed_at=max(excluded.observed_at,observed_at)
+        "INSERT INTO source_facts(source_id,description,observed_at,registry_release) VALUES (?1,?2,?3,?4)
+         ON CONFLICT(source_id,description,registry_release) DO UPDATE SET observed_at=max(excluded.observed_at,observed_at)
          RETURNING fact_id",
-        params![item.source.id, encode(&item.source)?, item.observation.observed_at as i64],
+        params![item.source.id, encode(&item.source)?, item.observation.observed_at as i64, item.registry_release.as_deref().unwrap_or_default()],
         |row| row.get(0),
     )?;
     let src = &item.source;
@@ -152,7 +251,7 @@ fn remember(db: &Connection, item: &SourceEvidence) -> rusqlite::Result<i64> {
 
 fn known(db: &Connection, target: &SourceTarget) -> rusqlite::Result<Vec<(i64, SourceEvidence)>> {
     let mut stmt = db.prepare(
-        "SELECT description,observed_at,source_id,fact_id FROM
+        "SELECT description,observed_at,source_id,fact_id,NULLIF(registry_release,'') FROM
           (SELECT f.*, row_number() OVER(PARTITION BY source_id ORDER BY observed_at DESC,fact_id DESC) AS rank
            FROM source_keys k JOIN source_facts f USING(fact_id) WHERE k.lookup=?1)
          WHERE rank=1 ORDER BY source_id",
@@ -168,6 +267,7 @@ fn known(db: &Connection, target: &SourceTarget) -> rusqlite::Result<Vec<(i64, S
             SourceEvidence {
                 source: decode(row, 0)?,
                 observation,
+                registry_release: row.get(4)?,
             },
         ))
     })?
@@ -183,6 +283,10 @@ pub(crate) struct SourceReceipt {
 }
 
 impl Library {
+    pub fn source_registry(&self) -> crate::registry::SourceRegistry {
+        crate::registry::SourceRegistry::new(self.path.with_file_name("openalex-sources.sqlite"))
+    }
+
     pub fn known_sources(&self, target: &SourceTarget) -> Result<Vec<SourceEvidence>> {
         let target = target.normalized()?;
         let Some(db) = self.reader()? else {
@@ -212,11 +316,11 @@ impl Library {
                 .reader()?
                 .ok_or_else(|| self.problem("出版来源不存在"))?;
             let mut stmt = db
-                .prepare("SELECT description FROM source_facts WHERE fact_id=?1")
+                .prepare("SELECT description,NULLIF(registry_release,'') FROM source_facts WHERE fact_id=?1")
                 .map_err(|e| self.problem(e))?;
             for (id, observed_at) in receipt.facts {
-                let source: Source = stmt
-                    .query_row([id], |r| decode(r, 0))
+                let (source, registry_release): (Source, Option<String>) = stmt
+                    .query_row([id], |r| Ok((decode(r, 0)?, r.get(1)?)))
                     .map_err(|e| self.problem(e))?;
                 let observation = Observation {
                     provider: "openalex".into(),
@@ -226,6 +330,7 @@ impl Library {
                 sources.push(SourceEvidence {
                     source,
                     observation,
+                    registry_release,
                 });
             }
         }
@@ -242,10 +347,29 @@ impl Library {
         wait: Wait,
     ) -> Result<SourceReceipt> {
         let lookup = lookup.checked()?;
-        let mut results = lookup.fetch(client, wait).await;
+        let results = lookup.fetch(self, client, wait).await?;
+        self.save_lookup(&lookup, results)
+    }
+
+    pub(crate) fn local_source_receipt(
+        &self,
+        lookup: &SourceLookup,
+    ) -> Result<Option<SourceReceipt>> {
+        lookup
+            .local(self)?
+            .filter(|r| !r.sources.is_empty())
+            .map(|r| self.save_lookup(lookup, r))
+            .transpose()
+    }
+
+    fn save_lookup(
+        &self,
+        lookup: &SourceLookup,
+        mut results: SourceResults,
+    ) -> Result<SourceReceipt> {
         let mut db = self.writer()?;
         let tx = self.initialize(&mut db)?;
-        let ids = self.record_sources(&tx, &lookup, &mut results)?;
+        let ids = self.record_sources(&tx, lookup, &mut results)?;
         let facts = ids
             .into_iter()
             .zip(results.sources)

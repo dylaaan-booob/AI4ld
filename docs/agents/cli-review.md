@@ -217,6 +217,25 @@ scripts/review-cli "$sha" --case europe_pmc::europe_pmc_keyword_guide_validation
 
 前三例离线。用预置服务冷却检查范围替换、IPC 取消和调查删除。受控 core 写入后，跨目录选入、变更配置、补入摘要并复查原始结果和 Paper，覆盖调查删除后的迟到响应。自动补全仅检查失败结算。最后一例通过公开 REST 在同一调查按 `TITLE:cancer` 和 2024 年首次出版日期分别查询 Nature（0028-0836）与 PPR，各取前两行。另用 `scripts/test-offline -p ai4ld-core --lib europe_pmc::keyword` 核对角色与修订、跨组重叠、游标、总量变化和异常页。
 
+### 来源名录验收
+
+```sh
+scripts/review-cli "$sha" --case sources::source_registry_local_status_and_removal_need_no_service \
+  --case sources::source_registry_transfer_uses_its_own_cooldown_without_search_history \
+  --case sources::interrupting_a_registry_update_reports_cancellation_and_preserves_the_installation \
+  --case sources::source_registry_hits_keep_competing_ids_and_release_after_removal \
+  --case sources::invalid_registry_is_a_local_failure_and_keeps_previous_evidence_available
+```
+
+上述用例只使用隔离 HOME。预置冷却检查真实 IPC 的 `service_limit` 与 Ctrl-C 取消，受控下载提供与正式格式相同的小型数据库，随后通过真实 CLI 跨目录核对查找、历史、损坏和移除。按[名录构建说明](../../tools/registry/README.md)准备 2026-10-14 版，设置 `OPENALEX_REGISTRY` 为重建副本的绝对路径，再执行
+
+```sh
+scripts/review-cli "$sha" --case sources::rebuilt_source_registry_cli_uses_real_aliases_numbers_and_the_recorded_snapshot
+scripts/test-offline -p ai4ld-core --lib registry::installation -- --include-ignored
+```
+
+首条命令归档指定提交，后者使用当前工作树。整库通过受控传输安装。CLI 核对 Nature、中文别名、无号期刊、会议、共享号码和名录未命中后的在线受限结果。Core 另用只改版次的临时副本模拟前版，检查并发读取、错误清单与制品、重试、取消、替换和移除。未访问正式托管服务。
+
 ### 出版来源验收
 
 ```sh

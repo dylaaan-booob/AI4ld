@@ -6,13 +6,30 @@ use ai4ld_core::{
         sources::{SourceLookup, SourceTarget},
     },
     resolve_directory,
+    run::{RegistryAction, source_registry},
 };
 use clap::{Args, Subcommand};
 use std::{path::Path, process::ExitCode};
 
 #[derive(Subcommand)]
+pub enum Registry {
+    /// 查看本机来源名录的可用状态和版次
+    Status,
+    /// 联网核对项目发布的清单，不下载数据库
+    Check,
+    /// 安装或更新名录，校验完整制品后替换
+    #[command(visible_alias = "install")]
+    Update,
+    /// 移除来源名录，保留已核实身份和历史
+    Remove,
+}
+
+#[derive(Subcommand)]
 pub enum Source {
-    /// 按原生标识核实来源，或按名称从 OpenAlex 发现候选来源
+    /// 管理可选的完整 OpenAlex 来源名录
+    #[command(subcommand)]
+    Registry(Registry),
+    /// 按标识查证或按名称发现来源，优先查询本机名录，未安装或未命中时查询 OpenAlex
     Lookup {
         #[command(flatten)]
         target: Target,
@@ -60,6 +77,15 @@ impl Source {
     pub fn execute(self, directory: &Path) -> ExitCode {
         let library = resolve_directory(directory).and_then(|_| Library::local());
         match self {
+            Self::Registry(action) => print_value(library.and_then(|lib| {
+                let registry = lib.source_registry();
+                match action {
+                    Registry::Status => registry.status(),
+                    Registry::Check => source_registry(RegistryAction::Check),
+                    Registry::Update => source_registry(RegistryAction::Update),
+                    Registry::Remove => registry.remove(),
+                }
+            })),
             Self::Lookup {
                 target,
                 session,

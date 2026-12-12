@@ -31,7 +31,9 @@ fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
             | super::pubmed::Utility::History { .. },
         )
         | Request::ArxivKeyword(_) => false,
-        Request::Pubmed(_)
+        Request::RegistryManifest
+        | Request::RegistryArtifact(_)
+        | Request::Pubmed(_)
         | Request::EuropePmcExact { .. }
         | Request::OpenAlexSource(_)
         | Request::OpenAlexWork(_)
@@ -125,7 +127,12 @@ impl Coordinator {
             match receiver.borrow_and_update().clone() {
                 Progress::Queued => (),
                 Progress::Running => {
-                    let budget = Instant::now() + super::BUDGET;
+                    // Allow a complete SQLite download on a slow connection.
+                    let budget = Instant::now()
+                        + match request {
+                            Request::RegistryArtifact(_) => std::time::Duration::from_secs(600),
+                            _ => super::BUDGET,
+                        };
                     deadline = Some(deadline.map_or(budget, |t| t.min(budget)));
                 }
                 Progress::Done(outcome) => return outcome,
