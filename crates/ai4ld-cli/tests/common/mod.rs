@@ -1,0 +1,75 @@
+use serde_json::Value;
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+pub struct Sandbox(TempDir);
+
+impl Sandbox {
+    pub fn new() -> Self {
+        let s = Self(tempfile::tempdir().unwrap());
+        for (key, value) in [
+            ("user.name", "Scientist"),
+            ("user.email", "test@example.org"),
+            ("init.defaultBranch", "trunk"),
+        ] {
+            s.git(".", &["config", "--global", key, value]);
+        }
+        s
+    }
+
+    pub fn path(&self, path: impl AsRef<Path>) -> PathBuf {
+        self.0.path().canonicalize().unwrap().join(path)
+    }
+
+    pub fn command(&self, program: &str, cwd: impl AsRef<Path>) -> Command {
+        let mut command = Command::new(program);
+        command
+            .current_dir(self.path(cwd))
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap())
+            .env("HOME", self.0.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0");
+        command
+    }
+
+    pub fn git(&self, cwd: impl AsRef<Path>, args: &[&str]) -> String {
+        let out = self.command("git", cwd).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+    }
+
+    pub fn cli(&self, cwd: impl AsRef<Path>, args: &[&str]) -> Output {
+        self.command(env!("CARGO_BIN_EXE_ai4ld"), cwd)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    pub fn json(&self, cwd: impl AsRef<Path>, args: &[&str]) -> Value {
+        let out = self.cli(cwd, args);
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        assert_eq!(out.stdout.split(|c| *c == b'\n').count(), 2);
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+}
+
+impl Sandbox {
+    pub fn failure(&self, cwd: impl AsRef<Path>, args: &[&str], code: &str) -> Value {
+        let out = self.cli(cwd, args);
+        assert!(
+            out.status.code() == Some(1) && out.stdout.is_empty(),
+            "{out:?}"
+        );
+        let value: Value =
+            serde_json::from_slice(&out.stderr).unwrap_or_else(|_| panic!("{out:?}"));
+        assert_eq!(value["level"], "error");
+        assert_eq!(value["code"], code, "{value}");
+        assert!(!value["message"].as_str().unwrap().is_empty());
+        value
+    }
+}

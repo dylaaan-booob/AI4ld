@@ -1,0 +1,241 @@
+use ai4ld_core as core;
+use clap::{Parser, Subcommand};
+use std::{path::PathBuf, process::ExitCode};
+
+#[derive(Parser)]
+#[command(name = "ai4ld", version, about = "定位科研工作空间")]
+struct Cli {
+    /// 本次调用的工作目录，默认为进程当前目录
+    #[arg(
+        short = 'C',
+        long,
+        global = true,
+        value_name = "DIR",
+        default_value = "."
+    )]
+    directory: PathBuf,
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// 返回当前目录、科研项目、工作树和工作区笔记位置
+    Context,
+    /// 管理科研项目
+    #[command(subcommand)]
+    Project(Project),
+    /// 管理当前科研项目的工作树
+    #[command(subcommand)]
+    Worktree(Worktree),
+    /// 管理用户全局配置
+    #[command(subcommand)]
+    Config(Config),
+}
+
+#[derive(Subcommand)]
+enum Project {
+    /// 在默认科研目录中新建项目，提交空工作区笔记并返回主工作树上下文
+    Create {
+        /// 单个目录名，允许中文和空格
+        name: String,
+    },
+    /// 原地注册已有目录或工作树，返回目标目录的上下文
+    Register {
+        dir: PathBuf,
+        /// 首次注册时使用的项目名称，默认为主工作树目录名
+        #[arg(long)]
+        name: Option<String>,
+        /// 新增工作树的默认存放目录，相对路径以本次调用的工作目录为基准
+        #[arg(long, value_name = "DIR")]
+        worktree_root: Option<PathBuf>,
+    },
+    /// 列出索引中可核实的科研项目
+    List,
+    /// 从当前工作树解除整个项目的注册，保留仓库和文件
+    Unregister,
+}
+
+#[derive(Subcommand)]
+enum Worktree {
+    /// 创建关联工作树并返回初始化后的上下文
+    Create {
+        /// 单个目录名，允许中文和空格
+        name: String,
+        /// 新分支名，默认使用目录名
+        #[arg(long, conflicts_with = "detach")]
+        branch: Option<String>,
+        /// 直接检出起始提交，不建分支
+        #[arg(long)]
+        detach: bool,
+        /// 起始分支或提交，默认使用当前工作树的 HEAD
+        #[arg(long, value_name = "START_POINT")]
+        from: Option<String>,
+    },
+    /// 列出可用工作树并标记当前工作树
+    List,
+}
+
+#[derive(Subcommand)]
+enum Config {
+    /// 读取当前生效的配置
+    Get { key: ConfigKey },
+    /// 设置默认科研目录，按需创建目录并返回实际路径
+    Set {
+        key: ConfigKey,
+        /// 相对路径以本次调用的工作目录为基准
+        dir: PathBuf,
+    },
+}
+
+#[derive(Clone, clap::ValueEnum)]
+enum ConfigKey {
+    /// 新建项目的默认科研目录
+    ResearchDir,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Project(Project::Register {
+            dir,
+            name,
+            worktree_root,
+        }) => print_result(core::register_project(
+            &cli.directory,
+            &dir,
+            name.as_deref(),
+            worktree_root.as_deref(),
+        )),
+        Commands::Project(Project::List) => print_result(
+            core::resolve_directory(&cli.directory).and_then(|_| core::list_projects()),
+        ),
+        Commands::Project(Project::Unregister) => {
+            print_result(core::unregister_project(&cli.directory))
+        }
+        Commands::Config(config) => {
+            let result =
+                core::resolve_directory(&cli.directory).and_then(|directory| match config {
+                    Config::Get {
+                        key: ConfigKey::ResearchDir,
+                    } => core::research_dir().map(|dir| dir.path),
+                    Config::Set {
+                        key: ConfigKey::ResearchDir,
+                        dir,
+                    } => core::set_research_dir(&directory, &dir),
+                });
+            match result {
+                Ok(path) => {
+                    println!("{}", path.display());
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    diagnose("error", &err);
+                    failure_status(&err.kind)
+                }
+            }
+        }
+        Commands::Project(Project::Create { name }) => print_result(
+            core::resolve_directory(&cli.directory).and_then(|_| core::create_project(&name)),
+        ),
+        Commands::Context => print_result(core::context(&cli.directory)),
+        Commands::Worktree(Worktree::Create {
+            name,
+            branch,
+            detach,
+            from,
+        }) => {
+            let checkout = if detach {
+                core::Checkout::Detached
+            } else {
+                core::Checkout::NewBranch(branch.as_deref())
+            };
+            print_result(core::create_worktree(
+                &cli.directory,
+                &name,
+                checkout,
+                from.as_deref(),
+            ))
+        }
+        Commands::Worktree(Worktree::List) => print_result(core::list_worktrees(&cli.directory)),
+    }
+}
+
+fn print_result<T: serde::Serialize>(result: core::Result<core::Report<T>>) -> ExitCode {
+    match result {
+        Ok(core::Report { value, warnings }) => {
+            for warning in warnings {
+                diagnose("warning", &warning)
+            }
+            println!("{}", serde_json::to_string(&value).unwrap());
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            diagnose("error", &err);
+            failure_status(&err.kind)
+        }
+    }
+}
+
+fn failure_status(kind: &core::ErrorKind) -> ExitCode {
+    match kind {
+        core::ErrorKind::UserInterventionRequired => ExitCode::from(4),
+        _ => ExitCode::FAILURE,
+    }
+}
+
+fn diagnose(level: &str, error: &core::Error) {
+    use core::ErrorKind::*;
+    let code = match error.kind {
+        ResearchDirRegistration => "research_dir_registration",
+        ResearchDirInRepository => "research_dir_in_repository",
+        Config => "config_error",
+        InvalidBranchName => "invalid_branch_name",
+        BranchAlreadyExists => "branch_already_exists",
+        InvalidStartPoint => "invalid_start_point",
+        InvalidWorktreeRoot => "invalid_worktree_root",
+        WorktreeUnavailable => "worktree_unavailable",
+        PathAlreadyExists => "path_already_exists",
+        InvalidDirectoryName => "invalid_directory_name",
+        InvalidProjectName => "invalid_project_name",
+        InvalidDirectory => "invalid_directory",
+        UserInterventionRequired => "user_intervention_required",
+        IndexReadFailed => "index_read_failed",
+        IndexUpdateFailed => "index_update_failed",
+        WorkspaceNoteCommitFailed => "workspace_note_commit_failed",
+        WorkspaceNoteIgnored => "workspace_note_ignored",
+        WorkspaceNoteConflict => "workspace_note_conflict",
+        NotARepository => "not_a_repository",
+        NotAWorktree => "not_a_worktree",
+        UnsupportedRepositoryLayout => "unsupported_repository_layout",
+        NestedRepository => "nested_repository",
+        ProjectUnavailable => "project_unavailable",
+        ProjectNotRegistered => "project_not_registered",
+        Git => "git_error",
+        Io => "io_error",
+    };
+    let mut diagnostic = serde_json::json!({"level":level,"code":code,"message":error.message});
+    if let Some(path) = &error.path {
+        diagnostic["path"] = path.to_string_lossy().into();
+    }
+    if let Some(cause) = &error.cause {
+        diagnostic["cause"] = cause.as_str().into();
+    }
+    eprintln!("{diagnostic}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_explicit_intervention_requires_exit_four() {
+        assert_eq!(
+            failure_status(&core::ErrorKind::UserInterventionRequired),
+            ExitCode::from(4)
+        );
+        assert_eq!(failure_status(&core::ErrorKind::Git), ExitCode::FAILURE);
+    }
+}
+
+#[cfg(test)]
+mod reference;

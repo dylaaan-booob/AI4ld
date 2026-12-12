@@ -1,0 +1,141 @@
+# AI4ld 科研工作空间
+
+在 Apple Silicon macOS 上使用系统 Git 和 Rust Stable。从仓库根目录运行 `cargo build --workspace --locked` 后，可直接调用 `target/debug/ai4ld`。下文假定 `ai4ld` 在 PATH 中。完整语法见[命令参考](reference.md)，也可运行 `ai4ld --help`、`ai4ld worktree list --help` 和 `ai4ld --version`。
+
+## 默认科研目录
+
+在任意目录都可读取或设置 `research-dir`。以下两种设置方式都指向用户主目录下的 `科研 项目/文献`。每条命令成功时在 stdout 输出当前生效的绝对路径文本。
+
+```sh
+ai4ld config get research-dir
+ai4ld -C "$HOME" config set research-dir '科研 项目/文献'
+ai4ld config set research-dir "$HOME/科研 项目/文献"
+```
+
+初始值为 `~/Research`。查询不创建科研目录或配置。设置时先解析符号链接并检查已有父目录，目标在 Git 仓库内时报 `research_dir_in_repository`，包括未注册仓库和关联工作树。检查通过后按需递归建目录，在目标位置创建并移除临时子目录以确认权限，再将实际路径保存到 `~/Library/Application Support/AI4ld/config.toml` 的 `research_dir` 字段。修改此项只影响以后新建的项目。
+
+即使显式选择 `~/Research`，也会保存该选择。显式目录后来失效时，查询仍返回已保存的路径，可以再次设置来重建目录。配置读取、解析或保存失败时报 `config_error`，保留原配置和已建立的目录。
+
+## 从任一工作树定位
+
+假设一个已注册的科研项目有主工作树 `~/Research/概率/main`，以及在其他位置由 Git 创建的关联工作树 `~/proof`。从任一工作树根目录或其中的子目录执行以下命令。
+
+```sh
+ai4ld context
+ai4ld -C "$HOME/proof/计算" context
+ai4ld --directory "$HOME/Research/概率/main" worktree list
+```
+
+每次调用独立解析目录。相对的 `-C` 或 `--directory` 以进程当前目录为基准，其他相对输入以本次指定的目录为基准。目录无效时命令失败。容器目录不会自动进入 `main`，独立嵌套仓库也不会沿用外层项目身份。若 Git 跳过了损坏或不可访问的 `.git`，AI4ld 会阻止对外层仓库的操作，也不会在其下初始化新仓库或设置科研目录。
+
+仅支持标准非裸仓库及其原生关联工作树。请勿接入通过 `--separate-git-dir` 分离主工作树的仓库。可识别的分离布局会报 `unsupported_repository_layout`。若分离的 Git 目录恰好名为 `place/.git`，在关联工作树中 Git 可能把 `place` 报作主工作树，且没有记录实际主工作树的位置。此时 AI4ld 也会以 `place` 为基准解析位置，无法可靠识别这种布局。
+
+`context` 在 stdout 返回单行 JSON 对象。例如，从尚无提交的主工作树子目录执行时，结果可以是
+
+```json
+{"directory":"/Users/me/Research/概率/main/计算","project":{"name":"概率","main_worktree":"/Users/me/Research/概率/main"},"worktree":{"path":"/Users/me/Research/概率/main","branch":"trunk","head":null},"workspace_note":{"path":"/Users/me/Research/概率/main/WORKSPACE.md","exists":false}}
+```
+
+- `directory` 保留实际子目录，`worktree.path` 和 `project.main_worktree` 分别指向当前、主工作树根目录。路径均为绝对路径。
+- `branch` 是本地分支短名，detached HEAD 时为 `null`。`head` 是完整提交 SHA，尚无提交时为 `null`。查询不检查文件变更。
+- `WORKSPACE.md` 是普通科研文件。查询只检查路径本身，缺失时保留固定路径并返回 `exists: false`，不会读取或创建文件。由研究者和 AI 使用宿主工具直接读写。
+- `worktree list` 输出工作树对象数组，每项比 `context` 中的 `worktree` 多一个布尔字段 `current`。列表包含有效的外部和锁定工作树，忽略笔记冲突。若关联工作树的 Git 元数据未指回当前目录，不能从该目录操作原项目。列表跳过失效项并逐项警告，不清理或修复 Git。
+
+## 创建关联工作树
+
+在已注册项目的任一工作树或子目录中运行。以下示例依次创建同名新分支、单独命名的层级分支和直接检出提交的工作树。
+
+```sh
+ai4ld worktree create proof
+ai4ld worktree create '数值 验证' --branch experiments/check --from proof
+ai4ld worktree create '复现 1' --detach --from "$(git rev-parse HEAD)"
+```
+
+`NAME` 是单个目录名，与新项目目录名使用相同规则。新分支默认同名。若不符合 Git 命名规则（如含空格），命令报告 `invalid_branch_name`，可用 `--branch` 指定新分支或用 `--detach` 直接检出。两项互斥。已存在的分支和目标路径分别触发 `branch_already_exists` 和 `path_already_exists`，包括已有空目录。
+
+两种模式都默认从当前工作树的 HEAD 提交开始，`--from` 可指定其他分支或提交。本地分支和标签同名时，短名指本地分支。起点无法解析时报告 `invalid_start_point`。命令按下节的共享配置定位父目录，验证通过后按需创建。配置缺失或不可用时报告 `invalid_worktree_root`，可用下节的 Git 命令修正。
+
+新工作树只继承检出内容，保留来源的暂存区和未提交修改。只检查目标的 `WORKSPACE.md`，保留已有内容和正在进行的删除。缺失时创建空笔记并仅提交该文件。成功返回新根目录的 Context，`head` 是初始化后的实际提交，detached HEAD 的 `branch` 为 `null`。后续原生 Git 切换或改名的结果可通过 `context` 和 `worktree list` 查看。
+
+Git 检出或 Hook 失败时，分支或工作树可能已经存在。笔记冲突、忽略或提交失败也会保留已有成果。根据 stderr 中的路径和已核实状态，使用 `git worktree list`、`git branch` 和目标目录中的 `git status` 检查现场。
+
+## 共享配置和项目索引
+
+同一仓库的所有工作树共享 `ai4ld.name` 和 `ai4ld.worktreeRoot`。前者是项目名称及注册标记，后者是相对于**主工作树根目录**的新增关联工作树默认存放目录。后者缺失或无效不影响查询和收录。可在任一工作树中查看配置。确认需要修改后，再执行示例中对应的写入命令。
+
+```sh
+git config --local --get-all ai4ld.name
+git config --local --get-all ai4ld.worktreeRoot
+git config --local --replace-all ai4ld.name '概率 研究'
+git config --local --replace-all ai4ld.worktreeRoot ..
+```
+
+`..` 指主工作树父目录。修改配置不移动已有工作树。用户全局或单个工作树的同名配置不提供项目身份。
+
+查询成功时，AI4ld 将规范化的 Git Common Directory 路径收录到 `~/Library/Application Support/AI4ld/projects.json`。索引丢失后可再次访问项目以恢复收录。查询不会创建默认科研目录。
+
+## 列举项目和解除注册
+
+在工作树之外也可运行 `ai4ld project list`。命令只核实索引中已知的位置，直接返回当前项目名称和主工作树根目录的数组。例如
+
+```json
+[{"name":"概率 研究","main_worktree":"/Users/me/Research/概率/main"}]
+```
+
+索引缺失时返回 `[]`，不会扫描磁盘。多个同名仓库分别列出，原址更换仓库后采用新仓库的信息。移动项目后，可在新位置运行 `ai4ld context` 重新收录。列举会清理已不存在的位置、已确认的非仓库和失去项目身份的记录，包括未挂载磁盘上的缺失路径。暂时无权访问或配置异常时保留记录，略过该项并报告 `project_unavailable`。全部暂不可用时仍返回 `[]` 和逐项警告。索引无法读取或解析时报告 `index_read_failed`，系统 Git 不可用导致查询失败时报告 `git_error`。
+
+从任一工作树或其子目录运行以下命令，解除**整个仓库**的注册。
+
+```sh
+ai4ld -C "$HOME/proof/计算" project unregister
+```
+
+成功时返回解除前的项目对象，例如
+
+```json
+{"name":"概率 研究","main_worktree":"/Users/me/Research/概率/main"}
+```
+
+命令依次移除共享配置中的 `ai4ld.worktreeRoot`、`ai4ld.name` 和索引记录，保留其他配置、文件、暂存状态、分支、工作树及历史。位置配置缺失和笔记冲突不影响解除注册。身份移除后若索引清理失败，命令仍成功并报告 `index_update_failed`，下次列举时可清理失效记录。
+
+## 结果和诊断
+
+成功时退出码为 0，默认 stderr 为空。业务诊断只写入 stderr，每行一个 JSON 对象，含 `level`、`code` 和 `message`，可附 `path` 和 `cause`。警告 `worktree_unavailable`、`project_unavailable` 和 `index_update_failed` 不影响退出码及成功结果。失败时 stdout 为空。
+
+| 退出码 | 含义 |
+| --- | --- |
+| 1 | 业务失败。目录和仓库诊断包括 `invalid_directory`、`not_a_repository`、`not_a_worktree`、`project_not_registered`、`nested_repository`、`unsupported_repository_layout`。笔记路径被目录、符号链接或特殊文件占用时报告 `workspace_note_conflict`，其他访问和 Git 故障分别报告 `io_error`、`git_error`。 |
+| 2 | 参数或用法错误，使用 clap 原生诊断。 |
+| 4 | 预留给明确需要用户介入的业务情况，诊断将说明原因。 |
+
+普通 `cargo test --workspace --locked` 会比较命令参考和实际 clap 定义。更新方式见[命令参考](reference.md)。
+
+## 新建科研项目
+
+```sh
+ai4ld project create '概率 研究'
+ai4ld -C "$(ai4ld config get research-dir)/概率 研究/main" context
+```
+
+项目名是单个目录名，支持中文和空格。空白名称、路径分隔符、`.` 和 `..` 会触发 `invalid_directory_name`。容器路径已存在时返回 `path_already_exists`。创建时可按需建立初始目录 `~/Research`。显式配置的目录失效时，创建命令会失败，保留原配置。
+
+命令在容器的 `main/` 中运行 `git init`，初始分支遵循 Git 的 `init.defaultBranch`。随后将共享配置 `ai4ld.worktreeRoot` 设为 `..`，写入 `ai4ld.name`，创建空的 `WORKSPACE.md` 并只提交这份笔记。成功时返回主工作树根目录的 Context，其中 `head` 是初始化后的实际提交 SHA。
+
+遇到忽略规则时报告 `workspace_note_ignored`，暂存或提交失败时报告 `workspace_note_commit_failed`。命令保留已有文件、配置和暂存状态。项目身份已写入时，可用上面的 `context` 命令核实现场。若 Git 尚未完成首次提交，`branch` 仍是实际分支名，`head` 为 `null`。
+
+## 原地注册已有目录或工作树
+
+假设 `~/Documents/Thesis` 是已有资料目录，或是某个仓库的主工作树。以下两种首次注册方式任选其一。
+
+```sh
+ai4ld project register "$HOME/Documents/Thesis"
+ai4ld -C "$HOME/Documents" project register Thesis --name '概率 研究' --worktree-root explorations
+```
+
+第一条使用主工作树目录名 `Thesis`，共享配置 `ai4ld.worktreeRoot` 默认为 `../Thesis.worktrees`。第二条将 `explorations` 解析为 `~/Documents/explorations`，相对主工作树保存为 `../explorations`。注册时不创建这个目录。项目名称可以独立于目录名，空白名称会触发 `invalid_project_name`。
+
+目标目录须已存在。可从主工作树或关联工作树的子目录接入整个仓库，返回的 Context 保留实际子目录。普通目录会原地运行 `git init`，遵循 Git 的默认初始分支。不能注册默认科研目录本身，也不能在其上级普通目录中初始化新仓库（`research_dir_registration`）。初始化前若发现直接子目录中有仓库或工作树入口，命令会报告 `nested_repository`，请指定实际工作树。
+
+首次注册只在目标工作树根目录补建缺失的空 `WORKSPACE.md`，保留已有笔记和进行中的删除，不暂存、不提交。Git 忽略规则不影响注册。笔记准备完成后依次写入位置和项目名称，笔记或配置初始化失败时会报告已完成的步骤，保留已建立的仓库和文件。重复注册沿用已有配置，不补建笔记，仍会报告笔记路径冲突。
+
+完整复制含本地配置的仓库会保留注册身份，原仓库与副本可以分别收录。普通 `git clone` 不带此身份，需要在克隆目录显式注册。
