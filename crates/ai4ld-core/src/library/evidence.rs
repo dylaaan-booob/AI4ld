@@ -239,9 +239,42 @@ pub struct Discovery {
     pub gaps: Vec<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct OpenAlexLabel {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct TopicHierarchy {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<OpenAlexLabel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<OpenAlexLabel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subfield: Option<OpenAlexLabel>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct OpenAlexSubject {
+    #[serde(flatten)]
+    pub name: OpenAlexLabel,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<serde_json::Number>,
+    #[serde(flatten)]
+    pub hierarchy: TopicHierarchy,
+}
+
 /// Indices refer to the upstream locations array, including gaps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkAssociation {
+    /// Assignments made for this Work, independent of any vocabulary lookup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<OpenAlexSubject>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub topics: Vec<OpenAlexSubject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_topic: Option<Box<OpenAlexSubject>>,
     pub top_doi: Option<String>,
     /// The Work can retain these from another version, including a preprint.
     pub pmid: Option<String>,

@@ -185,6 +185,27 @@ ai4ld config sources unfollow --source-id S137773608
 
 OpenAlex、PubMed 和 Europe PMC 的期刊 Keyword 共用提交时的默认号码。`--issn` 后的列表只替换本次范围。显式空列表或空的默认范围都记为 `empty_scope: true`，不会向提供方发请求。`search show` 会保留当时的查询条件和生效范围。
 
+## 查找 OpenAlex 词项
+
+```sh
+ai4ld search concept "$session_id" --provider openalex --vocabulary keyword --prefix 'machine translat' --limit 5
+ai4ld search terms "$search_id" --offset 0 --limit 5
+ai4ld search concept "$session_id" --provider openalex --vocabulary keyword --id keywords/machine-translation
+ai4ld search concept "$session_id" --provider openalex --vocabulary topic --prefix 'natural lang'
+ai4ld search concept "$session_id" --provider openalex --vocabulary topic --id https://openalex.org/T10181 --background
+ai4ld search wait "$search_id"
+ai4ld search terms "$search_id"
+ai4ld search keyword "$session_id" --provider openalex --scope preprint --keyword-id machine-translation --topic-id T10181 --limit 10
+```
+
+每次 `search concept` 返回独立的 `search_id`，用它回读当次词项。默认同步等待，也可用 `--background` 提交后查询状态或取消。一次查词只记一条调查历史，不产生文献候选、筛选决定或补全。另发 `search keyword` 才会按你选定的标识过滤 Works。`search result` 的 `evidence.discovery.openalex` 保留该 Work 自身的 `keywords`、`topics` 和 `primary_topic`，和之前查到的词项分开保存。
+
+- `--prefix` 调用相应词表的[自动补全](https://help.openalex.org/api/autocomplete/)，只取原生建议页。`--limit` 可按原始行顺序再截取，`search terms --limit` 只控制回读页长。`search show` 的 `concept.total` 为已知上游总数，`retrieved` 为收到的原始行数，`valid` 为保存的词项数，`limited` 提醒上游或本次限量导致的截断。
+- `--id` 取一项详情，接受原生标识或 OpenAlex 规范 URI。[Keyword](https://help.openalex.org/data/keywords/) 接受短名和 `keywords/` 路径。形似其他实体编号的短名可用完整路径明确词表。可查名称、别名、说明及带权重和层级的相关主题。[Topic](https://help.openalex.org/data/topics/) 接受 T 编号，保留主题的领域、学科、子学科、同级主题和相关 Keyword。`legacy_keywords` 是原有描述短语，不能当作 Keyword 标识。
+- `completed` 且总数为 0 表示没有命中。身份或词表不符时，`concept.problems` 中的 `unexpected_term` 表示对应项未采用。响应不完整时，已核实的词项仍可回读，`incomplete_fields` 指出缺少或无效的详情字段。同步查询失败时可用诊断中的 `search_id` 检查结局。
+
+词项数据来自 OpenAlex（[CC0、认证及访问限制](https://help.openalex.org/api/authentication/)）。与 Works 和 Sources 共享访问节奏、可选的 Bearer Key 和冷却。匿名查询共享所在网络的[可用额度](https://help.openalex.org/access/example-costs/)。
+
 ## OpenAlex Keyword
 
 ```sh

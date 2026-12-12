@@ -33,6 +33,7 @@ fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
         | Request::ArxivKeyword(_) => false,
         Request::Pubmed(_)
         | Request::EuropePmcExact { .. }
+        | Request::OpenAlexTerms(_)
         | Request::OpenAlexSource(_)
         | Request::OpenAlexWork(_)
         | Request::CrossrefDoi(_)

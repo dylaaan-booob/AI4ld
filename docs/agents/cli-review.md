@@ -217,6 +217,17 @@ scripts/review-cli "$sha" --case europe_pmc::europe_pmc_keyword_guide_validation
 
 前三例离线。用预置服务冷却检查范围替换、IPC 取消和调查删除。受控 core 写入后，跨目录选入、变更配置、补入摘要并复查原始结果和 Paper，覆盖调查删除后的迟到响应。自动补全仅检查失败结算。最后一例通过公开 REST 在同一调查按 `TITLE:cancer` 和 2024 年首次出版日期分别查询 Nature（0028-0836）与 PPR，各取前两行。另用 `scripts/test-offline -p ai4ld-core --lib europe_pmc::keyword` 核对角色与修订、跨组重叠、游标、总量变化和异常页。
 
+### OpenAlex 词汇检索验收
+
+```sh
+scripts/review-cli "$sha" --case concept::concept_guide_namespace_validation_and_background_cancellation \
+  --case concept::concept_synchronous_failures_share_the_openalex_cooldown_and_keep_history \
+  --case concept::offline_concept_terms_and_work_evidence_survive_reopen_but_not_session_deletion \
+  --case concept::online_openalex_concept_keywords_and_topics
+```
+
+前三例离线。用预置冷却验证真实 IPC 取消及同步失败的 `service_limit`。用受控传输查 Topic，再按选定标识查 Works，跨目录复查两条历史和各自证据，删除调查后拒绝迟到结果。最后一例匿名访问 OpenAlex，用 `machine translat` 和 `natural lang` 查建议，按返回的 URI 核对 `machine-translation` 和 `T10181` 的详情、别名、层级和相互关联。建议顺序、词表和关联可能变化。另用 `scripts/test-offline -p ai4ld-core --lib concept_tests` 核对访问路径、身份冲突、[详情未命中](https://help.openalex.org/api/errors/)、不完整响应、敏感请求头、重试与共享请求的独立取消。
+
 ### 出版来源验收
 
 ```sh

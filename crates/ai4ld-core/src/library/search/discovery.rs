@@ -39,6 +39,37 @@ impl Library {
         self.discovery_rows(id, "source_lookup", page)
     }
 
+    pub fn search_terms(&self, id: Uuid, page: Page) -> Result<Vec<concept::Term>> {
+        self.discovery_rows(id, "concept", page)
+    }
+
+    pub(super) async fn execute_concept_search(
+        &self,
+        db: &mut Connection,
+        summary: &mut Summary,
+        lookup: concept::Lookup,
+        client: &Coordinator,
+        wait: Wait,
+    ) -> Result<()> {
+        let result = self
+            .verify_while_open(summary.session_id, async {
+                Ok(lookup.fetch(client, wait).await)
+            })
+            .await?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        self.read_summary(&tx, summary.search_id)?;
+        save_rows(&tx, summary.search_id, &result.terms).map_err(|e| self.problem(e))?;
+        summary.valid = result.terms.len() as u64;
+        summary.retrieved = result.retrieved;
+        summary.limited = result.limited;
+        settle(summary, &result.report.problems);
+        summary.concept = Some(result.report);
+        self.update_summary(&tx, summary)?;
+        tx.commit().map_err(|e| self.problem(e))
+    }
+
     pub(super) async fn execute_source_search(
         &self,
         db: &mut Connection,
@@ -62,22 +93,26 @@ impl Library {
         let report = result.report;
         summary.retrieved = report.retrieved;
         summary.limited = report.limited;
-        summary.first_problem = report.problems.first().copied();
-        summary.state = if report.problems.contains(&pages::Problem::Transport(
-            crate::provider::Failure::Cancelled,
-        )) {
-            State::Cancelled
-        } else if summary.first_problem.is_none() {
-            State::Completed
-        } else if summary.valid > 0 {
-            State::Partial
-        } else {
-            State::Failed
-        };
+        settle(summary, &report.problems);
         summary.confirmed = u64::from(report.status == SourceStatus::Confirmed);
-        summary.finished_at_ms = Some(now());
         summary.source_lookup = Some(report);
         self.update_summary(&tx, summary)?;
         tx.commit().map_err(|e| self.problem(e))
     }
+}
+
+fn settle(summary: &mut Summary, problems: &[pages::Problem]) {
+    summary.first_problem = problems.first().copied();
+    summary.state = if problems.contains(&pages::Problem::Transport(
+        crate::provider::Failure::Cancelled,
+    )) {
+        State::Cancelled
+    } else if summary.first_problem.is_none() {
+        State::Completed
+    } else if summary.valid > 0 {
+        State::Partial
+    } else {
+        State::Failed
+    };
+    summary.finished_at_ms = Some(now());
 }
