@@ -103,6 +103,7 @@ pub enum Problem {
     UnexpectedSeed,
     MissingEndpoint,
     MissingOci,
+    CompetingPublication,
     UnexpectedDoi,
     MissingDoi,
     UnexpectedWork,

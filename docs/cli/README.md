@@ -170,6 +170,25 @@ ai4ld search keyword "$session_id" --provider openalex --scope preprint --search
 
 `search keyword --limit N` 限制跨页、跨组取得的原始行数，重复和范围复核未通过的行都占用名额。前组可能用完全部名额，后组完全未查。`limited: true` 表示由此提前停止，结果不保证是全范围排序的前 N 篇。`search results --limit` 只调节显示页长。省略取得量会继续[游标分页](https://help.openalex.org/api/paging/)，续页需要 Key。若遇访问限制、超时、游标无进展、总数变化或取消，可在 `groups[].problems` 查看原因。已保存的页仍可查阅。
 
+## bioRxiv 与 medRxiv
+
+```sh
+ai4ld config sources set --biorxiv cell_biology --medrxiv "cardiovascular medicine"
+ai4ld search interval "$session_id" --provider biorxiv --from 2025-03-21 --to 2025-03-28 --category cell_biology --limit 2 --background
+ai4ld search wait "$search_id"
+ai4ld search show "$search_id"
+ai4ld search exact "$session_id" --provider medrxiv --doi 10.1101/2020.09.09.20191205
+ai4ld search exact "$session_id" --provider biorxiv --doi 10.1101/339747 10.1101/2025.03.20.644333
+```
+
+两站使用[共同的 details 接口](https://api.biorxiv.org/)，无需凭据。执行服务对同一主机串行请求，按本地策略间隔至少一秒，共享限流冷却。每次查询由 `--provider` 指定平台，不提供任意文本 Keyword。默认同步，`--background` 返回的 `search_id` 可用于等待和回读。
+
+`interval` 必须指定起止日期，含首尾，按平台实际发布日取得首版和后续修订。用 `config sources show` 查看分平台保存的关注类别。检索时可用 `--category` 显式选一个已保存或临时类别，空格可写成下划线。省略时不限类别。原始参数见 `query`，实际区间和类别见 `groups[].filter`，后续配置变更不改变该次范围。
+
+`--limit` 截取原始行，重复、无效和范围外行都占名额。上游按页返回，`retrieved` 包括末页超出剩余额度的行，`included` 表示从起点按顺序纳入的原始行数，`valid` 仅计已核实的记录。例如总数 77、首批返回 30、限量 2 时，`retrieved` 为 30，`included` 为 2，`limited` 为真。未指定限量时按实际页长继续。已取得的有效页逐页保存。分页异常、无进展或取消时，按已纳入范围结算并保留局限。不同页可能含同一 DOI 的不同修订，因此在区间取数结束后统一核对声明、关联候选和更新已有文献。
+
+`exact` 接受指定平台的一个或多个自身 DOI（`10.1101/` 或 `10.64898/`，不附修订号），按首次出现顺序去重。每项核对平台、DOI 和正整数修订号，保留各次修订及其入口。原生响应未提供总数时，`groups[].total` 为 `null`。首版 `date` 提供首次公开证据，后续修订不证明首发。当前书目取最新已核实修订，新版缺项不借旧版。原始类别和正式声明见 `discovery.rxiv`，`published` 中的正式 DOI 归目标记录所有。多次修订指向竞争目标时不分配归属。
+
 ## arXiv Keyword
 
 ```sh
@@ -429,6 +448,8 @@ ai4ld completion cancel "$completion_id"
 
 `complete` 按出版记录补缺。PMLR 正式出版记录按文章键查证。合格的 Exact 或选入核验可满足该目标，缺少摘要或 DOI 不会重复触发查证。根据自身 DOI 向适用的 Crossref 或 OpenAlex 查证。正式版 `has-preprint` 指向 arXiv DataCite DOI 时，`relations` 保留规范化 DOI，`has_preprints` 保留 arXiv 身份。声明本身不占用该身份，也不会把平台标识提交给 Crossref。该预印本的 DOI 经核实成为直接标识后，可按 DOI 向 OpenAlex 查 Work，自动补全跳过该 DataCite DOI 的 Crossref 精查。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
 
+仅共享 DOI 前缀不能区分 bioRxiv 和 medRxiv。已有原生身份，或预印本自身的来源和文章入口能指明所属平台时，自动补查未覆盖的原生 DOI。区间查询只说明当次命中的修订。合格的 DOI Exact 可满足全修订查证，明确的 `no posts found` 和空列表可以确认该平台查无结果。未核实的空响应、404、失败或取消不关闭缺口。新确认的正式 DOI 可继续触发 Crossref 查证。
+
 选入指定 arXiv 修订后，仅在裸号尚无可靠覆盖时自动查证最新版。原生查询按编号分别记录裸号 `exact` 和指定修订 `exact:vN` 的覆盖。字段缺口见 `discovery.gaps`，查证成功后仍可能缺少摘要。正式记录明确声明的 arXiv 身份也会触发原生查证。OpenAlex 的 Work、预印本 DOI 和 arXiv 的原生查证各自判断覆盖。原生记录新增的正式 DOI 声明可继续触发 Crossref 查证。
 
 正式版尚未关联预印本时，补全会用 Crossref 的 [relation.type 和 relation.object 过滤](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/)反查正式 DOI。每条结果都须有指向目标 DOI 的 `is-preprint-of`，还要核实预印本自身 DOI、类型和当前归属。正式版的 `has-preprint` 和预印本的 `is-preprint-of` 可触发对所指 DOI 的定向精查。精查与反查各自记录覆盖。已经关联预印本后仍接受新声明，默认不再主动反查。
@@ -443,6 +464,7 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 | `--reverse` | Crossref 正式 DOI 反查 |
 | `--openalex-doi` | OpenAlex 按自身 DOI 查 Work |
 | `--work-id` | OpenAlex 按已关联的 Work ID 精查 |
+| `--biorxiv`、`--medrxiv` | 按已确认或有可靠线索的平台刷新预印本自身 DOI 的全部修订 |
 | `--arxiv` | arXiv 裸号刷新最新版，附 `vN` 重查已有对应精查覆盖的修订 |
 | `--pmlr` | PMLR 按已确认的文章键或规范文章 URL 精查 |
 

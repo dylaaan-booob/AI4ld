@@ -2,7 +2,7 @@
 use super::{Evidence, Identifier, IdentityConflict, Library, RecordMatch};
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, arxiv, crossref, openalex, opencitations, pages, pmlr},
+    provider::{Coordinator, Wait, arxiv, crossref, openalex, opencitations, pages, pmlr, rxiv},
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -30,6 +30,11 @@ pub enum Query {
     #[serde(rename = "openalex_keyword")]
     OpenAlexKeyword(Box<openalex::Keyword>),
     ArxivKeyword(Box<arxiv::Keyword>),
+    RxivInterval(rxiv::Interval),
+    RxivExact {
+        server: rxiv::Server,
+        doi: Vec<String>,
+    },
     ArxivExact {
         id: Vec<String>,
     },
@@ -107,6 +112,8 @@ pub struct Summary {
     pub started_at_ms: u64,
     pub finished_at_ms: Option<u64>,
     pub retrieved: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub included: Option<u64>,
     pub relations: u64,
     pub unresolved_relations: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -273,6 +280,7 @@ impl Library {
             started_at_ms: now(),
             finished_at_ms: None,
             retrieved: 0,
+            included: matches!(&query, Query::RxivInterval(_)).then_some(0),
             relations: 0,
             unresolved_relations: 0,
             valid: 0,
@@ -592,12 +600,98 @@ impl Library {
     }
 }
 
+fn classify(
+    db: &Connection,
+    summary: &mut Summary,
+    original: &HashMap<Identifier, Uuid>,
+    before: &mut HashMap<Uuid, super::Paper>,
+    result: &mut SearchResult,
+    evidence: &Evidence,
+    conflict: Option<IdentityConflict>,
+) -> rusqlite::Result<()> {
+    let ids = evidence.with_publication(|record| record.identifiers());
+    let current = if let Some(conflict) = conflict {
+        RecordMatch::Conflict(conflict)
+    } else {
+        resolve(db, evidence)?
+    };
+    let stale = std::iter::once(evidence)
+        .chain(&evidence.linked_preprints)
+        .flat_map(|e| e.with_publication(|r| r.identifiers()))
+        .filter_map(|key| original.get(&key))
+        .any(|id| !matches!(&current,RecordMatch::Matched(p) if *id==p.paper_id));
+    let mut paper = None;
+    match current {
+        RecordMatch::Matched(_) | RecordMatch::Unmatched(_) if stale => {
+            result.conflict = Some(IdentityConflict {
+                reason: super::ConflictReason::TargetMismatch,
+                owners: ids
+                    .iter()
+                    .map(|key| Ok((key.clone(), super::owner(db, key)?)))
+                    .collect::<rusqlite::Result<_>>()?,
+            });
+        }
+        RecordMatch::Matched(p) => paper = Some(p),
+        RecordMatch::Conflict(conflict) => result.conflict = Some(conflict),
+        _ => (),
+    }
+    let (candidate, first, conflict) = discover(
+        db,
+        summary.session_id,
+        result.result_id,
+        &ids,
+        paper.as_ref().map(|p| p.paper_id),
+        result.conflict.is_none().then_some(evidence),
+        None,
+    )?;
+    result.conflict = result.conflict.take().or(conflict);
+    if result.conflict.is_none() && !ids.is_empty() {
+        summary.confirmed += 1;
+        if let Some(paper) = paper {
+            match evidence.apply_to(db, &paper)? {
+                super::Admission::Conflict(c) => {
+                    result.conflict = Some(c);
+                    summary.confirmed -= 1;
+                }
+                super::Admission::InsufficientEvidence => (),
+                _ => {
+                    result.paper_id = Some(paper.paper_id);
+                    before.entry(paper.paper_id).or_insert(paper);
+                }
+            }
+        }
+    }
+    result.candidate_id = Some(candidate);
+    result.first = first;
+    summary.new_candidates += u64::from(first);
+
+    Ok(())
+}
+
+mod interval;
+
+// Check the union of declarations against the live owners before any
+// revision can add an alias. Actual writes always use individual observations.
+pub(super) fn revision_conflict(
+    db: &Connection,
+    record: &Evidence,
+    targets: impl IntoIterator<Item = String>,
+) -> rusqlite::Result<Option<IdentityConflict>> {
+    let mut combined = record.clone();
+    combined.published_dois = targets.into_iter().collect();
+    match resolve(db, &combined)? {
+        RecordMatch::Conflict(conflict) => Ok(Some(conflict)),
+        _ => Ok(None),
+    }
+}
+
 fn save_page(
     db: &Connection,
     summary: &mut Summary,
     page: &pages::Page,
     original: &HashMap<Identifier, Uuid>,
     relations: &mut [pages::RelationRow<'_>],
+    mut revisions: Option<&mut interval::Revisions>,
 ) -> rusqlite::Result<HashMap<Uuid, super::Paper>> {
     let mut before = HashMap::new();
     let plain = relations.is_empty();
@@ -631,61 +725,36 @@ fn save_page(
             relation.result_id = Some(result.result_id);
         } else {
             summary.retrieved += 1;
+            if let Some(included) = &mut summary.included {
+                *included += 1;
+            }
         }
         if let Some(evidence) = &row.evidence {
             summary.valid += 1;
-            let ids = evidence.with_publication(|record| record.identifiers());
-            let current = resolve(db, evidence)?;
-            let stale = std::iter::once(evidence)
-                .chain(&evidence.linked_preprints)
-                .flat_map(|e| e.with_publication(|r| r.identifiers()))
-                .filter_map(|key| original.get(&key))
-                .any(|id| !matches!(&current,RecordMatch::Matched(p) if *id==p.paper_id));
-            let mut paper = None;
-            match current {
-                RecordMatch::Matched(_) | RecordMatch::Unmatched(_) if stale => {
-                    result.conflict = Some(IdentityConflict {
-                        reason: super::ConflictReason::TargetMismatch,
-                        owners: ids
-                            .iter()
-                            .map(|key| Ok((key.clone(), super::owner(db, key)?)))
-                            .collect::<rusqlite::Result<_>>()?,
-                    });
-                }
-                RecordMatch::Matched(p) => paper = Some(p),
-                RecordMatch::Conflict(conflict) => result.conflict = Some(conflict),
-                _ => (),
-            }
-            let (candidate, first, conflict) = discover(
-                db,
-                summary.session_id,
-                result.result_id,
-                &ids,
-                paper.as_ref().map(|p| p.paper_id),
-                result.conflict.is_none().then_some(evidence),
-                None,
-            )?;
-            result.conflict = result.conflict.or(conflict);
-            if result.conflict.is_none() && !ids.is_empty() {
-                summary.confirmed += 1;
-                if let Some(paper) = paper {
-                    match evidence.apply_to(db, &paper)? {
-                        super::Admission::Conflict(c) => {
-                            result.conflict = Some(c);
-                            summary.confirmed -= 1;
-                        }
-                        super::Admission::InsufficientEvidence => (),
-                        _ => {
-                            result.paper_id = Some(paper.paper_id);
-                            before.entry(paper.paper_id).or_insert(paper);
-                        }
-                    }
-                }
-            }
-            result.candidate_id = Some(candidate);
             result.title = evidence.title.clone();
-            result.first = first;
-            summary.new_candidates += u64::from(first);
+            if let Some(revisions) = revisions.as_deref_mut() {
+                revisions.retain(result.result_id, evidence);
+            } else {
+                let conflict = if evidence.discovery.rxiv.is_some() && page.rows.len() > 1 {
+                    let targets = page
+                        .rows
+                        .iter()
+                        .filter_map(|r| r.evidence.as_ref())
+                        .flat_map(|r| r.published_dois.iter().cloned());
+                    revision_conflict(db, evidence, targets)?
+                } else {
+                    None
+                };
+                classify(
+                    db,
+                    summary,
+                    original,
+                    &mut before,
+                    &mut result,
+                    evidence,
+                    conflict,
+                )?;
+            }
         }
         db.execute(
             "INSERT INTO search_results
@@ -717,6 +786,11 @@ fn save_page(
         )?;
         summary.retrieved = summary.relations;
     }
+    update_counts(db, summary)?;
+    Ok(before)
+}
+
+fn update_counts(db: &Connection, summary: &mut Summary) -> rusqlite::Result<()> {
     (summary.matched_papers, summary.distinct_candidates) = db.query_row(
         "SELECT count(DISTINCT paper_id), count(DISTINCT candidate_id)
          FROM search_results WHERE search_id=?1",
@@ -727,7 +801,7 @@ fn save_page(
         "UPDATE searches SET summary=?2 WHERE search_id=?1",
         params![summary.search_id, encode(summary)?],
     )?;
-    Ok(before)
+    Ok(())
 }
 
 fn discover(
@@ -884,6 +958,8 @@ fn save_group(
 pub(crate) enum Plan {
     Keyword(openalex::KeywordPlan),
     ArxivKeyword(arxiv::KeywordPlan),
+    RxivInterval(rxiv::Interval),
+    Rxiv(rxiv::Exact),
     Arxiv(arxiv::Exact),
     Pmlr(pmlr::Exact),
     Crossref(crossref::Exact),
@@ -895,9 +971,12 @@ pub(crate) enum Plan {
 impl Plan {
     fn identities(&self) -> Box<dyn Iterator<Item = Identifier> + '_> {
         match self {
+            Self::Rxiv(q) => Box::new(q.identities()),
             Self::Arxiv(q) => Box::new(q.identities()),
             Self::Pmlr(q) => Box::new(q.identities()),
-            Self::Keyword(_) | Self::ArxivKeyword(_) => Box::new(std::iter::empty()),
+            Self::RxivInterval(_) | Self::Keyword(_) | Self::ArxivKeyword(_) => {
+                Box::new(std::iter::empty())
+            }
             Self::Crossref(q) => Box::new(q.groups().flatten().cloned().map(Identifier::Doi)),
             Self::OpenAlex(q) => Box::new(q.dois().cloned().map(Identifier::Doi)),
             Self::Relations(_) | Self::OpenCitations(_) => Box::new(std::iter::empty()),
@@ -908,6 +987,7 @@ impl Plan {
 impl Query {
     fn kind(&self) -> &'static str {
         match self {
+            Self::RxivInterval(_) => "interval",
             Self::OpenAlexKeyword(_) | Self::ArxivKeyword(_) => "keyword",
             Self::OpenAlexCitation { .. } | Self::OpenCitationsCitation { .. } => "citation",
             Self::OpenAlexRelated { .. } => "related",
@@ -917,6 +997,8 @@ impl Query {
 
     fn provider(&self) -> &'static str {
         match self {
+            Self::RxivInterval(q) => q.server.name(),
+            Self::RxivExact { server, .. } => server.name(),
             Self::ArxivExact { .. } | Self::ArxivKeyword(_) => "arxiv",
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
@@ -934,6 +1016,8 @@ impl Query {
                 return q.plan(scope).map(Plan::Keyword);
             }
             Self::ArxivKeyword(q) => return q.plan().map(Plan::ArxivKeyword),
+            Self::RxivInterval(q) => return q.checked().map(Plan::RxivInterval),
+            Self::RxivExact { server, doi } => rxiv::Exact::new(*server, doi).map(Plan::Rxiv),
             Self::ArxivExact { id } => arxiv::Exact::new(id).map(Plan::Arxiv),
             Self::PmlrExact { article } => pmlr::Exact::new(article).map(Plan::Pmlr),
             Self::CrossrefExact { doi } => crossref::Exact::new(doi).map(Plan::Crossref),
@@ -1061,6 +1145,36 @@ impl Execution<'_> {
             }
         };
         let mut handoffs = tokio::task::JoinSet::new();
+        let mut deliver =
+            |tx: rusqlite::Transaction<'_>, before: HashMap<Uuid, super::Paper>| -> Result<()> {
+                let mut pending = vec![];
+                for (id, prior) in before {
+                    let after = super::read_paper(&tx, id).map_err(|e| library.problem(e))?;
+                    if let Some(item) = library.record_increment(&tx, Some(&prior), &after)? {
+                        pending.push(item);
+                    }
+                }
+                tx.commit().map_err(|e| library.problem(e))?;
+                // Keep delivery alive even when the session disappears on a later page.
+                if !pending.is_empty() {
+                    let lib = Library {
+                        path: library.path.clone(),
+                    };
+                    handoffs.spawn(async move {
+                        let mut failure = None;
+                        for item in pending {
+                            let id = item.completion_id;
+                            if lib.handoff(item).await.is_err() {
+                                failure.get_or_insert(id);
+                            }
+                        }
+                        failure
+                    });
+                }
+                Ok(())
+            };
+        let mut revisions =
+            matches!(exact, Plan::RxivInterval(_)).then(interval::Revisions::default);
         let mut commit = |page: &pages::Page,
                           group: &pages::Group,
                           relations: &mut [pages::RelationRow<'_>]| {
@@ -1068,43 +1182,21 @@ impl Execution<'_> {
                 rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
                     .map_err(|e| library.problem(e))?;
             check(&tx)?;
-            if !relations.is_empty() {
+            if !relations.is_empty() || summary.included.is_some() {
                 summary.limited |= group.limited;
             }
-            let before = save_page(&tx, summary, page, &original, relations)
+            let before = save_page(&tx, summary, page, &original, relations, revisions.as_mut())
                 .map_err(|e| library.problem(e))?;
             save_group(&tx, search_id, page.group, group).map_err(|e| library.problem(e))?;
-            let mut pending = vec![];
-            for (id, prior) in before {
-                let after = super::read_paper(&tx, id).map_err(|e| library.problem(e))?;
-                if let Some(item) = library.record_increment(&tx, Some(&prior), &after)? {
-                    pending.push(item);
-                }
-            }
-            tx.commit().map_err(|e| library.problem(e))?;
-            // Keep delivery alive even when the session disappears on a later page.
-            if !pending.is_empty() {
-                let lib = Library {
-                    path: library.path.clone(),
-                };
-                handoffs.spawn(async move {
-                    let mut failure = None;
-                    for item in pending {
-                        let id = item.completion_id;
-                        if lib.handoff(item).await.is_err() {
-                            failure.get_or_insert(id);
-                        }
-                    }
-                    failure
-                });
-            }
-            Ok(())
+            deliver(tx, before)
         };
         let fetch = async {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::ArxivKeyword(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::RxivInterval(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::Rxiv(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Arxiv(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Pmlr(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Crossref(q) => q.fetch_progress(client, wait, emit).await,
@@ -1113,10 +1205,20 @@ impl Execution<'_> {
                 Plan::Relations(q) => q.fetch(client, wait, &mut commit).await,
             }
         };
-        let groups = tokio::select! {
+        let mut groups = tokio::select! {
             error = watch_deletion => Err(error),
             fetched = fetch => fetched,
         };
+        if let (Some(revisions), Ok(groups)) = (revisions, &mut groups) {
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| library.problem(e))?;
+            check(&tx)?;
+            let before = revisions
+                .classify(&tx, summary, &original, &mut groups[0])
+                .map_err(|e| library.problem(e))?;
+            deliver(tx, before)?;
+        }
         while let Some(done) = handoffs.join_next().await {
             if let Some(id) = done.map_err(|e| library.problem(e))? {
                 summary.first_delivery_problem.get_or_insert(id);
@@ -1134,8 +1236,10 @@ impl Execution<'_> {
         } else if summary.first_problem.is_none() {
             State::Completed
         } else if summary.valid > 0
-            || (matches!(summary.kind.as_str(), "citation" | "related" | "keyword")
-                && summary.retrieved > 0)
+            || (matches!(
+                summary.kind.as_str(),
+                "citation" | "related" | "keyword" | "interval"
+            ) && summary.retrieved > 0)
             || groups
                 .iter()
                 .any(|g| g.observed_at > 0 && g.problems.is_empty())

@@ -36,6 +36,8 @@ pub enum Failure {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    RxivInterval(rxiv::Interval, u64),
+    RxivExact(rxiv::Server, String),
     ArxivExact(String),
     ArxivKeyword(Vec<(String, String)>),
     PmlrArticle(String),
@@ -103,7 +105,9 @@ impl Coordinator {
             .try_acquire()
             .map_err(|_| Failure::LocalResource)?;
         let access = match request {
-            Request::PmlrArticle(_)
+            Request::RxivInterval(..)
+            | Request::RxivExact(..)
+            | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
             | Request::ArxivKeyword(_) => Credentials::default(),
@@ -178,6 +182,26 @@ impl Shared {
         request: &Request,
         access: &Credentials,
     ) -> Result<reqwest::Request, Failure> {
+        if let Request::RxivInterval(range, cursor) = request {
+            return self
+                .client
+                .get(range.url(*cursor)?)
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
+        if let Request::RxivExact(server, doi) = request {
+            let doi = rxiv::native_doi(doi).ok_or(Failure::InvalidRequest)?;
+            return self
+                .client
+                .get(format!(
+                    "https://api.biorxiv.org/details/{}/{doi}/na/json",
+                    server.name()
+                ))
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
         if matches!(request, Request::ArxivExact(_) | Request::ArxivKeyword(_)) {
             let mut url = Url::parse("https://export.arxiv.org/api/query").unwrap();
             match request {
@@ -243,7 +267,9 @@ impl Shared {
         })
         .unwrap();
         match request {
-            Request::PmlrArticle(_)
+            Request::RxivInterval(..)
+            | Request::RxivExact(..)
+            | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
             | Request::ArxivKeyword(_) => {
@@ -396,6 +422,7 @@ pub mod openalex;
 pub mod opencitations;
 pub mod pages;
 pub(crate) mod pmlr;
+pub mod rxiv;
 #[cfg(test)]
 mod tests;
 
@@ -595,4 +622,36 @@ pub fn conference_sample(app: &std::path::Path, session: uuid::Uuid, verify: boo
                 assert_eq!(done.unwrap(), None);
             });
     }
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn rxiv_sample(app: &std::path::Path, session: uuid::Uuid, exact: bool) -> uuid::Uuid {
+    use crate::library::search::Query;
+    let server = rxiv::Server::Biorxiv;
+    let doi = "10.1101/339747";
+    let early = serde_json::json!({"server":"bioRxiv","doi":doi,"date":"2018-01-21","version":"1","category":"cell biology","authors":"Doe, Jane","title":"Early","published":"NA"});
+    let (query, body) = if exact {
+        (
+            Query::RxivExact {
+                server,
+                doi: vec![doi.into()],
+            },
+            serde_json::json!({"messages":[{"status":"ok","category":"all"}],"collection":[early,{"server":"bioRxiv","doi":doi,"date":"2019-02-07","version":"2","category":"cell biology","title":"Revised","authors":"Doe, Jane","published":"10.1234/example"}]}),
+        )
+    } else {
+        (
+            Query::RxivInterval(rxiv::Interval {
+                server,
+                from: "2018-01-01".into(),
+                to: "2018-01-21".into(),
+                category: Some("cell_biology".into()),
+                limit: None,
+            }),
+            serde_json::json!({"messages":[{"status":"ok","interval":"2018-01-01:2018-01-21","category":"cell biology","count":1,"total":"1","cursor":0}],"collection":[early]}),
+        )
+    };
+    delayed_sample(app, session, query, body.to_string().as_bytes(), || {})
+        .unwrap()
+        .search_id
 }

@@ -308,6 +308,12 @@ Options:
       --arxiv <ID>...
           用 arXiv 裸号刷新最新版，或附 vN 重查已精查的修订
 
+      --biorxiv <DOI>...
+          按已核实的 bioRxiv 平台线索和自身 DOI 刷新全部修订
+
+      --medrxiv <DOI>...
+          按已核实的 medRxiv 平台线索和自身 DOI 刷新全部修订
+
       --work-id <WORK_ID>...
           精查已关联的 OpenAlex Work
 
@@ -488,6 +494,7 @@ Commands:
   guide       查看各提供方可用的查询条件、范围和限制
   session     管理本机跨项目的文献调查
   keyword     按出版范围检索 OpenAlex Works，或按原生表达式、类别和提交日期检索 arXiv
+  interval    按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
   exact       精查一个或多个 DOI、OpenAlex Work ID、arXiv 预印本或 PMLR 文章，不应用关注来源范围
   citation    查询 OpenAlex 或 OpenCitations 引用关系。OpenCitations 仅记录关系，端点可另行精查
   related     查询 OpenAlex 相关 Works，仅表示相似性
@@ -714,6 +721,45 @@ Options:
           Print help
 ```
 
+## `ai4ld search interval`
+
+```text
+按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
+
+Usage: ai4ld search interval [OPTIONS] --provider <PROVIDER> --from <YYYY-MM-DD> --to <YYYY-MM-DD> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: biorxiv, medrxiv]
+
+      --from <YYYY-MM-DD>
+
+
+      --to <YYYY-MM-DD>
+
+
+      --category <CATEGORY>
+          单个原生类别，空格可以写成下划线。省略时检索全部类别
+
+      --limit <LIMIT>
+          按原始行截取。retrieved 包括末页超额行，included 为纳入的原始行数
+
+      --background
+          后台执行，接管后返回 search_id
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld search exact`
 
 ```text
@@ -732,7 +778,7 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: arxiv, pmlr, crossref, openalex]
+          [possible values: biorxiv, medrxiv, arxiv, pmlr, crossref, openalex]
 
       --id <ID>...
           仅 arXiv，接受新旧编号、arXiv: 前缀或摘要页 URL。裸号取最新版，附 vN 指定修订
@@ -741,7 +787,7 @@ Options:
           仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a
 
       --doi <DOI>...
-          Crossref 或 OpenAlex 的 DOI
+          Crossref、OpenAlex 或指定 bioRxiv、medRxiv 平台的自身 DOI。预印本按 DOI 查全部修订
 
       --work-id <WORK_ID>...
           仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
@@ -1636,6 +1682,12 @@ Options:
 
       --arxiv [<ARXIV>...]
           arXiv 关注类别，例如 cs.LG。检索时用 --category 显式选择
+
+      --biorxiv [<BIORXIV>...]
+          bioRxiv 关注类别，例如 cell_biology。区间检索时用 --category 显式选择
+
+      --medrxiv [<MEDRXIV>...]
+          medRxiv 关注类别，例如 cardiovascular_medicine。区间检索时用 --category 显式选择
 
   -h, --help
           Print help

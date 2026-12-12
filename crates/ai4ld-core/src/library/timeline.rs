@@ -133,11 +133,15 @@ fn assess(
     // Atom published is a statement about the initial posting, even when
     // the entry itself describes a later revision. An old citation fetched
     // today must not override a correction from a newer revision.
-    let atom_date = |fact: &DateFact| {
-        if fact.source.provider != "arxiv" || !fact.event.native {
+    let revision_date = |fact: &DateFact| {
+        if !fact.event.native {
             return None;
         }
-        let v = super::arxiv_id(&fact.source.record_id)?.1?;
+        let v = match fact.source.provider.as_str() {
+            "arxiv" => super::arxiv_id(&fact.source.record_id)?.1?,
+            "medrxiv" | "biorxiv" => fact.event.revision?,
+            _ => return None,
+        };
         let key = if first_posting(&fact.event) {
             None
         } else if later_revision(&fact.event) {
@@ -149,14 +153,14 @@ fn assess(
     };
     let mut latest = std::collections::HashMap::new();
     for (i, fact) in facts.iter().enumerate() {
-        if let Some((key, v)) = atom_date(fact) {
+        if let Some((key, v)) = revision_date(fact) {
             let rank = (v, fact.source.observed_at, i);
             let best = latest.entry(key).or_insert(rank);
             *best = (*best).max(rank);
         }
     }
     let superseded = |index: usize, fact: &DateFact| {
-        atom_date(fact)
+        revision_date(fact)
             .and_then(|(k, _)| latest.get(&k))
             .is_some_and(|(_, _, winner)| {
                 *winner != index && facts[*winner].event.date != fact.event.date

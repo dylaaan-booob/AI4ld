@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, arxiv, crossref, openalex, pmlr},
+    provider::{Coordinator, Wait, arxiv, crossref, openalex, pmlr, rxiv},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,10 @@ pub struct Refresh {
     pub pmlr: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arxiv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub biorxiv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub medrxiv: Vec<String>,
 }
 
 impl Refresh {
@@ -65,6 +69,8 @@ impl Refresh {
 
     fn selectors(&self) -> impl Iterator<Item = (&str, String, Option<LookupTarget>)> {
         [
+            ("biorxiv", "exact", &self.biorxiv),
+            ("medrxiv", "exact", &self.medrxiv),
             ("crossref", "exact", &self.doi),
             ("crossref", "reverse", &self.reverse),
             ("openalex", "exact", &self.openalex_doi),
@@ -299,6 +305,17 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
     }
     for draft in &p.preprints {
         for key in &draft.direct_identifiers {
+            if let Identifier::Doi(doi) = key
+                && let Some(server) = rxiv::platform(draft, doi)
+            {
+                add(
+                    &draft.primary_identity,
+                    &draft.bibliography,
+                    server.name(),
+                    "exact",
+                    LookupTarget::Direct(key.clone()),
+                );
+            }
             if matches!(key, Identifier::Arxiv(_)) {
                 add(
                     &draft.primary_identity,
@@ -678,6 +695,9 @@ impl Library {
             let mut disputed = std::collections::HashSet::new();
             let mut collect = |page: &crossref::Page| {
                 for row in &page.rows {
+                    if row.problem == Some(crossref::Problem::CompetingPublication) {
+                        continue;
+                    }
                     if target.purpose == "reverse"
                         && matches!(
                             row.problem,
@@ -725,6 +745,14 @@ impl Library {
                 LookupTarget::Direct(Identifier::Pmlr(key)) => {
                     pmlr::Exact::new(std::slice::from_ref(key))
                         .map_err(|_| self.problem("无效 PMLR 文章键"))?
+                        .fetch_progress(client, wait.clone(), |page, _| collect(page))
+                        .await?
+                }
+                LookupTarget::Direct(Identifier::Doi(doi))
+                    if let Some(server) = rxiv::Server::from_name(&target.provider) =>
+                {
+                    rxiv::Exact::new(server, std::slice::from_ref(doi))
+                        .map_err(|_| self.problem("无效预印本 DOI"))?
                         .fetch_progress(client, wait.clone(), |page, _| collect(page))
                         .await?
                 }
@@ -796,6 +824,21 @@ impl Library {
                     .into_iter()
                     .find(|(t, _)| t.same_probe(&attempt.target))
             {
+                if let Some(first) = records.first()
+                    && first.discovery.rxiv.is_some()
+                    && records.len() > 1
+                    && let Some(conflict) = super::search::revision_conflict(
+                        &tx,
+                        first,
+                        records
+                            .iter()
+                            .flat_map(|e| e.published_dois.iter().cloned()),
+                    )
+                    .map_err(|e| self.problem(e))?
+                {
+                    attempt.reject(Problem::Conflict(conflict));
+                    records.clear();
+                }
                 for record in records {
                     if disputed.contains(&record.doi) {
                         continue;

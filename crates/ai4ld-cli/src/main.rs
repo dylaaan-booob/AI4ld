@@ -97,6 +97,12 @@ enum Library {
         /// 用 arXiv 裸号刷新最新版，或附 vN 重查已精查的修订
         #[arg(long,num_args=1..,value_name="ID")]
         arxiv: Vec<String>,
+        /// 按已核实的 bioRxiv 平台线索和自身 DOI 刷新全部修订
+        #[arg(long,num_args=1..,value_name="DOI")]
+        biorxiv: Vec<String>,
+        /// 按已核实的 medRxiv 平台线索和自身 DOI 刷新全部修订
+        #[arg(long,num_args=1..,value_name="DOI")]
+        medrxiv: Vec<String>,
         /// 精查已关联的 OpenAlex Work
         #[arg(long,num_args=1..)]
         work_id: Vec<String>,
@@ -185,7 +191,7 @@ enum Sources {
     /// 替换指定的列表，选项后不提供值表示清空该列表
     Set {
         /// 期刊的 ISSN 或 eISSN
-        #[arg(long,num_args=0..,required_unless_present_any=["conference","arxiv"])]
+        #[arg(long,num_args=0..,required_unless_present_any=["conference","arxiv","biorxiv","medrxiv"])]
         issn: Option<Vec<String>>,
         /// 会议的 OpenAlex Source ID
         #[arg(long,num_args=0..)]
@@ -193,6 +199,12 @@ enum Sources {
         /// arXiv 关注类别，例如 cs.LG。检索时用 --category 显式选择
         #[arg(long,num_args=0..)]
         arxiv: Option<Vec<String>>,
+        /// bioRxiv 关注类别，例如 cell_biology。区间检索时用 --category 显式选择
+        #[arg(long,num_args=0..)]
+        biorxiv: Option<Vec<String>>,
+        /// medRxiv 关注类别，例如 cardiovascular_medicine。区间检索时用 --category 显式选择
+        #[arg(long,num_args=0..)]
+        medrxiv: Option<Vec<String>>,
     },
 }
 
@@ -260,6 +272,8 @@ fn main() -> ExitCode {
                     openalex_doi,
                     pmlr,
                     arxiv,
+                    biorxiv,
+                    medrxiv,
                     work_id,
                     wait,
                 } => print_value(library.and_then(|_| {
@@ -272,6 +286,8 @@ fn main() -> ExitCode {
                                 openalex_doi,
                                 pmlr,
                                 arxiv,
+                                biorxiv,
+                                medrxiv,
                                 work_id,
                             },
                         ),
@@ -355,8 +371,12 @@ fn main() -> ExitCode {
                     issn,
                     conference,
                     arxiv,
+                    biorxiv,
+                    medrxiv,
                 }) => {
-                    return print_value(core::set_sources(issn, conference, arxiv));
+                    return print_value(core::set_sources(
+                        issn, conference, arxiv, biorxiv, medrxiv,
+                    ));
                 }
                 Config::Provider(command) => return print_value(command.execute()),
                 Config::Get {

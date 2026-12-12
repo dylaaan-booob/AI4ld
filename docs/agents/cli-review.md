@@ -19,11 +19,21 @@ scripts/review-cli "$sha" --case offline_select_shares_uuid_and_completion_acros
 ```
 
 - 省略参数或传 `--offline` 运行默认组。Cargo 会列出忽略的用例。
-- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref、OpenCitations、arXiv 或 PMLR。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
+- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref、OpenCitations、arXiv、PMLR、bioRxiv 或 medRxiv。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
 - `--stress` 单独运行 Run ID 并发压力用例。在线和压力组均不进入默认 CI。
 - `--case` 按 libtest 完整名称精确运行，包括被忽略的用例。名称不存在时返回用法错误。指定联网或压力用例会实际运行它。
 
 按输出中的提交 SHA、测试目标和名称记录结果，区分通过、失败、忽略和未被选中的用例。测试失败后仍执行后续组，最终返回非零。脚本不重试。联网失败时保留原查询与原因，明确区分原用例复测和更换样本的对照结果。若另行使用获授权的访问配置，通过隔离 HOME 中的正式配置命令从标准输入设置，避免记录含邮箱的配置回执，结束后清理临时环境。
+
+### bioRxiv 与 medRxiv 验收
+
+```sh
+scripts/review-cli "$sha" --case rxiv_guide_configuration_and_invalid_combinations_stay_local \
+  --case offline_rxiv_interval_exact_and_promotion_keep_the_note_and_revision_history \
+  --case online_rxiv_biorxiv_interval_and_medrxiv_exact
+```
+
+前两例离线核对命令、范围配置、真实 IPC 后台结局，以及受控区间和 Exact 写入后跨进程选入、晋升、笔记和首次公开日期。预置服务冷却验证补全交付及定向刷新失败。在线例匿名按 bioRxiv 2025-03-21 至 03-28 的 `cell_biology` 取前两行，再向 medRxiv 精查 `10.1101/2020.09.09.20191205`，核实修订和正式声明。两站共享同一主机，请串行运行。`cargo test --locked -p ai4ld-core --lib '::rxiv'` 另核对受控分页、跨页竞争声明、修订书目、自动补全、请求共享、单订阅取消和跨重启冷却。
 
 ### arXiv 验收
 

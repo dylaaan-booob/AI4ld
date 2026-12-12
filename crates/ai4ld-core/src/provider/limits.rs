@@ -19,6 +19,15 @@ fn interval(rate: u32) -> Duration {
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
+        // Both servers share api.biorxiv.org. Local courtesy rate.
+        if matches!(request, Request::RxivInterval(..) | Request::RxivExact(..)) {
+            return Self {
+                service: "rxiv-service",
+                pool: "rxiv".into(),
+                rates: vec![("rxiv".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
         // https://info.arxiv.org/help/api/tou.html — all legacy API traffic.
         if matches!(request, Request::ArxivExact(_) | Request::ArxivKeyword(_)) {
             return Self {
