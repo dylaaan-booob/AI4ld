@@ -15,12 +15,16 @@ pub enum Search {
     Session(Session),
     /// 按指定出版范围检索 OpenAlex Works
     Keyword(Box<KeywordArgs>),
-    /// 精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
+    /// 精查一个或多个 DOI、OpenAlex Work ID 或 PMLR 文章，不应用关注来源范围
     Exact {
         session_id: Uuid,
         #[arg(long, value_enum)]
         provider: Provider,
-        #[arg(long,required_unless_present="work_id",num_args=1..)]
+        /// 仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a
+        #[arg(long,num_args=1..,conflicts_with_all=["doi","work_id"])]
+        article: Vec<String>,
+        /// Crossref 或 OpenAlex 的 DOI
+        #[arg(long,required_unless_present_any=["work_id","article"],num_args=1..)]
         doi: Vec<String>,
         /// 仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
         #[arg(long,num_args=1..)]
@@ -142,6 +146,7 @@ pub enum Session {
 
 #[derive(Clone, clap::ValueEnum)]
 pub enum Provider {
+    Pmlr,
     Crossref,
     #[value(name = "openalex")]
     OpenAlex,
@@ -322,14 +327,30 @@ impl Search {
                     "scope":"按单个种子读取 OpenAlex related_works，不限制出版来源",
                     "execution":"默认同步，取得全部推荐。--limit 按原始顺序限制关系数，用 search relations 核对端点",
                     "limitations":"最多 10 个相似 Work。相似性不能证明引用或版本关系"
+                },{
+                    "provider":"pmlr","kind":"exact","required":["article"],
+                    "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",
+                    "scope":"接受 PMLR 文章键或规范文章 URL，按首次出现顺序去重，不限制出版来源",
+                    "execution":"公开 HTML，无需凭据。默认同步逐篇核查，--background 在接管后返回 search_id",
+                    "limitations":"无 DOI 也可选入。OpenAlex 无直接身份的会议候选有文章线索时，select 按需核验。地址、书目信息或 DOI 矛盾及未核实的 404 均不能确认覆盖"
+
                 }])
             })),
             Self::Keyword(args) => print_result(library.and_then(|_| args.execute())),
             Self::Exact {
                 session_id,
-                provider, work_id, doi, background,
+                provider, work_id, doi, article, background,
             } => {
                 let query = match provider {
+                    Provider::Pmlr if !article.is_empty()=>Query::PmlrExact{article},
+                    Provider::Pmlr => {
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "PMLR 仅支持 --article").exit()
+                    }
+                    _ if !article.is_empty()=>{
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "--article 仅适用于 PMLR").exit()
+                    }
                     Provider::Crossref if !work_id.is_empty() => {
                         use clap::CommandFactory;
                         crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "Crossref 仅支持 --doi").exit()

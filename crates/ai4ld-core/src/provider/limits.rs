@@ -15,6 +15,15 @@ pub(super) struct Scope {
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
+        // Public proceedings pages. Local courtesy limit, shared across all callers.
+        if matches!(request, Request::PmlrArticle(_)) {
+            return Self {
+                service: "pmlr-service",
+                pool: "pmlr".into(),
+                rates: vec![("pmlr".into(), 1)],
+                concurrent: 1,
+            };
+        }
         // https://help.openalex.org/api/authentication/#rate-limits
         if matches!(
             request,
@@ -196,7 +205,7 @@ impl Limits {
                 return Err(Failure::ServiceLimit);
             }
         }
-        if scope.service == "openalex-service" {
+        if scope.service != "crossref-service" {
             return Ok(());
         }
         let header = |name: &str| reply.headers.get(name).and_then(|v| v.to_str().ok());

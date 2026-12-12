@@ -667,7 +667,7 @@ impl Library {
             .ok_or_else(|| self.missing_search(id))
     }
 
-    /// Only an unresolved discovery clue needs a Work lookup. A verified
+    /// Only unresolved discovery clues need a provider lookup. A verified
     /// publication is retained separately from the original SearchResult.
     pub async fn verify_candidate(
         &self,
@@ -677,21 +677,39 @@ impl Library {
         wait: Wait,
     ) -> Result<Option<pages::Problem>> {
         let current = self.candidate(id)?;
-        if current.session_id != session || current.doi.is_some() {
+        if current.session_id != session || current.match_status != MatchStatus::CluesOnly {
             return Ok(None);
         }
         let original = self.candidate_evidence(id)?;
         if original.source.provider != "openalex" {
             return Ok(None);
         }
-        let exact = openalex::Exact::new(std::slice::from_ref(&original.source.record_id), &[])
-            .map_err(|_| self.problem("无效的 Work ID"))?
-            .for_candidate(original.source_id.clone());
+        let publisher = pmlr::clue(&original);
+        let owner = publisher
+            .as_ref()
+            .map(|key| self.lookup(key))
+            .transpose()?
+            .flatten()
+            .map(|paper| paper.paper_id);
         let mut hit = None;
-        let lookup = exact.fetch_progress(client, wait, |page, _| {
-            hit = page.rows.first().and_then(|r| r.evidence.clone());
-            Ok(())
-        });
+        let lookup = async {
+            let collect = |page: &pages::Page, _: &pages::Group| {
+                hit = page.rows.first().and_then(|r| r.evidence.clone());
+                Ok(())
+            };
+            if let Some(key) = &publisher {
+                pmlr::Exact::new(std::slice::from_ref(key))
+                    .map_err(|_| self.problem("无效 PMLR 文章键"))?
+                    .fetch_progress(client, wait, collect)
+                    .await
+            } else {
+                openalex::Exact::new(std::slice::from_ref(&original.source.record_id), &[])
+                    .map_err(|_| self.problem("无效的 Work ID"))?
+                    .for_candidate(original.source_id.clone())
+                    .fetch_progress(client, wait, collect)
+                    .await
+            }
+        };
         let deleted = async {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -713,7 +731,13 @@ impl Library {
         {
             return Ok(Some(*problem));
         }
-        let Some(hit) = hit.filter(|e| e.doi.is_some() && same_publication(&original, e)) else {
+        let Some(hit) = hit.filter(|e| {
+            if publisher.is_some() {
+                pmlr::confirms(&original, e)
+            } else {
+                e.doi.is_some() && same_publication(&original, e)
+            }
+        }) else {
             return Ok(groups[0].problems.first().copied());
         };
         let mut db = self
@@ -722,6 +746,12 @@ impl Library {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| self.problem(e))?;
+        if let (Some(key), Some(old)) = (publisher, owner)
+            && library::owner(&tx, &Identifier::Pmlr(key)).map_err(|e| self.problem(e))?
+                != Some(old)
+        {
+            return Ok(Some(pages::Problem::TargetLost));
+        }
         let unchanged=tx.execute(
             "INSERT OR IGNORE INTO candidate_verifications(result_id,evidence)
              SELECT latest_result,?4 FROM candidates
@@ -733,24 +763,27 @@ impl Library {
                 encode(&hit).map_err(|e|self.problem(e))?
             ],
         ).map_err(|e|self.problem(e))?;
-        if unchanged == 1 {
-            let ids = hit.with_publication(|r| r.identifiers());
-            let matched = resolve(&tx, &hit).map_err(|e| self.problem(e))?;
-            let paper = match &matched {
-                RecordMatch::Matched(p) => Some(p.paper_id),
-                _ => None,
-            };
-            discover(
-                &tx,
-                session,
-                current.latest_result,
-                &ids,
-                paper,
-                (!matches!(matched, RecordMatch::Conflict(_))).then_some(&hit),
-                Some(current.candidate_id),
-            )
-            .map_err(|e| self.problem(e))?;
+        if unchanged == 0 {
+            drop(tx);
+            self.session(session)?;
+            return Ok(None);
         }
+        let ids = hit.with_publication(|r| r.identifiers());
+        let matched = resolve(&tx, &hit).map_err(|e| self.problem(e))?;
+        let paper = match &matched {
+            RecordMatch::Matched(p) => Some(p.paper_id),
+            _ => None,
+        };
+        discover(
+            &tx,
+            session,
+            current.latest_result,
+            &ids,
+            paper,
+            (!matches!(matched, RecordMatch::Conflict(_))).then_some(&hit),
+            Some(current.candidate_id),
+        )
+        .map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;
         Ok(None)
     }

@@ -73,3 +73,64 @@ fn show_reopens_a_publisher_record_and_its_verified_arxiv_evidence() {
     let help = sandbox.cli(".", &["library", "show", "--help"]);
     assert!(String::from_utf8(help.stdout).unwrap().contains("PMLR"));
 }
+
+#[test]
+fn pmlr_guide_help_and_invalid_targets_are_local() {
+    let s = Sandbox::new();
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let guide = s.json(".", &["search", "guide"]);
+    assert!(
+        guide
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["provider"] == "pmlr"
+                && q["kind"] == "exact"
+                && q["usage"].as_str().unwrap().contains("--article"))
+    );
+    let help = s.cli(".", &["search", "exact", "--help"]);
+    assert!(String::from_utf8(help.stdout).unwrap().contains("PMLR"));
+    for (provider, flag, key) in [
+        ("pmlr", "--doi", "10.1234/abc"),
+        ("crossref", "--article", "pmlr-v300-hirose26a"),
+        ("openalex", "--article", "pmlr-v300-hirose26a"),
+    ] {
+        s.expect_exit(
+            ".",
+            &[
+                "search",
+                "exact",
+                session,
+                "--provider",
+                provider,
+                flag,
+                key,
+            ],
+            2,
+        );
+    }
+    for key in [
+        "pmlr-v0-a",
+        "https://proceedings.mlr.press/v300/",
+        "https://example.org/v300/hirose26a.html",
+        "https://proceedings.mlr.press/v300/hirose26a.html?token=bad",
+    ] {
+        s.failure(
+            ".",
+            &[
+                "search",
+                "exact",
+                session,
+                "--provider",
+                "pmlr",
+                "--article",
+                "pmlr-v300-hirose26a",
+                key,
+            ],
+            "invalid_query",
+        );
+    }
+    assert_eq!(s.json(".", &["search", "history", session]), json!([]));
+    assert!(!s.path(".ai4ld").exists());
+}

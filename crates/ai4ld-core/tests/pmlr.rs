@@ -2,7 +2,8 @@ use ai4ld_core::library::*;
 
 const KEY: &str = "pmlr-v300-hirose26a";
 const URL: &str = "https://proceedings.mlr.press/v300/hirose26a.html";
-const TITLE: &str = "Mixture Proportion Estimation and Weakly-supervised Kernel Test";
+const TITLE: &str =
+    "Mixture Proportion Estimation and Weakly-supervised Kernel Test for Conditional Independence";
 const AUTHORS: &[&str] = &["Yushi Hirose", "Akito Narahara", "Takafumi Kanamori"];
 const CONFERENCE: &str = "International Conference on Artificial Intelligence and Statistics";
 
@@ -105,7 +106,9 @@ fn draft() -> Publication<'static> {
     Publication {
         preprint: Some(NativePreprint::Arxiv("https://arxiv.org/abs/2604.07191v1")),
         doi: Some("10.48550/arXiv.2604.07191"),
-        title: Some("Mixture proportion estimation and weakly supervised kernel test"),
+        title: Some(
+            "Mixture proportion estimation and weakly supervised kernel test for conditional independence",
+        ),
         authors: AUTHORS,
         ..Default::default()
     }
@@ -216,7 +219,7 @@ const ENTRIES: &[ProceedingsEntry<'static>] = &[
         url: "https://proceedings.mlr.press/v300/other26a.html",
     },
     ProceedingsEntry {
-        title: "Mixture Proportion Estimation and Weakly‐supervised Kernel Test!",
+        title: "Mixture Proportion Estimation and Weakly‐supervised Kernel Test for Conditional Independence!",
         authors: AUTHORS,
         url: URL,
     },

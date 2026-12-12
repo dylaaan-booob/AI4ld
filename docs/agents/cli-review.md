@@ -19,7 +19,7 @@ scripts/review-cli "$sha" --case offline_select_shares_uuid_and_completion_acros
 ```
 
 - 省略参数或传 `--offline` 运行默认组。Cargo 会列出忽略的用例。
-- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex 或 Crossref。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
+- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref 或 PMLR。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
 - `--stress` 单独运行 Run ID 并发压力用例。在线和压力组均不进入默认 CI。
 - `--case` 按 libtest 完整名称精确运行，包括被忽略的用例。名称不存在时返回用法错误。指定联网或压力用例会实际运行它。
 

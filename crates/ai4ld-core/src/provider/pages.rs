@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum TargetKey {
     Doi(String),
     WorkId(String),
+    Pmlr(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -64,6 +65,7 @@ pub struct LocationMatch {
 pub enum Problem {
     Transport(Failure),
     InvalidResponse,
+    TargetLost,
     TotalChanged,
     TotalExceeded,
     NoProgress,
@@ -88,17 +90,19 @@ impl Group {
             .iter()
             .filter(|t| t.status == LookupStatus::Empty)
             .filter_map(|t| {
-                let TargetKey::Doi(doi) = &t.key else {
-                    return None;
+                let (identity, key) = match &t.key {
+                    TargetKey::Doi(value) => (Identifier::Doi(value.clone()), value),
+                    TargetKey::Pmlr(value) => (Identifier::Pmlr(value.clone()), value),
+                    TargetKey::WorkId(_) => return None,
                 };
                 Some(Coverage {
                     source: Observation {
                         provider: self.provider.clone(),
-                        record_id: doi.clone(),
+                        record_id: key.clone(),
                         observed_at: self.observed_at,
                     },
                     lookup: Lookup {
-                        target: LookupTarget::Direct(Identifier::Doi(doi.clone())),
+                        target: LookupTarget::Direct(identity),
                         purpose: "exact".into(),
                         status: t.status,
                     },

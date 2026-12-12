@@ -13,13 +13,13 @@ fn article_url(value: &str) -> Option<String> {
     Some(format!("pmlr-{}-{}", &parts[1], &parts[2]))
 }
 
-fn volume(key: &str) -> Option<&str> {
+pub(crate) fn volume(key: &str) -> Option<&str> {
     static KEY: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^pmlr-v([1-9][0-9]*)-[A-Za-z0-9][A-Za-z0-9_-]*$").unwrap());
     Some(KEY.captures(key)?.get(1)?.as_str())
 }
 
-pub(super) fn lookup(value: &str) -> Option<Identifier> {
+pub(crate) fn lookup(value: &str) -> Option<Identifier> {
     volume(value)
         .map(|_| value.to_owned())
         .or_else(|| article_url(value))
@@ -74,7 +74,7 @@ pub struct ConferenceMatch {
     pub year: u16,
 }
 
-fn normalized(value: &str) -> String {
+pub(crate) fn normalized(value: &str) -> String {
     caseless::default_case_fold_str(&value.nfkc().collect::<String>())
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())

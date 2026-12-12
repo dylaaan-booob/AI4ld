@@ -42,6 +42,7 @@ impl Relations {
             return Err(Failure::InvalidRequest);
         }
         let seed = match seed {
+            TargetKey::Pmlr(_) => None,
             TargetKey::Doi(s) => doi(s).map(TargetKey::Doi),
             TargetKey::WorkId(s) => work_id(s).map(TargetKey::WorkId),
         }
@@ -60,6 +61,7 @@ impl Relations {
         emit: &mut Emit<'_>,
     ) -> crate::Result<Vec<Group>> {
         let target = match &self.seed {
+            TargetKey::Pmlr(_) => unreachable!(),
             TargetKey::WorkId(id) => id.to_owned(),
             TargetKey::Doi(d) => format!("doi:{d}"),
         };

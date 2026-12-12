@@ -302,6 +302,9 @@ Options:
       --openalex-doi <DOI>...
           用 OpenAlex 按 DOI 查 Work
 
+      --pmlr <ARTICLE>...
+          用 PMLR 文章键或规范文章 URL 刷新已确认的正式出版记录
+
       --work-id <WORK_ID>...
           精查已关联的 OpenAlex Work
 
@@ -482,7 +485,7 @@ Commands:
   guide       查看各提供方可用的查询条件、范围和限制
   session     管理本机跨项目的文献调查
   keyword     按指定出版范围检索 OpenAlex Works
-  exact       精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
+  exact       精查一个或多个 DOI、OpenAlex Work ID 或 PMLR 文章，不应用关注来源范围
   citation    查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
   related     查询 OpenAlex 相关 Works，仅表示相似性
   relations   按原始顺序读取关系、原始参考条目和未解析端点
@@ -696,7 +699,7 @@ Options:
 ## `ai4ld search exact`
 
 ```text
-精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
+精查一个或多个 DOI、OpenAlex Work ID 或 PMLR 文章，不应用关注来源范围
 
 Usage: ai4ld search exact [OPTIONS] --provider <PROVIDER> <SESSION_ID>
 
@@ -711,10 +714,13 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: crossref, openalex]
+          [possible values: pmlr, crossref, openalex]
+
+      --article <ARTICLE>...
+          仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a
 
       --doi <DOI>...
-
+          Crossref 或 OpenAlex 的 DOI
 
       --work-id <WORK_ID>...
           仅 OpenAlex，接受 W 编号或 OpenAlex Work URL

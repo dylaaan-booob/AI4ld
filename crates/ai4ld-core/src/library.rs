@@ -16,7 +16,7 @@ mod deletion;
 pub use deletion::*;
 mod metadata;
 pub use metadata::*;
-mod pmlr;
+pub(crate) mod pmlr;
 pub use pmlr::*;
 mod preprint;
 pub use preprint::*;
@@ -59,7 +59,7 @@ pub struct Publication<'a> {
     pub published_dois: &'a [&'a str],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Identifier {
     Doi(String),

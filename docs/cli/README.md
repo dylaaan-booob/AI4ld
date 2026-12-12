@@ -170,10 +170,11 @@ ai4ld search keyword "$session_id" --provider openalex --scope preprint --search
 
 ## 精查与接续调查
 
-`ai4ld search guide` 在本地列出可用查询、必填参数、范围与限制。以下示例使用同一调查的 UUID。每次 `exact` 都向执行服务提交新的检索，默认同步等待，即使该 DOI 在以前的检索中已经命中。等价的在途请求可以共用一次网络访问。
+`ai4ld search guide` 在本地列出可用查询、必填参数、范围与限制。以下示例使用同一调查的 UUID。每次 `exact` 都向执行服务提交新的检索，默认同步等待，即使该目标在以前的检索中已经命中。等价的在途请求可以共用一次网络访问。
 
 ```sh
 ai4ld search guide
+ai4ld search exact "$session_id" --provider pmlr --article pmlr-v300-hirose26a https://proceedings.mlr.press/v80/chen18h.html
 ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373
 ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373 10.1038/nature14539
 ai4ld search exact "$session_id" --provider openalex --work-id W2146292423 W2741809807
@@ -182,6 +183,10 @@ ai4ld search exact "$session_id" --provider openalex --work-id W2146292423 --doi
 ai4ld search history "$session_id"
 ai4ld search show "$search_id"
 ```
+
+PMLR Exact 使用[出版方公开文章页](https://proceedings.mlr.press/v300/hirose26a.html)，无需凭据，不套用期刊范围。只接受 `--article`，可混合完整的 BibTeX 键和规范文章 URL，按区分大小写的文章键去重并依次访问。每篇一组，`targets[].pmlr` 给出规范键，`total` 未知。检索、选入核验与补全共享单个并发请求和每秒一次的本地访问节奏。
+
+核验会比对文章地址、BibTeX 键、出版者、卷、题名、作者顺序、会议及可得的 DOI。核验通过的文章没有 DOI 也可独立收录。`citation_publication_date` 提供出版日期，会议举行日期不作替代。仅保存归属明确的落地页和 PDF 入口。页面矛盾、非预期 HTML、访问失败和未经核实的 404 都保留为失败，未完成项可重试。
 
 Crossref Exact 将输入中的 DOI 规范化并按首次出现顺序去重。任一 DOI 无效时整条查询在联网前报 `invalid_query`。精查不限制出版来源。执行服务按请求大小和原生过滤能力分组，依次读完各组，核对每条记录本身的 DOI。返回顺序可以与输入顺序不同。
 
@@ -237,7 +242,7 @@ ai4ld search candidate "$first"
 
 `match_status` 表示当前匹配情况，取值为 `clues_only`、`unmatched`、`matched` 或 `conflict`。当前匹配的 UUID 见 `paper_id`。删除文献后，历史选入及旧引用仍指向原 UUID。读取和重新发现不会重建文献。再次明确选入时，按当前库中情况复用或新建，旧笔记和旧引用不会迁移。
 
-`select` 在提交每一项时重新核对候选和当前文献库。仅有 OpenAlex Work 线索时，由执行服务按需精查并核对出版位置。内部查证不增加检索历史，也不替代 PMLR 官方核验。新建文献须有可靠直接标识和可用题名。若一项包含多条合格预印本，按首次发现顺序收录，保留各自的书目。
+`select` 在提交每一项时重新核对候选和当前文献库。缺少可靠直接身份的 OpenAlex 会议候选，如果所选会议位置带有 PMLR 文章 URL，执行服务在选入时查证官方文章页，比对规范化题名、会议和已有的完整有序作者。无需另行提交 Exact，Work 顶层的预印本 DOI 不能充当会议论文的标识。其他 OpenAlex Work 线索仍按需精查并核对出版位置。核验结果可从 `search candidate` 读取，`search result` 保留发现时的证据，内部查证不增加检索历史。新建文献须有可靠直接标识和可用题名。若一项包含多条合格预印本，按首次发现顺序收录，保留各自的书目。
 
 命令成功时返回 JSON 数组，即使部分候选未选入也退出 0。请逐项读取 `outcome`。
 
@@ -356,13 +361,14 @@ ai4ld library refresh "$paper_id" --doi 10.1038/nature12373
 ai4ld library refresh "$paper_id" --reverse 10.3390/su16177745 --wait
 ai4ld library refresh "$paper_id" --openalex-doi 10.7717/peerj.4375
 ai4ld library refresh "$paper_id" --work-id W2741809807
+ai4ld library refresh "$paper_id" --pmlr pmlr-v300-hirose26a --wait
 ai4ld completion history "$paper_id" --limit 20 --offset 0
 ai4ld completion status "$completion_id"
 ai4ld completion wait "$completion_id"
 ai4ld completion cancel "$completion_id"
 ```
 
-`complete` 按出版记录补缺。根据自身 DOI 向适用的 Crossref 或 OpenAlex 查证。正式版 `has-preprint` 指向 arXiv DataCite DOI 时，`relations` 保留规范化 DOI，`has_preprints` 保留 arXiv 身份。声明本身不占用该身份，也不会把平台标识提交给 Crossref。该预印本的 DOI 经核实成为直接标识后，可按 DOI 向 OpenAlex 查 Work，自动补全跳过该 DataCite DOI 的 Crossref 精查。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
+`complete` 按出版记录补缺。PMLR 正式出版记录按文章键查证。合格的 Exact 或选入核验可满足该目标，缺少摘要或 DOI 不会重复触发查证。根据自身 DOI 向适用的 Crossref 或 OpenAlex 查证。正式版 `has-preprint` 指向 arXiv DataCite DOI 时，`relations` 保留规范化 DOI，`has_preprints` 保留 arXiv 身份。声明本身不占用该身份，也不会把平台标识提交给 Crossref。该预印本的 DOI 经核实成为直接标识后，可按 DOI 向 OpenAlex 查 Work，自动补全跳过该 DataCite DOI 的 Crossref 精查。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
 
 正式版尚未关联预印本时，补全会用 Crossref 的 [relation.type 和 relation.object 过滤](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/)反查正式 DOI。每条结果都须有指向目标 DOI 的 `is-preprint-of`，还要核实预印本自身 DOI、类型和当前归属。正式版的 `has-preprint` 和预印本的 `is-preprint-of` 可触发对所指 DOI 的定向精查。精查与反查各自记录覆盖。已经关联预印本后仍接受新声明，默认不再主动反查。
 
@@ -376,6 +382,7 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 | `--reverse` | Crossref 正式 DOI 反查 |
 | `--openalex-doi` | OpenAlex 按自身 DOI 查 Work |
 | `--work-id` | OpenAlex 按已关联的 Work ID 精查 |
+| `--pmlr` | PMLR 按已确认的文章键或规范文章 URL 精查 |
 
 普通读取、修改笔记和重启均不发起补全。每批写入时重新核实原 UUID 和记录归属。指定刷新只强制查询所选目标，执行期间新增的适用目标按补缺规则继续处理。已删除的文献即使以相同 DOI 重新收录，也不会接收原补全的迟到证据。内部查证不会在调查中新增 Search。
 

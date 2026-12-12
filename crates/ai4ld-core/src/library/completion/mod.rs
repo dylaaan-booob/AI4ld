@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, crossref, openalex},
+    provider::{Coordinator, Wait, crossref, openalex, pmlr},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,8 @@ pub struct Refresh {
     pub openalex_doi: Vec<String>,
     pub reverse: Vec<String>,
     pub work_id: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pmlr: Vec<String>,
 }
 
 impl Refresh {
@@ -75,6 +77,13 @@ impl Refresh {
                 )
             })
         })
+        .chain(self.pmlr.iter().map(|key| {
+            (
+                "pmlr",
+                "exact",
+                super::pmlr::lookup(key.trim()).map(LookupTarget::Direct),
+            )
+        }))
         .chain(self.work_id.iter().map(|id| {
             (
                 "openalex",
@@ -173,6 +182,17 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
             targets.push((target, covered));
         }
     };
+    for key in &p.direct_identifiers {
+        if matches!(key, Identifier::Pmlr(_)) {
+            add(
+                &p.primary_identity,
+                &p.bibliography,
+                "pmlr",
+                "exact",
+                LookupTarget::Direct(key.clone()),
+            );
+        }
+    }
     for provider in ["crossref", "openalex"] {
         for key in &p.direct_identifiers {
             if !matches!(key, Identifier::Doi(_))
@@ -644,6 +664,12 @@ impl Library {
                 Ok(())
             };
             let groups = match &target.key {
+                LookupTarget::Direct(Identifier::Pmlr(key)) => {
+                    pmlr::Exact::new(std::slice::from_ref(key))
+                        .map_err(|_| self.problem("无效 PMLR 文章键"))?
+                        .fetch_progress(client, wait.clone(), |page, _| collect(page))
+                        .await?
+                }
                 LookupTarget::Direct(Identifier::Doi(doi)) if target.purpose == "reverse" => {
                     let paper = read_paper(db, paper_id)
                         .optional()
@@ -780,6 +806,7 @@ impl Library {
                             provider: group.provider.clone(),
                             record_id: match &attempt.target.key {
                                 LookupTarget::Direct(Identifier::Doi(d))
+                                | LookupTarget::Direct(Identifier::Pmlr(d))
                                 | LookupTarget::OpenAlex(d) => d.clone(),
                                 _ => unreachable!(),
                             },

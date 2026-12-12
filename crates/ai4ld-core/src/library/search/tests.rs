@@ -357,12 +357,7 @@ async fn lost_executor_keeps_committed_pages_and_reports_the_interruption() {
     );
 }
 
-async fn records(
-    lib: &Library,
-    session: Uuid,
-    query: Query,
-    body: &'static [u8],
-) -> Vec<SearchResult> {
+async fn records(lib: &Library, session: Uuid, query: Query, body: &[u8]) -> Vec<SearchResult> {
     let tmp = tempfile::tempdir().unwrap();
     let (client, mut wire) = controlled(tmp.path());
     let search = Uuid::new_v4();
@@ -1485,3 +1480,5 @@ async fn local_search_failure_retains_committed_pages_and_its_cause() {
     );
     assert!(status.finished_at_ms.is_some());
 }
+
+mod pmlr;

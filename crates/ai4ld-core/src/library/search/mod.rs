@@ -2,7 +2,7 @@
 use super::{Evidence, Identifier, IdentityConflict, Library, RecordMatch};
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, crossref, openalex, pages},
+    provider::{Coordinator, Wait, crossref, openalex, pages, pmlr},
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -21,6 +21,9 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 pub enum Query {
     #[serde(rename = "openalex_keyword")]
     OpenAlexKeyword(Box<openalex::Keyword>),
+    PmlrExact {
+        article: Vec<String>,
+    },
     CrossrefExact {
         doi: Vec<String>,
     },
@@ -313,11 +316,9 @@ impl Library {
             .map_err(|e| self.problem(e))?;
         let exact = query.query.validate(query.effective_scope.as_ref())?;
         let mut original = HashMap::new();
-        for doi in exact.dois() {
-            if let Some(owner) =
-                super::owner(&tx, &Identifier::Doi(doi.clone())).map_err(|e| self.problem(e))?
-            {
-                original.insert(doi.clone(), owner);
+        for key in exact.identities() {
+            if let Some(owner) = super::owner(&tx, &key).map_err(|e| self.problem(e))? {
+                original.insert(key, owner);
             }
         }
         summary.delivery = Delivery::Accepted;
@@ -579,7 +580,7 @@ fn save_page(
     db: &Connection,
     summary: &mut Summary,
     page: &pages::Page,
-    original: &HashMap<String, Uuid>,
+    original: &HashMap<Identifier, Uuid>,
     relations: &mut [openalex::Relation],
 ) -> rusqlite::Result<HashMap<Uuid, super::Paper>> {
     let mut before = HashMap::new();
@@ -610,7 +611,8 @@ fn save_page(
             let current = resolve(db, evidence)?;
             let stale = std::iter::once(evidence)
                 .chain(&evidence.linked_preprints)
-                .filter_map(|e| e.doi.as_ref().and_then(|doi| original.get(doi)))
+                .flat_map(|e| e.with_publication(|r| r.identifiers()))
+                .filter_map(|key| original.get(&key))
                 .any(|id| !matches!(&current,RecordMatch::Matched(p) if *id==p.paper_id));
             let mut paper = None;
             match current {
@@ -842,17 +844,19 @@ fn save_group(
 
 pub(crate) enum Plan {
     Keyword(openalex::KeywordPlan),
+    Pmlr(pmlr::Exact),
     Crossref(crossref::Exact),
     OpenAlex(openalex::Exact),
     Relations(openalex::Relations),
 }
 
 impl Plan {
-    fn dois(&self) -> Box<dyn Iterator<Item = &String> + '_> {
+    fn identities(&self) -> Box<dyn Iterator<Item = Identifier> + '_> {
         match self {
+            Self::Pmlr(q) => Box::new(q.identities()),
             Self::Keyword(_) => Box::new(std::iter::empty()),
-            Self::Crossref(q) => Box::new(q.groups().flatten()),
-            Self::OpenAlex(q) => Box::new(q.dois()),
+            Self::Crossref(q) => Box::new(q.groups().flatten().cloned().map(Identifier::Doi)),
+            Self::OpenAlex(q) => Box::new(q.dois().cloned().map(Identifier::Doi)),
             Self::Relations(_) => Box::new(std::iter::empty()),
         }
     }
@@ -870,6 +874,7 @@ impl Query {
 
     fn provider(&self) -> &'static str {
         match self {
+            Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
             Self::OpenAlexKeyword(_)
             | Self::OpenAlexExact { .. }
@@ -883,6 +888,7 @@ impl Query {
             Self::OpenAlexKeyword(q) => {
                 return q.plan(scope).map(Plan::Keyword);
             }
+            Self::PmlrExact { article } => pmlr::Exact::new(article).map(Plan::Pmlr),
             Self::CrossrefExact { doi } => crossref::Exact::new(doi).map(Plan::Crossref),
             Self::OpenAlexExact { work_id, doi } => {
                 openalex::Exact::new(work_id, doi).map(Plan::OpenAlex)
@@ -924,7 +930,7 @@ pub(crate) struct Execution<'a> {
     db: Connection,
     pub(crate) summary: Summary,
     exact: Plan,
-    original: HashMap<String, Uuid>,
+    original: HashMap<Identifier, Uuid>,
 }
 
 impl Execution<'_> {
@@ -971,7 +977,7 @@ impl Execution<'_> {
         db: &mut Connection,
         summary: &mut Summary,
         exact: Plan,
-        original: HashMap<String, Uuid>,
+        original: HashMap<Identifier, Uuid>,
         client: &Coordinator,
         wait: Wait,
     ) -> Result<()> {
@@ -1045,6 +1051,7 @@ impl Execution<'_> {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::Pmlr(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Crossref(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::OpenAlex(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Relations(q) => q.fetch(client, wait, &mut commit).await,
@@ -1090,9 +1097,8 @@ impl Execution<'_> {
         library.update_summary(&tx, summary)?;
         for (position, group) in groups.iter().enumerate() {
             for empty in group.empty_coverage() {
-                if let super::LookupTarget::Direct(key @ Identifier::Doi(doi)) =
-                    &empty.lookup.target
-                    && let Some(id) = original.get(doi)
+                if let super::LookupTarget::Direct(key) = &empty.lookup.target
+                    && let Some(id) = original.get(key)
                     && super::owner(&tx, key).map_err(|e| library.problem(e))? == Some(*id)
                 {
                     let paper = super::read_paper(&tx, *id).map_err(|e| library.problem(e))?;

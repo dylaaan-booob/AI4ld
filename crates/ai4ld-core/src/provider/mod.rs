@@ -36,6 +36,7 @@ pub enum Failure {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    PmlrArticle(String),
     OpenAlexWork(String),
     OpenAlexReferences(String),
     OpenAlexWorks(Vec<(String, String)>),
@@ -97,7 +98,10 @@ impl Coordinator {
             .slots
             .try_acquire()
             .map_err(|_| Failure::LocalResource)?;
-        let access = Credentials::read(&self.0.app).map_err(|_| Failure::NoAccess)?;
+        let access = match request {
+            Request::PmlrArticle(_) => Credentials::default(),
+            _ => Credentials::read(&self.0.app).map_err(|_| Failure::NoAccess)?,
+        };
         let wire = self.0.request(&request, &access)?;
         let scope = limits::Scope::new(&request, &access);
         self.subscribe(&request, wire, scope, wait).await
@@ -167,6 +171,15 @@ impl Shared {
         request: &Request,
         access: &Credentials,
     ) -> Result<reqwest::Request, Failure> {
+        if let Request::PmlrArticle(key) = request {
+            let url = pmlr::url(key).ok_or(Failure::InvalidRequest)?;
+            return self
+                .client
+                .get(url)
+                .header("accept", "text/html")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
         let openalex = matches!(
             request,
             Request::OpenAlexWork(_) | Request::OpenAlexReferences(_) | Request::OpenAlexWorks(_)
@@ -178,6 +191,7 @@ impl Shared {
         })
         .unwrap();
         match request {
+            Request::PmlrArticle(_) => unreachable!(),
             Request::OpenAlexReferences(id) => {
                 url.path_segments_mut().unwrap().push(id).push("references");
             }
@@ -270,11 +284,11 @@ pub(crate) mod fixture {
         (Coordinator(Arc::new(shared)), rx)
     }
 
-    pub(crate) fn response(status: u16, body: &'static [u8]) -> Reply {
+    pub(crate) fn response(status: u16, body: &[u8]) -> Reply {
         Reply {
             response: Response {
                 status,
-                body: Bytes::from_static(body),
+                body: Bytes::copy_from_slice(body),
             },
             headers: HeaderMap::new(),
         }
@@ -285,22 +299,63 @@ pub(crate) mod fixture {
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn crossref_sample(app: &std::path::Path, session: uuid::Uuid) {
-    use crate::library::{Library, search::Query};
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-        let (client,mut requests)=fixture::controlled(app);
-        let lib=Library::in_app_dir(app);
-        let query=Query::CrossrefExact{doi:vec!["10.1234/example".into()]};
-        let (done,())=tokio::join!(lib.execute_search(session,uuid::Uuid::new_v4(),query,&client,Wait::default()),async move {
-            let (_,reply)=requests.recv().await.unwrap();
-            reply.send(Ok(fixture::response(200,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/Example","type":"journal-article","title":["Example"]}}"#))).unwrap();
+    search_sample(app,session,crate::library::search::Query::CrossrefExact{doi:vec!["10.1234/example".into()]},br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/Example","type":"journal-article","title":["Example"]}}"#);
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn pmlr_sample(app: &std::path::Path, session: uuid::Uuid) {
+    let query = crate::library::search::Query::PmlrExact {
+        article: vec!["pmlr-v300-example26a".into()],
+    };
+    search_sample(app,session,query,br#"<html><head>
+    <meta name="citation_publisher" content="PMLR">
+    <meta name="citation_title" content="Example">
+    <meta name="citation_author" content="Alice Green">
+    <meta name="citation_conference_title" content="Example Conference">
+    <meta name="citation_abstract_html_url" content="https://proceedings.mlr.press/v300/example26a.html">
+    <meta name="citation_doi" content="10.1234/example">
+    </head><body><code id="bibtex">@InProceedings{pmlr-v300-example26a,
+       title={Example}, author={Green, Alice}, booktitle={Example Conference},
+       volume={300}, publisher={PMLR}, url={https://proceedings.mlr.press/v300/example26a.html}
+    }</code></body></html>"#);
+}
+
+#[cfg(feature = "test-support")]
+fn search_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    query: crate::library::search::Query,
+    body: &[u8],
+) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (client, mut requests) = fixture::controlled(app);
+            let lib = crate::library::Library::in_app_dir(app);
+            let (done, ()) = tokio::join!(
+                lib.execute_search(
+                    session,
+                    uuid::Uuid::new_v4(),
+                    query,
+                    &client,
+                    Wait::default()
+                ),
+                async move {
+                    let (_, reply) = requests.recv().await.unwrap();
+                    reply.send(Ok(fixture::response(200, body))).unwrap();
+                }
+            );
+            assert_eq!(done.unwrap().valid, 1);
         });
-        assert_eq!(done.unwrap().valid,1);
-    });
 }
 
 pub mod crossref;
 pub mod openalex;
 pub mod pages;
+pub(crate) mod pmlr;
 #[cfg(test)]
 mod tests;
 
