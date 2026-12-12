@@ -173,7 +173,25 @@ enum Worktree {
 }
 
 #[derive(Subcommand)]
+enum Sources {
+    /// 读取期刊和会议的关注来源
+    Show,
+    /// 替换指定的列表，选项后不提供值表示清空该列表
+    Set {
+        /// 期刊的 ISSN 或 eISSN
+        #[arg(long,num_args=0..,required_unless_present="conference")]
+        issn: Option<Vec<String>>,
+        /// 会议的 OpenAlex Source ID
+        #[arg(long,num_args=0..)]
+        conference: Option<Vec<String>>,
+    },
+}
+
+#[derive(Subcommand)]
 enum Config {
+    /// 管理文献检索的关注来源
+    #[command(subcommand)]
+    Sources(Sources),
     /// 管理全局文献数据提供方的访问配置
     #[command(subcommand)]
     Provider(provider::Provider),
@@ -319,6 +337,10 @@ fn main() -> ExitCode {
                 Err(error) => return print_error(&error),
             };
             let result = match config {
+                Config::Sources(Sources::Show) => return print_value(core::sources()),
+                Config::Sources(Sources::Set { issn, conference }) => {
+                    return print_value(core::set_sources(issn, conference));
+                }
                 Config::Provider(command) => return print_value(command.execute()),
                 Config::Get {
                     key: ConfigKey::ResearchDir,

@@ -139,6 +139,33 @@ ai4ld search session show 3795fad7-3b1f-44ab-a55e-14d2c1c7c788
 
 如需整体清理一次调查，运行 `ai4ld search session delete <SESSION_ID>`。成功时返回 `session_id` 和 `"status":"deleted"`，保留其他调查、共享文献、笔记和科研文件。读取或删除不存在的调查时报告 `search_session_not_found` 并退出 1。UUID 格式无效时退出 2。
 
+## 关注来源与 OpenAlex Keyword
+
+```sh
+ai4ld config sources set --issn 0028-0836 1476-4687 --conference S183492911
+ai4ld config sources show
+ai4ld search keyword "$session_id" --provider openalex --scope journal --search 'climate OR biodiversity' --limit 30
+ai4ld search keyword "$session_id" --provider openalex --scope journal --issn 0036-8075 --from 2024-01-01 --to 2024-12-31 --sort publication_date:desc
+ai4ld search keyword "$session_id" --provider openalex --scope conference --source-id S183492911 --keyword-id machine-learning
+ai4ld search keyword "$session_id" --provider openalex --scope preprint --search-exact 'machin* AND learning' --limit 10
+```
+
+`config sources set` 只替换给出的列表。选项后不传值可清空对应列表。应用按输入顺序规范化标识并去重，校验 ISSN / eISSN 校验位和 OpenAlex Source ID 格式。配置不查询来源名录，请使用已核实的标识。名称不能代替标识。实际出版来源保存在书目中，收录和精查不会改变关注来源。
+
+| 范围 | 生效条件 |
+| --- | --- |
+| `journal` | 省略 `--issn` 使用配置，显式传入的列表完全替换默认列表。若列表为空，返回 `empty_scope: true`，不发请求。有范围但线上无结果时，可在已查组中看到 `total: 0`。只接受主位置为指定期刊、ISSN 相符且未标记为提交稿的记录。 |
+| `conference` | 用 `--source-id` 显式选择一个或多个已配置的会议，优先取合格主位置，再按位置顺序取首个合格会议位置，排除提交稿。一次命中最多产生一个候选，其他位置保留为发现线索。 |
+| `preprint` | 单独过滤并复核预印本类型。会议和预印本均不使用期刊列表。 |
+
+三类检索均使用 OpenAlex core 语料，排除附属内容。可省略文本只用过滤条件。按[原生检索规则](https://help.openalex.org/api/searching/)，`--search` 使用词干处理，`--search-exact` 保留词形并支持 `machin*` 和 `wom?n`，通配符前的单词片段至少三个字符。两者互斥，均可使用大写 AND、OR、NOT、括号和引号。日期上下界都含当日。已知标识用 `--keyword-id machine-learning`、`--topic-id T10283`、`--primary-topic-id T10283`，同一字段多值取并集，字段间取交集。
+
+[原生排序](https://help.openalex.org/api/sorting/)可用逗号组合，如 `--sort publication_year:desc,cited_by_count:desc`，显式字段省略方向为升序。支持字段依据 [Works 属性表](https://api.openalex.org/properties/works) 的 sort 能力，`created_date` 和 `updated_date` 需要相应权限。文本检索省略排序时默认按相关度降序，`relevance_score` 需要文本条件。相关度跨页可能重复或遗漏，`relevance_paging_risk` 提醒即使计数相符也无法保证覆盖所有命中。
+
+默认同步，`--background` 可交由服务继续执行。`search show` 分开保存请求 `query` 和提交时的 `effective_scope`，修改配置不会改写历史。按[单字段 OR 上限](https://help.openalex.org/api/filtering/)及编码后请求长度拆分，在来源顺序内逐组读取，组内保留原生顺序。各组 `filter`、`total`、`retrieved` 分别表示原生条件、已知上游总数和原始取得量，未查组 `observed_at` 为 0、`total` 为 null。不同组可重叠，不能相加推算全局总数。
+
+`search keyword --limit N` 限制跨页、跨组取得的原始行数，重复和范围复核未通过的行都占用名额。前组可能用完全部名额，后组完全未查。`limited: true` 表示由此提前停止，结果不保证是全范围排序的前 N 篇。`search results --limit` 只调节显示页长。省略取得量会继续[游标分页](https://help.openalex.org/api/paging/)，续页需要 Key。若遇访问限制、超时、游标无进展、总数变化或取消，可在 `groups[].problems` 查看原因。已保存的页仍可查阅。
+
 ## 精查与接续调查
 
 `ai4ld search guide` 在本地列出可用查询、必填参数、范围与限制。以下示例使用同一调查的 UUID。每次 `exact` 都向执行服务提交新的检索，默认同步等待，即使该 DOI 在以前的检索中已经命中。等价的在途请求可以共用一次网络访问。

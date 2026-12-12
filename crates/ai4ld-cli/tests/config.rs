@@ -247,3 +247,66 @@ fn unwritable_research_directory_cannot_replace_a_working_location() {
     assert_eq!(error["path"], serde_json::json!(locked));
     assert_eq!(text(&s, GET), before);
 }
+
+#[test]
+fn source_lists_preserve_order_normalize_identifiers_and_replace_only_requested_settings() {
+    let s = Sandbox::new();
+    let get = ["config", "sources", "show"];
+    let set = ["config", "sources", "set"];
+    assert_eq!(
+        s.json(".", &get),
+        serde_json::json!({"issn":[],"conference":[]})
+    );
+    let path = s.path(FILE);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "other = 42\n").unwrap();
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            s.json(
+                ".",
+                &[&set[..], &["--issn", "14764687", "0028-0836", "1476-4687"]].concat(),
+            )
+        });
+        threads.spawn(|| {
+            s.json(
+                ".",
+                &[
+                    &set[..],
+                    &["--conference", "https://openalex.org/S123", "s234"],
+                ]
+                .concat(),
+            )
+        });
+        threads.spawn(|| text(&s, &["config", "set", "research-dir", "other"]));
+    });
+    let saved = serde_json::json!({"issn":["1476-4687","0028-0836"],"conference":["S123","S234"]});
+    assert_eq!(s.json(".", &get), saved);
+    for pair in [
+        ["--issn", "0028-0835"],
+        ["--conference", "NeurIPS"],
+        ["--conference", "W1"],
+    ] {
+        s.failure(".", &[&set[..], &pair].concat(), "config_error");
+    }
+    assert_eq!(s.json(".", &get), saved);
+    assert_eq!(
+        s.json(".", &[&set[..], &["--issn"]].concat()),
+        serde_json::json!({"issn":[],"conference":["S123","S234"]})
+    );
+    assert_eq!(text(&s, GET), format!("{}\n", s.path("other").display()));
+    assert!(fs::read_to_string(path).unwrap().contains("other = 42"));
+}
+
+#[test]
+fn updating_sources_preserves_unrelated_keys_in_the_same_table() {
+    let s = Sandbox::new();
+    let path = s.path(FILE);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "[sources]\nother = 42\n").unwrap();
+    let shown = s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
+    assert_eq!(
+        shown,
+        serde_json::json!({"issn":["0028-0836"],"conference":[]})
+    );
+    assert!(fs::read_to_string(path).unwrap().contains("other = 42"));
+}
