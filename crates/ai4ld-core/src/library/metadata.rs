@@ -350,7 +350,12 @@ impl Bibliography {
                         && d.source.provider == source.provider
                         && d.source.record_id == source.record_id
                 }) {
-                    saved.source.observed_at = saved.source.observed_at.max(source.observed_at);
+                    // Only native revision dates use observation time to resolve
+                    // corrections. Repeated ordinary publication facts are idempotent.
+                    if event.native && matches!(event.kind, EventKind::Posted | EventKind::Revised)
+                    {
+                        saved.source.observed_at = saved.source.observed_at.max(source.observed_at);
+                    }
                 } else {
                     self.dates.push(DateFact {
                         event: event.clone(),
