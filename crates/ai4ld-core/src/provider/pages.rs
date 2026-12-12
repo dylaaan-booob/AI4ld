@@ -30,6 +30,8 @@ pub struct Row {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Group {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
     pub provider: String,
     pub problems: Vec<Problem>,
     pub observed_at: u64,
@@ -69,6 +71,9 @@ pub enum Problem {
     MissingDoi,
     UnexpectedWork,
     MissingWork,
+    UnresolvedWork,
+    PossiblyTruncated,
+    OutOfScope,
 }
 
 impl Group {

@@ -37,6 +37,7 @@ pub enum Failure {
 #[derive(Clone, Debug)]
 pub enum Request {
     OpenAlexWork(String),
+    OpenAlexReferences(String),
     OpenAlexWorks(Vec<(String, String)>),
     CrossrefDoi(String),
     CrossrefWorks(Vec<(String, String)>),
@@ -161,7 +162,7 @@ impl Shared {
     ) -> Result<reqwest::Request, Failure> {
         let openalex = matches!(
             request,
-            Request::OpenAlexWork(_) | Request::OpenAlexWorks(_)
+            Request::OpenAlexWork(_) | Request::OpenAlexReferences(_) | Request::OpenAlexWorks(_)
         );
         let mut url = Url::parse(if openalex {
             "https://api.openalex.org/works"
@@ -170,6 +171,9 @@ impl Shared {
         })
         .unwrap();
         match request {
+            Request::OpenAlexReferences(id) => {
+                url.path_segments_mut().unwrap().push(id).push("references");
+            }
             Request::OpenAlexWork(id) | Request::CrossrefDoi(id) => {
                 url.path_segments_mut().unwrap().push(id);
             }

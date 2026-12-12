@@ -56,3 +56,9 @@ CREATE TABLE IF NOT EXISTS candidate_versions (
     PRIMARY KEY(session_id,target,toward_preprint,candidate_id)
 );
 CREATE INDEX IF NOT EXISTS declarations_by_candidate ON candidate_versions(candidate_id);
+CREATE TABLE IF NOT EXISTS search_relations (
+    search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    detail TEXT NOT NULL,
+    PRIMARY KEY(search_id,position)
+);

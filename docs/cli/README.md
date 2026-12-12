@@ -187,7 +187,30 @@ ai4ld search candidate "$candidate_id" --abstract
 - `candidates` 按首次发现顺序列出调查的当前候选、决定、书目概要和当前匹配的 Paper。新候选为 `pending`。已有 Paper 可以按原 UUID 吸收合格证据，单纯发现不会创建 Paper。文献删除后历史仍保留当时的 UUID。
 - `result` 查看当次证据，`candidate` 查看当前候选和最近一次命中的证据。二者按需加 `--abstract` 读取摘要。历史、结果和候选列表默认跳过 0 条，返回至多 50 条。`--offset` 和 `--limit` 只控制本次展示，不影响联网取得量。
 
-这些读取均不唤起执行服务。整体删除调查会撤回该调查的在途检索，并清除其历史和候选。其他调查、共享文献和笔记继续保留。
+这些读取均不唤起执行服务。整体删除调查会撤回该调查的在途检索，并清除其历史、关系和候选。其他调查、共享文献和笔记继续保留。
+
+### 沿 OpenAlex 引用链或相似性继续检索
+
+每次查询指定一个种子。用 `--work-id` 核对返回的 Work ID，或用 `--doi` 核对顶层 DOI。仅命中某个出版位置时不能确认种子。查询不受关注来源限制，支持 `--background`。种子核实、分批取证和重试都属于同一次检索。
+
+```sh
+ai4ld search citation "$session_id" --provider openalex --work-id W2741809807 --direction referenced-works
+ai4ld search citation "$session_id" --provider openalex --work-id W2741809807 --direction cites --limit 101
+ai4ld search citation "$session_id" --provider openalex --doi 10.7717/peerj.4375 --direction raw-references
+ai4ld search related "$session_id" --provider openalex --work-id W2741809807
+ai4ld search relations "$search_id" --offset 0 --limit 20
+```
+
+| 入口或方向 | `basis` | 端点含义 |
+|---|---|---|
+| `referenced-works` | `referenced_works` | 种子引用的 Work。列表达到 5,000 项或与声明数量不符时提示可能截断。 |
+| `cites` | `cites` | 引用种子的 Work。按 [Works 游标](https://help.openalex.org/api/paging/)翻页，续页需要 Key。总数取自该查询的 `meta.count`。 |
+| `raw-references` | `raw_references` | 种子的[原始参考条目](https://help.openalex.org/data/works/references/)。上游一次返回整份列表，逐项保留 `raw_reference_string`、`raw_doi` 与可空的 Work ID，不生成候选。 |
+| `related` | `related_works` | 最多十个[相关 Work](https://help.openalex.org/data/works/attributes/)，仅表示相似性。 |
+
+发起查询时的 `--limit` 限制原始关系数，默认不限。重复、缺少标识和未解析的条目都占用名额。整份返回的数组按原顺序截取后再解析，`limited: true` 表示仍有条目未取。原始条目的 DOI 可能不同于所链接 Work 的 DOI，多条原始记录也可能对应同一 Work。两种出向列表的下标不能直接对齐。
+
+用 `search relations` 分页读取已保存关系，`index` 从 0 起，`direction` 为 `outgoing`、`incoming` 或 `related`。有 `result_id` 时可用 `search result` 核查书目，`problem` 标出未解析原因或证据缺口。`search show` 的组内 `targets` 首项给出已核实的种子 Work ID，后续项记录分批查证的目标。只有关系事实时仍能复读，关系本身不会创建 Paper 或证明版本归属。
 
 ### 在后台检索
 
