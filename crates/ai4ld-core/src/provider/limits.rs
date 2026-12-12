@@ -40,6 +40,15 @@ impl Scope {
                 concurrent: 1,
             };
         }
+        // Local courtesy limit for id.loc.gov (Linked Data Service).
+        if matches!(request, Request::Lcsh(_)) {
+            return Self {
+                service: "lcsh-service",
+                pool: "lcsh".into(),
+                rates: vec![("lcsh".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
         // Local courtesy limit for id.nlm.nih.gov, separate from NCBI E-utilities.
         if matches!(request, Request::Mesh(_)) {
             return Self {

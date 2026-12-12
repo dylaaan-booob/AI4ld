@@ -261,7 +261,8 @@ fn keyword_rejects_incompatible_scopes_and_invalid_native_parameters_before_reco
     let args = ["search", "keyword", id, "--provider", "openalex", "--scope"];
     for wrong in [
         &["conference"][..],
-        &["journal", "--source-id", "S2"],
+        &["journal", "--source-id", "S2", "--issn"],
+        &["journal", "--issn", "0028-0836", "--source-id", "S2"],
         &["preprint", "--issn"],
         &["journal", "--search", "abc", "--search-exact", "abc"],
         &["journal", "--limit", "0"],
@@ -270,6 +271,8 @@ fn keyword_rejects_incompatible_scopes_and_invalid_native_parameters_before_reco
     }
     for invalid in [
         &["conference", "--source-id", "S2"][..],
+        &["journal", "--source-id", "S2"],
+        &["journal", "--source-id", "W2"],
         &["journal", "--issn", "Nature"],
         &["journal", "--sort", "relevance_score:desc"],
         &["journal", "--sort", "nonsense"],
@@ -314,6 +317,30 @@ fn keyword_guide_describes_the_independent_channel_filters_and_acquisition_limit
         "--background",
     ] {
         assert!(text.contains(option), "{option}");
+    }
+}
+
+#[test]
+fn journal_id_guide_and_help_describe_the_same_choice_for_each_works_query() {
+    let s = RunSandbox::new();
+    let guide = s.json(".", &["search", "guide"]);
+    for kind in ["keyword", "count", "group"] {
+        let item = guide
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == kind && item["provider"] == "openalex")
+            .unwrap();
+        let help = String::from_utf8(s.cli(".", &["search", kind, "--help"]).stdout).unwrap();
+        assert!(help.contains("已关注期刊"), "{help}");
+        assert!(item["usage"].as_str().unwrap().contains("--source-id"));
+        let scope = item["scope"].as_str().unwrap();
+        assert!(
+            scope.contains("已关注期刊")
+                && scope.contains("--issn")
+                && scope.contains("--source-id"),
+            "{scope}"
+        );
     }
 }
 
