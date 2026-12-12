@@ -669,6 +669,91 @@ async fn arxiv_keyword_has_no_credentials_and_never_shares_an_inflight_feed() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn pubmed_form_exact_shares_only_equivalent_requests_and_keeps_subscribers_independent() {
+    let app = tempfile::tempdir().unwrap();
+    let (c, mut wire) = controlled(app.path());
+    let query = |id: &str| Request::Pubmed(pubmed::Utility::Fetch(id.to_owned()));
+    let cancel = Wait::default();
+    access::update_in(app.path(), Field::NcbiKey, Some("fixture+one".into())).unwrap();
+    let (a, b, d, ()) = tokio::join!(
+        c.execute(query("1"), cancel.clone()),
+        c.execute(query("1"), Wait::default()),
+        c.execute(query("2"), Wait::default()),
+        async {
+            let mut replies = Vec::new();
+            for _ in 0..2 {
+                let (req, tx) = wire.recv().await.unwrap();
+                assert_eq!(req.method(), "POST");
+                assert_eq!(
+                    req.url().as_str(),
+                    "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+                );
+                assert_eq!(
+                    req.headers()["content-type"],
+                    "application/x-www-form-urlencoded"
+                );
+                let body = std::str::from_utf8(req.body().unwrap().as_bytes().unwrap()).unwrap();
+                assert!(body.contains("api_key=fixture%2Bone"));
+                replies.push((body.contains("id=1"), tx));
+            }
+            cancel.cancel.cancel();
+            access::update_in(app.path(), Field::NcbiKey, Some("fixture-two".into())).unwrap();
+            let (other, ()) = tokio::join!(c.execute(query("1"), Wait::default()), async {
+                let (req, tx) = wire.recv().await.unwrap();
+                assert!(
+                    std::str::from_utf8(req.body().unwrap().as_bytes().unwrap())
+                        .unwrap()
+                        .contains("api_key=fixture-two")
+                );
+                tx.send(Ok(response(302, b""))).unwrap();
+            });
+            assert_eq!(other, Err(Failure::Http(302)));
+            for (one, tx) in replies {
+                tx.send(Ok(response(200, if one { b"1" } else { b"2" })))
+                    .unwrap();
+            }
+        }
+    );
+    assert_eq!(a, Err(Failure::Cancelled));
+    assert_eq!(b.unwrap().body, "1");
+    assert_eq!(d.unwrap().body, "2");
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_keyed_traffic_counts_towards_anonymous_ip_limit_and_persists_cooldown() {
+    let app = tempfile::tempdir().unwrap();
+    let (c, mut wire) = controlled(app.path());
+    let query = || Request::Pubmed(pubmed::Utility::Fetch("31452104".into()));
+    let start = Instant::now();
+    for i in 0..4 {
+        let keyed = i < 3;
+        access::update_in(app.path(), Field::NcbiKey, keyed.then(|| "fixture".into())).unwrap();
+        let (result, ()) = tokio::join!(c.execute(query(), Wait::default()), async {
+            let (req, tx) = wire.recv().await.unwrap();
+            let mut reply = response(200, b"");
+            if keyed {
+                assert!((100 * i..=103 * i).contains(&start.elapsed().as_millis()));
+            } else {
+                assert_eq!(req.method(), "GET");
+                assert!(!req.url().as_str().contains("api_key"));
+                assert!(start.elapsed().as_millis() >= 1000);
+                reply.response.status = 429;
+                reply.headers.insert("retry-after", "120".parse().unwrap());
+            }
+            tx.send(Ok(reply)).unwrap();
+        });
+        if !keyed {
+            assert_eq!(result, Err(Failure::ServiceLimit));
+        }
+    }
+    let (c, _wire) = controlled(app.path());
+    assert_eq!(
+        c.execute(query(), Wait::default()).await,
+        Err(Failure::ServiceLimit)
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn rxiv_servers_share_pacing_and_retry_after_but_not_responses() {
     use rxiv::Server::{Biorxiv, Medrxiv};
     let app = tempfile::tempdir().unwrap();

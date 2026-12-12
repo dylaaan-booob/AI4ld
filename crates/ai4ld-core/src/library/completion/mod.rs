@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, arxiv, crossref, openalex, pmlr, rxiv},
+    provider::{Coordinator, Wait, arxiv, crossref, europe_pmc, openalex, pmlr, pubmed, rxiv},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,14 @@ pub enum Mode {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Refresh {
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub pubmed_doi: Box<[String]>,
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub pubmed_summary: Box<[String]>,
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub pubmed_pmid: Box<[String]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub europe_pmc: Vec<String>,
     pub doi: Vec<String>,
     pub openalex_doi: Vec<String>,
     pub reverse: Vec<String>,
@@ -65,6 +73,7 @@ impl Refresh {
             .iter()
             .chain(&self.doi)
             .chain(&self.openalex_doi)
+            .chain(&self.pubmed_doi)
     }
 
     fn selectors(&self) -> impl Iterator<Item = (&str, String, Option<LookupTarget>)> {
@@ -85,6 +94,29 @@ impl Refresh {
                 )
             })
         })
+        .chain(self.pubmed_doi.iter().map(|key| {
+            (
+                "pubmed",
+                "confirm_doi".into(),
+                pubmed::doi_target(key).map(LookupTarget::Direct),
+            )
+        }))
+        .chain(
+            [
+                ("efetch", &self.pubmed_pmid),
+                ("summary", &self.pubmed_summary),
+            ]
+            .into_iter()
+            .flat_map(|(purpose, ids)| {
+                ids.iter().map(move |key| {
+                    (
+                        "pubmed",
+                        purpose.into(),
+                        pubmed::pmid(key).map(LookupTarget::Direct),
+                    )
+                })
+            }),
+        )
         .chain(self.arxiv.iter().map(|raw| {
             let Some(key) = arxiv::Key::parse(raw) else {
                 return ("arxiv", String::new(), None);
@@ -93,6 +125,13 @@ impl Refresh {
                 "arxiv",
                 key.purpose(),
                 Some(LookupTarget::Direct(key.identity())),
+            )
+        }))
+        .chain(self.europe_pmc.iter().map(|raw| {
+            (
+                "europe_pmc",
+                "core".into(),
+                super::normalize_europe_pmc(raw).map(LookupTarget::Direct),
             )
         }))
         .chain(self.pmlr.iter().map(|key| {
@@ -123,7 +162,7 @@ impl Target {
     }
 
     fn automatic(&self, paper: &Paper) -> bool {
-        self.purpose != "reverse" || paper.preprints.is_empty()
+        self.purpose != "summary" && (self.purpose != "reverse" || paper.preprints.is_empty())
     }
 
     fn selected(&self, (provider, purpose, key): (&str, String, Option<LookupTarget>)) -> bool {
@@ -178,6 +217,17 @@ pub struct Summary {
     pub attempts: Vec<Attempt>,
 }
 
+fn independent_id(paper: &Paper, version: &Identifier, key: &Identifier) -> bool {
+    matches!(
+        key,
+        Identifier::Doi(_) | Identifier::Pmid(_) | Identifier::Pmcid(_)
+    ) && paper.direct_identifiers.contains(key)
+        && paper
+            .preprint_of(key)
+            .map_or(&paper.primary_identity, |d| &d.primary_identity)
+            == version
+}
+
 fn plan(p: &Paper) -> Vec<(Target, bool)> {
     let mut targets = Vec::new();
     let mut add = |version: &Identifier,
@@ -201,6 +251,21 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
         }
     };
     for key in &p.direct_identifiers {
+        if let Identifier::EuropePmc(id) = key
+            && europe_pmc::valid_key(id)
+        {
+            let (version, bib) = match p.preprint_of(key) {
+                Some(d) => (&d.primary_identity, &d.bibliography),
+                None => (&p.primary_identity, &p.bibliography),
+            };
+            add(
+                version,
+                bib,
+                "europe_pmc",
+                "core",
+                LookupTarget::Direct(key.clone()),
+            );
+        }
         if matches!(key, Identifier::Pmlr(_)) {
             add(
                 &p.primary_identity,
@@ -286,6 +351,66 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
         .map(|d| (&d.primary_identity, &d.bibliography))
         .chain((!p.is_preprint()).then_some((&p.primary_identity, &p.bibliography)))
     {
+        let ids = p.direct_identifiers.iter().filter(|key| {
+            p.preprint_of(key)
+                .map_or(&p.primary_identity, |d| &d.primary_identity)
+                == version
+        });
+        let pmid = ids.clone().find(|id| matches!(id, Identifier::Pmid(_)));
+        if let Some(key) = pmid {
+            for purpose in ["efetch", "summary"] {
+                add(
+                    version,
+                    bib,
+                    "pubmed",
+                    purpose,
+                    LookupTarget::Direct(key.clone()),
+                );
+            }
+        }
+        if pmid.is_none()
+            && ids
+                .clone()
+                .any(|id| matches!(id, Identifier::Doi(_) | Identifier::Pmcid(_)))
+        {
+            for clue in &bib.discovery {
+                if clue
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.provider == "openalex")
+                    && let Some(id) = clue
+                        .value
+                        .openalex
+                        .as_ref()
+                        .and_then(|w| w.pmid.as_deref())
+                        .and_then(pubmed::pmid)
+                {
+                    add(version, bib, "pubmed", "efetch", LookupTarget::Direct(id));
+                }
+            }
+        }
+        if let Some(Identifier::Doi(doi)) = ids.clone().find(|id| matches!(id, Identifier::Doi(_)))
+            && let Some(key) = pubmed::doi_target(doi)
+            && ((pmid.is_none()
+                && bib.abstract_text.is_none()
+                && bib
+                    .publication_type
+                    .as_ref()
+                    .is_some_and(|t| t.value == super::PublicationType::Journal))
+                || bib.coverage.iter().any(|c| {
+                    c.source.provider == "pubmed"
+                        && c.lookup.purpose == "confirm_doi"
+                        && c.lookup.target == LookupTarget::Direct(key.clone())
+                }))
+        {
+            add(
+                version,
+                bib,
+                "pubmed",
+                "confirm_doi",
+                LookupTarget::Direct(key),
+            );
+        }
         for fact in &bib.discovery {
             if let Some(source) = &fact.source
                 && !fact.value.location_only()
@@ -293,6 +418,22 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
                 && source.provider == "openalex"
                 && let Some(work) = openalex::work_id(&source.record_id)
             {
+                if let Some(pmcid) = fact.value.openalex.as_ref().and_then(|w| w.pmcid.as_ref())
+                    && p.direct_identifiers
+                        .iter()
+                        .any(|key| independent_id(p, version, key))
+                {
+                    let key = Identifier::EuropePmc(format!("PMC:{pmcid}"));
+                    if !p.direct_identifiers.contains(&key) {
+                        add(
+                            version,
+                            bib,
+                            "europe_pmc",
+                            "core",
+                            LookupTarget::Direct(key),
+                        );
+                    }
+                }
                 add(
                     version,
                     bib,
@@ -735,10 +876,22 @@ impl Library {
                 Ok(())
             };
             let groups = match &target.key {
+                key if target.provider == "pubmed" => {
+                    pubmed::Exact::probe(key, &target.purpose)
+                        .map_err(|_| self.problem("无效 PubMed 目标"))?
+                        .fetch_progress(client, wait.clone(), |page, _| collect(page))
+                        .await?
+                }
                 LookupTarget::Direct(Identifier::Arxiv(key)) => {
                     let revision = target.purpose.strip_prefix("exact:").unwrap_or_default();
                     arxiv::Exact::new(&[format!("{key}{revision}")])
                         .map_err(|_| self.problem("无效 arXiv 编号"))?
+                        .fetch_progress(client, wait.clone(), |page, _| collect(page))
+                        .await?
+                }
+                LookupTarget::Direct(Identifier::EuropePmc(key)) => {
+                    europe_pmc::Exact::new(std::slice::from_ref(key))
+                        .map_err(|_| self.problem("无效 Europe PMC 来源键"))?
                         .fetch_progress(client, wait.clone(), |page, _| collect(page))
                         .await?
                 }
@@ -843,6 +996,21 @@ impl Library {
                     if disputed.contains(&record.doi) {
                         continue;
                     }
+                    // A Work-level clue needs independent evidence on the original version.
+                    if let LookupTarget::Direct(
+                        key @ (Identifier::EuropePmc(_) | Identifier::Pmid(_)),
+                    ) = &attempt.target.key
+                        && (!paper.direct_identifiers.contains(key)
+                            || current.version != attempt.target.version)
+                        && !record.with_publication(|r| {
+                            r.identifiers()
+                                .iter()
+                                .any(|id| independent_id(&paper, &attempt.target.version, id))
+                        })
+                    {
+                        attempt.reject(Problem::InsufficientEvidence);
+                        continue;
+                    }
                     if matches!(attempt.target.key, LookupTarget::OpenAlex(_))
                         && !std::iter::once(&record)
                             .chain(&record.linked_preprints)
@@ -876,8 +1044,10 @@ impl Library {
                         | super::Admission::Supplemented { paper: updated, .. }
                         | super::Admission::Promoted { paper: updated, .. } => {
                             for lookup in &record.lookups {
-                                if matches!(lookup.target, LookupTarget::OpenAlex(_))
-                                    && lookup.target != attempt.target.key
+                                if (matches!(lookup.target, LookupTarget::OpenAlex(_))
+                                    || attempt.target.provider == "pubmed")
+                                    && (lookup.target != attempt.target.key
+                                        || lookup.purpose != attempt.target.purpose)
                                 {
                                     attempt.satisfied.push(Target {
                                         version: if record.linked_preprints.is_empty() {
@@ -886,6 +1056,7 @@ impl Library {
                                             updated.primary_identity.clone()
                                         },
                                         key: lookup.target.clone(),
+                                        purpose: lookup.purpose.clone(),
                                         ..attempt.target.clone()
                                     });
                                 }
@@ -908,6 +1079,7 @@ impl Library {
                             record_id: match &attempt.target.key {
                                 LookupTarget::Direct(Identifier::Doi(d))
                                 | LookupTarget::Direct(Identifier::Arxiv(d))
+                                | LookupTarget::Direct(Identifier::EuropePmc(d))
                                 | LookupTarget::Direct(Identifier::Pmlr(d))
                                 | LookupTarget::OpenAlex(d) => d.clone(),
                                 _ => unreachable!(),

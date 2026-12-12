@@ -2,7 +2,10 @@
 use super::{Evidence, Identifier, IdentityConflict, Library, RecordMatch};
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, arxiv, crossref, openalex, opencitations, pages, pmlr, rxiv},
+    provider::{
+        Coordinator, Wait, arxiv, crossref, europe_pmc, openalex, opencitations, pages, pmlr,
+        pubmed, rxiv,
+    },
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -21,6 +24,13 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    PubmedExact {
+        pmid: Vec<String>,
+        doi: Vec<String>,
+    },
+    EuropePmcExact {
+        key: Vec<String>,
+    },
     #[serde(rename = "opencitations_citation")]
     OpenCitationsCitation {
         seed: opencitations::Seed,
@@ -956,12 +966,14 @@ fn save_group(
 }
 
 pub(crate) enum Plan {
+    EuropePmc(europe_pmc::Exact),
     Keyword(openalex::KeywordPlan),
     ArxivKeyword(arxiv::KeywordPlan),
     RxivInterval(rxiv::Interval),
     Rxiv(rxiv::Exact),
     Arxiv(arxiv::Exact),
     Pmlr(pmlr::Exact),
+    Pubmed(pubmed::Exact),
     Crossref(crossref::Exact),
     OpenAlex(openalex::Exact),
     Relations(openalex::Relations),
@@ -973,6 +985,8 @@ impl Plan {
         match self {
             Self::Rxiv(q) => Box::new(q.identities()),
             Self::Arxiv(q) => Box::new(q.identities()),
+            Self::Pubmed(q) => Box::new(q.identities()),
+            Self::EuropePmc(q) => Box::new(q.identities()),
             Self::Pmlr(q) => Box::new(q.identities()),
             Self::RxivInterval(_) | Self::Keyword(_) | Self::ArxivKeyword(_) => {
                 Box::new(std::iter::empty())
@@ -1000,6 +1014,8 @@ impl Query {
             Self::RxivInterval(q) => q.server.name(),
             Self::RxivExact { server, .. } => server.name(),
             Self::ArxivExact { .. } | Self::ArxivKeyword(_) => "arxiv",
+            Self::PubmedExact { .. } => "pubmed",
+            Self::EuropePmcExact { .. } => "europe_pmc",
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
             Self::OpenCitationsCitation { .. } => "opencitations",
@@ -1019,6 +1035,8 @@ impl Query {
             Self::RxivInterval(q) => return q.checked().map(Plan::RxivInterval),
             Self::RxivExact { server, doi } => rxiv::Exact::new(*server, doi).map(Plan::Rxiv),
             Self::ArxivExact { id } => arxiv::Exact::new(id).map(Plan::Arxiv),
+            Self::PubmedExact { pmid, doi } => pubmed::Exact::new(pmid, doi).map(Plan::Pubmed),
+            Self::EuropePmcExact { key } => europe_pmc::Exact::new(key).map(Plan::EuropePmc),
             Self::PmlrExact { article } => pmlr::Exact::new(article).map(Plan::Pmlr),
             Self::CrossrefExact { doi } => crossref::Exact::new(doi).map(Plan::Crossref),
             Self::OpenAlexExact { work_id, doi } => {
@@ -1198,6 +1216,8 @@ impl Execution<'_> {
                 Plan::RxivInterval(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Rxiv(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Arxiv(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::Pubmed(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::EuropePmc(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Pmlr(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Crossref(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::OpenAlex(q) => q.fetch_progress(client, wait, emit).await,

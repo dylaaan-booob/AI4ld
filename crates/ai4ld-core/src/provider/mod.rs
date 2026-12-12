@@ -38,6 +38,8 @@ pub enum Failure {
 pub enum Request {
     RxivInterval(rxiv::Interval, u64),
     RxivExact(rxiv::Server, String),
+    Pubmed(pubmed::Utility),
+    EuropePmcExact(String),
     ArxivExact(String),
     ArxivKeyword(Vec<(String, String)>),
     PmlrArticle(String),
@@ -107,6 +109,7 @@ impl Coordinator {
         let access = match request {
             Request::RxivInterval(..)
             | Request::RxivExact(..)
+            | Request::EuropePmcExact(_)
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
@@ -202,6 +205,9 @@ impl Shared {
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
         }
+        if let Request::Pubmed(utility) = request {
+            return utility.build(&self.client, access.ncbi_key.as_deref());
+        }
         if matches!(request, Request::ArxivExact(_) | Request::ArxivKeyword(_)) {
             let mut url = Url::parse("https://export.arxiv.org/api/query").unwrap();
             match request {
@@ -242,6 +248,21 @@ impl Shared {
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
         }
+        if let Request::EuropePmcExact(key) = request {
+            let (source, id) = key.split_once(':').ok_or(Failure::InvalidRequest)?;
+            let mut url =
+                Url::parse("https://www.ebi.ac.uk/europepmc/webservices/rest/search").unwrap();
+            url.query_pairs_mut()
+                .append_pair("query", &format!("(SRC:{source} AND EXT_ID:{id})"))
+                .append_pair("resultType", "core")
+                .append_pair("format", "json");
+            return self
+                .client
+                .get(url)
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
         if let Request::OpenCitations(direction, seed) = request {
             let mut url = Url::parse("https://api.opencitations.net/index/v2").unwrap();
             url.path_segments_mut()
@@ -269,13 +290,14 @@ impl Shared {
         match request {
             Request::RxivInterval(..)
             | Request::RxivExact(..)
+            | Request::EuropePmcExact(_)
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
             | Request::ArxivKeyword(_) => {
                 unreachable!()
             }
-            Request::OpenCitations(..) => unreachable!(),
+            Request::Pubmed(_) | Request::OpenCitations(..) => unreachable!(),
             Request::OpenAlexReferences(id) => {
                 url.path_segments_mut().unwrap().push(id).push("references");
             }
@@ -418,10 +440,12 @@ fn search_sample(
 
 pub mod arxiv;
 pub mod crossref;
+pub(crate) mod europe_pmc;
 pub mod openalex;
 pub mod opencitations;
 pub mod pages;
 pub(crate) mod pmlr;
+pub mod pubmed;
 pub mod rxiv;
 #[cfg(test)]
 mod tests;
@@ -654,4 +678,27 @@ pub fn rxiv_sample(app: &std::path::Path, session: uuid::Uuid, exact: bool) -> u
     delayed_sample(app, session, query, body.to_string().as_bytes(), || {})
         .unwrap()
         .search_id
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn pubmed_sample(app: &std::path::Path, session: uuid::Uuid) {
+    search_sample(
+        app,
+        session,
+        crate::library::search::Query::PubmedExact {
+            pmid: vec!["123".into()],
+            doi: vec![],
+        },
+        include_bytes!("samples/pubmed.xml"),
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn europe_pmc_sample(app: &std::path::Path, session: uuid::Uuid) {
+    let query = crate::library::search::Query::EuropePmcExact {
+        key: vec!["MED:12".into()],
+    };
+    search_sample(app,session,query,br#"{"hitCount":1,"resultList":{"result":[{"source":"MED","id":"12","pmid":"12","doi":"10.1234/Example","title":"Example","journalTitle":"Journal"}]}}"#)
 }

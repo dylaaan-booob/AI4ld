@@ -1686,6 +1686,272 @@ fn online_pmlr_arxiv_hirose_exact_pair_and_proof() {
 }
 
 #[test]
+fn pubmed_exact_guide_and_validation_are_local() {
+    let s = RunSandbox::new();
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let guide = s.json(".", &["search", "guide"]);
+    assert!(
+        guide
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["provider"] == "pubmed"
+                && g["kind"] == "exact"
+                && g["usage"].as_str().unwrap().contains("--pmid")
+                && g["limitations"].as_str().unwrap().contains("EFetch"))
+    );
+    let help = s.cli(".", &["search", "exact", "--help"]);
+    assert!(String::from_utf8(help.stdout).unwrap().contains("PubMed"));
+    for (provider, flag, key) in [
+        ("crossref", "--pmid", "123"),
+        ("pubmed", "--work-id", "W1"),
+        ("pubmed", "--id", "1706.03762"),
+    ] {
+        s.expect_exit(
+            ".",
+            &[
+                "search",
+                "exact",
+                session,
+                "--provider",
+                provider,
+                flag,
+                key,
+            ],
+            2,
+        );
+    }
+    for (flag, bad) in [
+        ("--pmid", "PMC123"),
+        ("--pmid", "0"),
+        ("--doi", "10.1234/\"x"),
+    ] {
+        s.failure(
+            ".",
+            &[
+                "search",
+                "exact",
+                session,
+                "--provider",
+                "pubmed",
+                "--pmid",
+                "123",
+                flag,
+                bad,
+            ],
+            "invalid_query",
+        );
+    }
+    assert_eq!(s.json(".", &["search", "history", session]), json!([]));
+    assert!(!s.path(".ai4ld").exists());
+}
+
+#[test]
+fn offline_pubmed_selection_reload_and_targeted_refresh_via_ipc() {
+    let s = RunSandbox::new();
+    let project = "Research/study/main";
+    let app = s.path("Library/Application Support/AI4ld");
+    let created = s.json(project, &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    ai4ld_core::provider::pubmed_sample(&app, session.parse().unwrap());
+    let history = s.json(".", &["search", "history", session]);
+    let rows = s.json(
+        ".",
+        &[
+            "search",
+            "results",
+            history[0]["search_id"].as_str().unwrap(),
+        ],
+    );
+    let id = rows[0]["candidate_id"].as_str().unwrap();
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+    fs::write(
+        app.join("provider-cooldowns.json"),
+        json!({"ncbi-service":deadline,"crossref-service":deadline,"openalex-service":deadline})
+            .to_string(),
+    )
+    .unwrap();
+    let receipt = s.json(project, &["search", "select", session, id]);
+    let paper = receipt[0]["paper_id"].as_str().unwrap();
+    assert_eq!(receipt[0]["delivery"], "accepted");
+    let done = s.json(
+        ".",
+        &[
+            "completion",
+            "wait",
+            receipt[0]["completion_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(done["state"], "failed");
+    assert!(
+        done["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["target"]["provider"] != "pubmed")
+    );
+    for (flag, purpose) in [("--pubmed-pmid", "efetch"), ("--pubmed-summary", "summary")] {
+        let refreshed = s.json(
+            project,
+            &["library", "refresh", paper, flag, "123", "--wait"],
+        );
+        assert_eq!(refreshed["attempts"].as_array().unwrap().len(), 1);
+        assert_eq!(refreshed["attempts"][0]["target"]["purpose"], purpose);
+        assert_eq!(
+            refreshed["attempts"][0]["problem"],
+            json!({"provider":{"transport":"service_limit"}})
+        );
+    }
+    s.wait_for_exit();
+    let detail = s.json(".", &["library", "show", "pmid:123", "--abstract"]);
+    assert_eq!(detail["paper_id"], paper);
+    assert_eq!(
+        detail["bibliography"]["abstract_text"]["value"],
+        "Results: A & B"
+    );
+    assert_eq!(
+        s.json(project, &["library", "show", "PMC567"])["paper_id"],
+        paper
+    );
+    assert_eq!(s.json(".", &["search", "history", session]), history);
+}
+
+#[test]
+#[ignore = "requires public NCBI E-utilities access"]
+fn online_pubmed_pmid_and_doi_reach_one_candidate() {
+    let s = RunSandbox::new();
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let result = s.json(
+        "Research/study/main",
+        &[
+            "search",
+            "exact",
+            session,
+            "--provider",
+            "pubmed",
+            "--pmid",
+            "31452104",
+            "--doi",
+            "10.1007/978-1-4939-9752-7_10",
+        ],
+    );
+    let id = result["search_id"].as_str().unwrap();
+    let detail = s.json(".", &["search", "show", id]);
+    assert_eq!(result["state"], "completed", "{detail}");
+    assert_eq!(result["confirmed"], 2, "{detail}");
+    assert_eq!(result["distinct_candidates"], 1);
+    let rows = s.json(".", &["search", "results", id]);
+    for row in rows.as_array().unwrap() {
+        let record = s.json(
+            ".",
+            &["search", "result", row["result_id"].as_str().unwrap()],
+        );
+        assert_eq!(record["evidence"]["source"]["record_id"], "31452104");
+        assert_eq!(record["evidence"]["doi"], "10.1007/978-1-4939-9752-7_10");
+    }
+}
+
+#[test]
+fn offline_europe_pmc_select_reopen_and_crossref_reuse() {
+    let s = RunSandbox::new();
+    let project = "Research/study/main";
+    let app = s.path("Library/Application Support/AI4ld");
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    ai4ld_core::provider::europe_pmc_sample(&app, session.parse().unwrap());
+    let next = s.json(project, &["search", "session", "create"]);
+    let other = next["session_id"].as_str().unwrap();
+    ai4ld_core::provider::crossref_sample(&app, other.parse().unwrap());
+    fs::write(app.join("private"), "blocked").unwrap();
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+    std::fs::write(
+        app.join("provider-cooldowns.json"),
+        json!({"europe-pmc-service":deadline}).to_string(),
+    )
+    .unwrap();
+    let candidates = s.json(project, &["search", "candidates", session]);
+    let receipt = s.json(
+        ".",
+        &[
+            "search",
+            "select",
+            session,
+            candidates[0]["candidate_id"].as_str().unwrap(),
+        ],
+    );
+    let id = receipt[0]["paper_id"].as_str().unwrap();
+    let completion = receipt[0]["completion_id"].as_str().unwrap();
+    assert_eq!(
+        s.json(project, &["completion", "wait", completion])["state"],
+        "failed"
+    );
+    s.wait_for_exit();
+    for key in ["MED:12", "pmid:12", "10.1234/example"] {
+        assert_eq!(s.json(project, &["library", "show", key])["paper_id"], id);
+    }
+    let candidates = s.json(".", &["search", "candidates", other]);
+    let reused = s.json(
+        project,
+        &[
+            "search",
+            "select",
+            other,
+            candidates[0]["candidate_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(reused[0]["paper_id"], id);
+    let refreshed = s.json(
+        ".",
+        &["library", "refresh", id, "--europe-pmc", "med:12", "--wait"],
+    );
+    assert_eq!(refreshed["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(refreshed["attempts"][0]["target"]["purpose"], "core");
+    assert_eq!(
+        refreshed["attempts"][0]["problem"],
+        json!({"provider":{"transport":"service_limit"}})
+    );
+    let history = s.json(project, &["search", "history", session]);
+    let search = s.json(
+        ".",
+        &["search", "show", history[0]["search_id"].as_str().unwrap()],
+    );
+    assert_eq!(search["groups"][0]["targets"][0]["europe_pmc"], "MED:12");
+}
+
+#[test]
+#[ignore = "requires public Europe PMC REST access"]
+fn online_europe_pmc_med_core() {
+    let s = RunSandbox::new();
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let summary = s.json(
+        ".",
+        &[
+            "search",
+            "exact",
+            session,
+            "--provider",
+            "europe-pmc",
+            "--key",
+            "MED:31452104",
+        ],
+    );
+    assert_eq!(summary["confirmed"], 1, "{summary}");
+    let rows = s.json(
+        ".",
+        &["search", "results", summary["search_id"].as_str().unwrap()],
+    );
+    let result = s.json(
+        ".",
+        &["search", "result", rows[0]["result_id"].as_str().unwrap()],
+    );
+    assert_eq!(result["evidence"]["discovery"]["pmid"], "31452104");
+    assert_eq!(result["evidence"]["source"]["record_id"], "MED:31452104");
+}
+
+#[test]
 fn offline_rxiv_interval_exact_and_promotion_keep_the_note_and_revision_history() {
     let s = RunSandbox::new();
     let cwd = "Research/study/main";
@@ -1694,7 +1960,7 @@ fn offline_rxiv_interval_exact_and_promotion_keep_the_note_and_revision_history(
     let app = s.path("Library/Application Support/AI4ld");
     let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
     let block = || {
-        fs::write(app.join("provider-cooldowns.json"),json!({"rxiv-service":deadline,"openalex-service":deadline,"crossref-service":deadline}).to_string()).unwrap()
+        fs::write(app.join("provider-cooldowns.json"),json!({"rxiv-service":deadline,"ncbi-service":deadline,"openalex-service":deadline,"crossref-service":deadline}).to_string()).unwrap()
     };
     block();
     let doi = "10.1101/339747";

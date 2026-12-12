@@ -77,7 +77,7 @@ impl Paper {
         let mut assessments = Vec::new();
         assess(
             &mut assessments,
-            &self.bibliography.dates,
+            &self.bibliography,
             self.is_preprint(),
             true,
             today,
@@ -86,13 +86,7 @@ impl Paper {
             if draft.primary_identity == self.primary_identity {
                 continue;
             }
-            assess(
-                &mut assessments,
-                &draft.bibliography.dates,
-                true,
-                false,
-                today,
-            );
+            assess(&mut assessments, &draft.bibliography, true, false, today);
         }
         Timeline {
             publication_date: select(&mut assessments, |a| &mut a.publication_date),
@@ -112,12 +106,13 @@ fn first_posting(e: &PublicationEvent) -> bool {
 
 fn assess(
     output: &mut Vec<DateAssessment>,
-    facts: &[DateFact],
+    book: &super::Bibliography,
     preprint: bool,
     current: bool,
     today: EventDate,
 ) {
     use DateUse::*;
+    let facts = &book.dates;
     let events = facts.iter().map(|f| &f.event);
     let native = events.clone().any(|e| {
         e.native
@@ -134,12 +129,29 @@ fn assess(
     // the entry itself describes a later revision. An old citation fetched
     // today must not override a correction from a newer revision.
     let revision_date = |fact: &DateFact| {
+        if fact.source.provider == "europe_pmc"
+            && fact.source.record_id.starts_with("PPR:")
+            && fact.event.native
+        {
+            let revision = fact.event.revision?;
+            let v = book
+                .discovery
+                .iter()
+                .find(|f| {
+                    f.source.as_ref().is_some_and(|s| {
+                        s.provider == fact.source.provider && s.record_id == fact.source.record_id
+                    })
+                })
+                .and_then(|f| f.value.europe_pmc.as_ref()?.number)?;
+            return Some((("europe_pmc", Some(revision)), v));
+        }
         if !fact.event.native {
             return None;
         }
-        let v = match fact.source.provider.as_str() {
-            "arxiv" => super::arxiv_id(&fact.source.record_id)?.1?,
-            "medrxiv" | "biorxiv" => fact.event.revision?,
+        let (provider, v) = match fact.source.provider.as_str() {
+            "arxiv" => ("arxiv", super::arxiv_id(&fact.source.record_id)?.1?),
+            "medrxiv" => ("medrxiv", fact.event.revision?),
+            "biorxiv" => ("biorxiv", fact.event.revision?),
             _ => return None,
         };
         let key = if first_posting(&fact.event) {
@@ -149,7 +161,7 @@ fn assess(
         } else {
             return None;
         };
-        Some((key, v))
+        Some(((provider, key), v))
     };
     let mut latest = std::collections::HashMap::new();
     for (i, fact) in facts.iter().enumerate() {

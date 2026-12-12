@@ -321,6 +321,9 @@ pub(super) fn supplement(
     // Only a native record with bibliographic content can advance the
     // book. A higher number in a link or a version list is history only.
     let revision = match record.preprint {
+        Some(NativePreprint::EuropePmc { .. }) => saved.revisions.iter().find(|v|
+            matches!(&v.record, Identifier::EuropePmc(k) if Some(k.as_str())==record.europe_pmc)
+        ).cloned(),
         Some(NativePreprint::Arxiv(id)) => arxiv_id(id).and_then(|(id, v)| {
             Some(Revision {
                 record: Identifier::Arxiv(id.to_owned()),
@@ -335,7 +338,7 @@ pub(super) fn supplement(
     if let Some(new) = &revision
         && has_book
         && saved.bibliography_revision.as_ref().is_none_or(|old| {
-            old.record == new.record
+            (old.record == new.record || (is_ppr(&old.record) && is_ppr(&new.record)))
                 && (old.version.len(), &old.version) < (new.version.len(), &new.version)
         })
     {
