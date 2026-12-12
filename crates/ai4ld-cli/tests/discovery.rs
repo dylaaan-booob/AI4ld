@@ -280,3 +280,39 @@ fn filesystem_boundary_is_normal_end_of_repository_discovery() {
     // macOS mounts devfs separately. Only query the mount point.
     Sandbox::new().failure(".", &["-C", "/dev", "context"], "not_a_repository");
 }
+
+#[test]
+fn copied_link_cannot_impersonate_another_worktree() {
+    let s = Sandbox::new();
+    s.git(".", &["init", "main"]);
+    s.git("main", &["config", "ai4ld.name", "project"]);
+    s.git("main", &["commit", "--allow-empty", "-m", "base"]);
+    s.git(
+        "main",
+        &[
+            "-c",
+            "worktree.useRelativePaths=true",
+            "worktree",
+            "add",
+            "--lock",
+            "../first",
+        ],
+    );
+    s.git("main", &["worktree", "add", "../second"]);
+    fs::copy(s.path("first/.git"), s.path("second/.git")).unwrap();
+    assert_eq!(s.json("first", &["context"])["worktree"]["branch"], "first");
+    let out = s.cli("main", &["worktree", "list"]);
+    assert!(out.status.success(), "{out:?}");
+    let list: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(list[1]["path"], json!(s.path("first")));
+    let warning: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(warning["code"], "worktree_unavailable");
+    assert_eq!(warning["path"], json!(s.path("second")));
+    s.failure(
+        "second",
+        &["project", "unregister"],
+        "unsupported_repository_layout",
+    );
+    assert_eq!(s.git("main", &["config", "ai4ld.name"]), "project");
+}

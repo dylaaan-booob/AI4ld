@@ -199,13 +199,11 @@ impl Repository {
         let main = common.parent().unwrap();
         let root = PathBuf::from(git::text(directory, &["rev-parse", "--show-toplevel"])?);
         git::check_boundaries(directory.ancestors().take_while(|p| *p != root))?;
-        if root != main {
-            let git_dir = git::text(&root, &["rev-parse", "--absolute-git-dir"])?;
-            if Path::new(&git_dir) == common
-                || git::text(&common, &["rev-parse", "--is-bare-repository"])? != "false"
-            {
-                return Err(unsupported());
-            }
+        if root != main
+            && (!matches_worktree(&root, &common)?
+                || git::text(&common, &["rev-parse", "--is-bare-repository"])? != "false")
+        {
+            return Err(unsupported());
         }
         if let Some(parent) = main.parent()
             && git::in_repository(parent)?
@@ -242,6 +240,32 @@ impl Repository {
     }
 }
 
+// A copied .git file can resolve to the same common directory and still
+// borrow another worktree's index and HEAD. Check the reverse link too.
+fn matches_worktree(root: &Path, common: &Path) -> Result<bool> {
+    let info = git::text(
+        root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "--show-toplevel",
+            "--absolute-git-dir",
+        ],
+    )?;
+    let expected = format!("{}\n{}\n", common.display(), root.display());
+    let Some(dir) = info.strip_prefix(&expected).map(Path::new) else {
+        return Ok(false);
+    };
+    if dir == common {
+        return Ok(common.parent() == Some(root));
+    }
+    let link = dir.join("gitdir");
+    let value = fs::read_to_string(&link).map_err(|e| Error::io(&link, e))?;
+    let marker = dir.join(value.strip_suffix('\n').unwrap_or(&value));
+    Ok(marker.canonicalize().map_err(|e| Error::io(&marker, e))? == root.join(".git"))
+}
+
 #[derive(Debug, Serialize)]
 pub struct ListedWorktree {
     #[serde(flatten)]
@@ -262,17 +286,8 @@ pub fn list_worktrees(directory: &Path) -> Result<Report<Vec<ListedWorktree>>> {
         let path = PathBuf::from(path);
         let current = path == repo.root;
         if !current {
-            let actual = git::text(
-                &path,
-                &[
-                    "rev-parse",
-                    "--path-format=absolute",
-                    "--git-common-dir",
-                    "--show-toplevel",
-                ],
-            );
-            let expected = format!("{}\n{}", repo.common.display(), path.display());
-            if actual.as_deref().ok() != Some(expected.as_str()) {
+            let actual = matches_worktree(&path, &repo.common);
+            if !matches!(actual, Ok(true)) {
                 let mut warning = Error::new(
                     ErrorKind::WorktreeUnavailable,
                     "目录不可用或所属工作树已变更",
