@@ -358,7 +358,7 @@ ai4ld completion wait "$completion_id"
 ai4ld completion cancel "$completion_id"
 ```
 
-`complete` 按出版记录补缺。每个自身 DOI 可分别向 Crossref 精查、向 OpenAlex 查 Work。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
+`complete` 按出版记录补缺。根据自身 DOI 向适用的 Crossref 或 OpenAlex 查证。正式版 `has-preprint` 指向 arXiv DataCite DOI 时，`relations` 保留规范化 DOI，`has_preprints` 保留 arXiv 身份。声明本身不占用该身份，也不会把平台标识提交给 Crossref。该预印本的 DOI 经核实成为直接标识后，可按 DOI 向 OpenAlex 查 Work，自动补全跳过该 DataCite DOI 的 Crossref 精查。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
 
 正式版尚未关联预印本时，补全会用 Crossref 的 [relation.type 和 relation.object 过滤](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/)反查正式 DOI。每条结果都须有指向目标 DOI 的 `is-preprint-of`，还要核实预印本自身 DOI、类型和当前归属。正式版的 `has-preprint` 和预印本的 `is-preprint-of` 可触发对所指 DOI 的定向精查。精查与反查各自记录覆盖。已经关联预印本后仍接受新声明，默认不再主动反查。Crossref 的 `relation.object` 实测可区分大小写，`empty` 仅说明以规范化小写 DOI 执行该过滤未命中，不能排除其他写法或未索引的关系。
 

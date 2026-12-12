@@ -134,7 +134,7 @@ impl Publication<'_> {
     }
 }
 
-fn datacite(doi: &Identifier) -> Option<Preprint> {
+pub(super) fn datacite(doi: &Identifier) -> Option<Preprint> {
     let Identifier::Doi(value) = doi else {
         return None;
     };

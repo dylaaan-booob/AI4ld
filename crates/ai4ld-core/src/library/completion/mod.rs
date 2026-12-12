@@ -168,7 +168,9 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
     };
     for provider in ["crossref", "openalex"] {
         for key in &p.direct_identifiers {
-            if !matches!(key, Identifier::Doi(_)) {
+            if !matches!(key, Identifier::Doi(_))
+                || (provider == "crossref" && super::preprint::datacite(key).is_some())
+            {
                 continue;
             }
             let (version, bib) = match p.preprint_of(key) {

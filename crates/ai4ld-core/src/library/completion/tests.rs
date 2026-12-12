@@ -773,7 +773,29 @@ async fn a_native_preprint_identity_is_not_a_crossref_doi_target() {
         lib.get("10.1234/a").unwrap().bibliography.has_preprints[0].value,
         Identifier::Arxiv("2301.01001".into())
     );
-    assert!(lib.lookup("2301.01001").unwrap().is_none());
+    let doi = "10.48550/arxiv.2301.01001";
+    assert_eq!(
+        lib.get("10.1234/a").unwrap().bibliography.relations[0]
+            .value
+            .target,
+        doi
+    );
+    assert!(lib.lookup(doi).unwrap().is_none());
+    lib.admit(Publication {
+        title: Some("Draft"),
+        doi: Some(doi),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(lib.get("arxiv:2301.01001").unwrap().paper_id, paper);
+    assert_eq!(lib.get(doi).unwrap().paper_id, paper);
+    let (next, _) = probe(&lib, paper, Mode::Complete, &[(200, OA_EMPTY)]).await;
+    assert_eq!(next.attempts.len(), 1);
+    assert_eq!(next.attempts[0].target.provider, "openalex");
+    assert_eq!(
+        next.attempts[0].target.key,
+        LookupTarget::Direct(Identifier::Doi(doi.into()))
+    );
 }
 
 #[tokio::test(start_paused = true)]
