@@ -2,7 +2,7 @@
 use super::{Evidence, Identifier, IdentityConflict, Library, RecordMatch};
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, crossref, openalex, pages, pmlr},
+    provider::{Coordinator, Wait, crossref, openalex, opencitations, pages, pmlr},
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -19,6 +19,12 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    #[serde(rename = "opencitations_citation")]
+    OpenCitationsCitation {
+        seed: opencitations::Seed,
+        direction: opencitations::Direction,
+        limit: Option<u64>,
+    },
     #[serde(rename = "openalex_keyword")]
     OpenAlexKeyword(Box<openalex::Keyword>),
     PmlrExact {
@@ -95,6 +101,8 @@ pub struct Summary {
     pub started_at_ms: u64,
     pub finished_at_ms: Option<u64>,
     pub retrieved: u64,
+    pub relations: u64,
+    pub unresolved_relations: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
     pub matched_papers: i64,
@@ -259,6 +267,8 @@ impl Library {
             started_at_ms: now(),
             finished_at_ms: None,
             retrieved: 0,
+            relations: 0,
+            unresolved_relations: 0,
             valid: 0,
             first_problem: None,
             first_delivery_problem: None,
@@ -525,9 +535,9 @@ impl Library {
         .map_err(|e| self.problem(e))
     }
 
-    pub fn search_relations(&self, id: Uuid, page: Page) -> Result<Vec<openalex::Relation>> {
+    pub fn search_relations(&self, id: Uuid, page: Page) -> Result<Vec<pages::Relation>> {
         self.search_status(id)?;
-        self.page("SELECT detail FROM search_relations WHERE search_id=?1 ORDER BY position LIMIT ?2 OFFSET ?3",
+        self.page("SELECT detail FROM search_relations WHERE search_id=?1 ORDER BY source_group, source_page, position LIMIT ?2 OFFSET ?3",
             params![id,page.limit,page.offset])
     }
 
@@ -581,10 +591,21 @@ fn save_page(
     summary: &mut Summary,
     page: &pages::Page,
     original: &HashMap<Identifier, Uuid>,
-    relations: &mut [openalex::Relation],
+    relations: &mut [pages::RelationRow<'_>],
 ) -> rusqlite::Result<HashMap<Uuid, super::Paper>> {
     let mut before = HashMap::new();
-    for (index, row) in page.rows.iter().enumerate() {
+    let plain = relations.is_empty();
+    let rows = page
+        .rows
+        .iter()
+        .filter(|_| plain)
+        .map(|row| (row, None))
+        .chain(
+            relations
+                .iter_mut()
+                .filter_map(|(relation, row)| Some(((*row)?, Some(relation)))),
+        );
+    for (index, (row, link)) in rows.enumerate() {
         let mut result = SearchResult {
             work_id: row.work_id.clone(),
             result_id: Uuid::new_v4(),
@@ -600,7 +621,7 @@ fn save_page(
             doi: row.doi.clone(),
             problem: row.problem,
         };
-        if let Some(relation) = relations.get_mut(index) {
+        if let Some(relation) = link {
             relation.result_id = Some(result.result_id);
         } else {
             summary.retrieved += 1;
@@ -675,11 +696,20 @@ fn save_page(
             ],
         )?;
     }
-    for relation in relations {
-        db.execute(
-            "INSERT OR REPLACE INTO search_relations (search_id,position,detail) VALUES (?1,?2,?3)",
-            params![summary.search_id, relation.index as i64, encode(relation)?],
+    if !plain {
+        for (relation, row) in relations {
+            db.execute(
+                "INSERT OR REPLACE INTO search_relations
+                  (search_id,source_group,source_page,position,resolved,detail) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![summary.search_id, relation.group as i64, relation.page as i64, relation.index as i64,
+                        row.is_some_and(|r| r.evidence.is_some()), encode(relation)?],
+            )?;
+        }
+        (summary.relations, summary.unresolved_relations) = db.query_row(
+            "SELECT count(*),count(*) FILTER (WHERE NOT resolved) FROM search_relations WHERE search_id=?1",
+            [summary.search_id], |r| Ok((r.get::<_,i64>(0)? as u64, r.get::<_,i64>(1)? as u64))
         )?;
+        summary.retrieved = summary.relations;
     }
     (summary.matched_papers, summary.distinct_candidates) = db.query_row(
         "SELECT count(DISTINCT paper_id), count(DISTINCT candidate_id)
@@ -848,6 +878,7 @@ pub(crate) enum Plan {
     Crossref(crossref::Exact),
     OpenAlex(openalex::Exact),
     Relations(openalex::Relations),
+    OpenCitations(opencitations::Relations),
 }
 
 impl Plan {
@@ -857,7 +888,7 @@ impl Plan {
             Self::Keyword(_) => Box::new(std::iter::empty()),
             Self::Crossref(q) => Box::new(q.groups().flatten().cloned().map(Identifier::Doi)),
             Self::OpenAlex(q) => Box::new(q.dois().cloned().map(Identifier::Doi)),
-            Self::Relations(_) => Box::new(std::iter::empty()),
+            Self::Relations(_) | Self::OpenCitations(_) => Box::new(std::iter::empty()),
         }
     }
 }
@@ -866,7 +897,7 @@ impl Query {
     fn kind(&self) -> &'static str {
         match self {
             Self::OpenAlexKeyword(_) => "keyword",
-            Self::OpenAlexCitation { .. } => "citation",
+            Self::OpenAlexCitation { .. } | Self::OpenCitationsCitation { .. } => "citation",
             Self::OpenAlexRelated { .. } => "related",
             _ => "exact",
         }
@@ -876,6 +907,7 @@ impl Query {
         match self {
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
+            Self::OpenCitationsCitation { .. } => "opencitations",
             Self::OpenAlexKeyword(_)
             | Self::OpenAlexExact { .. }
             | Self::OpenAlexCitation { .. }
@@ -893,6 +925,11 @@ impl Query {
             Self::OpenAlexExact { work_id, doi } => {
                 openalex::Exact::new(work_id, doi).map(Plan::OpenAlex)
             }
+            Self::OpenCitationsCitation {
+                seed,
+                direction,
+                limit,
+            } => opencitations::Relations::new(seed, *direction, *limit).map(Plan::OpenCitations),
             Self::OpenAlexCitation {
                 seed,
                 direction,
@@ -904,7 +941,9 @@ impl Query {
         }
         .map_err(|_| Error {
             kind: ErrorKind::InvalidQuery,
-            message: if matches!(
+            message: if matches!(self, Self::OpenCitationsCitation { .. }) {
+                "请提供有效的 DOI、PMID 或 br/数字 格式的 OMID，限量必须为正数".into()
+            } else if matches!(
                 self,
                 Self::OpenAlexCitation { .. } | Self::OpenAlexRelated { .. }
             ) {
@@ -1009,14 +1048,13 @@ impl Execution<'_> {
         let mut handoffs = tokio::task::JoinSet::new();
         let mut commit = |page: &pages::Page,
                           group: &pages::Group,
-                          relations: &mut [openalex::Relation]| {
+                          relations: &mut [pages::RelationRow<'_>]| {
             let tx =
                 rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
                     .map_err(|e| library.problem(e))?;
             check(&tx)?;
             if !relations.is_empty() {
-                summary.retrieved = group.retrieved;
-                summary.limited = group.limited;
+                summary.limited |= group.limited;
             }
             let before = save_page(&tx, summary, page, &original, relations)
                 .map_err(|e| library.problem(e))?;
@@ -1054,6 +1092,7 @@ impl Execution<'_> {
                 Plan::Pmlr(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Crossref(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::OpenAlex(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::OpenCitations(q) => q.fetch(client, wait, &mut commit).await,
                 Plan::Relations(q) => q.fetch(client, wait, &mut commit).await,
             }
         };

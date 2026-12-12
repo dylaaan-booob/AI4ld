@@ -37,6 +37,7 @@ pub enum Failure {
 #[derive(Clone, Debug)]
 pub enum Request {
     PmlrArticle(String),
+    OpenCitations(opencitations::Direction, String),
     OpenAlexWork(String),
     OpenAlexReferences(String),
     OpenAlexWorks(Vec<(String, String)>),
@@ -180,6 +181,20 @@ impl Shared {
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
         }
+        if let Request::OpenCitations(direction, seed) = request {
+            let mut url = Url::parse("https://api.opencitations.net/index/v2").unwrap();
+            url.path_segments_mut()
+                .unwrap()
+                .push(direction.operation())
+                .push(seed);
+            let mut builder = self.client.get(url).header("accept", "application/json");
+            if let Some(token) = &access.opencitations_token {
+                let mut value = HeaderValue::from_str(token).map_err(|_| Failure::NoAccess)?;
+                value.set_sensitive(true);
+                builder = builder.header("authorization", value);
+            }
+            return builder.build().map_err(|_| Failure::InvalidRequest);
+        }
         let openalex = matches!(
             request,
             Request::OpenAlexWork(_) | Request::OpenAlexReferences(_) | Request::OpenAlexWorks(_)
@@ -192,6 +207,7 @@ impl Shared {
         .unwrap();
         match request {
             Request::PmlrArticle(_) => unreachable!(),
+            Request::OpenCitations(..) => unreachable!(),
             Request::OpenAlexReferences(id) => {
                 url.path_segments_mut().unwrap().push(id).push("references");
             }
@@ -354,6 +370,7 @@ fn search_sample(
 
 pub mod crossref;
 pub mod openalex;
+pub mod opencitations;
 pub mod pages;
 pub(crate) mod pmlr;
 #[cfg(test)]
@@ -387,4 +404,43 @@ fn stable_url(raw: &str) -> Option<reqwest::Url> {
         }
     }
     Some(url)
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn opencitations_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    before_response: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    use crate::library::{Library, search::Query};
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (client, mut requests) = fixture::controlled(app);
+            let lib = Library::in_app_dir(app);
+            let query = Query::OpenCitationsCitation {
+                seed: opencitations::Seed::Doi("10.7717/peerj-cs.421".into()),
+                direction: opencitations::Direction::References,
+                limit: None,
+            };
+            let (done, ()) = tokio::join!(
+                lib.execute_search(
+                    session,
+                    uuid::Uuid::new_v4(),
+                    query,
+                    &client,
+                    Wait::default()
+                ),
+                async move {
+                    let (_, reply) = requests.recv().await.unwrap();
+                    before_response();
+                    let _ =
+                        reply.send(Ok(fixture::response(200, opencitations::REFERENCES_SAMPLE)));
+                }
+            );
+            done
+        })
 }

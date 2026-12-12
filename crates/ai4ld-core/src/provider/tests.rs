@@ -474,3 +474,125 @@ async fn stalled_connection_retries_within_the_original_budget_and_remains_cance
     );
     assert!(Instant::now() < deadline + Duration::from_secs(1));
 }
+
+#[tokio::test(start_paused = true)]
+async fn opencitations_uses_native_auth_and_one_ip_lane_even_after_token_changes() {
+    let app = tempfile::tempdir().unwrap();
+    let (c, mut wire) = controlled(app.path());
+    access::update_in(
+        app.path(),
+        Field::CrossrefMailto,
+        Some("a@example.org".into()),
+    )
+    .unwrap();
+    access::update_in(app.path(), Field::OpenAlexKey, Some("other".into())).unwrap();
+    let mut last = None;
+    for key in [None, Some("first"), Some("second")] {
+        access::update_in(app.path(), Field::OpenCitationsToken, key.map(String::from)).unwrap();
+        let (done, ()) = tokio::join!(
+            c.execute(
+                Request::OpenCitations(
+                    opencitations::Direction::References,
+                    "omid:br/06101801781".into()
+                ),
+                Wait::default()
+            ),
+            async {
+                let (req, reply) = wire.recv().await.unwrap();
+                assert_eq!(
+                    req.url().as_str(),
+                    "https://api.opencitations.net/index/v2/references/omid:br%2F06101801781"
+                );
+                assert_eq!(
+                    req.headers()
+                        .get("authorization")
+                        .map(|v| v.to_str().unwrap()),
+                    key
+                );
+                assert!(!req.headers().contains_key("crossref-api-key"));
+                if key.is_some() {
+                    assert!(req.headers()["authorization"].is_sensitive());
+                }
+                if let Some(prev) = last {
+                    assert!(Instant::now().duration_since(prev) >= Duration::from_secs(1) / 3);
+                }
+                last = Some(Instant::now());
+                reply.send(Ok(response(200, b"[]"))).unwrap();
+            }
+        );
+        assert_eq!(done.unwrap().status, 200);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn opencitations_retry_after_survives_restart_and_keeps_crossref_available() {
+    use opencitations::Direction;
+    let app = tempfile::tempdir().unwrap();
+    let (c, mut wire) = controlled(app.path());
+    let request = |direction| Request::OpenCitations(direction, "pmid:33817056".into());
+    let (out, ()) = tokio::join!(
+        c.execute(request(Direction::References), Wait::default()),
+        async {
+            let mut result = response(429, b"rate limit");
+            result.headers.insert("retry-after", "120".parse().unwrap());
+            wire.recv().await.unwrap().1.send(Ok(result)).unwrap();
+        }
+    );
+    assert_eq!(out, Err(Failure::ServiceLimit));
+    drop(c);
+    let (c, mut wire) = controlled(app.path());
+    access::update_in(app.path(), Field::OpenCitationsToken, Some("new".into())).unwrap();
+    assert_eq!(
+        c.execute(request(Direction::Citations), Wait::default())
+            .await,
+        Err(Failure::ServiceLimit)
+    );
+    let (out, ()) = tokio::join!(c.execute(doi("example"), Wait::default()), async {
+        let (req, reply) = wire.recv().await.unwrap();
+        assert_eq!(req.url().host_str(), Some("api.crossref.org"));
+        assert!(!req.headers().contains_key("authorization"));
+        reply.send(Ok(response(200, b"{}"))).unwrap();
+    });
+    assert!(out.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn incoming_relations_keep_native_page_and_result_links_across_cursors() {
+    use crate::library::{
+        Library,
+        search::{Page, Query},
+    };
+    let app = tempfile::tempdir().unwrap();
+    access::update_in(app.path(), Field::OpenAlexKey, Some("fixture-only".into())).unwrap();
+    let (client, mut wire) = controlled(app.path());
+    let lib = Library::in_app_dir(app.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = uuid::Uuid::new_v4();
+    let query = Query::OpenAlexCitation {
+        seed: pages::TargetKey::WorkId("W1".into()),
+        direction: openalex::Citation::Cites,
+        limit: None,
+    };
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            for body in [
+                br#"{"id":"https://openalex.org/W1"}"#.as_slice(),
+                br#"{"meta":{"count":2,"next_cursor":"next"},"results":[{"id":"https://openalex.org/W2","title":"Two","doi":"10.1234/two","referenced_works":["https://openalex.org/W1"]}]}"#,
+                br#"{"meta":{"count":2},"results":[{"id":"https://openalex.org/W3","title":"Three","doi":"10.1234/three","referenced_works":["https://openalex.org/W1"]}]}"#,
+            ]{
+                wire.recv().await.unwrap().1.send(Ok(response(200,body))).unwrap();
+            }
+        }
+    );
+    assert_eq!(done.unwrap().relations, 2);
+    let rows = lib.search_relations(id, Page::default()).unwrap();
+    for (i, title) in ["Two", "Three"].into_iter().enumerate() {
+        assert_eq!(
+            (rows[i].group, rows[i].page, rows[i].index),
+            (0, i, i as u64)
+        );
+        let result = lib.search_result(rows[i].result_id.unwrap()).unwrap();
+        assert_eq!(result.result.title.as_deref(), Some(title));
+    }
+}

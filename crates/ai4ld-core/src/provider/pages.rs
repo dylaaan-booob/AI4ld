@@ -29,6 +29,31 @@ pub struct Row {
     pub evidence: Option<Evidence>,
 }
 
+/// A native occurrence retains its origin even when another request supplies its bibliography.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Relation {
+    pub group: usize,
+    pub page: usize,
+    pub index: u64,
+    pub direction: String,
+    pub basis: String,
+    pub problem: Option<Problem>,
+    pub result_id: Option<uuid::Uuid>,
+    #[serde(flatten)]
+    pub native: RelationEvidence,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "lowercase")]
+pub enum RelationEvidence {
+    OpenAlex(super::openalex::Endpoints),
+    OpenCitations(super::opencitations::Citation),
+}
+
+pub(crate) type RelationRow<'a> = (Relation, Option<&'a Row>);
+pub(crate) type EmitRelations<'a> =
+    dyn FnMut(&Page, &Group, &mut [RelationRow<'_>]) -> crate::Result<()> + 'a;
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Group {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -73,6 +98,9 @@ pub enum Problem {
     LocationOnly,
     TimedOut,
     IncompleteWork,
+    UnexpectedSeed,
+    MissingEndpoint,
+    MissingOci,
     UnexpectedDoi,
     MissingDoi,
     UnexpectedWork,

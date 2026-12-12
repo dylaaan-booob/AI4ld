@@ -24,6 +24,15 @@ impl Scope {
                 concurrent: 1,
             };
         }
+        // https://api.opencitations.net/index/v2 — 180 requests/minute per IP, with or without a token.
+        if matches!(request, Request::OpenCitations(..)) {
+            return Self {
+                service: "opencitations-service",
+                pool: "opencitations-ip".into(),
+                rates: vec![("opencitations-ip".into(), 3)],
+                concurrent: 1,
+            };
+        }
         // https://help.openalex.org/api/authentication/#rate-limits
         if matches!(
             request,
