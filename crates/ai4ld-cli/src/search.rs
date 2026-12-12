@@ -22,17 +22,18 @@ pub enum Search {
     #[command(group=clap::ArgGroup::new("target").required(true).args(["prefix","id"]))]
     Concept {
         session_id: Uuid,
-        #[arg(long, value_parser=["openalex"])]
+        /// OpenAlex 支持 keyword 和 topic。MeSH 支持 descriptor，查词后自行编写 PubMed 原生表达式
+        #[arg(long, value_parser=["openalex","mesh"])]
         provider: String,
-        #[arg(long, value_parser=["keyword","topic"])]
+        #[arg(long, value_parser=["keyword","topic","descriptor"])]
         vocabulary: String,
         /// 查询自动补全建议
         #[arg(long)]
         prefix: Option<String>,
-        /// 词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181
+        /// 词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181 或 MeSH D001249
         #[arg(long)]
         id: Option<String>,
-        /// 仅限前缀查询，按原生顺序截取前 N 项，默认保留全部返回的建议
+        /// 仅限前缀查询，按原生顺序取前 N 项。OpenAlex 默认保留全部建议，MeSH 默认 10，最多 50
         #[arg(long,conflicts_with="id",value_parser=clap::value_parser!(u32).range(1..))]
         limit: Option<u32>,
         /// 执行服务接管后返回 search_id，默认同步等待
@@ -43,6 +44,41 @@ pub enum Search {
     Keyword(Box<KeywordArgs>),
     /// 按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
     Count(Box<AggregateArgs>),
+    /// 统计 OpenAlex Work 的原生分布，默认各层取计数最高的 25 组
+    Group {
+        #[command(flatten)]
+        args: Box<AggregateArgs>,
+        /// 一至三个原生字段，逗号分隔，例如 publication_year,type。布尔与主题层级字段只能单独使用
+        #[arg(long, required = true, value_delimiter = ',')]
+        group_by: Vec<String>,
+        /// 每层每个父组最多返回的组数，1 至 100
+        #[arg(long)]
+        group_limit: Option<u32>,
+        /// 按键序遍历可分页的单字段分组，续页需 Key
+        #[arg(long,conflicts_with_all=["sort","group_limit"])]
+        all_groups: bool,
+        /// 分组排序，如 count:desc、key:asc 或 cited_by_count.mean:desc
+        #[arg(long)]
+        sort: Option<String>,
+        /// 每一层均请求包含未知值
+        #[arg(long)]
+        include_unknown: bool,
+    },
+    /// 分页查看 Group 的顶层分组及其下级组。拆分后若无可靠全局结果，用 --part 查看分项
+    Groups {
+        search_id: Uuid,
+        /// 指定原生范围的序号，从 1 起，见 search group-pages
+        #[arg(long)]
+        part: Option<usize>,
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// 分页回读 Group 逐页的原生参数、Work 总量、当页组数及未完成原因
+    GroupPages {
+        search_id: Uuid,
+        #[command(flatten)]
+        page: Pagination,
+    },
     /// 分页查看 Count 的实际请求参数、分项计数和未完成原因
     Counts {
         search_id: Uuid,
@@ -630,6 +666,13 @@ impl Search {
                     "execution":"默认同步，按来源顺序逐组取完。--limit 限制跨组原始行数，重复和过滤行也计数。各组保留原生排序，例 publication_date:desc",
                     "limitations":"文本检索默认按相关度降序，跨页可重复或遗漏。续页需 Key。各组可重叠，无法保证全局前 N。用 search show 查看生效范围、各组总数与未查部分"
                 },{
+                    "provider":"openalex","kind":"group","required":["scope","group-by"],
+                    "usage":"search group <SESSION_ID> --provider openalex --scope journal|conference|preprint --group-by FIELD[,FIELD[,FIELD]] [--group-limit N] [--sort ORDER] [--include-unknown] [--all-groups] [--issn [ISSN...] | --source-id ID...] [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--background]",
+                    "scope":"沿用 OpenAlex Count 的条件。可纯过滤，显式空期刊范围不请求",
+                    "execution":"每层默认按 count:desc 取前 25 组，--group-limit 取 1 至 100。也可按 key 或数值字段的 mean、sum、min、max 排序。如 key:asc 或 cited_by_count.mean:desc。--include-unknown 各层均包含未知值",
+                    "limitations":"布尔与主题层级字段仅限单独分组。--all-groups 只支持可分页的单字段，与限量和排序互斥，游标按键续页，续页需 Key。aggregate.work_count 是可核实的 Work 总量，不能由各组相加。limited 提示某层可能截断。拆分后分项前 N 不代表全局前 N",
+                    "results":"search group-pages <SEARCH_ID> 回读各页参数、分项与问题。search groups <SEARCH_ID> [--part N] 回读已保存分组。拆分后全局分组不能确定时，用 --part 指定从 1 起的分项。--limit 仅调节本地回读页长"
+                },{
                     "provider":"openalex","kind":"count","required":["scope"],
                     "usage":"search count <SESSION_ID> --provider openalex --scope journal|conference|preprint [--issn [ISSN...] | --source-id ID...] [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--background]",
                     "scope":"与 OpenAlex Keyword 共用 core 语料和范围。journal 省略 --issn 用默认号码，显式空列表记 empty_scope。conference 须选已配置的 --source-id，preprint 不接受来源列表",
@@ -725,6 +768,13 @@ impl Search {
                     "limitations":"无 DOI 也可选入。OpenAlex 会议候选缺直接身份时按需核验文章。存在明确 arXiv 线索或调查、文献库内有匹配的题名、完整有序作者和会议年份声明时，select 可查卷。须由同一次修订与完整官方卷唯一匹配。conference.status 为 unresolved 时可独立收录，日后可能发生 UUID 冲突。地址、书目或 DOI 矛盾及未核实的 404 均不能确认覆盖"
 
                 }]);
+                guide.as_array_mut().unwrap().push(serde_json::json!({
+                    "provider":"mesh","kind":"concept","vocabulary":"descriptor","one_of":["prefix","id"],
+                    "usage":"search concept <SESSION_ID> --provider mesh --vocabulary descriptor (--prefix TEXT [--limit N] | --id ID) [--background]",
+                    "scope":"MeSH Descriptor 编号如 D001249 或 http://id.nlm.nih.gov/mesh/D001249。用 search terms 查看首选词、同义词、树号、上下位、限定词和范围说明。另用 search keyword --provider pubmed --search 提交自选的 PubMed 原生表达式",
+                    "execution":"匿名访问 U.S. National Library of Medicine (NLM) 的 MeSH RDF，默认同步。历史仅反映查询当时的结果，NLM 未背书本应用",
+                    "limitations":"前缀查描述词名称，默认取 10 项，最多 50 项。达到限量可能截断，无上游总数。详情缺口见 incomplete_fields 和 search show 的 concept.problems"
+                }));
                 for (vocabulary,scope) in [
                     ("keyword","Keyword 标识如 machine-learning、keywords/machine-learning 或 https://openalex.org/keywords/machine-learning。另发 search keyword --keyword-id 过滤 Works"),
                     ("topic","Topic 标识如 T10181 或 https://openalex.org/T10181。另发 search keyword --topic-id 或 --primary-topic-id 过滤 Works"),
@@ -761,17 +811,28 @@ impl Search {
                 let server=if provider=="biorxiv"{Server::Biorxiv}else{Server::Medrxiv};
                 ai4ld_core::run::search(session_id,Query::RxivInterval(Interval{server,from,to,category,limit}),background)
             })),
+            Self::Group{args,group_by,group_limit,all_groups,sort,include_unknown} => print_result(library.and_then(|_|{
+                let grouping=ai4ld_core::provider::openalex::Grouping{group_by,group_limit,all_groups,group_sort:sort,include_unknown};
+                let (id,background)=(args.session_id,args.background);
+                ai4ld_core::run::search(id,Query::OpenAlexGroup{conditions:args.keyword(),grouping},background)
+            })),
             Self::Count(args) => print_result(library.and_then(|_| {
                 let (id,background)=(args.session_id,args.background);
                 ai4ld_core::run::search(id,Query::OpenAlexCount(args.keyword()),background)
             })),
+            Self::Groups {search_id,part,page} => print_value(library.and_then(|lib|lib.search_groups(search_id,part,page.into()))),
+            Self::GroupPages {search_id,page} => print_value(library.and_then(|lib|lib.search_group_pages(search_id,page.into()))),
             Self::Counts {search_id,page} => print_value(library.and_then(|lib|lib.search_counts(search_id,page.into()))),
             Self::Concept { session_id,provider,vocabulary,prefix,id,limit,background } => print_result(library.and_then(|_|{
                 use ai4ld_core::provider::concept::{Lookup, Target, Vocabulary};
                 let vocabulary = match (provider.as_str(), vocabulary.as_str()) {
                     ("openalex","keyword") => Vocabulary::Keyword,
                     ("openalex","topic") => Vocabulary::Topic,
-                    _ => unreachable!(),
+                    ("mesh","descriptor") => Vocabulary::Descriptor,
+                    _ => {
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,"词表与提供方不符。OpenAlex 支持 keyword 和 topic，MeSH 支持 descriptor").exit()
+                    },
                 };
                 let target=match id {
                     Some(id)=>Target::Id(id),

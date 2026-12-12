@@ -9,6 +9,8 @@ pub struct Aggregate {
     pub planned: usize,
     pub possible_overlap: bool,
     pub verified: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups_count: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,4 +75,27 @@ fn parse_count(response: super::super::Response) -> Result<(u64, Option<String>)
         })
         .transpose()?;
     Ok((total, sample))
+}
+
+impl Aggregate {
+    pub(crate) fn verify_total(
+        &mut self,
+        plan: &KeywordPlan,
+        counts: &[u64],
+        duplicate: bool,
+    ) -> Option<Problem> {
+        self.verified = counts.len();
+        if self.verified != self.planned {
+            return None;
+        }
+        self.possible_overlap = duplicate || plan.possible_overlap(counts);
+        if duplicate {
+            return Some(Problem::Duplicate);
+        }
+        if self.possible_overlap {
+            return Some(Problem::PossibleOverlap);
+        }
+        self.work_count = counts.iter().try_fold(0_u64, |n, v| n.checked_add(*v));
+        self.work_count.is_none().then_some(Problem::TotalExceeded)
+    }
 }

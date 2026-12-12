@@ -144,24 +144,11 @@ impl Library {
             let mut problem = part.problem;
             if let Some(total) = part.work_count {
                 counts.push(total);
-                aggregate.verified += 1;
             }
             if let Some(id) = &part.sample_work_id {
                 duplicate |= !samples.insert(id.clone());
             }
-            if aggregate.verified == aggregate.planned {
-                aggregate.possible_overlap = duplicate || plan.possible_overlap(&counts);
-                if duplicate {
-                    problem = Some(pages::Problem::Duplicate);
-                } else if aggregate.possible_overlap {
-                    problem = Some(pages::Problem::PossibleOverlap);
-                } else {
-                    aggregate.work_count = counts.iter().try_fold(0_u64, |n, v| n.checked_add(*v));
-                    if aggregate.work_count.is_none() {
-                        problem = Some(pages::Problem::TotalExceeded);
-                    }
-                }
-            }
+            problem = problem.or_else(|| aggregate.verify_total(&plan, &counts, duplicate));
             if problem.is_some() || aggregate.verified == aggregate.planned {
                 settle(summary, problem.as_slice());
             }
@@ -194,4 +181,177 @@ fn settle(summary: &mut Summary, problems: &[pages::Problem]) {
         State::Failed
     };
     summary.finished_at_ms = Some(now());
+}
+
+impl Library {
+    pub fn search_group_pages(&self, id: Uuid, page: Page) -> Result<Vec<openalex::GroupPage>> {
+        self.discovery_rows(id, "group", page)
+    }
+
+    pub fn search_groups(
+        &self,
+        id: Uuid,
+        part: Option<usize>,
+        page: Page,
+    ) -> Result<Vec<openalex::Bucket>> {
+        let db = self.reader()?.ok_or_else(|| self.missing_search(id))?;
+        let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
+        let summary = self.read_summary(&tx, id)?;
+        if summary.kind != "group" {
+            return Err(crate::provider::invalid("检索类型与所请求的结果不符"));
+        }
+        let planned = summary.aggregate.unwrap().planned;
+        if part.is_some_and(|n| n == 0 || n > planned) {
+            return Err(crate::provider::invalid("分项序号超出计划范围"));
+        }
+        let selected = part.unwrap_or(usize::from(planned == 1));
+        let mut st=tx.prepare("SELECT detail FROM aggregate_groups WHERE search_id=?1 AND part=?2 ORDER BY position LIMIT ?3 OFFSET ?4").map_err(|e|self.problem(e))?;
+        st.query_map(params![id, selected as i64, page.limit, page.offset], |r| {
+            decode(r, 0)
+        })
+        .and_then(|rows| rows.collect())
+        .map_err(|e| self.problem(e))
+    }
+
+    pub(super) async fn execute_groups(
+        &self,
+        db: &mut Connection,
+        summary: &mut Summary,
+        (plan, grouping): (openalex::KeywordPlan, openalex::Grouping),
+        client: &Coordinator,
+        wait: Wait,
+    ) -> Result<()> {
+        if plan.empty() {
+            settle(summary, &[]);
+            return self.update_summary(db, summary);
+        }
+        let mut page_index = 0;
+        let mut counts = vec![];
+        let mut global_problem = None;
+        let mut parts = vec![];
+        let mut observed_works = HashMap::new();
+        let mut duplicate = false;
+        for (index, params) in plan.aggregate_requests().enumerate() {
+            let mut walk = openalex::Walk::default();
+            let mut cursor = String::from("*");
+            let mut offset = 0;
+            loop {
+                let (mut page, mut groups) = self
+                    .verify_while_open(summary.session_id, async {
+                        Ok(grouping
+                            .fetch(client, wait.clone(), index + 1, params.clone(), &cursor)
+                            .await)
+                    })
+                    .await?;
+                let aggregate = summary.aggregate.as_mut().expect("recorded group plan");
+                if grouping.all_groups
+                    && let Err(problem) = walk.check(&page, &groups)
+                {
+                    page.problem = Some(problem);
+                    groups.clear();
+                    if problem == pages::Problem::TotalChanged {
+                        aggregate.work_count = None
+                    }
+                }
+                if aggregate.planned > 1 && grouping.group_by.iter().any(|f| f == "ids.openalex") {
+                    duplicate |= groups
+                        .iter()
+                        .any(|b| b.repeated_work(page.part, &mut observed_works));
+                }
+                if cursor == "*"
+                    && let Some(total) = page.work_count
+                {
+                    counts.push(total);
+                    global_problem = aggregate.verify_total(&plan, &counts, duplicate);
+                } else if duplicate {
+                    aggregate.possible_overlap = true;
+                    aggregate.work_count = None;
+                    global_problem = Some(pages::Problem::Duplicate);
+                }
+                summary.retrieved += page.groups_count.unwrap_or_default() as u64;
+                summary.valid += groups.len() as u64;
+                summary.limited |= page.limited || groups.iter().any(openalex::Bucket::truncated);
+                let more = grouping.all_groups && page.next_cursor.is_some();
+                if page.problem.is_none() && !more && aggregate.planned == 1 {
+                    aggregate.groups_count = Some(offset + groups.len());
+                }
+                let mut merged = None;
+                let last = !more && index + 1 == aggregate.planned;
+                if page.problem.is_none() && aggregate.planned > 1 {
+                    if summary.limited {
+                        parts.clear();
+                        if last {
+                            global_problem.get_or_insert(pages::Problem::PossiblyTruncated);
+                        }
+                    } else if global_problem.is_none() {
+                        parts.extend_from_slice(&groups);
+                        if last {
+                            match grouping.merge(std::mem::take(&mut parts)) {
+                                Ok((rows, limited)) => {
+                                    summary.limited |=
+                                        limited || rows.iter().any(openalex::Bucket::truncated);
+                                    aggregate.groups_count = Some(rows.len());
+                                    merged = Some(rows);
+                                }
+                                Err(p) => global_problem = Some(p),
+                            }
+                        }
+                    }
+                }
+                if page.problem.is_some() || last {
+                    settle(summary, page.problem.or(global_problem).as_slice());
+                }
+                let tx = db
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| self.problem(e))?;
+                self.read_summary(&tx, summary.search_id)?;
+                save_buckets(&tx, summary.search_id, page.part, offset, &groups)
+                    .map_err(|e| self.problem(e))?;
+                if let Some(rows) = merged {
+                    save_buckets(&tx, summary.search_id, 0, 0, &rows)
+                        .map_err(|e| self.problem(e))?;
+                }
+                save_rows_at(
+                    &tx,
+                    summary.search_id,
+                    page_index,
+                    std::slice::from_ref(&page),
+                )
+                .map_err(|e| self.problem(e))?;
+                self.update_summary(&tx, summary)?;
+                tx.commit().map_err(|e| self.problem(e))?;
+                page_index += 1;
+                if summary.first_problem.is_some() {
+                    return Ok(());
+                }
+                let Some(next) = page.next_cursor.filter(|_| more) else {
+                    break;
+                };
+                cursor = next;
+                offset += groups.len();
+            }
+        }
+        Ok(())
+    }
+}
+
+fn save_buckets(
+    db: &Connection,
+    id: Uuid,
+    part: usize,
+    offset: usize,
+    rows: &[openalex::Bucket],
+) -> rusqlite::Result<()> {
+    let mut st = db.prepare(
+        "INSERT INTO aggregate_groups(search_id,part,position,detail) VALUES(?1,?2,?3,?4)",
+    )?;
+    for (pos, row) in rows.iter().enumerate() {
+        st.execute(params![
+            id,
+            part as i64,
+            (offset + pos) as i64,
+            encode(row)?
+        ])?;
+    }
+    Ok(())
 }

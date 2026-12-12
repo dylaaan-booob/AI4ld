@@ -40,6 +40,15 @@ impl Scope {
                 concurrent: 1,
             };
         }
+        // Local courtesy limit for id.nlm.nih.gov, separate from NCBI E-utilities.
+        if matches!(request, Request::Mesh(_)) {
+            return Self {
+                service: "mesh-service",
+                pool: "mesh".into(),
+                rates: vec![("mesh".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
         if matches!(request, Request::Pubmed(_)) {
             let (pool, rate) = match &access.ncbi_key {
                 Some(key) => (format!("ncbi-{:x}", Sha256::digest(key)), 10),

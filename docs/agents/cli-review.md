@@ -248,6 +248,19 @@ scripts/review-cli "$sha" --case concept::concept_guide_namespace_validation_and
 
 前三例离线。用预置冷却验证真实 IPC 取消及同步失败的 `service_limit`。用受控传输查 Topic，再按选定标识查 Works，跨目录复查两条历史和各自证据，删除调查后拒绝迟到结果。最后一例匿名访问 OpenAlex，用 `machine translat` 和 `natural lang` 查建议，按返回的 URI 核对 `machine-translation` 和 `T10181` 的详情、别名、层级和相互关联。建议顺序、词表和关联可能变化。另用 `scripts/test-offline -p ai4ld-core --lib concept_tests` 核对访问路径、身份冲突、[详情未命中](https://help.openalex.org/api/errors/)、不完整响应、敏感请求头、重试与共享请求的独立取消。
 
+### MeSH 描述词验收
+
+```sh
+scripts/review-cli "$sha" --case mesh::mesh_guide_validation_and_ipc_cancellation \
+  --case mesh::mesh_synchronous_cooling_is_reported_and_keeps_history_without_credentials \
+  --case mesh::offline_mesh_and_pubmed_have_distinct_history_and_reject_late_results_after_deletion \
+  --case mesh::online_mesh_asthma_descriptor_and_direct_children
+```
+
+前三例离线。真实 CLI 检查帮助、命名空间、IPC 取消及预置冷却的 `service_limit`。受控传输分别提供 Software 描述词和 PubMed 期刊检索，跨目录复查原表达式、文献标引和词项，删除调查后拒收迟到结果。最后一例匿名访问 [NLM MeSH RDF](https://id.nlm.nih.gov/mesh/)，按 Asthma 前缀取两项，按返回的 D001249 URI 查证同义词、限定词、概念范围说明和直接下位词。上游词表及顺序可能变化。
+
+执行 `scripts/test-offline -p ai4ld-core --lib mesh_tests` 另查受控地址、节奏、身份冲突、附加响应不完整、单订阅取消、冷却恢复及 PubMed 隔离。访问限制和历史数据的适用范围见 [MeSH 使用说明](../cli/README.md#查找-mesh-描述词)。
+
 ### 来源名录验收
 
 ```sh
@@ -325,3 +338,14 @@ scripts/review-cli "$sha" --case sources::source_preferences_are_discoverable_wi
 ```
 
 均为离线用例。用受控来源查找提供期刊、会议、同名条目、缺号和共享号码的证据。隔离 CLI 跨目录验证帮助、按号设置、选刊、并发更新、调整和取消。OpenAlex、PubMed、Europe PMC 的真实 IPC 通过预置冷却检查默认范围、临时替换、显式空列表和非空请求的 `service_limit`。最后一例以受控 Europe PMC 查询检查请求在途时取消对 Science 的关注，核对已保存的范围和候选。
+
+### OpenAlex Group 验收
+
+```sh
+scripts/review-cli "$sha" --case openalex::group_guide_validates_native_combinations_and_empty_scope_locally \
+  --case openalex::group_background_cancellation_keeps_the_submitted_query_and_native_page \
+  --case openalex::offline_group_reopens_partial_pages_and_rejects_late_results_after_deletion \
+  --case openalex::online_openalex_group_nature_year_type_and_full_distribution
+```
+
+前三例离线。预置服务冷却检查真实 IPC 的后台取消，受控 Works 分组响应验证匿名续页受限后回读参数、第一页和失败原因，以及删除调查后拒收迟到响应。最后一例匿名查 2024 年 Nature（0028-0836），按年份和类型分组后另发类型全分布查询。样本随上游更新。匿名预算不足时记录实际限制。运行 `scripts/test-offline -p ai4ld-core --lib keyword_cases::group_` 核对原生排序和未知值、逐层限量、重叠与互斥、局部第一遗漏全局第一、重复键和游标停滞、计数变化、取消及预算耗尽。

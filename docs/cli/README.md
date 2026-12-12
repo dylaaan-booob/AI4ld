@@ -233,6 +233,25 @@ ai4ld search keyword "$session_id" --provider openalex --scope preprint --keywor
 
 词项数据来自 OpenAlex（[CC0、认证及访问限制](https://help.openalex.org/api/authentication/)）。与 Works 和 Sources 共享访问节奏、可选的 Bearer Key 和冷却。匿名查询共享所在网络的[可用额度](https://help.openalex.org/access/example-costs/)。
 
+## 查找 MeSH 描述词
+
+```sh
+ai4ld search concept "$session_id" --provider mesh --vocabulary descriptor --prefix Asthma --limit 5
+ai4ld search terms "$search_id"
+ai4ld search concept "$session_id" --provider mesh --vocabulary descriptor --id D001249
+ai4ld search terms "$search_id"
+ai4ld search show "$search_id"
+ai4ld search keyword "$session_id" --provider pubmed --search '"Asthma/blood"[MeSH Terms]' --issn 0028-0836 --limit 5
+```
+
+每次查词获得新的 `search_id`，可以用 `--background` 后台执行。[NLM Lookup](https://id.nlm.nih.gov/mesh/lookup) 按描述词名称前缀返回建议，采用[原生限量](https://id.nlm.nih.gov/mesh/swagger/swagger.json)（默认 10，范围 1–50）。`concept.total` 为 `null`，达到限量时 `limited: true` 提醒可能截断。按标识查询接受 D 加 6 位或 9 位数字，以及形如 `http://id.nlm.nih.gov/mesh/D001249` 的 HTTP 或 HTTPS URI。
+
+详情按[描述词](https://hhs.github.io/meshrdf/descriptors)和 Lookup 返回的标识核对。查阅 `terms` 中的首选词及其他词形、`aliases` 中的同义词、`tree_numbers` 中的树号、`broader` 和 `narrower` 中的上下位描述词、`related` 中的相关项和 `qualifiers` 中允许的限定词。范围说明 `scope_note` 来自 `preferred_concept` 对应的概念。未直接返回下位词时，按 `broaderDescriptor` [反查直接下位词](https://hhs.github.io/meshrdf/sparql-and-uri-requests)，达到 1,000 项时提示可能截断。附加查证失败时保留已核实的信息，缺项和原因分别见 `incomplete_fields` 与 `search show` 的 `concept.problems`。
+
+查词不增加候选，也不自动生成或扩展 PubMed 查询。自行选用词项并提交原生检索式后，用新的 `search_id` 查看当次 PubMed 检索。每条文献自身的标引见 `search result` 的 `evidence.discovery.mesh`。
+
+MeSH 数据由美国国家医学图书馆（U.S. National Library of Medicine, NLM）提供。历史结果和测试样本可能已过时，NLM 未对本应用作出认可。参见 [MeSH 使用条件](https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html)。AI4ld 匿名访问 `id.nlm.nih.gov`，本机按每秒一次、单请求并发协调，不使用 PubMed 的密钥或配额。NLM 的 [SPARQL 访问政策](https://hhs.github.io/meshrdf/acceptable-use-policy) 限制每个 IP 每分钟 500 次，超过后暂停服务 30 秒。MeSH 遇到 HTTP 429 至少冷却 30 秒，更长的 `Retry-After` 也会保留。
+
 ## OpenAlex Keyword
 
 ```sh
@@ -273,6 +292,31 @@ ai4ld search counts "$search_id" --offset 0 --limit 25
 一次 Count 只记一条历史。`search show` 保留原始 `query` 和提交时的 `effective_scope`。`aggregate.planned` 是计划请求数，`verified` 是已核实计数的请求数。空范围记 `empty_scope: true`，不发请求，`aggregate.work_count` 为 null。非空范围实际查无结果时为 0。`search counts` 按顺序列出每个已结算请求的参数 `params`、时间 `observed_at_ms`、分项 `work_count`、核对用的首个 `sample_work_id` 和 `problem`，`--limit` 只控制本地回读页长。
 
 [每个字段一次最多用 OR 连接 100 个值](https://help.openalex.org/api/filtering/)。拆分后，只有全部分项核实且非零部分互斥时才合计。例如一个 [Work](https://help.openalex.org/data/works/attributes/) 至多有一个 Primary Topic，按互不相交的主主题拆分时可以相加。同刊多个 ISSN、多个会议位置、Keyword 或 Topic 可能让同一个 Work 在不同请求中命中。若不同请求实际返回相同的首个 Work ID，即使主主题条件互斥，也会报告 `duplicate` 并保留分项。无法排除重叠时，状态为 `partial`，`aggregate.possible_overlap` 为 true，总量为 null。超时、访问受限、预算耗尽或取消时同样保留已核实的分项，总量未知。
+
+## OpenAlex Group
+
+```sh
+ai4ld search group "$session_id" --provider openalex --scope journal --issn 0028-0836 --from 2024-01-01 --to 2024-12-31 --group-by publication_year,type --group-limit 5
+ai4ld search group "$session_id" --provider openalex --scope preprint --topic-id T10283 --group-by primary_topic.id --sort cited_by_count.mean:desc --include-unknown
+ai4ld search group "$session_id" --provider openalex --scope preprint --search-exact 'machin*' --group-by topics.id --all-groups --background
+ai4ld search wait "$search_id"
+ai4ld search show "$search_id"
+ai4ld search group-pages "$search_id" --offset 0 --limit 10
+ai4ld search groups "$search_id" --offset 0 --limit 25
+ai4ld search groups "$search_id" --part 1
+```
+
+Group 沿用 Count 的语料和全部[过滤条件](https://help.openalex.org/api/filtering/)，直接统计 OpenAlex Work，不取书目，不产生候选。每次 Group 在调查中保存一条历史。原始查询见 `query`，例如 `--sort` 记作 `group_sort`，提交时的生效范围见 `effective_scope`。
+
+用 `--group-by` 按顺序给出一至三个[支持 group_by 的 Works 字段](https://api.openalex.org/properties/works)，用逗号分隔。布尔字段（如 `has_doi`）和主题层级字段（`primary_topic` 或 `topics` 下的 `domain.id`、`field.id`、`subfield.id`）只能单独使用。默认隐藏未知值，`--include-unknown` 请求每层包含未知值。按[原生 Group 规则](https://help.openalex.org/api/grouping/)，各层默认按 `count:desc` 返回前 25 组。可选 `count:asc`、`key:asc`、`key:desc`，或按数值字段的 `mean`、`sum`、`min`、`max` 升序或降序排列。返回的统计量保留原名，例如 `mean_cited_by_count`。
+
+`--group-limit N` 作用于顶层及每个父组下的子组，按[分页文档](https://help.openalex.org/api/paging/)支持的范围取 1 至 100。上游仍可接受的旧页长不作为依赖。默认不续页。只有可分页的单字段分组可以用 `--all-groups` 请求完整分布，此时每页最多 100 组，按原生键序取到 `next_cursor` 为 null，与 `--sort` 和 `--group-limit` 互斥。布尔分组和多层分组不能用游标。续页[需要 Key](https://help.openalex.org/api/authentication/)。缺少 Key、超时、预算耗尽、取消、计数变化或游标无进展时，已经核实的页可以继续回读，不能把已取回的键序前缀当成计数排名。
+
+- `search show` 中的 `aggregate.work_count` 是可核实的 Work 总量，`planned` 和 `verified` 按原生范围计数，同一范围的游标续页不重复累加。一个 Work 可以属于多组，不能用组内计数之和替代总量。空范围不会发请求，实际查无结果时总量为 0。
+- `search group-pages` 按页给出原生范围序号 `part`（从 1 起）、请求参数、观测时间、本范围的 Work 总量、当页顶层组数 `groups_count`、顶层截断风险 `limited` 和未完成原因。布尔字段有时一次返回真、假两组，展示时仍按指定数量截取。概要中的 `retrieved` 为原生页返回的顶层组数之和，`valid` 是各分项保存的顶层组数之和。
+- `search groups` 分页返回顶层分组，每组保留字段、原生键、显示名、计数及下级 `groups`，同名不同键分别列出。子组数见父组的 `groups_count`，父组的 `limited` 提示该层子组可能截断。概要的 `limited` 汇总各层。未知组标有 `unknown`，保留 `unknown`、数值哨兵 `-111` 等原生键。回读命令的 `--limit` 只调节本地页长。
+
+单个原生范围直接回读已保存的组。拆分后，默认只返回可证实的全局分组，也可以用 `--part N` 单独读取分项。`aggregate.groups_count` 只在能给出所请求的全局结果时记录顶层返回组数。若非空范围可能重叠，无法相加得到总量。即使总量可靠，分项任一层可能截断（`possibly_truncated`）、同键显示名冲突或按数值统计量排序但未能核实全局次序（`unconfirmed_ranking`）时，也只保留各分项。原因见 `first_problem`。例如两份榜单的第一名各有 10 篇且主题不同，同一主题在两份榜单都以 9 篇排名第二。只合并各自第一名会漏掉合计 18 篇的全局第一，详见 [ADR 0020](../adr/0020-openalex-aggregate-evidence.md)。
 
 ## bioRxiv 与 medRxiv
 

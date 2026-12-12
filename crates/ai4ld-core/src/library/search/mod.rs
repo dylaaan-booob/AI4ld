@@ -65,6 +65,13 @@ pub enum Query {
     OpenAlexKeyword(Box<openalex::Keyword>),
     #[serde(rename = "openalex_count")]
     OpenAlexCount(Box<openalex::Keyword>),
+    #[serde(rename = "openalex_group")]
+    OpenAlexGroup {
+        #[serde(flatten)]
+        conditions: Box<openalex::Keyword>,
+        #[serde(flatten)]
+        grouping: openalex::Grouping,
+    },
     EuropePmcKeyword(Box<europe_pmc::Keyword>),
     ArxivKeyword(Box<arxiv::Keyword>),
     RxivInterval(rxiv::Interval),
@@ -343,7 +350,9 @@ impl Library {
                 }
                 .resolve(&self.path.with_file_name("config.toml"))?,
             ),
-            Query::OpenAlexKeyword(q) | Query::OpenAlexCount(q) => {
+            Query::OpenAlexKeyword(q)
+            | Query::OpenAlexCount(q)
+            | Query::OpenAlexGroup { conditions: q, .. } => {
                 Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
             }
             _ => None,
@@ -356,8 +365,8 @@ impl Library {
             .map_err(|e| self.problem(e))?;
         let summary = Summary {
             aggregate: match &plan {
-                Plan::Count(q) => Some(openalex::Aggregate {
-                    planned: q.count_requests().len(),
+                Plan::Count(q) | Plan::Group(q, _) => Some(openalex::Aggregate {
+                    planned: q.aggregate_requests().len(),
                     ..Default::default()
                 }),
                 _ => None,
@@ -370,7 +379,7 @@ impl Library {
             search_id,
             provider: query.provider().into(),
             kind: query.kind().into(),
-            empty_scope: matches!(&plan, Plan::Keyword(q) | Plan::Count(q) if q.empty())
+            empty_scope: matches!(&plan, Plan::Keyword(q) | Plan::Count(q) | Plan::Group(q,_) if q.empty())
                 || matches!(&plan, Plan::PubmedKeyword(q) if q.empty())
                 || matches!(&plan, Plan::EuropePmcKeyword(q) if q.empty()),
             limited: false,
@@ -1179,6 +1188,7 @@ pub(crate) enum Plan {
     EuropePmc(europe_pmc::Exact),
     Keyword(openalex::KeywordPlan),
     Count(openalex::KeywordPlan),
+    Group(openalex::KeywordPlan, openalex::Grouping),
     EuropePmcKeyword(europe_pmc::KeywordPlan),
     ArxivKeyword(arxiv::KeywordPlan),
     RxivInterval(rxiv::Interval),
@@ -1208,6 +1218,7 @@ impl Plan {
             | Self::PubmedRelations(_)
             | Self::PubmedKeyword(_)
             | Self::Count(_)
+            | Self::Group(..)
             | Self::Keyword(_)
             | Self::ArxivKeyword(_)
             | Self::EuropePmcKeyword(_) => Box::new(std::iter::empty()),
@@ -1226,6 +1237,7 @@ impl Query {
             Self::Concept(_) => "concept",
             Self::SourceLookup(_) => "source_lookup",
             Self::OpenAlexCount(_) => "count",
+            Self::OpenAlexGroup { .. } => "group",
             Self::RxivInterval(_) => "interval",
             Self::OpenAlexKeyword(_)
             | Self::ArxivKeyword(_)
@@ -1259,6 +1271,7 @@ impl Query {
             Self::OpenCitationsCitation { .. } => "opencitations",
             Self::SourceLookup(_)
             | Self::OpenAlexCount(_)
+            | Self::OpenAlexGroup { .. }
             | Self::OpenAlexKeyword(_)
             | Self::OpenAlexExact { .. }
             | Self::OpenAlexCitation { .. }
@@ -1270,6 +1283,15 @@ impl Query {
         match self {
             Self::Concept(q) => return q.checked().map(Plan::Concept),
             Self::SourceLookup(q) => return q.checked().map(Plan::SourceLookup),
+            Self::OpenAlexGroup {
+                conditions: q,
+                grouping,
+            } => {
+                grouping.validate(q)?;
+                return q
+                    .plan_with(scope, grouping.params())
+                    .map(|q| Plan::Group(q, grouping.clone()));
+            }
             Self::OpenAlexCount(q) => {
                 if q.limit.is_some() || q.sort.is_some() {
                     return Err(crate::provider::invalid("计数不接受书目限量或排序"));
@@ -1371,6 +1393,11 @@ impl Execution<'_> {
             original,
         } = self;
         let result = match exact {
+            Plan::Group(q, grouping) => {
+                library
+                    .execute_groups(&mut db, &mut summary, (q, grouping), client, wait)
+                    .await
+            }
             Plan::Count(q) => {
                 library
                     .execute_count(&mut db, &mut summary, q, client, wait)
@@ -1506,7 +1533,7 @@ impl Execution<'_> {
         let fetch = async {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
-                Plan::Count(_) | Plan::Concept(_) | Plan::SourceLookup(_) => {
+                Plan::Count(_) | Plan::Group(..) | Plan::Concept(_) | Plan::SourceLookup(_) => {
                     unreachable!("non-bibliographic result")
                 }
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,

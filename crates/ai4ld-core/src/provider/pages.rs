@@ -131,6 +131,7 @@ pub enum Problem {
     UnresolvedWork,
     PossiblyTruncated,
     PossibleOverlap,
+    UnconfirmedRanking,
     OutOfScope,
     RevisionMismatch {
         target: usize,
