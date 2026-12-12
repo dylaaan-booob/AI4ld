@@ -178,7 +178,7 @@ async fn connect(path: &Path) -> io::Result<UnixStream> {
 
 #[derive(Serialize, Deserialize)]
 enum Request {
-    Start(Submission),
+    Start(Box<Submission>),
     Wait(RunId),
     Stop(RunId, bool),
 }
@@ -190,7 +190,7 @@ pub(super) async fn submit(
     interrupt: &mut Signal,
 ) -> io::Result<Result<Report<Receipt>>> {
     let mut socket = tokio::select! {
-        connected = request_socket(Request::Start(request)) => connected?,
+        connected = request_socket(Request::Start(Box::new(request))) => connected?,
         _ = interrupt.recv() => return Err(io::ErrorKind::Interrupted.into()),
     };
     tokio::select! {
@@ -250,7 +250,7 @@ async fn handle(mut socket: UnixStream, runs: ActiveRuns) -> io::Result<()> {
     let cancel = Arc::new(AtomicBool::new(false));
     let token = cancel.clone();
     let mut launch =
-        tokio::task::spawn_blocking(move || runtime::launch(request, &registry, observer, &token));
+        tokio::task::spawn_blocking(move || runtime::launch(*request, &registry, observer, &token));
     let (reply, running) = tokio::select! {
         result = &mut launch => result?,
         message = socket.read_u8() => {
