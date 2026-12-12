@@ -64,7 +64,7 @@ struct Shared {
     slots: tokio::sync::Semaphore,
     app: PathBuf,
     client: Client,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     transport: Option<fixture::Sender>,
 }
 
@@ -157,7 +157,7 @@ impl Shared {
             client,
             slots: tokio::sync::Semaphore::new(256),
             flights: flights::Flights::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             transport: None,
         })
     }
@@ -233,7 +233,7 @@ impl Shared {
     }
 
     async fn send(&self, wire: reqwest::Request) -> Result<Reply, Failure> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(tx) = &self.transport {
             let (reply, rx) = tokio::sync::oneshot::channel();
             tx.send((wire, reply)).unwrap();
@@ -254,7 +254,7 @@ impl Shared {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod fixture {
     use super::*;
     use tokio::sync::{mpsc, oneshot};
@@ -280,6 +280,24 @@ pub(crate) mod fixture {
         }
     }
 }
+/// Dev dependency of the CLI integration tests. Exercise Search without
+/// exposing provider injection to the application or any service request.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn crossref_sample(app: &std::path::Path, session: uuid::Uuid) {
+    use crate::library::{Library, search::Query};
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let (client,mut requests)=fixture::controlled(app);
+        let lib=Library::in_app_dir(app);
+        let query=Query::CrossrefExact{doi:vec!["10.1234/example".into()]};
+        let (done,())=tokio::join!(lib.execute_search(session,uuid::Uuid::new_v4(),query,&client,Wait::default()),async move {
+            let (_,reply)=requests.recv().await.unwrap();
+            reply.send(Ok(fixture::response(200,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/Example","type":"journal-article","title":["Example"]}}"#))).unwrap();
+        });
+        assert_eq!(done.unwrap().valid,1);
+    });
+}
+
 pub mod crossref;
 pub mod openalex;
 pub mod pages;

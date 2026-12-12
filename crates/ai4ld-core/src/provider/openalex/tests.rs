@@ -133,27 +133,67 @@ async fn arxiv_location_and_journal_record_have_distinct_histories_and_pdf_targe
     let pre = "10.48550/arxiv.1102.1523";
     let journal = "10.1109/mcse.2011.37";
     let (found, _) = search(&lib, session, query(&[], &[pre]), &[(200, NUMPY)]).await;
-    assert_eq!(found.summary.state, State::Partial);
-    assert_eq!(found.groups[0].targets[0].status, LookupStatus::Partial);
+    assert_eq!(found.summary.state, State::Completed);
+    assert_eq!(found.groups[0].targets[0].status, LookupStatus::Matched);
+    assert_eq!(found.groups[0].targets[0].location_matches[0].index, 1);
+    assert!(lib.list().unwrap().is_empty());
+    let original = lib
+        .candidates(session, Default::default())
+        .unwrap()
+        .remove(0);
+    assert_eq!(original.doi.as_deref(), Some(journal));
     let (article, _) = search(&lib, session, query(&["W2146292423"], &[]), &[(200, NUMPY)]).await;
     assert_eq!(article.summary.state, State::Completed);
-    let candidates = lib.candidates(session, Default::default()).unwrap();
-    assert_eq!(candidates.len(), 2);
-    assert_eq!(candidates[0].doi.as_deref(), Some(pre));
-    assert_eq!(candidates[1].doi.as_deref(), Some(journal));
-    let draft = lib
-        .search_result(candidates[0].latest_result)
-        .unwrap()
-        .evidence
+    assert_eq!(
+        lib.candidates(session, Default::default()).unwrap().len(),
+        1
+    );
+    let selected = lib
+        .screen(
+            session,
+            crate::library::search::Decision::Selected,
+            &[original.candidate_id],
+        )
+        .await
         .unwrap();
-    assert_eq!(draft.publication_type, Some(PublicationType::Preprint));
-    assert!(draft.lookups.is_empty() && draft.dates.is_empty());
-    assert_eq!(draft.source_name.as_deref(), Some("arXiv"));
-    let evidence = lib
-        .search_result(candidates[1].latest_result)
-        .unwrap()
-        .evidence
-        .unwrap();
+    let paper = lib.get(pre).unwrap();
+    assert_eq!(selected.value[0].paper_id, Some(paper.paper_id));
+    assert_eq!(paper, lib.get(journal).unwrap());
+    assert_eq!(paper.primary_identity, Identifier::Doi(journal.into()));
+    let draft = &paper.preprints[0];
+    assert!(
+        draft.title.is_none()
+            && draft.bibliography.dates.is_empty()
+            && draft.bibliography.authors.is_none()
+    );
+    assert_eq!(draft.bibliography.coverage.len(), 1);
+    assert_eq!(
+        draft.bibliography.coverage[0].lookup.target,
+        LookupTarget::Direct(Identifier::Doi(pre.into()))
+    );
+    assert_eq!(
+        draft.bibliography.source_name.as_ref().unwrap().value,
+        "arXiv"
+    );
+    assert_eq!(
+        draft.bibliography.discovery[0]
+            .value
+            .openalex
+            .as_ref()
+            .unwrap()
+            .selected,
+        Some(1)
+    );
+    assert!(
+        draft.bibliography.discovery[0]
+            .value
+            .locations
+            .iter()
+            .all(|l| l.index == 1)
+    );
+    let row = lib.search_result(original.latest_result).unwrap();
+    assert!(row.result.paper_id.is_none());
+    let evidence = row.evidence.unwrap();
     assert_eq!(evidence.lookups.len(), 1);
     let links = evidence.discovery.locations;
     assert_eq!(links.len(), 4);
@@ -163,15 +203,15 @@ async fn arxiv_location_and_journal_record_have_distinct_histories_and_pdf_targe
     assert_eq!(links[2].target, Some(Identifier::Doi(pre.into())));
     assert_eq!(links[2].index, 1);
     assert_eq!(links[3].target, None);
-    let detail = serde_json::to_value(&draft).unwrap();
-    assert_eq!(detail["discovery"]["openalex"]["top_doi"], journal);
-    assert_eq!(detail["discovery"]["openalex"]["selected"], 1);
+    let detail = serde_json::to_value(&draft.bibliography.discovery[0].value).unwrap();
+    assert_eq!(detail["openalex"]["top_doi"], journal);
+    assert_eq!(detail["openalex"]["selected"], 1);
     assert_eq!(
-        detail["discovery"]["openalex"]["positions"][1]["id"],
+        detail["openalex"]["positions"][1]["id"],
         "pmh:oai:arXiv.org:1102.1523"
     );
     assert_eq!(
-        detail["discovery"]["openalex"]["positions"][1]["source_id"],
+        detail["openalex"]["positions"][1]["source_id"],
         "S4306400194"
     );
 }
@@ -431,7 +471,7 @@ async fn one_work_can_match_both_a_top_and_location_doi_without_obscuring_true_a
     )
     .await;
     let targets = &history.groups[0].targets;
-    assert_eq!(targets[0].status, LookupStatus::Partial);
+    assert_eq!(targets[0].status, LookupStatus::Matched);
     assert_eq!(targets[1].status, LookupStatus::Matched);
     assert_eq!(targets[2].status, LookupStatus::Empty);
     assert_eq!(
@@ -509,3 +549,303 @@ async fn a_top_doi_query_cannot_write_into_a_different_primary_publication() {
 }
 
 mod keyword_cases;
+
+#[tokio::test]
+async fn rediscovery_accepts_both_version_orders_but_never_joins_existing_uuids() {
+    let pre = "10.48550/arxiv.1102.1523";
+    let journal = "10.1109/mcse.2011.37";
+    for existing in [vec![pre], vec![journal], vec![pre, journal]] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        for &d in &existing {
+            lib.admit(Publication {
+                doi: Some(d),
+                title: Some(if d == pre { "Draft" } else { "Journal" }),
+                metadata: Metadata {
+                    publication_type: Some(if d == pre {
+                        PublicationType::Preprint
+                    } else {
+                        PublicationType::Journal
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let id = lib.get(existing[0]).unwrap().paper_id;
+        lib.save_note(id, &lib.read_note(id).unwrap(), "keep")
+            .unwrap();
+        let before = lib.get(existing[0]).unwrap();
+        let (history, _) = search(&lib, session, query(&[], &[pre]), &[(200, NUMPY)]).await;
+        let row = lib
+            .search_results(history.summary.search_id, false, Default::default())
+            .unwrap()
+            .remove(0);
+        if existing.len() == 2 {
+            assert_eq!(row.conflict.unwrap().reason, ConflictReason::MultipleOwners);
+            assert_eq!(lib.get(pre).unwrap(), before);
+            assert!(lib.get(journal).unwrap().bibliography.coverage.is_empty());
+        } else {
+            assert_eq!(row.paper_id, Some(id));
+            let paper = lib.get(journal).unwrap();
+            assert_eq!(paper.paper_id, id);
+            assert_eq!(lib.get(pre).unwrap(), paper);
+            assert_eq!(paper.preprints.len(), 1);
+            assert_eq!(paper.preprints[0].bibliography.coverage.len(), 1);
+            if existing[0] == pre {
+                assert_eq!(paper.preprints[0].title.as_deref(), Some("Draft"));
+            }
+        }
+        assert_eq!(lib.read_note(id).unwrap().markdown, "keep");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn completing_a_preprint_promotes_once_and_covers_its_doi_separately_from_the_work() {
+    use crate::library::completion::{Mode, Refresh};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let pre = "10.48550/arxiv.1102.1523";
+    let journal = "10.1109/mcse.2011.37";
+    let Admission::Created(p) = lib
+        .admit(Publication {
+            title: Some("Draft"),
+            doi: Some(pre),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let (client, mut wire) = controlled(tmp.path());
+    let task = lib.execute_completion(p.paper_id, Mode::Complete, &client, Wait::default());
+    let (done, ()) = tokio::join!(task, async {
+        for body in [NUMPY,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1109/mcse.2011.37","type":"journal-article"}}"#,NUMPY]{
+            let (_,reply)=wire.recv().await.unwrap(); reply.send(Ok(response(200,body))).unwrap();
+        }
+    });
+    let done = done.unwrap();
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(done.attempts.len(), 3);
+    assert_eq!(
+        done.attempts[0].satisfied[0].version,
+        Identifier::Doi(journal.into())
+    );
+    let paper = lib.get(journal).unwrap();
+    assert_eq!(paper.paper_id, p.paper_id);
+    assert_eq!(paper.preprints[0].bibliography.coverage.len(), 1);
+    assert_eq!(paper.bibliography.coverage.len(), 3);
+    drop(wire);
+    assert!(
+        lib.execute_completion(p.paper_id, Mode::Complete, &client, Wait::default())
+            .await
+            .unwrap()
+            .attempts
+            .is_empty()
+    );
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, ()) = tokio::join!(
+        lib.execute_completion(
+            p.paper_id,
+            Mode::Refresh(Refresh {
+                openalex_doi: vec![pre.into()],
+                ..Default::default()
+            }),
+            &client,
+            Wait::default()
+        ),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply.send(Ok(response(200, NUMPY))).unwrap();
+        }
+    );
+    assert_eq!(done.unwrap().attempts.len(), 1);
+}
+
+#[tokio::test]
+async fn an_identified_preprint_is_an_eligible_relation_seed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let data: serde_json::Value = serde_json::from_slice(NUMPY).unwrap();
+    let mut item = data["results"][0].clone();
+    item["related_works"] = serde_json::json!([]);
+    let body = Box::leak(serde_json::to_vec(&item).unwrap().into_boxed_slice());
+    let (found, _) = search(
+        &lib,
+        s,
+        Query::OpenAlexRelated {
+            seed: TargetKey::Doi("10.48550/arXiv.1102.1523".into()),
+            limit: None,
+        },
+        &[(200, body)],
+    )
+    .await;
+    assert_eq!(found.summary.state, State::Completed);
+    assert_eq!(found.groups[0].targets[0].location_matches[0].index, 1);
+}
+
+#[tokio::test]
+async fn ordinary_deposits_and_dataset_versions_never_prove_a_preprint_link() {
+    for kind in [
+        "article",
+        "dataset",
+        "conflicting_primary",
+        "conflicting_secondary",
+    ] {
+        let mut data: serde_json::Value = serde_json::from_slice(NUMPY).unwrap();
+        let work = &mut data["results"][0];
+        work["type"] = serde_json::json!(kind);
+        if kind == "conflicting_secondary" {
+            work["type"] = serde_json::json!("article");
+            work["locations"][2] =
+                serde_json::json!({"doi":"10.48550/arxiv.1102.1523","raw_type":"dataset"});
+        }
+        if kind == "conflicting_primary" {
+            work["type"] = serde_json::json!("article");
+            work["locations"][0]["raw_type"] = serde_json::json!("dataset");
+        }
+        if kind == "article" {
+            work["locations"][1] = serde_json::json!({"version":"submittedVersion","doi":"10.1234/other","raw_type":"posted-content","source":{"type":"repository","display_name":"General repository"}});
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let s = lib.create_session(None).unwrap().session_id;
+        let body = Box::leak(serde_json::to_vec(&data).unwrap().into_boxed_slice());
+        let _ = search(&lib, s, query(&["W2146292423"], &[]), &[(200, body)]).await;
+        let candidate = lib.candidates(s, Default::default()).unwrap().remove(0);
+        assert!(
+            lib.candidate_evidence(candidate.candidate_id)
+                .unwrap()
+                .has_preprints
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn hosted_doi_cannot_borrow_the_work_title_on_select() {
+    let mut data: serde_json::Value = serde_json::from_slice(NUMPY).unwrap();
+    let work = &mut data["results"][0];
+    work["locations"][1] = serde_json::json!({"version":"submittedVersion","doi":"10.1234/other","raw_type":"posted-content","source":{"type":"repository","display_name":"General repository"}});
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let body = Box::leak(serde_json::to_vec(&data).unwrap().into_boxed_slice());
+    let (done, _) = search(&lib, s, query(&[], &["10.1234/other"]), &[(200, body)]).await;
+    let candidate = lib.candidates(s, Default::default()).unwrap().remove(0);
+    let result = lib
+        .screen(
+            s,
+            crate::library::search::Decision::Selected,
+            &[candidate.candidate_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.groups[0].targets[0].status, LookupStatus::Partial);
+    assert!(result.value[0].paper_id.is_none());
+    assert!(lib.lookup("10.1234/other").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn previously_untyped_draft_can_be_identified_and_promoted() {
+    let mut data: serde_json::Value = serde_json::from_slice(NUMPY).unwrap();
+    let work = &mut data["results"][0];
+    work["locations"][1] = serde_json::json!({"version":"submittedVersion","doi":"10.1234/other","raw_type":"preprint","source":{"type":"repository","display_name":"bioRxiv"}});
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let p = lib
+        .admit(Publication {
+            title: Some("Draft"),
+            doi: Some("10.1234/other"),
+            ..Default::default()
+        })
+        .unwrap();
+    let body = Box::leak(serde_json::to_vec(&data).unwrap().into_boxed_slice());
+    let (done, _) = search(&lib, s, query(&[], &["10.1234/other"]), &[(200, body)]).await;
+    let candidate = lib.candidates(s, Default::default()).unwrap().remove(0);
+    let result = lib
+        .screen(
+            s,
+            crate::library::search::Decision::Selected,
+            &[candidate.candidate_id],
+        )
+        .await
+        .unwrap();
+    let Admission::Created(original) = p else {
+        panic!()
+    };
+    assert_eq!(done.summary.matched_papers, 1);
+    assert_eq!(result.value[0].paper_id, Some(original.paper_id));
+    let promoted = lib.get("10.1109/mcse.2011.37").unwrap();
+    assert_eq!(promoted.paper_id, original.paper_id);
+    assert_eq!(promoted.preprints[0].title.as_deref(), Some("Draft"));
+}
+#[tokio::test]
+async fn preprint_coverage_is_independent_of_formal_author_truncation() {
+    let mut data: serde_json::Value = serde_json::from_slice(NUMPY).unwrap();
+    let work = &mut data["results"][0];
+    work["is_authors_truncated"] = serde_json::json!(true);
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let pre = "10.48550/arxiv.1102.1523";
+    let body = Box::leak(serde_json::to_vec(&data).unwrap().into_boxed_slice());
+    let (done, _) = search(&lib, s, query(&[], &[pre]), &[(200, body)]).await;
+    let candidate = lib.candidates(s, Default::default()).unwrap().remove(0);
+    let result = lib
+        .screen(
+            s,
+            crate::library::search::Decision::Selected,
+            &[candidate.candidate_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.groups[0].targets[0].status, LookupStatus::Matched);
+    let paper = lib.get(pre).unwrap();
+    assert_eq!(result.value[0].paper_id, Some(paper.paper_id));
+    assert!(paper.bibliography.coverage.is_empty());
+    assert_eq!(paper.preprints[0].bibliography.coverage.len(), 1);
+}
+
+#[tokio::test]
+async fn standalone_preprint_before_formal_discovery_remains_one_candidate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let draft = "10.48550/arxiv.1102.1523";
+    let session = lib.create_session(None).unwrap().session_id;
+    let body=br#"{"meta":{"count":1},"results":[{"id":"W2146292423","type":"preprint","doi":"10.48550/arxiv.1102.1523","title":"Initial draft","primary_location":{"id":"arxiv"},"locations":[{"id":"arxiv","doi":"10.48550/arxiv.1102.1523","version":"submittedVersion","source":{"type":"repository"}}],"locations_count":1,"authorships":[]}]}"#;
+    let _ = search(&lib, session, query(&[], &[draft]), &[(200, body)]).await;
+    let first = lib
+        .candidates(session, Default::default())
+        .unwrap()
+        .remove(0);
+    assert_eq!(first.doi.as_deref(), Some(draft));
+    let _ = search(&lib, session, query(&[], &[draft]), &[(200, NUMPY)]).await;
+    let candidates = lib.candidates(session, Default::default()).unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].doi.as_deref(), Some("10.1109/mcse.2011.37"));
+    let selected = lib
+        .screen(
+            session,
+            crate::library::search::Decision::Selected,
+            &[first.candidate_id],
+        )
+        .await
+        .unwrap();
+    let paper = lib.get(draft).unwrap();
+    assert_eq!(selected.value[0].paper_id, Some(paper.paper_id));
+    assert_eq!(paper.title, "The NumPy Array");
+    assert_eq!(paper.preprints[0].title.as_deref(), Some("Initial draft"));
+    assert_eq!(
+        lib.search_result(first.latest_result)
+            .unwrap()
+            .result
+            .title
+            .as_deref(),
+        Some("Initial draft")
+    );
+}

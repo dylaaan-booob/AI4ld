@@ -309,11 +309,11 @@ impl Search {
                     "usage":"search exact <SESSION_ID> --provider openalex [--work-id <WORK_ID>...] [--doi <DOI>...] [--background]",
                     "scope":"至少一个 Work ID 或 DOI，先查 Work ID 再查 DOI，各自按首次出现顺序去重，不限制出版来源",
                     "execution":"默认同步联网，--background 在接管后返回 search_id。按组保留原生顺序，不限制取得量",
-                    "limitations":"位置关联保留发现证据，不能证明直接命中。用 search show 查看目标状态"
+                    "limitations":"出版位置明确确认正式版与预印本时，按预印本 DOI 也能核实所属 Work。普通托管位置仅保留线索。用 search show 查看目标状态"
                 },{
                     "provider":"openalex","kind":"citation","one_of":["work_id","doi"],
                     "usage":"search citation <SESSION_ID> --provider openalex (--work-id <WORK_ID> | --doi <DOI>) --direction <referenced-works|cites|raw-references> [--limit <N>] [--background]",
-                    "scope":"仅按种子自身的标识核实，不限制出版来源。依次对应出向参考文献、入向施引文献和原始参考条目",
+                    "scope":"按 Work ID、顶层 DOI 或明确关联的预印本 DOI 核实种子，不限制出版来源。依次对应出向参考文献、入向施引文献和原始参考条目",
                     "execution":"默认同步，不设限量。--limit 按原始关系计数，重复和未解析端点占用名额",
                     "limitations":"原始条目不生成候选。用 search relations 查看原文、标识和未解析原因。出向列表最多 5000 项，施引续页需要 Key"
                 },{

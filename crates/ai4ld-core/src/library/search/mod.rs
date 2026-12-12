@@ -607,10 +607,11 @@ fn save_page(
         if let Some(evidence) = &row.evidence {
             summary.valid += 1;
             let ids = evidence.with_publication(|record| record.identifiers());
-            let original_owner = evidence.doi.as_ref().and_then(|doi| original.get(doi));
             let current = resolve(db, evidence)?;
-            let stale = original_owner
-                .is_some_and(|id| !matches!(&current,RecordMatch::Matched(p) if *id==p.paper_id));
+            let stale = std::iter::once(evidence)
+                .chain(&evidence.linked_preprints)
+                .filter_map(|e| e.doi.as_ref().and_then(|doi| original.get(doi)))
+                .any(|id| !matches!(&current,RecordMatch::Matched(p) if *id==p.paper_id));
             let mut paper = None;
             match current {
                 RecordMatch::Matched(_) | RecordMatch::Unmatched(_) if stale => {
@@ -639,8 +640,17 @@ fn save_page(
             if result.conflict.is_none() && !ids.is_empty() {
                 summary.confirmed += 1;
                 if let Some(paper) = paper {
-                    result.paper_id = Some(paper.paper_id);
-                    before.entry(paper.paper_id).or_insert(paper);
+                    match evidence.apply_to(db, &paper)? {
+                        super::Admission::Conflict(c) => {
+                            result.conflict = Some(c);
+                            summary.confirmed -= 1;
+                        }
+                        super::Admission::InsufficientEvidence => (),
+                        _ => {
+                            result.paper_id = Some(paper.paper_id);
+                            before.entry(paper.paper_id).or_insert(paper);
+                        }
+                    }
                 }
             }
             result.candidate_id = Some(candidate);
@@ -662,11 +672,6 @@ fn save_page(
                 result.paper_id
             ],
         )?;
-        if let (Some(id), Some(e)) = (result.paper_id, &row.evidence) {
-            e.with_publication(|record| {
-                super::admit_record(db, record, record.identifiers(), Some(id))
-            })?;
-        }
     }
     for relation in relations {
         db.execute(
@@ -780,10 +785,19 @@ fn discover(
 }
 
 fn resolve(db: &Connection, evidence: &Evidence) -> rusqlite::Result<RecordMatch> {
-    evidence.with_publication(|record| {
+    let matched = evidence.with_publication(|record| {
         let proof = super::pmlr::verify(db, record)?;
         super::resolve(db, record.identifiers(), record, proof.as_ref(), None)
-    })
+    })?;
+    if let RecordMatch::Conflict(c) = &matched
+        && c.reason == super::ConflictReason::IncompatibleVersion
+        && !evidence.linked_preprints.is_empty()
+        && let Some(owner) = c.owners.iter().find_map(|(_, id)| *id)
+        && let Some(index) = evidence.untyped_draft_index(&super::read_paper(db, owner)?)
+    {
+        return resolve(db, &evidence.linked_preprints[index]);
+    }
+    Ok(matched)
 }
 
 const CANDIDATE: &str = "SELECT c.session_id,c.candidate_id,c.decision,c.latest_result,coalesce(v.evidence,r.evidence)

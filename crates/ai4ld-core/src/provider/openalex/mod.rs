@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::{collections::HashSet, time::SystemTime};
 
 pub struct Exact {
+    spellings: super::pages::DoiSpellings,
     single_work: bool,
     works: Vec<String>,
     dois: Vec<String>,
@@ -87,6 +88,7 @@ impl Exact {
         };
         Ok(Self {
             single_work: false,
+            spellings: super::pages::DoiSpellings::new(dois),
             works: normalize(works, work_id)?,
             dois: normalize(dois, doi)?,
             candidate_source: None,
@@ -100,6 +102,7 @@ impl Exact {
     pub(crate) fn single_work(id: &str) -> Self {
         Self {
             single_work: true,
+            spellings: Default::default(),
             candidate_source: None,
             works: vec![id.to_owned()],
             dois: vec![],
@@ -194,12 +197,12 @@ impl Exact {
                         .items
                         .iter()
                         .map(|item| {
-                            verify(
+                            self.spellings.attach(verify(
                                 item,
                                 &mut group,
                                 &mut seen,
                                 self.candidate_source.as_deref(),
-                            )
+                            ))
                         })
                         .collect();
                     emit(
@@ -320,7 +323,9 @@ fn verify(
     if !seen.insert(work.clone()) {
         return invalid(group, Problem::Duplicate);
     }
+    let primary = mapping::work(item, work, group.observed_at, None);
     let mut direct = None;
+    let mut linked = false;
     let mut location = None;
     let claims = item["locations"]
         .as_array()
@@ -343,7 +348,9 @@ fn verify(
                             work_id: work.clone(),
                             index,
                         });
-                        if !group.problems.contains(&Problem::LocationOnly) {
+                        if primary.preprint_position(d).is_some() {
+                            linked = true;
+                        } else if !group.problems.contains(&Problem::LocationOnly) {
                             group.problems.push(Problem::LocationOnly)
                         }
                     }
@@ -361,15 +368,18 @@ fn verify(
                     && p.version.as_deref() != Some("submittedVersion")
             })
         })
-    } else if direct.is_some() {
+    } else if direct.is_some() || linked {
         None
     } else {
         location
     };
-    if direct.is_none() && selected.is_none() {
+    if direct.is_none() && !linked && selected.is_none() {
         return invalid(group, Problem::UnexpectedWork);
     }
-    let mut evidence = mapping::work(item, work, group.observed_at, selected);
+    let mut evidence = match selected {
+        Some(i) => mapping::work(item, work, group.observed_at, Some(i)),
+        None => primary,
+    };
     // The preferred DOI and primary location may come from different
     // publications. A DOI lookup must never update the other publication.
     if let Some(TargetKey::Doi(target)) = direct.as_ref().map(|t| &t.key)
@@ -395,17 +405,30 @@ fn verify(
     }) {
         row.problem = Some(*problem);
         evidence.lookups.clear();
-    } else if direct.is_some() && evidence.lookups.is_empty() {
-        group.problems.push(Problem::IncompleteWork);
-        row.problem = Some(Problem::IncompleteWork);
-    } else if let Some(target) = direct {
-        target.status = LookupStatus::Matched;
-        if let TargetKey::Doi(d) = &target.key {
-            evidence.lookups.push(Lookup {
-                target: LookupTarget::Direct(Identifier::Doi(d.clone())),
-                purpose: "exact".into(),
-                status: LookupStatus::Matched,
-            });
+    } else if direct.is_some() || linked {
+        let matched = |target: &mut Target, record: &mut crate::library::Evidence| {
+            target.status = LookupStatus::Matched;
+            if let TargetKey::Doi(doi) = &target.key {
+                record.lookups.push(Lookup {
+                    target: LookupTarget::Direct(Identifier::Doi(doi.clone())),
+                    purpose: "exact".into(),
+                    status: LookupStatus::Matched,
+                });
+            }
+        };
+        if evidence.lookups.is_empty() {
+            group.problems.push(Problem::IncompleteWork);
+            row.problem = Some(Problem::IncompleteWork);
+        } else if let Some(target) = direct {
+            matched(target, &mut evidence);
+        }
+        // A truncated Work still proves an explicit DOI-position match.
+        for draft in &mut evidence.linked_preprints {
+            for target in &mut group.targets {
+                if matches!(&target.key,TargetKey::Doi(d) if draft.doi.as_ref()==Some(d)) {
+                    matched(target, draft);
+                }
+            }
         }
     } else {
         row.problem = Some(Problem::LocationOnly);

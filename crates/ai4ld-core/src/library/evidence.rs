@@ -26,6 +26,9 @@ pub struct Evidence {
     pub relations: Vec<Relation>,
     pub published_dois: Vec<String>,
     pub has_preprints: Vec<String>,
+    /// Independently identified publication records in the same observation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_preprints: Vec<Evidence>,
     pub lookups: Vec<Lookup>,
 }
 
@@ -44,7 +47,10 @@ impl Evidence {
         use_record(Publication {
             source: Some(&self.source),
             doi: self.doi.as_deref(),
-            title: self.title.as_deref(),
+            title: self
+                .title
+                .as_deref()
+                .filter(|_| own_work || self.publication_type == Some(PublicationType::Conference)),
             source_id: self.source_id.as_deref(),
             openalex_work: (self.source.provider == "openalex").then_some(&self.source.record_id),
             authors: if own_work && self.discovery.partial_authors.is_empty() {
@@ -135,6 +141,8 @@ pub struct Reference {
 /// Ordered evidence from a single source record. Gaps identify partial fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doi_spellings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub openalex: Option<WorkAssociation>,
     pub raw_type: Option<String>,
@@ -173,7 +181,105 @@ pub struct PublicationPosition {
 }
 
 impl Discovery {
+    pub(crate) fn observe_doi(&mut self, raw: &str, key: &str) {
+        if let Some(spelling) = super::doi_spelling(raw)
+            && caseless::default_case_fold_str(spelling) == key
+            && !self.doi_spellings.iter().any(|s| s == spelling)
+        {
+            self.doi_spellings.push(spelling.into());
+        }
+    }
+
+    pub(super) fn secondary_position(&self) -> bool {
+        self.openalex
+            .as_ref()
+            .is_some_and(|w| w.selected != w.primary)
+    }
+
     pub(super) fn location_only(&self) -> bool {
         self.openalex.is_some() && self.gaps.iter().any(|g| g == "work_association")
+    }
+}
+
+impl Evidence {
+    pub(crate) fn preprint_position(&self, doi: &str) -> Option<usize> {
+        self.linked_preprints
+            .iter()
+            .find(|p| p.doi.as_deref() == Some(doi))
+            .and_then(|p| p.discovery.openalex.as_ref()?.selected)
+    }
+
+    // An untyped Paper must first absorb the type of its own DOI. Otherwise
+    // treating the published record as the first arrival reverses its role.
+    pub(super) fn untyped_draft_index(&self, paper: &super::Paper) -> Option<usize> {
+        if paper.bibliography.publication_type.is_some() || !paper.preprints.is_empty() {
+            return None;
+        }
+        self.linked_preprints.iter().position(|draft| {
+            draft.with_publication(|r| {
+                r.identifiers()
+                    .iter()
+                    .any(|k| paper.direct_identifiers.contains(k))
+            })
+        })
+    }
+
+    pub(super) fn admission_order(
+        &self,
+        paper: Option<&super::Paper>,
+    ) -> impl Iterator<Item = &Evidence> {
+        let drafts = &self.linked_preprints;
+        let first = paper.and_then(|p| self.untyped_draft_index(p));
+        first
+            .map(|i| &drafts[i])
+            .into_iter()
+            .chain(std::iter::once(self))
+            .chain(
+                drafts
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(i, d)| (Some(i) != first).then_some(d)),
+            )
+    }
+
+    /// Only augment the original Paper. An observation can confirm several
+    /// records, but no part of a conflicting observation may be committed.
+    pub(super) fn apply_to(
+        &self,
+        db: &rusqlite::Connection,
+        paper: &super::Paper,
+    ) -> rusqlite::Result<super::Admission> {
+        use super::Admission;
+        let id = paper.paper_id;
+        let apply = |e: &Evidence| {
+            e.with_publication(|r| super::admit_record(db, r, r.identifiers(), Some(id)))
+        };
+        if self.linked_preprints.is_empty() {
+            return apply(self);
+        }
+        db.execute_batch("SAVEPOINT apply_observation")?;
+        let mut records = self.admission_order(Some(paper));
+        let mut result = apply(
+            records
+                .next()
+                .expect("observation contains at least one record"),
+        )?;
+        for record in records {
+            if matches!(
+                result,
+                Admission::Conflict(_) | Admission::InsufficientEvidence
+            ) {
+                break;
+            }
+            result = apply(record)?;
+        }
+        if matches!(
+            result,
+            Admission::Conflict(_) | Admission::InsufficientEvidence
+        ) {
+            db.execute_batch("ROLLBACK TO apply_observation")?;
+        }
+        db.execute_batch("RELEASE apply_observation")?;
+        Ok(result)
     }
 }

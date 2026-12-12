@@ -103,6 +103,9 @@ pub(super) fn work(item: &Value, source: Observation) -> Evidence {
     let authors: Vec<_> = array(&item["author"]).map(author).collect();
     let abstract_text = text(&item["abstract"]).and_then(abstract_text);
     let mut discovery = discovery(item, &doi);
+    if let Some(raw) = text(&item["DOI"]) {
+        discovery.observe_doi(raw, &doi);
+    }
     if authors.iter().any(Option::is_none) || item.get("author").is_some_and(|a| !a.is_array()) {
         discovery.gaps.push("author".into());
         discovery.partial_authors = authors.clone();
@@ -111,6 +114,7 @@ pub(super) fn work(item: &Value, source: Observation) -> Evidence {
         discovery.gaps.push("abstract".into());
     }
     Evidence {
+        linked_preprints: vec![],
         discovery,
         source_id: None,
         keywords: vec![],

@@ -12,6 +12,7 @@ mod tests;
 pub use super::pages::*;
 
 pub struct Exact {
+    spellings: DoiSpellings,
     targets: Vec<String>,
     reverse: bool,
 }
@@ -38,14 +39,16 @@ impl Exact {
         }
         Ok(Self {
             targets,
+            spellings: DoiSpellings::new(input),
             reverse: false,
         })
     }
 
-    pub(crate) fn reverse(target: &str) -> Self {
+    fn reverse(target: &str) -> Self {
         Self {
             targets: vec![target.to_owned()],
             reverse: true,
+            spellings: Default::default(),
         }
     }
 
@@ -114,6 +117,7 @@ impl Exact {
                     .collect(),
             };
             let mut seen = HashSet::new();
+            let canonical = doi(&targets[0]).expect("validated DOI");
             let single = !self.reverse && targets.len() == 1;
             let mut cursor = "*".to_owned();
             let mut index = 0;
@@ -188,9 +192,9 @@ impl Exact {
                     .iter()
                     .map(|item| {
                         if self.reverse {
-                            result.verify_reverse(item, &targets[0], &mut seen)
+                            result.verify_reverse(item, &canonical, &mut seen)
                         } else {
-                            result.verify(item)
+                            self.spellings.attach(result.verify(item))
                         }
                     })
                     .collect();
@@ -244,6 +248,56 @@ impl Exact {
         }
         Ok(groups)
     }
+}
+
+/// Each spelling has its own pagination. Only the combined probe establishes coverage.
+pub(crate) async fn reverse(
+    key: &str,
+    originals: impl Iterator<Item = &String>,
+    client: &Coordinator,
+    wait: Wait,
+    mut emit: impl FnMut(&Page) -> crate::Result<()>,
+) -> crate::Result<Vec<Group>> {
+    let mut spellings = vec![];
+    for spelling in originals
+        .filter_map(|s| crate::library::doi_spelling(s))
+        .filter(|s| doi(s).as_deref() == Some(key))
+        .map(str::to_owned)
+        .chain([key.to_uppercase(), key.to_lowercase()])
+    {
+        if !spellings.contains(&spelling) {
+            spellings.push(spelling);
+        }
+    }
+    let mut combined: Option<Group> = None;
+    for spelling in spellings {
+        let mut part = Exact::reverse(&spelling)
+            .fetch(client, wait.clone(), &mut emit)
+            .await?
+            .remove(0);
+        let cancelled = part.targets[0].status == LookupStatus::Cancelled;
+        if let Some(all) = &mut combined {
+            all.observed_at = part.observed_at;
+            all.total = None;
+            all.retrieved += part.retrieved;
+            all.problems.append(&mut part.problems);
+            let status = &mut all.targets[0].status;
+            *status = match (*status, part.targets[0].status) {
+                (_, LookupStatus::Cancelled) => LookupStatus::Cancelled,
+                (LookupStatus::Failed, LookupStatus::Failed) => LookupStatus::Failed,
+                _ if !all.problems.is_empty() => LookupStatus::Partial,
+                (LookupStatus::Empty, LookupStatus::Empty) => LookupStatus::Empty,
+                _ => LookupStatus::Matched,
+            };
+        } else {
+            part.targets[0].key = TargetKey::Doi(key.into());
+            combined = Some(part);
+        }
+        if cancelled {
+            break;
+        }
+    }
+    Ok(vec![combined.expect("at least one spelling")])
 }
 
 fn parse(

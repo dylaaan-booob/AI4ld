@@ -823,12 +823,18 @@ fn read_paper(db: &Connection, paper_id: Uuid) -> rusqlite::Result<Paper> {
     })
 }
 
-pub(crate) fn normalize_doi(input: &str) -> Option<Identifier> {
+pub(crate) fn doi_spelling(input: &str) -> Option<&str> {
     static DOI: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:(?:https?://(?:dx\.)?doi\.org/|doi:)\s*)?(10\.\d{4,9}/\S+)$").unwrap()
+        Regex::new(r"(?i-u:^(?:(?:https?://(?:dx\.)?doi\.org/|doi:)\s*)?)(10\.\d{4,9}/\S+)$")
+            .unwrap()
     });
-    let value = caseless::default_case_fold_str(input.trim());
-    Some(Identifier::Doi(DOI.captures(&value)?[1].to_owned()))
+    Some(DOI.captures(input.trim())?.get(1)?.as_str())
+}
+
+pub(crate) fn normalize_doi(input: &str) -> Option<Identifier> {
+    Some(Identifier::Doi(caseless::default_case_fold_str(
+        doi_spelling(input)?,
+    )))
 }
 
 pub(crate) fn normalize_pmid(input: &str) -> Option<Identifier> {

@@ -8,6 +8,23 @@ scripts/review-cli "$sha"
 
 脚本打印完整提交 SHA，用 Git 归档建立临时源码副本，在独立的 Cargo 输出目录中运行该提交的 CLI 测试。审查报告记录 SHA 和实际运行的用例。未提交的改动不在归档内，开发中验证本地修改用 `cargo test --locked -p ai4ld-cli`。
 
+## 按需验收
+
+一次调用只归档一次。可以在同一个临时构建目录中按给定顺序运行多组测试或多个完整用例名。
+
+```sh
+scripts/review-cli "$sha" --offline --online --stress
+scripts/review-cli "$sha" --case offline_select_shares_uuid_and_completion_across_processes \
+  --case online_openalex_preprint_select_and_crossref_completion
+```
+
+- 省略参数或传 `--offline` 运行默认组。Cargo 会列出忽略的用例。
+- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex 或 Crossref。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
+- `--stress` 单独运行 Run ID 并发压力用例。在线和压力组均不进入默认 CI。
+- `--case` 按 libtest 完整名称精确运行，包括被忽略的用例。名称不存在时返回用法错误。指定联网或压力用例会实际运行它。
+
+按输出中的提交 SHA、测试目标和名称记录结果，区分通过、失败、忽略和未被选中的用例。测试失败后仍执行后续组，最终返回非零。脚本不重试。联网失败时保留原查询与原因，明确区分原用例复测和更换样本的对照结果。若另行使用获授权的访问配置，通过隔离 HOME 中的正式配置命令从标准输入设置，避免记录含邮箱的配置回执，结束后清理临时环境。
+
 ## 一次性复现
 
 把复现用例写成仓库外的 Rust 集成测试，执行 `scripts/review-cli "$sha" /绝对路径/probe.rs`。脚本仅向临时副本添加该测试，只运行这个测试文件。核对输出中预期用例的名称和结果。退出时清理副本和构建产物。

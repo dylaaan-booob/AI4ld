@@ -557,7 +557,10 @@ fn admit(
         RecordMatch::Unmatched(_) => None,
     };
     let mut outcome = Outcome::Reused;
-    let mut remaining = records;
+    let mut remaining: Vec<_> = records
+        .iter()
+        .flat_map(|r| r.admission_order(before.as_ref()))
+        .collect();
     // Partial evidence may precede the title or the declaration that binds it.
     while !remaining.is_empty() {
         let count = remaining.len();
@@ -604,7 +607,10 @@ pub(super) fn conflict(
     let mut formal = vec![];
     let mut drafts = vec![];
     let mut claims = vec![];
-    for record in records {
+    for record in records
+        .iter()
+        .flat_map(|e| std::iter::once(e).chain(&e.linked_preprints))
+    {
         let Some(kind) = record.publication_type else {
             continue;
         };

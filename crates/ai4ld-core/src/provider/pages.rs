@@ -106,3 +106,41 @@ impl Group {
             })
     }
 }
+
+/// Preserve observed spelling separately from the query's case-folded keys.
+#[derive(Default)]
+pub(crate) struct DoiSpellings(std::collections::HashMap<String, Vec<String>>);
+
+impl DoiSpellings {
+    pub fn new(input: &[String]) -> Self {
+        let mut spellings = Self::default();
+        for raw in input.iter().filter_map(|s| crate::library::doi_spelling(s)) {
+            let values = spellings
+                .0
+                .entry(caseless::default_case_fold_str(raw))
+                .or_default();
+            if !values.iter().any(|s| s == raw) {
+                values.push(raw.into());
+            }
+        }
+        spellings
+    }
+    fn attach_to(&self, e: &mut Evidence) {
+        if let Some(key) = &e.doi
+            && let Some(values) = self.0.get(key)
+        {
+            for raw in values {
+                e.discovery.observe_doi(raw, key);
+            }
+        }
+    }
+    pub fn attach(&self, mut row: Row) -> Row {
+        if let Some(e) = &mut row.evidence {
+            self.attach_to(e);
+            for draft in &mut e.linked_preprints {
+                self.attach_to(draft);
+            }
+        }
+        row
+    }
+}

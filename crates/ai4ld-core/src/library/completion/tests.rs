@@ -28,7 +28,12 @@ async fn complete_queries_a_missing_doi_then_reuses_its_coverage() {
         &lib,
         paper,
         Mode::Complete,
-        &[(200, HIT), (200, REVERSE_EMPTY), (200, OA_EMPTY)],
+        &[
+            (200, HIT),
+            (200, REVERSE_EMPTY),
+            (200, REVERSE_EMPTY),
+            (200, OA_EMPTY),
+        ],
     )
     .await;
     assert_eq!(done.state, State::Completed);
@@ -472,6 +477,7 @@ async fn formal_reverse_checks_every_page_and_keeps_coverage_on_the_query_owner(
             (200, HIT),
             (200, FIRST_PAGE),
             (200, second),
+            (200, REVERSE_EMPTY),
             miss,
             miss,
             (200, OA_EMPTY),
@@ -482,7 +488,7 @@ async fn formal_reverse_checks_every_page_and_keeps_coverage_on_the_query_owner(
     .await;
     assert_eq!(done.state, State::Completed, "{done:?}");
     assert!(requests[1].query_pairs().any(
-        |(k, v)| k == "filter" && v == "relation.type:is-preprint-of,relation.object:10.1234/a"
+        |(k, v)| k == "filter" && v == "relation.type:is-preprint-of,relation.object:10.1234/A"
     ));
     assert!(
         requests[2]
@@ -523,6 +529,7 @@ async fn refresh_checks_each_requested_capability_once_even_across_a_promotion()
             (200, DRAFT),
             (200, second),
             (200, REVERSE_EMPTY),
+            (200, REVERSE_EMPTY),
             (200, WORK),
             (200, OA_EMPTY),
         ],
@@ -537,7 +544,7 @@ async fn refresh_checks_each_requested_capability_once_even_across_a_promotion()
             reverse: vec!["10.1234/b".into()],
             ..Default::default()
         }),
-        &[(403, b"")],
+        &[(403, b""), (403, b"")],
     )
     .await;
     assert_eq!(again.state, State::Failed);
@@ -581,7 +588,12 @@ async fn reverse_rejects_split_edges_self_links_wrong_types_competition_and_mult
         &lib,
         paper,
         Mode::Complete,
-        &[(200, HIT), (200, invalid), (200, OA_EMPTY)],
+        &[
+            (200, HIT),
+            (200, invalid),
+            (200, REVERSE_EMPTY),
+            (200, OA_EMPTY),
+        ],
     )
     .await;
     let p = lib.get("10.1234/a").unwrap();
@@ -601,7 +613,13 @@ async fn reverse_rejects_split_edges_self_links_wrong_types_competition_and_mult
             && report.contains("10.1234/b"),
         "{report}"
     );
-    let (done, _) = probe(&lib, paper, Mode::Complete, &[(200, REVERSE_EMPTY)]).await;
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(200, REVERSE_EMPTY), (200, REVERSE_EMPTY)],
+    )
+    .await;
     assert_eq!(done.state, State::Completed);
     assert_eq!(done.attempts.len(), 1);
 }
@@ -645,6 +663,7 @@ async fn a_repeated_reverse_row_cannot_win_by_arriving_before_a_competing_declar
             (200, HIT),
             (200, FIRST_PAGE),
             (200, repeated),
+            (200, REVERSE_EMPTY),
             (200, OA_EMPTY),
         ],
     )
@@ -705,7 +724,12 @@ async fn interrupted_reverse_refresh_keeps_reliable_coverage_and_a_verifiable_fi
         &lib,
         paper,
         Mode::Complete,
-        &[(200, HIT), (200, REVERSE_EMPTY), (200, OA_EMPTY)],
+        &[
+            (200, HIT),
+            (200, REVERSE_EMPTY),
+            (200, REVERSE_EMPTY),
+            (200, OA_EMPTY),
+        ],
     )
     .await;
     assert_eq!(done.state, State::Completed);
@@ -723,12 +747,13 @@ async fn interrupted_reverse_refresh_keeps_reliable_coverage_and_a_verifiable_fi
             (503, b"busy"),
             (503, b"busy"),
             (503, b"busy"),
+            (200, REVERSE_EMPTY),
             (403, b""),
             (403, b""),
         ],
     )
     .await;
-    assert_eq!(requests.len(), 6);
+    assert_eq!(requests.len(), 7);
     assert_eq!(done.attempts[0].status, LookupStatus::Partial);
     assert_eq!(done.state, State::Partial);
     let current = lib.get("10.1234/a").unwrap();
@@ -746,9 +771,15 @@ async fn selected_refresh_follows_new_targets_but_leaves_unrelated_old_gaps_alon
         doi: vec!["10.1234/a".into()],
         ..Default::default()
     });
-    let (done, requests) = probe(&lib, paper, mode, &[(200, HIT), (200, REVERSE_EMPTY)]).await;
+    let (done, requests) = probe(
+        &lib,
+        paper,
+        mode,
+        &[(200, HIT), (200, REVERSE_EMPTY), (200, REVERSE_EMPTY)],
+    )
+    .await;
     assert_eq!(done.state, State::Completed);
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert_eq!(done.attempts[1].target.purpose, "reverse");
     let (next, _) = probe(&lib, paper, Mode::Complete, &[(200, OA_EMPTY)]).await;
     assert_eq!(next.attempts.len(), 1);
@@ -765,7 +796,12 @@ async fn a_native_preprint_identity_is_not_a_crossref_doi_target() {
         &lib,
         paper,
         Mode::Complete,
-        &[(200, article), (200, REVERSE_EMPTY), (200, OA_EMPTY)],
+        &[
+            (200, article),
+            (200, REVERSE_EMPTY),
+            (200, REVERSE_EMPTY),
+            (200, OA_EMPTY),
+        ],
     )
     .await;
     assert_eq!(done.state, State::Completed);
@@ -838,4 +874,175 @@ async fn local_completion_failure_retains_the_prior_attempt_and_the_failed_targe
             .contains("rejected revision")
     );
     assert!(status.finished_at_ms.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_spelling_variants_share_one_verified_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let Admission::Created(p) = lib
+        .admit(Publication {
+            title: Some("Article"),
+            doi: Some("https://doi.org/10.1364/oe.572415"),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Journal),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let upper=br#"{"status":"ok","message-type":"work-list","message":{"total-results":2,"items":[
+      {"DOI":"10.1234/p1","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1364/OE.572415"}]}},
+      {"DOI":"10.1234/p2","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1364/oe.572415"}]}}
+    ]}}"#;
+    let refresh = || {
+        Mode::Refresh(Refresh {
+            reverse: vec!["10.1364/oe.572415".into()],
+            ..Default::default()
+        })
+    };
+    let miss = (404, b"Resource not found." as &[u8]);
+    let (done, requests) = probe(
+        &lib,
+        p.paper_id,
+        refresh(),
+        &[
+            (200, REVERSE_EMPTY),
+            (200, upper),
+            miss,
+            miss,
+            (200, OA_EMPTY),
+            (200, OA_EMPTY),
+        ],
+    )
+    .await;
+    assert_eq!(done.attempts[0].status, LookupStatus::Matched);
+    assert_eq!(requests.len(), 6);
+    assert_eq!(lib.get("10.1364/OE.572415").unwrap().preprints.len(), 2);
+    let (done, requests) = probe(&lib, p.paper_id, refresh(), &[(200, upper), (200, upper)]).await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(done.attempts.len(), 1);
+    let old = lib.get("10.1364/oe.572415").unwrap().bibliography.coverage;
+    let (done, _) = probe(
+        &lib,
+        p.paper_id,
+        refresh(),
+        &[(200, REVERSE_EMPTY), (403, b"")],
+    )
+    .await;
+    assert_eq!(done.attempts[0].status, LookupStatus::Partial);
+    assert!(done.attempts[0].problem.is_some());
+    assert_eq!(
+        lib.get("10.1364/oe.572415").unwrap().bibliography.coverage,
+        old
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_competing_targets_across_spellings_cannot_bind_the_draft() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let good=br#"{"status":"ok","message-type":"work-list","message":{"total-results":1,"items":[{"DOI":"10.1234/d","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/A"}]}}]}}"#;
+    let wrong=br#"{"status":"ok","message-type":"work-list","message":{"total-results":1,"items":[{"DOI":"10.1234/d","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/b"}],"is-version-of":[{"id-type":"doi","id":"10.1234/a"}]}}]}}"#;
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(200, HIT), (200, good), (200, wrong), (200, OA_EMPTY)],
+    )
+    .await;
+    assert_eq!(done.attempts[1].status, LookupStatus::Partial);
+    assert!(lib.get("10.1234/a").unwrap().preprints.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_reuses_mixed_case_refresh_selectors_once_even_if_exact_returns_lowercase() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let Admission::Created(p) = lib
+        .admit(Publication {
+            title: Some("Article"),
+            doi: Some("10.1234/ab"),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Journal),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let exact=br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/ab","type":"journal-article","title":["Article"]}}"#;
+    let mode = Mode::Refresh(Refresh {
+        doi: vec!["10.1234/Ab".into()],
+        reverse: vec!["10.1234/ab".into()],
+        ..Default::default()
+    });
+    let (done, requests) = probe(
+        &lib,
+        p.paper_id,
+        mode,
+        &[
+            (200, exact),
+            (200, REVERSE_EMPTY),
+            (200, REVERSE_EMPTY),
+            (200, REVERSE_EMPTY),
+        ],
+    )
+    .await;
+    assert_eq!(done.attempts.len(), 2);
+    let filters: Vec<_> = requests
+        .iter()
+        .flat_map(|r| r.query_pairs())
+        .filter(|(k, _)| k == "filter")
+        .map(|(_, v)| v.split("relation.object:").last().unwrap().to_owned())
+        .collect();
+    assert_eq!(filters, ["10.1234/ab", "10.1234/Ab", "10.1234/AB"]);
+    assert!(
+        lib.get("10.1234/ab")
+            .unwrap()
+            .bibliography
+            .doi_spellings
+            .contains(&"10.1234/Ab".to_string())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_keeps_verified_drafts_after_another_spelling_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let good=br#"{"status":"ok","message-type":"work-list","message":{"total-results":1,"items":[{"DOI":"10.1234/d","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/A"}]}}]}}"#;
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[
+            (200, HIT),
+            (403, b""),
+            (200, good),
+            (404, b"Resource not found."),
+            (200, OA_EMPTY),
+            (200, OA_EMPTY),
+        ],
+    )
+    .await;
+    assert_eq!(done.state, State::Partial);
+    assert_eq!(done.attempts[1].status, LookupStatus::Partial);
+    assert!(done.attempts[1].problem.is_some());
+    let saved = lib.get("10.1234/d").unwrap();
+    assert_eq!(saved.paper_id, paper);
+    assert!(
+        !saved
+            .bibliography
+            .coverage
+            .iter()
+            .any(|c| c.lookup.purpose == "reverse")
+    );
 }

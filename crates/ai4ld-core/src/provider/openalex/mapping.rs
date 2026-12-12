@@ -189,6 +189,22 @@ pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<u
         pos.doi.clone()
     };
     let owner = selected == primary && doi == top_doi;
+    if let Some(key) = &doi {
+        let location = selected
+            .map(|i| &item["locations"][i])
+            .unwrap_or(primary_value);
+        for raw in [
+            &item["doi"],
+            &location["doi"],
+            &location["id"],
+            &location["landing_page_url"],
+        ]
+        .into_iter()
+        .filter_map(Value::as_str)
+        {
+            discovery.observe_doi(raw, key);
+        }
+    }
     if !item["doi"].is_null() && top_doi.is_none() {
         discovery.gaps.push("doi".into())
     }
@@ -255,7 +271,8 @@ pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<u
         Some(last) if first != last => format!("{first}-{last}"),
         _ => first,
     });
-    Evidence {
+    let mut record = Evidence {
+        linked_preprints: vec![],
         source: Observation {
             provider: "openalex".into(),
             record_id: id.into(),
@@ -290,5 +307,133 @@ pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<u
             })
             .into_iter()
             .collect(),
+    };
+    if owner {
+        link_preprints(item, &mut record);
+    }
+    record
+}
+
+fn is_preprint(raw: &Value, pos: &PublicationPosition, doi: &str) -> bool {
+    if pos.version.as_deref() != Some("submittedVersion") {
+        return false;
+    }
+    let kind = raw["raw_type"].as_str();
+    if matches!(
+        kind,
+        Some("dataset" | "book" | "journal-article" | "proceedings-article")
+    ) {
+        return false;
+    }
+    doi.starts_with("10.48550/arxiv.")
+        || kind == Some("preprint")
+        || (pos.source_type.as_deref() == Some("repository")
+            && (matches!(
+                pos.source_id.as_deref(),
+                Some("S4306400194" | "S6309402219")
+            ) || matches!(
+                pos.source_name.as_deref(),
+                Some("bioRxiv" | "medRxiv" | "Preprints.org" | "arXiv")
+            )))
+}
+
+// Work-level authors, dates and title describe the published record. Only
+// carry evidence from the identified submission's own position into its record.
+fn link_preprints(item: &Value, article: &mut Evidence) {
+    let Some(formal) = article.doi.as_ref() else {
+        return;
+    };
+    let Some(work) = article.discovery.openalex.as_ref() else {
+        return;
+    };
+    let Some(primary) = work.primary else {
+        return;
+    };
+    if !matches!(
+        item["type"].as_str(),
+        Some("article" | "review" | "proceedings-article")
+    ) || !matches!(
+        article.publication_type,
+        Some(PublicationType::Journal | PublicationType::Conference)
+    ) || article.discovery.version.as_deref() != Some("publishedVersion")
+        || [&item["primary_location"], &item["locations"][primary]]
+            .iter()
+            .any(|p| {
+                matches!(
+                    p["raw_type"].as_str(),
+                    Some("dataset" | "preprint" | "posted-content" | "book")
+                )
+            })
+    {
+        return;
+    }
+    for (index, pos) in work.positions.iter().enumerate() {
+        let Some(doi) = pos.doi.as_ref() else {
+            continue;
+        };
+        let raw = &item["locations"][index];
+        if doi == formal
+            || !is_preprint(raw, pos, doi)
+            || work.positions.iter().enumerate().any(|(i, p)| {
+                p.doi.as_ref() == Some(doi)
+                    && matches!(
+                        item["locations"][i]["raw_type"].as_str(),
+                        Some("dataset" | "journal-article" | "proceedings-article" | "book")
+                    )
+            })
+        {
+            continue;
+        }
+        let mut discovery = Discovery {
+            version: pos.version.clone(),
+            raw_type: text(&raw["raw_type"]),
+            locations: article
+                .discovery
+                .locations
+                .iter()
+                .filter(|l| l.index == index)
+                .cloned()
+                .collect(),
+            openalex: Some(WorkAssociation {
+                selected: Some(index),
+                pmid: None,
+                pmcid: None,
+                ..work.clone()
+            }),
+            ..Default::default()
+        };
+        for value in [&raw["doi"], &raw["id"], &raw["landing_page_url"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+        {
+            discovery.observe_doi(value, doi);
+        }
+        if !article.has_preprints.contains(doi) {
+            article.has_preprints.push(doi.clone());
+        }
+        article.linked_preprints.push(Evidence {
+            source: article.source.clone(),
+            doi: Some(doi.clone()),
+            title: None,
+            publication_type: Some(PublicationType::Preprint),
+            source_id: pos.source_id.clone(),
+            source_name: pos.source_name.clone(),
+            issns: pos.issns.clone(),
+            published_dois: vec![formal.clone()],
+            discovery,
+            authors: vec![],
+            abstract_text: None,
+            keywords: vec![],
+            volume: None,
+            issue: None,
+            pages: None,
+            article_number: None,
+            citation_count: None,
+            dates: vec![],
+            relations: vec![],
+            lookups: vec![],
+            has_preprints: vec![],
+            linked_preprints: vec![],
+        });
     }
 }
