@@ -1,6 +1,6 @@
 use super::{
     Phase, Receipt, RunId, RunResult, RunWorkspace, State, Status, StopRequest, Submission,
-    ipc::ActiveRuns, now_ms, store,
+    ipc::ActiveRuns, now_ms, program, store,
 };
 use crate::{Error, ErrorKind, Report, Repository, Result, Worktree, git, resolve_directory};
 use std::{os::unix::process::ExitStatusExt, process::Stdio};
@@ -96,7 +96,6 @@ fn prepare(request: &Submission, record: &mut RunResult) -> Result<Report<()>> {
     if !changes.status.success() {
         return Err(git::failure(&worktree.path, &changes));
     }
-    record.program = directory.join(&request.program);
     record.directory = directory;
     record.workspace = Some(RunWorkspace {
         has_uncommitted_changes: !changes.stdout.is_empty(),
@@ -133,7 +132,7 @@ pub(super) fn existing(status: Status) -> Result<Report<Receipt>> {
 }
 
 pub(super) fn launch(
-    request: Submission,
+    mut request: Submission,
     runs: &ActiveRuns,
     observer: watch::Receiver<()>,
     cancelled: &std::sync::atomic::AtomicBool,
@@ -175,6 +174,15 @@ pub(super) fn launch(
     let (child, mut warnings) = match prepared.and_then(|mut report| {
         check()?;
         report.warnings.extend(record.capture(Phase::Before));
+        check()?;
+        let program = program::resolve(
+            &record.directory,
+            &request.program,
+            &mut request.environment,
+        );
+        check()?;
+        record.program = program?;
+        store::save(&record)?;
         check()?;
         spawn(&record, request.environment).map(|child| (child, report.warnings))
     }) {
@@ -228,6 +236,7 @@ fn spawn(
         .current_dir(&record.directory)
         .env_clear()
         .envs(environment)
+        .env("PWD", &record.directory)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(stdout)

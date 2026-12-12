@@ -299,3 +299,45 @@ fn stop_racing_normal_completion_does_not_invent_a_signal_exit() {
         usize::from(receipt["accepted"].as_bool().unwrap())
     );
 }
+
+#[test]
+fn interrupt_during_login_environment_lookup_prevents_launch() {
+    let s = RunSandbox::new();
+    std::os::unix::fs::symlink("/usr/bin/touch", s.path("local-touch")).unwrap();
+    fs::write(
+        s.path(".zprofile"),
+        r#"
+echo $$ > "$HOME/pids"
+for i in {1..150}; do
+    [[ -f "$HOME/release" ]] && break
+    /bin/sleep 0.05
+done
+export PATH="$HOME:$PATH"
+"#,
+    )
+    .unwrap();
+    let start = s
+        .command(env!("CARGO_BIN_EXE_ai4ld"), ROOT)
+        .env("SHELL", "/bin/zsh")
+        .env("PATH", "/usr/bin:/bin")
+        .args([
+            "run",
+            "start",
+            "--run-id",
+            ID,
+            "--",
+            "local-touch",
+            "launched",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    run::until(|| s.path("pids").exists());
+    interrupt(&s, start);
+    fs::write(s.path("release"), "").unwrap();
+    let result = s.json(".", &["run", "wait", ID]);
+    assert_eq!(result["state"], "start_failed");
+    assert_eq!(result["error"]["kind"], "run_interrupted");
+    assert!(!s.path(ROOT).join("launched").exists());
+}

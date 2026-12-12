@@ -1,6 +1,7 @@
 mod files;
 mod ipc;
 mod logs;
+mod program;
 mod runtime;
 mod snapshot;
 mod store;
