@@ -475,9 +475,16 @@ ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 
 有增量书目时，`show` 在 `bibliography` 中给出当前版本的有序作者、出版类型、出版来源和卷期页等信息。加上 `--abstract` 可同时读取已有摘要（`abstract_text`）。列表不含书目详情和摘要。
 
-`source_name`、`issn` 和 `source_id` 表示实际出版来源。字段的 `source` 与题名的 `title_source` 记录证据提供方、来源记录号和观测时间（`observed_at`，Unix 毫秒）。引用数 `citation_counts` 按提供方分别保留较新观测，数值可以下降。`coverage` 只记录对具体目标和用途的可靠命中（`matched`）或确认无结果（`empty`）。缺少记录时不能推断查无结果。CLI 查询只读取本地证据。
+`bibliography.publication_sources` 逐条列出当前出版记录的来源依据。晋升后，这里只列正式版，各条预印本的依据仍在 `preprints[].bibliography.publication_sources` 中。删除原调查后可照常读取。
 
-同一出版来源的多个 ISSN 见 `issns`。`discovery` 按观测保留提供方的原始类型、版本、参考条目、未能完整解析的作者和链接线索。`gaps` 标明不完整的字段。`locations` 中的 `field` 和从 0 开始的 `index` 标识原位置，`target` 和 `version` 标明指向的记录和已知版本。PDF 和落地页链接只表示发现线索，不能证明已取得正文。
+- 每项的 `source` 记录提供方、原生记录号和观测时间（`observed_at`，Unix 毫秒）。`value` 给出来源类型 `kind`、名称、已知的 OpenAlex `source_id`、版本或修订 `version`，以及这次观测的卷、期、页码和文章号。期刊、会议、预印本平台及其他来源分别标为 `journal`、`conference`、`preprint_platform` 和 `other`。
+- `value.issns[]` 按号码及其角色保存。纸本为 `print`，电子版为 `electronic`，ISSN-L 为 `linking`，载体未明为 `unspecified`。同号可兼有多种角色。[OpenAlex 的号码列表和 ISSN-L](https://help.openalex.org/data/sources/attributes/) 分别记录，不按列表顺序分配载体。[PubMed EFetch](https://dtd.nlm.nih.gov/ncbi/pubmed/doc/out/250101/el-ISSN.html) 按 `IssnType` 和 `ISSNLinking` 区分。
+- OpenAlex 位置见 `value.location`，其中 `index` 从 0 开始，`primary` 表示是否为主位置。若主位置未在返回的数组中找到，`index` 为 `null`。普通托管副本仅保留在发现线索中。PMLR 核实会议文章时，出版方事实与 OpenAlex 会议位置各自保留提供方和原生标识。Work 上另一预印本的 DOI 仍归该预印本。
+- `bibliography` 中的 `source_name`、`issn`、`issns`、`source_id` 和卷期页是当前书目采用的字段。存在竞争来源时，请逐项核对 `publication_sources`。共享号码不能消除来源冲突，不相容的卷期页不会拼到一起。
+
+字段的 `source` 与题名的 `title_source` 标明各自依据。引用数 `citation_counts` 按提供方分别保留较新观测，数值可以下降。`coverage` 只记录对具体目标和用途的可靠命中（`matched`）或确认无结果（`empty`）。缺少记录时不能推断查无结果。CLI 查询只读取本地证据。
+
+`discovery` 按观测保留提供方的原始类型、版本、参考条目、未能完整解析的作者和链接线索。`gaps` 标明不完整的字段。`locations` 中的 `field` 和从 0 开始的 `index` 标识原位置，`target` 和 `version` 标明指向的记录和已知版本。PDF 和落地页链接只表示发现线索，不能证明已取得正文。
 
 `show` 的 `timeline` 根据已保存的事件计算两个日期。没有合格证据的日期为 `null`。
 

@@ -41,7 +41,7 @@ scripts/review-cli "$sha" --case rxiv_guide_configuration_and_invalid_combinatio
   --case rxiv::online_rxiv_biorxiv_interval_and_medrxiv_exact
 ```
 
-前两例离线核对命令、范围配置、真实 IPC 后台结局，以及受控区间和 Exact 写入后跨进程选入、晋升、笔记和首次公开日期。预置服务冷却验证补全交付及定向刷新失败。在线例匿名按 bioRxiv 2025-03-21 至 03-28 的 `cell_biology` 取前两行，再向 medRxiv 精查 `10.1101/2020.09.09.20191205`，核实修订和正式声明。两站共享同一主机，请串行运行。`scripts/test-offline -p ai4ld-core --lib '::rxiv'` 另核对受控分页、跨页竞争声明、修订书目、自动补全、请求共享、单订阅取消和跨重启冷却。
+前两例离线核对命令、范围配置、真实 IPC 后台结局，以及受控区间和 Exact 写入后跨进程选入、晋升、笔记和首次公开日期。删除调查后另查正式版的 Crossref 纸本及电子版号码、bioRxiv 两次修订的来源、原 UUID 和笔记。预置服务冷却验证补全交付及定向刷新失败。在线例匿名按 bioRxiv 2025-03-21 至 03-28 的 `cell_biology` 取前两行，再向 medRxiv 精查 `10.1101/2020.09.09.20191205`，核实修订和正式声明。两站共享同一主机，请串行运行。`scripts/test-offline -p ai4ld-core --lib '::rxiv'` 另核对受控分页、跨页竞争声明、修订书目、自动补全、请求共享、单订阅取消和跨重启冷却。
 
 ### arXiv 验收
 

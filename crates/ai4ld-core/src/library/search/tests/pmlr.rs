@@ -358,6 +358,31 @@ async fn verification_reuses_the_publisher_uuid_and_preserves_search_and_note() 
         "openalex"
     );
     assert_eq!(lib.candidate_evidence(id).unwrap().source.record_id, KEY);
+    lib.delete_session(session).unwrap();
+    let saved = Library::in_app_dir(tmp.path()).get(KEY).unwrap();
+    assert_eq!(saved.direct_identifiers, [Identifier::Pmlr(KEY.into())]);
+    let b = saved.bibliography;
+    assert_eq!(b.publication_sources.len(), 2);
+    let article = &b.publication_sources[0];
+    assert_eq!(article.source.as_ref().unwrap().provider, "pmlr");
+    assert_eq!(article.source.as_ref().unwrap().record_id, KEY);
+    assert!(article.value.source_id.is_none());
+    let position = &b.publication_sources[1];
+    let source = position.source.as_ref().unwrap();
+    assert_eq!(source.provider, "openalex");
+    assert_eq!(source.record_id, "W1");
+    assert_eq!(position.value.source_id.as_deref(), Some("S4306419146"));
+    let location = position.value.location.as_ref().unwrap();
+    assert_eq!(location.index, Some(0));
+    assert_eq!(location.landing_page_url.as_deref(), Some(URL));
+    assert_eq!(position.value.version.as_deref(), Some("publishedVersion"));
+    assert_eq!(
+        b.source_id.as_ref().unwrap().source.as_ref().unwrap(),
+        source
+    );
+    assert!(b.doi_spellings.is_empty());
+    assert_eq!(b.volume.unwrap().value, "300");
+    assert_eq!(b.pages.unwrap().value, "694-702");
     assert!(matches!(
         &selected.value[0].conference,
         Some(ConferenceOutcome::Unresolved {

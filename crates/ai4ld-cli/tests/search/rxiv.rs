@@ -126,6 +126,35 @@ fn offline_rxiv_interval_exact_and_promotion_keep_the_note_and_revision_history(
         s.json(cwd, &["search", "select", id, candidate])[0]["paper_id"],
         paper
     );
+    s.json(".", &["search", "session", "delete", id]);
+    let saved = s.json(cwd, &["library", "show", doi]);
+    assert_eq!(saved["paper_id"], paper);
+    assert_eq!(saved["title"], "Example");
+    assert_eq!(
+        s.cli(".", &["library", "note", "read", paper]).stdout,
+        b"Keep this"
+    );
+    let article = &saved["bibliography"]["publication_sources"][0];
+    assert_eq!(article["source"]["provider"], "crossref");
+    assert_eq!(article["source"]["record_id"], "10.1234/example");
+    assert!(article["source"]["observed_at"].as_u64().unwrap() > 0);
+    assert_eq!(article["value"]["kind"], "journal");
+    assert_eq!(article["value"]["name"], "Nature");
+    assert_eq!(
+        article["value"]["issns"],
+        json!([
+            {"value":"0028-0836","role":"print"},
+            {"value":"1476-4687","role":"electronic"}
+        ])
+    );
+    let draft = &saved["preprints"][0]["bibliography"]["publication_sources"];
+    assert_eq!(draft.as_array().unwrap().len(), 2);
+    for (i, version) in ["v1", "v2"].iter().enumerate() {
+        assert_eq!(draft[i]["source"]["provider"], "biorxiv");
+        assert_eq!(draft[i]["value"]["name"], "bioRxiv");
+        assert_eq!(draft[i]["value"]["kind"], "preprint_platform");
+        assert_eq!(draft[i]["value"]["version"], *version);
+    }
 }
 
 #[test]

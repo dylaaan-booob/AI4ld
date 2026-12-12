@@ -212,18 +212,19 @@ fn article(node: Node, at: u64) -> Option<Evidence> {
                 ));
             }
         }
-        for value in [
-            field(journal, "ISSN"),
-            child(citation, "MedlineJournalInfo").and_then(|n| field(n, "ISSNLinking")),
-        ]
-        .into_iter()
-        .flatten()
-        .filter_map(|v| normalize_issn(&v))
-        {
-            if !e.issns.contains(&value) {
-                e.issns.push(value)
+        for node in children(journal, "ISSN") {
+            let role = match node.attribute("IssnType") {
+                Some("Print") => IssnRole::Print,
+                Some("Electronic") => IssnRole::Electronic,
+                _ => IssnRole::Unspecified,
+            };
+            if let Some(raw) = text(node) {
+                e.observe_issn(&raw, role);
             }
         }
+    }
+    if let Some(raw) = child(citation, "MedlineJournalInfo").and_then(|n| field(n, "ISSNLinking")) {
+        e.observe_issn(&raw, IssnRole::Linking);
     }
     e.title = field(article, "ArticleTitle");
     if let Some(list) = child(article, "AuthorList") {

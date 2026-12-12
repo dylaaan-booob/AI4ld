@@ -1082,7 +1082,7 @@ async fn reverse_keeps_verified_drafts_after_another_spelling_fails() {
 
 const PUBMED_XML: &[u8] = include_bytes!("../../provider/samples/pubmed.xml");
 const PUBMED_IDS: &[u8] = br#"{"esearchresult":{"count":"1","retstart":"0","idlist":["123"]}}"#;
-const PUBMED_SUMMARY:&[u8]=br#"{"result":{"uids":["123"],"123":{"uid":"123","pubtype":["Journal Article"],"title":"Testing markers","articleids":[{"idtype":"pubmed","value":"123"},{"idtype":"doi","value":"10.1234/Example"}]}}}"#;
+const PUBMED_SUMMARY:&[u8]=br#"{"result":{"uids":["123"],"123":{"uid":"123","pubtype":["Journal Article"],"title":"Testing markers","fulljournalname":"Example","issn":"1064-3745","essn":"1940-6029","articleids":[{"idtype":"pubmed","value":"123"},{"idtype":"doi","value":"10.1234/Example"}]}}}"#;
 const PUBMED_EMPTY: &[u8] = br#"{"esearchresult":{"count":"0","retstart":"0","idlist":[]}}"#;
 
 #[tokio::test(start_paused = true)]
@@ -1135,6 +1135,21 @@ async fn pubmed_missing_journal_abstract_discovers_pmid_then_fetches_only_the_mi
     let paper = lib.get("pmid:123").unwrap();
     assert_eq!(paper.paper_id, p.paper_id);
     assert_eq!(paper.bibliography.coverage.len(), 4);
+    let sources = &paper.bibliography.publication_sources;
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources[0].source.as_ref().unwrap().record_id, "123");
+    assert_eq!(
+        sources[0].value.issns[0].role,
+        crate::library::IssnRole::Print
+    );
+    assert_eq!(
+        sources[0].value.issns[1].role,
+        crate::library::IssnRole::Electronic
+    );
+    assert_eq!(
+        sources[1].value.issns[1].role,
+        crate::library::IssnRole::Linking
+    );
     let (done, requests) = probe(
         &lib,
         p.paper_id,
