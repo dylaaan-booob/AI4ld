@@ -187,7 +187,9 @@ Crossref Exact 将输入中的 DOI 规范化并按首次出现顺序去重。任
 
 OpenAlex Exact 至少需要一个 Work ID 或 DOI。可同时使用两种标识，先查 Work ID，再查 DOI。Work ID 接受 `W` 加数字或 `https://openalex.org/W…`，忽略大小写。各类标识分别按首次出现顺序规范化并去重，查询不限制出版来源。[列表过滤](https://help.openalex.org/api/filtering/)按原生 OR 数量和编码后的请求长度分组，含过滤分隔符的 DOI 单独查询。续页需要 OpenAlex Key。返回的 Work ID 和顶层 DOI 分别与相应目标核对。
 
-[OpenAlex 的 DOI 过滤](https://help.openalex.org/data/works/dois/)也能匹配其他位置。以 W2146292423 为例，顶层是期刊 DOI，arXiv DOI 只在提交稿位置命中。仅有这种关联时，目标显示 `partial`，`location_matches` 列出 Work ID 与原位置下标，分组记录 `location_only`。同一行命中多个目标时优先展示直接命中的记录。仅有关联或返回有缺口时保留证据，不记完整覆盖。完整直接命中的响应可覆盖该 Work，按 DOI 查得时还覆盖实际核实的 DOI。
+[OpenAlex 的 DOI 过滤](https://help.openalex.org/data/works/dois/)也能匹配其他位置。若同一 Work 的正式出版位置和预印本位置都明确给出各自 DOI，并能核实两者的类型，检索会呈现正式版候选，保留 `evidence.linked_preprints` 和各自的位置依据。例如按 `10.48550/arxiv.1102.1523` 查询 W2146292423 时，候选使用正式版 DOI `10.1109/mcse.2011.37`。`location_matches` 列出命中的 Work ID 和原位置下标。成功核实的预印本 DOI 查询可以完成，缺少预印本独立书目不会使 Complete 重复该查询。正式版的题名、作者、日期或摘要不会填到预印本记录上。
+
+Select 可一次收录这些已确认的记录。若 Library 已有其中一版，Search 或 API Completion 可直接晋升或补入另一版，保留 UUID 和笔记。多个已有 UUID 或竞争声明仍报冲突。普通托管、数据集和归属未明的位置仅保留线索。仅命中这类位置时目标显示 `partial`，分组记录 `location_only`。完整响应可覆盖对应 Work，按 DOI 查得时还覆盖实际核实的 DOI。
 
 用 `search result` 或 `search candidate` 查看 `evidence`。提供方记录号在 `source.record_id`，`discovery.openalex` 保留顶层 DOI、主位置与所选位置下标、各位置的标识、版本及来源。Work ID、Work 级 PMID 和 PMCID 仅作线索。缺少自身 DOI 的会议记录不能凭托管链接确认 PMLR 身份。`discovery.locations` 按原位置下标区分落地页与 PDF，`target` 为空时不能确定链接归属。预印本入口不能用作正式版 PDF。检索不下载材料。字段缺口见 `discovery.gaps`，不完整作者保留在 `partial_authors`。OpenAlex 日期按提供的精度保存，不证明首次公开。
 
@@ -249,7 +251,7 @@ ai4ld search candidate "$first"
 
 ### 沿 OpenAlex 引用链或相似性继续检索
 
-每次查询指定一个种子。用 `--work-id` 核对返回的 Work ID，或用 `--doi` 核对顶层 DOI。仅命中某个出版位置时不能确认种子。查询不受关注来源限制，支持 `--background`。种子核实、分批取证和重试都属于同一次检索。
+每次查询指定一个种子。用 `--work-id` 核对返回的 Work ID，或用 `--doi` 核对顶层 DOI 或明确关联的预印本 DOI。仅命中普通托管位置时不能确认种子。查询不受关注来源限制，支持 `--background`。种子核实、分批取证和重试都属于同一次检索。
 
 ```sh
 ai4ld search citation "$session_id" --provider openalex --work-id W2741809807 --direction referenced-works
@@ -362,7 +364,9 @@ ai4ld completion cancel "$completion_id"
 
 `complete` 按出版记录补缺。根据自身 DOI 向适用的 Crossref 或 OpenAlex 查证。正式版 `has-preprint` 指向 arXiv DataCite DOI 时，`relations` 保留规范化 DOI，`has_preprints` 保留 arXiv 身份。声明本身不占用该身份，也不会把平台标识提交给 Crossref。该预印本的 DOI 经核实成为直接标识后，可按 DOI 向 OpenAlex 查 Work，自动补全跳过该 DataCite DOI 的 Crossref 精查。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
 
-正式版尚未关联预印本时，补全会用 Crossref 的 [relation.type 和 relation.object 过滤](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/)反查正式 DOI。每条结果都须有指向目标 DOI 的 `is-preprint-of`，还要核实预印本自身 DOI、类型和当前归属。正式版的 `has-preprint` 和预印本的 `is-preprint-of` 可触发对所指 DOI 的定向精查。精查与反查各自记录覆盖。已经关联预印本后仍接受新声明，默认不再主动反查。Crossref 的 `relation.object` 实测可区分大小写，`empty` 仅说明以规范化小写 DOI 执行该过滤未命中，不能排除其他写法或未索引的关系。
+正式版尚未关联预印本时，补全会用 Crossref 的 [relation.type 和 relation.object 过滤](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/)反查正式 DOI。每条结果都须有指向目标 DOI 的 `is-preprint-of`，还要核实预印本自身 DOI、类型和当前归属。正式版的 `has-preprint` 和预印本的 `is-preprint-of` 可触发对所指 DOI 的定向精查。精查与反查各自记录覆盖。已经关联预印本后仍接受新声明，默认不再主动反查。
+
+DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观察到的写法。OpenAlex DOI 查询和 Crossref DOI 精查各用一种规范拼写。Crossref 的 `relation.object` 实测可区分大小写，例如 `10.1364/OE.572415`。反查按原拼写、全大写和全小写去重请求，合并各页核验结果，一次反查只记一个目标。部分失败保留已确认的证据和问题，不记可靠空覆盖。`empty` 只表明所查拼写均无结果，不排除其他混合大小写或未索引的关系。
 
 `refresh` 强制刷新全部适用目标，包括已有预印本时的反查。也可组合下面的选项，每项接受一个或多个当前适用的标识。
 

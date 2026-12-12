@@ -403,7 +403,7 @@ pub(super) fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid>
 }
 
 pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Evidence>> {
-    let mut records = db
+    let records = db
         .prepare(
             "SELECT coalesce(v.evidence,r.evidence) FROM candidates c
          JOIN search_results r USING(candidate_id)
@@ -412,6 +412,13 @@ pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Eviden
         )?
         .query_map([id], |r| decode(r, 0))?
         .collect::<rusqlite::Result<Vec<Evidence>>>()?;
+    let mut expanded = vec![];
+    for mut record in records {
+        let drafts = std::mem::take(&mut record.linked_preprints);
+        expanded.push(record);
+        expanded.extend(drafts);
+    }
+    let mut records = expanded;
     // Use only the verified link for matching and admission. The original
     // SearchResult and the latest provider observation remain unchanged.
     let mut stmt = db.prepare(

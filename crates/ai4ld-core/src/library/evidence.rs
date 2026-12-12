@@ -26,6 +26,9 @@ pub struct Evidence {
     pub relations: Vec<Relation>,
     pub published_dois: Vec<String>,
     pub has_preprints: Vec<String>,
+    /// Independently identified publication records in the same observation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_preprints: Vec<Evidence>,
     pub lookups: Vec<Lookup>,
 }
 
@@ -184,7 +187,50 @@ impl Discovery {
         }
     }
 
+    pub(super) fn secondary_position(&self) -> bool {
+        self.openalex
+            .as_ref()
+            .is_some_and(|w| w.selected != w.primary)
+    }
+
     pub(super) fn location_only(&self) -> bool {
         self.openalex.is_some() && self.gaps.iter().any(|g| g == "work_association")
+    }
+}
+
+impl Evidence {
+    /// Only augment the original Paper. An observation can confirm several
+    /// records, but no part of a conflicting observation may be committed.
+    pub(super) fn apply_to(
+        &self,
+        db: &rusqlite::Connection,
+        id: uuid::Uuid,
+    ) -> rusqlite::Result<super::Admission> {
+        use super::Admission;
+        let apply = |e: &Evidence| {
+            e.with_publication(|r| super::admit_record(db, r, r.identifiers(), Some(id)))
+        };
+        if self.linked_preprints.is_empty() {
+            return apply(self);
+        }
+        db.execute_batch("SAVEPOINT apply_observation")?;
+        let mut result = apply(self)?;
+        for draft in &self.linked_preprints {
+            if matches!(
+                result,
+                Admission::Conflict(_) | Admission::InsufficientEvidence
+            ) {
+                break;
+            }
+            result = apply(draft)?;
+        }
+        if matches!(
+            result,
+            Admission::Conflict(_) | Admission::InsufficientEvidence
+        ) {
+            db.execute_batch("ROLLBACK TO apply_observation")?;
+        }
+        db.execute_batch("RELEASE apply_observation")?;
+        Ok(result)
     }
 }

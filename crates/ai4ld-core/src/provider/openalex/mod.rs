@@ -323,7 +323,9 @@ fn verify(
     if !seen.insert(work.clone()) {
         return invalid(group, Problem::Duplicate);
     }
+    let primary = mapping::work(item, work, group.observed_at, None);
     let mut direct = None;
+    let mut linked = false;
     let mut location = None;
     let claims = item["locations"]
         .as_array()
@@ -346,7 +348,9 @@ fn verify(
                             work_id: work.clone(),
                             index,
                         });
-                        if !group.problems.contains(&Problem::LocationOnly) {
+                        if primary.has_preprints.contains(d) {
+                            linked = true;
+                        } else if !group.problems.contains(&Problem::LocationOnly) {
                             group.problems.push(Problem::LocationOnly)
                         }
                     }
@@ -364,15 +368,18 @@ fn verify(
                     && p.version.as_deref() != Some("submittedVersion")
             })
         })
-    } else if direct.is_some() {
+    } else if direct.is_some() || linked {
         None
     } else {
         location
     };
-    if direct.is_none() && selected.is_none() {
+    if direct.is_none() && !linked && selected.is_none() {
         return invalid(group, Problem::UnexpectedWork);
     }
-    let mut evidence = mapping::work(item, work, group.observed_at, selected);
+    let mut evidence = match selected {
+        Some(i) => mapping::work(item, work, group.observed_at, Some(i)),
+        None => primary,
+    };
     // The preferred DOI and primary location may come from different
     // publications. A DOI lookup must never update the other publication.
     if let Some(TargetKey::Doi(target)) = direct.as_ref().map(|t| &t.key)
@@ -398,17 +405,33 @@ fn verify(
     }) {
         row.problem = Some(*problem);
         evidence.lookups.clear();
-    } else if direct.is_some() && evidence.lookups.is_empty() {
+    } else if (direct.is_some() || linked) && evidence.lookups.is_empty() {
         group.problems.push(Problem::IncompleteWork);
         row.problem = Some(Problem::IncompleteWork);
-    } else if let Some(target) = direct {
-        target.status = LookupStatus::Matched;
-        if let TargetKey::Doi(d) = &target.key {
-            evidence.lookups.push(Lookup {
-                target: LookupTarget::Direct(Identifier::Doi(d.clone())),
-                purpose: "exact".into(),
-                status: LookupStatus::Matched,
-            });
+    } else if direct.is_some() || linked {
+        if let Some(target) = direct {
+            target.status = LookupStatus::Matched;
+            if let TargetKey::Doi(d) = &target.key {
+                evidence.lookups.push(Lookup {
+                    target: LookupTarget::Direct(Identifier::Doi(d.clone())),
+                    purpose: "exact".into(),
+                    status: LookupStatus::Matched,
+                });
+            }
+        }
+        for draft in &mut evidence.linked_preprints {
+            for target in &mut group.targets {
+                if let TargetKey::Doi(d) = &target.key
+                    && draft.doi.as_ref() == Some(d)
+                {
+                    target.status = LookupStatus::Matched;
+                    draft.lookups.push(Lookup {
+                        target: LookupTarget::Direct(Identifier::Doi(d.clone())),
+                        purpose: "exact".into(),
+                        status: LookupStatus::Matched,
+                    });
+                }
+            }
         }
     } else {
         row.problem = Some(Problem::LocationOnly);

@@ -244,6 +244,7 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
         for fact in &bib.discovery {
             if let Some(source) = &fact.source
                 && !fact.value.location_only()
+                && !fact.value.secondary_position()
                 && source.provider == "openalex"
                 && let Some(work) = openalex::work_id(&source.record_id)
             {
@@ -687,23 +688,27 @@ impl Library {
                         continue;
                     }
                     if matches!(attempt.target.key, LookupTarget::OpenAlex(_))
-                        && !record.with_publication(|r| {
-                            r.identifiers().iter().any(|id| {
-                                paper.direct_identifiers.contains(id)
-                                    && paper
-                                        .preprint_of(id)
-                                        .map_or(&paper.primary_identity, |d| &d.primary_identity)
-                                        == &attempt.target.version
+                        && !std::iter::once(&record)
+                            .chain(&record.linked_preprints)
+                            .any(|e| {
+                                e.with_publication(|r| {
+                                    r.identifiers().iter().any(|id| {
+                                        paper.direct_identifiers.contains(id)
+                                            && paper
+                                                .preprint_of(id)
+                                                .map_or(&paper.primary_identity, |d| {
+                                                    &d.primary_identity
+                                                })
+                                                == &attempt.target.version
+                                    })
+                                })
                             })
-                        })
                     {
                         attempt.reject(Problem::InsufficientEvidence);
                         continue;
                     }
                     let result = record
-                        .with_publication(|r| {
-                            super::admit_record(&tx, r, r.identifiers(), Some(paper_id))
-                        })
+                        .apply_to(&tx, paper_id)
                         .map_err(|e| self.problem(e))?;
                     match result {
                         super::Admission::Conflict(conflict) => {
@@ -712,12 +717,20 @@ impl Library {
                         super::Admission::InsufficientEvidence => {
                             attempt.reject(Problem::InsufficientEvidence);
                         }
-                        _ => {
+                        super::Admission::Reused(updated)
+                        | super::Admission::Created(updated)
+                        | super::Admission::Supplemented { paper: updated, .. }
+                        | super::Admission::Promoted { paper: updated, .. } => {
                             for lookup in &record.lookups {
                                 if matches!(lookup.target, LookupTarget::OpenAlex(_))
                                     && lookup.target != attempt.target.key
                                 {
                                     attempt.satisfied.push(Target {
+                                        version: if record.linked_preprints.is_empty() {
+                                            attempt.target.version.clone()
+                                        } else {
+                                            updated.primary_identity.clone()
+                                        },
                                         key: lookup.target.clone(),
                                         ..attempt.target.clone()
                                     });

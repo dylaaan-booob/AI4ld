@@ -78,18 +78,33 @@ impl Relations {
                 let top = work["doi"].as_str().and_then(doi);
                 match &self.seed {
                     TargetKey::WorkId(w) if *w != id => Err(Problem::UnexpectedWork),
-                    TargetKey::Doi(d) if top.as_ref() != Some(d) => Err(Problem::UnexpectedDoi),
-                    _ => Ok((id, top, work)),
+                    TargetKey::Doi(d) if top.as_ref() != Some(d) => {
+                        let evidence = mapping::work(&work, &id, 0, None);
+                        let index = evidence
+                            .linked_preprints
+                            .iter()
+                            .find(|p| p.doi.as_ref() == Some(d))
+                            .and_then(|p| p.discovery.openalex.as_ref()?.selected)
+                            .ok_or(Problem::UnexpectedDoi)?;
+                        Ok((id, top, work, Some(index)))
+                    }
+                    _ => Ok((id, top, work, None)),
                 }
             });
-        let (id, top, work) = match seed {
+        let (id, top, work, seed_position) = match seed {
             Ok(s) => s,
             Err(problem) => return Ok(vec![empty_group(Some(problem))]),
         };
         let seed_target = || Target {
             key: TargetKey::WorkId(id.clone()),
             status: LookupStatus::Matched,
-            location_matches: vec![],
+            location_matches: seed_position
+                .map(|index| LocationMatch {
+                    work_id: id.clone(),
+                    index,
+                })
+                .into_iter()
+                .collect(),
         };
         let verified_group = |problem| {
             let mut group = empty_group(problem);

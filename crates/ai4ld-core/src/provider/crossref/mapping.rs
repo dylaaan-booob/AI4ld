@@ -114,6 +114,7 @@ pub(super) fn work(item: &Value, source: Observation) -> Evidence {
         discovery.gaps.push("abstract".into());
     }
     Evidence {
+        linked_preprints: vec![],
         discovery,
         source_id: None,
         keywords: vec![],

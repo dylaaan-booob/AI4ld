@@ -125,13 +125,20 @@ impl DoiSpellings {
         }
         spellings
     }
-    pub fn attach(&self, mut row: Row) -> Row {
-        if let Some(e) = &mut row.evidence
-            && let Some(key) = &e.doi
+    fn attach_to(&self, e: &mut Evidence) {
+        if let Some(key) = &e.doi
             && let Some(values) = self.0.get(key)
         {
             for raw in values {
                 e.discovery.observe_doi(raw, key);
+            }
+        }
+    }
+    pub fn attach(&self, mut row: Row) -> Row {
+        if let Some(e) = &mut row.evidence {
+            self.attach_to(e);
+            for draft in &mut e.linked_preprints {
+                self.attach_to(draft);
             }
         }
         row

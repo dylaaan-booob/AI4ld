@@ -296,7 +296,14 @@ impl Bibliography {
 
     pub(super) fn merge(&mut self, title: &str, version: &Identifier, record: Publication<'_>) {
         let source = record.source;
-        if let Some(raw) = record.doi.and_then(super::doi_spelling) {
+        // A bare re-selection is not another Provider observation.
+        if let Some(raw) = record.doi.and_then(super::doi_spelling)
+            && (source.is_some()
+                || !self
+                    .doi_spellings
+                    .iter()
+                    .any(|saved| super::normalize_doi(saved) == super::normalize_doi(raw)))
+        {
             let observed = record
                 .metadata
                 .discovery
