@@ -77,7 +77,7 @@ fn concurrent_submissions_share_one_attempt_then_a_new_id_repeats_the_experiment
     for response in responses {
         assert_eq!(response["run_id"], ID.to_lowercase());
         if let Some(state) = response.get("state") {
-            assert!(state == "preparing" || state == "running");
+            assert!(state == "preparing" || state == "starting" || state == "running");
         }
     }
     let retry = || {

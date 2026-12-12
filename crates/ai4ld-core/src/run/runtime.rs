@@ -10,6 +10,7 @@ use tokio::{
 };
 
 pub(super) struct Control {
+    _owner: std::fs::File,
     pub(super) done: watch::Receiver<()>,
     stop: Option<mpsc::Sender<Stop>>,
 }
@@ -144,16 +145,17 @@ pub(super) fn launch(
     // Claim the ID before even running Git. A duplicate can observe preparation in progress.
     let mut active = runs.blocking_lock();
     match store::claim(&record) {
-        Ok(None) => {
+        Ok(store::Claim::Owner(owner)) => {
             active.insert(
                 request.run_id,
                 Control {
+                    _owner: owner,
                     done: observer,
                     stop: None,
                 },
             );
         }
-        Ok(Some(status)) => return (existing(status), None),
+        Ok(store::Claim::Existing(status)) => return (existing(*status), None),
         Err(err) => return (Err(err), None),
     }
     drop(active);
@@ -182,6 +184,9 @@ pub(super) fn launch(
         );
         check()?;
         record.program = program?;
+        // Once spawn is possible, even loss of the launch receipt cannot
+        // justify reporting that the program never ran.
+        record.status.state = State::Starting;
         store::save(&record)?;
         check()?;
         spawn(&record, request.environment).map(|child| (child, report.warnings))

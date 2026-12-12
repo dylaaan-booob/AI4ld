@@ -300,6 +300,243 @@ fn stop_racing_normal_completion_does_not_invent_a_signal_exit() {
     );
 }
 
+fn service(s: &RunSandbox) -> std::process::Child {
+    use std::io::Read;
+    let mut child = client(s, ".", &["--execution-runtime"]);
+    child.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
+    child
+}
+
+fn crash(mut child: std::process::Child) {
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+}
+
+#[test]
+fn runtime_loss_during_execution_ends_wait_without_claiming_exit_or_signalling_by_pid() {
+    let s = RunSandbox::new();
+    let runtime = service(&s);
+    let script = r#"
+        echo "$$" >> "$HOME/pids"
+        echo once >> "$HOME/count"
+        echo log
+        for i in {1..200}; do
+            if [ -e "$HOME/release" ]; then echo survived; exit 0; fi
+            /bin/sleep 0.05
+        done
+    "#;
+    s.json(
+        ROOT,
+        &[
+            "run",
+            "start",
+            "--run-id",
+            ID,
+            "--",
+            "/bin/bash",
+            "-c",
+            script,
+        ],
+    );
+    run::until(|| s.path("count").exists());
+    let mut waiter = client(&s, ".", &["run", "wait", ID]);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(waiter.try_wait().unwrap().is_none());
+    crash(runtime);
+    let observed = s.json(".", &["run", "status", ID]);
+    let history = s.json(".", &["run", "list"]);
+    let independent = s.json(
+        ROOT,
+        &[
+            "run",
+            "start",
+            "--",
+            "/bin/bash",
+            "-c",
+            r#"echo "$$ $PPID" >> "$HOME/pids"
+        for i in {1..200}; do
+            if [ -e "$HOME/release" ]; then exit 42; fi
+            /bin/sleep 0.05
+        done"#,
+        ],
+    );
+    assert_eq!(
+        s.json(".", &["run", "stop", "--force", ID])["accepted"],
+        false
+    );
+    fs::write(s.path("release"), "").unwrap();
+    assert_eq!(
+        s.finished(independent["run_id"].as_str().unwrap())["exit_code"],
+        42
+    );
+    run::until(|| waiter.try_wait().unwrap().is_some());
+    let output = waiter.wait_with_output().unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(observed["state"], "exit_unknown");
+    assert_eq!(history[0]["run_id"], ID);
+    assert_eq!(history[0]["state"], observed["state"]);
+    assert!(observed["started_at_ms"].is_number());
+    assert!(observed["exited_at_ms"].is_null());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        observed
+    );
+    assert_eq!(s.json(".", &["run", "wait", ID]), observed);
+    assert_eq!(
+        s.json(ROOT, &["run", "start", "--run-id", ID, "--", "./other"]),
+        observed
+    );
+    s.wait_for_exit();
+    let result = s.json(".", &["run", "result", ID]);
+    assert_eq!(result["state"], "exit_unknown");
+    assert_eq!(
+        fs::read_to_string(result["stdout"].as_str().unwrap()).unwrap(),
+        "log\nsurvived\n"
+    );
+    assert_eq!(fs::read_to_string(s.path("count")).unwrap(), "once\n");
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+fn runtime_loss_before_spawn_confirms_no_program_was_started() {
+    let s = RunSandbox::new();
+    let runtime = service(&s);
+    let start = hold_preparation(&s);
+    crash(runtime);
+    fs::write(s.path("release"), "").unwrap();
+    let output = start.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let err: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(err["run_id"], ID);
+    let status = s.json(".", &["run", "status", ID]);
+    s.json(ROOT, &["run", "start", "--wait", "--", "/usr/bin/true"]);
+    assert_eq!(status["state"], "start_failed");
+    assert_eq!(status["error"]["kind"], "runtime");
+    assert!(status["started_at_ms"].is_null());
+    assert_eq!(s.json(".", &["run", "wait", ID]), status);
+    assert_eq!(s.json(".", &["run", "stop", ID])["accepted"], false);
+    assert!(!s.path(ROOT).join("launched").exists());
+}
+
+#[test]
+fn interrupted_settlement_retains_exit_and_completed_evidence() {
+    let s = RunSandbox::new();
+    let runtime = service(&s);
+    fs::write(s.path(ROOT).join("input"), "original").unwrap();
+    fs::File::create(s.path(ROOT).join("large"))
+        .unwrap()
+        .set_len(512 << 20)
+        .unwrap();
+    s.json(
+        ROOT,
+        &[
+            "run",
+            "start",
+            "--run-id",
+            ID,
+            "--copy-before",
+            "input",
+            "--after",
+            "output",
+            "--after",
+            "large",
+            "--",
+            "/bin/sh",
+            "-c",
+            "echo ran > output; echo log >&2; exit 23",
+        ],
+    );
+    run::until(|| {
+        let result = s.json(".", &["run", "result", ID]);
+        result["state"] == "settling" && result["files"][1]["size"] == 4
+    });
+    crash(runtime);
+    s.json(ROOT, &["run", "start", "--wait", "--", "/usr/bin/true"]);
+    s.wait_for_exit();
+    let status = s.json(".", &["run", "wait", ID]);
+    assert_eq!(status["state"], "unsettled");
+    assert_eq!(status["exit_code"], 23);
+    assert!(status["exited_at_ms"].is_number());
+    let result = s.json(".", &["run", "result", ID]);
+    assert_eq!(result["state"], "unsettled");
+    assert_eq!(
+        fs::read_to_string(result["stderr"].as_str().unwrap()).unwrap(),
+        "log\n"
+    );
+    assert_eq!(
+        fs::read_to_string(result["files"][0]["copy"]["path"].as_str().unwrap()).unwrap(),
+        "original"
+    );
+    assert_eq!(result["files"][1]["size"], 4);
+    assert_eq!(result["files"].as_array().unwrap().len(), 2);
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+fn lost_stop_receipt_preserves_acceptance_without_inventing_an_exit() {
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+    };
+    let s = RunSandbox::new();
+    let runtime = service(&s);
+    let script = r#"
+        trap 'echo stop >> "$HOME/stops"' TERM
+        echo $$ > "$HOME/pids"
+        for i in {1..200}; do
+            if [ -e "$HOME/release" ]; then touch "$HOME/done"; exit 0; fi
+            /bin/sleep 0.05
+        done
+    "#;
+    s.json(
+        ROOT,
+        &[
+            "run",
+            "start",
+            "--run-id",
+            ID,
+            "--",
+            "/bin/bash",
+            "-c",
+            script,
+        ],
+    );
+    run::until(|| s.path("pids").exists());
+    // A CLI cannot deterministically disconnect after sending the last byte.
+    let mut socket = UnixStream::connect(s.path(".ai4ld/exec.sock")).unwrap();
+    let mut version = [0];
+    socket.read_exact(&mut version).unwrap();
+    socket.write_all(&version).unwrap();
+    let frame = serde_json::to_vec(&serde_json::json!({"Stop": [ID, false]})).unwrap();
+    socket
+        .write_all(&(frame.len() as u32).to_be_bytes())
+        .unwrap();
+    socket.write_all(&frame).unwrap();
+    drop(socket);
+    run::until(|| {
+        s.path("stops").exists()
+            && s.json(".", &["run", "status", ID])["stop_requests"][0]["signal"] == 15
+    });
+    crash(runtime);
+    s.json(ROOT, &["run", "start", "--wait", "--", "/usr/bin/true"]);
+    assert_eq!(
+        s.json(".", &["run", "stop", ID, "--force"])["accepted"],
+        false
+    );
+    fs::write(s.path("release"), "").unwrap();
+    let status = s.json(".", &["run", "wait", ID]);
+    assert_eq!(status["state"], "exit_unknown");
+    assert_eq!(status["stop_requests"][0]["signal"], 15);
+    assert!(status["signal"].is_null());
+    assert!(status["exit_code"].is_null());
+    s.wait_for_exit();
+    assert_eq!(fs::read_to_string(s.path("stops")).unwrap(), "stop\n");
+    assert!(s.path("done").exists());
+}
+
 #[test]
 fn interrupt_during_login_environment_lookup_prevents_launch() {
     let s = RunSandbox::new();

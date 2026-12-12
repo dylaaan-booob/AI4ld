@@ -231,10 +231,12 @@ impl RunResult {
             Phase::Supplement => unreachable!(),
         };
         let mut warnings = vec![];
-        for (path, copy) in paths
+        let count = paths.len() + copies.len();
+        for (index, (path, copy)) in paths
             .iter()
             .map(|p| (p, false))
             .chain(copies.iter().map(|p| (p, true)))
+            .enumerate()
         {
             let file = capture(
                 self.directory.join(path),
@@ -244,6 +246,14 @@ impl RunResult {
             );
             warnings.extend(file.warning(&self.status.run_id));
             self.files.push(file);
+            // Publish before the next observation or program lookup can
+            // block. The final output is saved with the finished state.
+            if (matches!(phase, Phase::Before) || index + 1 < count)
+                && let Err(mut err) = store::save(self)
+            {
+                err.run_id = Some(self.status.run_id.clone());
+                warnings.push(err);
+            }
         }
         warnings
     }
