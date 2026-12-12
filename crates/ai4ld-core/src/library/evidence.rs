@@ -54,6 +54,8 @@ impl Evidence {
                 .as_ref()
                 .map_or(&[], |a| a.claims.as_slice()),
             doi: self.doi.as_deref(),
+            pmid: self.discovery.pmid.as_deref(),
+            pmcid: self.discovery.pmcid.as_deref(),
             title: self
                 .title
                 .as_deref()
@@ -87,6 +89,12 @@ impl Evidence {
                     .filter(|_| own_work)
                     .map(String::as_str)
                     .collect::<Vec<_>>(),
+                subjects: &self
+                    .discovery
+                    .mesh
+                    .iter()
+                    .map(|m| m.descriptor.name.as_str())
+                    .collect::<Vec<_>>(),
                 volume: self.volume.as_deref(),
                 issue: self.issue.as_deref(),
                 pages: self.pages.as_deref(),
@@ -96,7 +104,6 @@ impl Evidence {
                 dates: &self.dates,
                 relations: &self.relations,
                 lookups: &self.lookups,
-                ..Metadata::default()
             },
             ..Publication::default()
         })
@@ -141,6 +148,8 @@ pub struct Location {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reference {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pmid: Option<String>,
     pub doi: Option<String>,
     pub text: Option<String>,
 }
@@ -157,9 +166,29 @@ pub struct ArxivEntry {
     pub authors: Vec<Option<String>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeshHeading {
+    pub descriptor: MeshTerm,
+    pub qualifiers: Vec<MeshTerm>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeshTerm {
+    pub name: String,
+    pub ui: Option<String>,
+    pub major: Option<bool>,
+}
+
 /// Ordered evidence from a single source record. Gaps identify partial fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
+    /// Direct article identities, distinct from OpenAlex Work clues.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pmid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pmcid: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mesh: Vec<MeshHeading>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arxiv: Option<Box<ArxivEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]

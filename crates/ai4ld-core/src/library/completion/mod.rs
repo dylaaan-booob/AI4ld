@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Error, ErrorKind, Result,
-    provider::{Coordinator, Wait, arxiv, crossref, openalex, pmlr},
+    provider::{Coordinator, Wait, arxiv, crossref, openalex, pmlr, pubmed},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,12 @@ pub enum Mode {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Refresh {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pubmed_doi: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pubmed_summary: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pubmed_pmid: Vec<String>,
     pub doi: Vec<String>,
     pub openalex_doi: Vec<String>,
     pub reverse: Vec<String>,
@@ -61,6 +67,7 @@ impl Refresh {
             .iter()
             .chain(&self.doi)
             .chain(&self.openalex_doi)
+            .chain(&self.pubmed_doi)
     }
 
     fn selectors(&self) -> impl Iterator<Item = (&str, String, Option<LookupTarget>)> {
@@ -79,6 +86,29 @@ impl Refresh {
                 )
             })
         })
+        .chain(self.pubmed_doi.iter().map(|key| {
+            (
+                "pubmed",
+                "confirm_doi".into(),
+                pubmed::doi_target(key).map(LookupTarget::Direct),
+            )
+        }))
+        .chain(
+            [
+                ("efetch", &self.pubmed_pmid),
+                ("summary", &self.pubmed_summary),
+            ]
+            .into_iter()
+            .flat_map(|(purpose, ids)| {
+                ids.iter().map(move |key| {
+                    (
+                        "pubmed",
+                        purpose.into(),
+                        pubmed::pmid(key).map(LookupTarget::Direct),
+                    )
+                })
+            }),
+        )
         .chain(self.arxiv.iter().map(|raw| {
             let Some(key) = arxiv::Key::parse(raw) else {
                 return ("arxiv", String::new(), None);
@@ -117,7 +147,7 @@ impl Target {
     }
 
     fn automatic(&self, paper: &Paper) -> bool {
-        self.purpose != "reverse" || paper.preprints.is_empty()
+        self.purpose != "summary" && (self.purpose != "reverse" || paper.preprints.is_empty())
     }
 
     fn selected(&self, (provider, purpose, key): (&str, String, Option<LookupTarget>)) -> bool {
@@ -280,6 +310,66 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
         .map(|d| (&d.primary_identity, &d.bibliography))
         .chain((!p.is_preprint()).then_some((&p.primary_identity, &p.bibliography)))
     {
+        let ids = p.direct_identifiers.iter().filter(|key| {
+            p.preprint_of(key)
+                .map_or(&p.primary_identity, |d| &d.primary_identity)
+                == version
+        });
+        let pmid = ids.clone().find(|id| matches!(id, Identifier::Pmid(_)));
+        if let Some(key) = pmid {
+            for purpose in ["efetch", "summary"] {
+                add(
+                    version,
+                    bib,
+                    "pubmed",
+                    purpose,
+                    LookupTarget::Direct(key.clone()),
+                );
+            }
+        }
+        if pmid.is_none()
+            && ids
+                .clone()
+                .any(|id| matches!(id, Identifier::Doi(_) | Identifier::Pmcid(_)))
+        {
+            for clue in &bib.discovery {
+                if clue
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.provider == "openalex")
+                    && let Some(id) = clue
+                        .value
+                        .openalex
+                        .as_ref()
+                        .and_then(|w| w.pmid.as_deref())
+                        .and_then(pubmed::pmid)
+                {
+                    add(version, bib, "pubmed", "efetch", LookupTarget::Direct(id));
+                }
+            }
+        }
+        if let Some(Identifier::Doi(doi)) = ids.clone().find(|id| matches!(id, Identifier::Doi(_)))
+            && let Some(key) = pubmed::doi_target(doi)
+            && ((pmid.is_none()
+                && bib.abstract_text.is_none()
+                && bib
+                    .publication_type
+                    .as_ref()
+                    .is_some_and(|t| t.value == super::PublicationType::Journal))
+                || bib.coverage.iter().any(|c| {
+                    c.source.provider == "pubmed"
+                        && c.lookup.purpose == "confirm_doi"
+                        && c.lookup.target == LookupTarget::Direct(key.clone())
+                }))
+        {
+            add(
+                version,
+                bib,
+                "pubmed",
+                "confirm_doi",
+                LookupTarget::Direct(key),
+            );
+        }
         for fact in &bib.discovery {
             if let Some(source) = &fact.source
                 && !fact.value.location_only()
@@ -715,6 +805,12 @@ impl Library {
                 Ok(())
             };
             let groups = match &target.key {
+                key if target.provider == "pubmed" => {
+                    pubmed::Exact::probe(key, &target.purpose)
+                        .map_err(|_| self.problem("无效 PubMed 目标"))?
+                        .fetch_progress(client, wait.clone(), |page, _| collect(page))
+                        .await?
+                }
                 LookupTarget::Direct(Identifier::Arxiv(key)) => {
                     let revision = target.purpose.strip_prefix("exact:").unwrap_or_default();
                     arxiv::Exact::new(&[format!("{key}{revision}")])
@@ -800,7 +896,10 @@ impl Library {
                     if disputed.contains(&record.doi) {
                         continue;
                     }
-                    if matches!(attempt.target.key, LookupTarget::OpenAlex(_))
+                    // A Work-level clue is only a probe. Require an independently
+                    // matching identifier on this exact publication at commit.
+                    if (matches!(attempt.target.key, LookupTarget::OpenAlex(_))
+                        || attempt.target.provider == "pubmed")
                         && !std::iter::once(&record)
                             .chain(&record.linked_preprints)
                             .any(|e| {
@@ -812,7 +911,7 @@ impl Library {
                                                 .map_or(&paper.primary_identity, |d| {
                                                     &d.primary_identity
                                                 })
-                                                == &attempt.target.version
+                                                == &current.version
                                     })
                                 })
                             })
@@ -833,8 +932,10 @@ impl Library {
                         | super::Admission::Supplemented { paper: updated, .. }
                         | super::Admission::Promoted { paper: updated, .. } => {
                             for lookup in &record.lookups {
-                                if matches!(lookup.target, LookupTarget::OpenAlex(_))
-                                    && lookup.target != attempt.target.key
+                                if (matches!(lookup.target, LookupTarget::OpenAlex(_))
+                                    || attempt.target.provider == "pubmed")
+                                    && (lookup.target != attempt.target.key
+                                        || lookup.purpose != attempt.target.purpose)
                                 {
                                     attempt.satisfied.push(Target {
                                         version: if record.linked_preprints.is_empty() {
@@ -843,6 +944,7 @@ impl Library {
                                             updated.primary_identity.clone()
                                         },
                                         key: lookup.target.clone(),
+                                        purpose: lookup.purpose.clone(),
                                         ..attempt.target.clone()
                                     });
                                 }

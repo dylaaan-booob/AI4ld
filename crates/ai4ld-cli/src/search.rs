@@ -15,7 +15,7 @@ pub enum Search {
     Session(Session),
     /// 按出版范围检索 OpenAlex Works，或按原生表达式、类别和提交日期检索 arXiv
     Keyword(Box<KeywordArgs>),
-    /// 精查一个或多个 DOI、OpenAlex Work ID、arXiv 预印本或 PMLR 文章，不应用关注来源范围
+    /// 精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本或 PMLR 文章，不应用关注来源范围
     Exact {
         session_id: Uuid,
         #[arg(long, value_enum)]
@@ -26,8 +26,11 @@ pub enum Search {
         /// 仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a
         #[arg(long,num_args=1..,conflicts_with_all=["doi","work_id"])]
         article: Vec<String>,
-        /// Crossref 或 OpenAlex 的 DOI
-        #[arg(long,required_unless_present_any=["work_id","article","id"],num_args=1..)]
+        /// 仅 PubMed，按 PMID 或 PubMed 文章 URL 直接 EFetch，与 DOI 分别去重
+        #[arg(long,num_args=1..,conflicts_with_all=["work_id","article","id"])]
+        pmid: Vec<String>,
+        /// Crossref 或 OpenAlex 的 DOI，PubMed 按 [aid] 核实唯一正式记录
+        #[arg(long,required_unless_present_any=["work_id","article","id","pmid"],num_args=1..)]
         doi: Vec<String>,
         /// 仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
         #[arg(long,num_args=1..)]
@@ -167,6 +170,7 @@ pub enum Session {
 
 #[derive(Clone, clap::ValueEnum)]
 pub enum Provider {
+    Pubmed,
     Arxiv,
     Pmlr,
     Crossref,
@@ -463,6 +467,12 @@ impl Search {
                     "execution":"公开 Atom，无需凭据。默认同步。每组至多 10 项，同一编号不同目标分组，单连接且请求间隔至少三秒",
                     "limitations":"修订不符不能确认命中或查无结果。选入后按需补查最新版。原始证据见 search result，当前书目见 library show"
                 },{
+                    "provider":"pubmed","kind":"exact","any_of":["pmid","doi"],
+                    "usage":"search exact <SESSION_ID> --provider pubmed [--pmid <PMID>...] [--doi <DOI>...] [--background]",
+                    "scope":"至少一个 PMID 或 DOI。支持 PubMed 文章 URL。先查 PMID 再查 DOI，各自按首次出现顺序去重，不限制期刊",
+                    "execution":"默认同步。PMID 每组最多 100 项。匿名或通过标准输入 config provider set ncbi-key，带 Key 由表单 POST 发送",
+                    "limitations":"PMID 用 EFetch。DOI 按 [aid] 查找，经 ESummary 和必要的 EFetch 核实唯一正式记录。多个竞争记录、应用警告和缺失项不记为空。用 search show 查看逐目标结局"
+                },{
                     "provider":"pmlr","kind":"exact","required":["article"],
                     "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",
                     "scope":"接受 PMLR 文章键或规范文章 URL，按首次出现顺序去重，不限制出版来源",
@@ -474,7 +484,7 @@ impl Search {
             Self::Keyword(args) => print_result(library.and_then(|_| args.execute())),
             Self::Exact {
                 session_id,
-                provider, work_id, doi, article, id, background,
+                provider, work_id, doi, pmid, article, id, background,
             } => {
                 let query = match provider {
                     Provider::Arxiv if !id.is_empty()=>Query::ArxivExact{id},
@@ -494,6 +504,15 @@ impl Search {
                     _ if !article.is_empty()=>{
                         use clap::CommandFactory;
                         crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "--article 仅适用于 PMLR").exit()
+                    }
+                    Provider::Pubmed if work_id.is_empty()=>Query::PubmedExact{pmid,doi},
+                    Provider::Pubmed => {
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "PubMed 仅支持 --pmid、--doi").exit()
+                    }
+                    _ if !pmid.is_empty()=>{
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "--pmid 仅适用于 PubMed 精查").exit()
                     }
                     Provider::Crossref if !work_id.is_empty() => {
                         use clap::CommandFactory;

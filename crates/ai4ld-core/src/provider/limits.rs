@@ -19,6 +19,18 @@ fn interval(rate: u32) -> Duration {
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
+        if matches!(request, Request::Pubmed(_)) {
+            let (pool, rate) = match &access.ncbi_key {
+                Some(key) => (format!("ncbi-{:x}", Sha256::digest(key)), 10),
+                None => ("ncbi-ip".into(), 3),
+            };
+            return Self {
+                service: "ncbi-service",
+                rates: vec![(pool.clone(), interval(rate))],
+                pool,
+                concurrent: rate as usize,
+            };
+        }
         // https://info.arxiv.org/help/api/tou.html — all legacy API traffic.
         if matches!(request, Request::ArxivExact(_) | Request::ArxivKeyword(_)) {
             return Self {
@@ -127,6 +139,7 @@ struct Lane {
 
 struct State {
     cooldowns: Cooldowns,
+    ncbi_ip: std::collections::VecDeque<Instant>,
     lanes: HashMap<String, Lane>,
 }
 
@@ -141,6 +154,7 @@ impl Limits {
     pub fn new(app: &std::path::Path) -> Result<Self, Failure> {
         let state = State {
             cooldowns: Cooldowns::load(app)?,
+            ncbi_ip: Default::default(),
             lanes: HashMap::new(),
         };
         Ok(Self {
@@ -176,7 +190,22 @@ impl Limits {
                         next = next.max(Some(now + delay));
                     }
                 }
+                // NCBI counts traffic with a key against the anonymous IP
+                // window, but keyed requests only wait for their own lane.
+                // https://ncbiinsights.ncbi.nlm.nih.gov/2017/11/02/new-api-keys-for-the-e-utilities/
+                if scope.pool == "ncbi-ip" && state.ncbi_ip.len() == 3 {
+                    let until = state.ncbi_ip[0] + Duration::from_secs(1);
+                    if until > now {
+                        next = next.max(Some(until));
+                    }
+                }
                 if !full && next.is_none() {
+                    if scope.service == "ncbi-service" {
+                        if state.ncbi_ip.len() == 3 {
+                            state.ncbi_ip.pop_front();
+                        }
+                        state.ncbi_ip.push_back(now);
+                    }
                     for (name, _) in &scope.rates {
                         state.lanes.get_mut(name).unwrap().last = Some(now);
                     }

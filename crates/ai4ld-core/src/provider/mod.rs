@@ -36,6 +36,7 @@ pub enum Failure {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    Pubmed(pubmed::Utility),
     ArxivExact(String),
     ArxivKeyword(Vec<(String, String)>),
     PmlrArticle(String),
@@ -178,6 +179,9 @@ impl Shared {
         request: &Request,
         access: &Credentials,
     ) -> Result<reqwest::Request, Failure> {
+        if let Request::Pubmed(utility) = request {
+            return utility.build(&self.client, access.ncbi_key.as_deref());
+        }
         if matches!(request, Request::ArxivExact(_) | Request::ArxivKeyword(_)) {
             let mut url = Url::parse("https://export.arxiv.org/api/query").unwrap();
             match request {
@@ -249,7 +253,7 @@ impl Shared {
             | Request::ArxivKeyword(_) => {
                 unreachable!()
             }
-            Request::OpenCitations(..) => unreachable!(),
+            Request::Pubmed(_) | Request::OpenCitations(..) => unreachable!(),
             Request::OpenAlexReferences(id) => {
                 url.path_segments_mut().unwrap().push(id).push("references");
             }
@@ -396,6 +400,7 @@ pub mod openalex;
 pub mod opencitations;
 pub mod pages;
 pub(crate) mod pmlr;
+pub mod pubmed;
 #[cfg(test)]
 mod tests;
 
@@ -595,4 +600,18 @@ pub fn conference_sample(app: &std::path::Path, session: uuid::Uuid, verify: boo
                 assert_eq!(done.unwrap(), None);
             });
     }
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn pubmed_sample(app: &std::path::Path, session: uuid::Uuid) {
+    search_sample(
+        app,
+        session,
+        crate::library::search::Query::PubmedExact {
+            pmid: vec!["123".into()],
+            doi: vec![],
+        },
+        include_bytes!("samples/pubmed.xml"),
+    );
 }

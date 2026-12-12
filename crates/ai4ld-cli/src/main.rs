@@ -91,6 +91,15 @@ enum Library {
         /// 用 OpenAlex 按 DOI 查 Work
         #[arg(long,num_args=1..,value_name="DOI")]
         openalex_doi: Vec<String>,
+        /// 用 PubMed 核实正式出版记录自身的 DOI
+        #[arg(long,num_args=1..,value_name="DOI")]
+        pubmed_doi: Vec<String>,
+        /// 用 PubMed EFetch 按 PMID 刷新完整书目
+        #[arg(long,num_args=1..,value_name="PMID")]
+        pubmed_pmid: Vec<String>,
+        /// 仅用 PubMed ESummary 更新指定 PMID 的概要
+        #[arg(long,num_args=1..,value_name="PMID")]
+        pubmed_summary: Vec<String>,
         /// 用 PMLR 文章键或规范文章 URL 刷新已确认的正式出版记录
         #[arg(long,num_args=1..,value_name="ARTICLE")]
         pmlr: Vec<String>,
@@ -258,6 +267,9 @@ fn main() -> ExitCode {
                     doi,
                     reverse,
                     openalex_doi,
+                    pubmed_doi,
+                    pubmed_pmid,
+                    pubmed_summary,
                     pmlr,
                     arxiv,
                     work_id,
@@ -270,6 +282,9 @@ fn main() -> ExitCode {
                                 doi,
                                 reverse,
                                 openalex_doi,
+                                pubmed_doi,
+                                pubmed_pmid,
+                                pubmed_summary,
                                 pmlr,
                                 arxiv,
                                 work_id,

@@ -622,7 +622,7 @@ async fn completing_a_preprint_promotes_once_and_covers_its_doi_separately_from_
     let (client, mut wire) = controlled(tmp.path());
     let task = lib.execute_completion(p.paper_id, Mode::Complete, &client, Wait::default());
     let (done, ()) = tokio::join!(task, async {
-        for body in [NUMPY,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1109/mcse.2011.37","type":"journal-article"}}"#,NUMPY,crate::provider::arxiv::EMPTY]{
+        for body in [NUMPY,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1109/mcse.2011.37","type":"journal-article","abstract":"Published abstract"}}"#,NUMPY,crate::provider::arxiv::EMPTY]{
             let (_,reply)=wire.recv().await.unwrap(); reply.send(Ok(response(200,body))).unwrap();
         }
     });

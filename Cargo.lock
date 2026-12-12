@@ -29,6 +29,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "caseless",
+ "form_urlencoded",
  "httpdate",
  "libc",
  "quick-xml",

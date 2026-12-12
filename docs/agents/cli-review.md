@@ -19,7 +19,7 @@ scripts/review-cli "$sha" --case offline_select_shares_uuid_and_completion_acros
 ```
 
 - 省略参数或传 `--offline` 运行默认组。Cargo 会列出忽略的用例。
-- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref、OpenCitations、arXiv 或 PMLR。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
+- `--online` 串行运行标记为忽略且名称以 `online_` 开头的联网用例，实际请求 OpenAlex、Crossref、OpenCitations、arXiv、PMLR 或 NCBI E-utilities。包括按 arXiv DOI 查正式版、Select 后跨来源补全及 Crossref 多拼写反查。`online_pmlr_openalex_select_then_exact_and_refresh` 按 W7152366616 发现并选入会议论文，复查 PMLR 的 Hirose 和 Chen 文章页，再定向刷新 Hirose 文章。使用隔离 HOME 和公共访问，受服务可用性及访问条件限制。
 - `--stress` 单独运行 Run ID 并发压力用例。在线和压力组均不进入默认 CI。
 - `--case` 按 libtest 完整名称精确运行，包括被忽略的用例。名称不存在时返回用法错误。指定联网或压力用例会实际运行它。
 
@@ -46,6 +46,17 @@ scripts/review-cli "$sha" --case arxiv_keyword_guide_and_validation_keep_native_
 ```
 
 前四例离线核对参数、类别设置、真实 IPC 中断与删除，以及受控 Atom 写入后的跨目录回读、选入和迟到页保护。预置冷却下的自动补全验证失败结算。最后一例在隔离 HOME 后台查询 `cat:cs.LG`，按上游顺序取两条并逐条复查类别和修订。样本随上游变化。不要同时运行其他 arXiv 联网用例。分页异常、30000 条窗口、修订归并与共享节奏由 `cargo test --locked -p ai4ld-core --lib arxiv` 的受控用例覆盖。
+
+### PubMed 精查验收
+
+```sh
+scripts/review-cli "$sha" --case pubmed_exact_guide_and_validation_are_local \
+  --case offline_pubmed_selection_reload_and_targeted_refresh_via_ipc \
+  --case access_is_application_wide_private_and_survives_concurrent_updates \
+  --case online_pubmed_pmid_and_doi_reach_one_candidate
+```
+
+前三例离线核对帮助与参数、跨目录选入、补全交付、指定用途刷新和私有配置。预置服务冷却验证失败结算。最后一例匿名查询 PMID `31452104` 和 DOI `10.1007/978-1-4939-9752-7_10`，核实两次出现对应同一候选。执行 `cargo test --locked -p ai4ld-core --lib pubmed` 验证受控 XML 和 JSON、乱序与冲突、按证据补全、带 Key 的 POST 共享、取消与冷却恢复。真实 Key 不参与测试。
 
 ### OpenCitations 验收
 
