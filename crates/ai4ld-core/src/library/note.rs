@@ -86,8 +86,8 @@ impl Library {
             .because(id));
         }
         tx.execute(
-            "UPDATE papers SET note = ?1 WHERE paper_id = ?2",
-            params![proposed, id],
+            "UPDATE papers SET note = ?1, revision = ?2 WHERE paper_id = ?3",
+            params![proposed, Uuid::new_v4(), id],
         )
         .map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;

@@ -10,6 +10,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod deletion;
+pub use deletion::*;
 mod metadata;
 pub use metadata::*;
 mod preprint;
@@ -279,6 +281,7 @@ impl Library {
                 paper_id BLOB PRIMARY KEY NOT NULL,
                 title TEXT NOT NULL,
                 primary_identity TEXT NOT NULL,
+                revision BLOB NOT NULL,
                 note TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS bibliographies (
@@ -353,6 +356,10 @@ fn admit_record(
             if added.is_empty() && !updated && !changed {
                 return Ok(Admission::Reused(paper));
             }
+            db.execute(
+                "UPDATE papers SET revision=?1 WHERE paper_id=?2",
+                [Uuid::new_v4(), paper.paper_id],
+            )?;
             add_identifiers(db, paper.paper_id, &added)?;
             paper.direct_identifiers.extend_from_slice(&added);
             if promoted {
@@ -372,8 +379,8 @@ fn admit_record(
             let paper_id = Uuid::new_v4();
             let primary_identity = ids[0].clone();
             db.execute(
-                "INSERT INTO papers (paper_id,title,primary_identity) VALUES (?1,?2,?3)",
-                params![paper_id, title, primary_identity],
+                "INSERT INTO papers (paper_id,title,primary_identity,revision) VALUES (?1,?2,?3,?4)",
+                params![paper_id, title, primary_identity, Uuid::new_v4()],
             )?;
             add_identifiers(db, paper_id, &ids)?;
             let preprints = record.preprint_evidence().into_iter().collect::<Vec<_>>();

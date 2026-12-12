@@ -60,6 +60,15 @@ enum Library {
     /// 读取或保存全局共享的文献笔记
     #[command(subcommand)]
     Note(note::Note),
+    /// 预览永久删除的目标、影响和当前版本，供研究者核对
+    DeletePreview { paper_id: uuid::Uuid },
+    /// 仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
+    Delete {
+        paper_id: uuid::Uuid,
+        /// 研究者授权所依据的 delete-preview 结果中的 revision
+        #[arg(long, value_name = "REVISION")]
+        authorized_revision: uuid::Uuid,
+    },
 }
 
 #[derive(serde::Serialize)]
@@ -164,6 +173,16 @@ fn main() -> ExitCode {
                     })
                 })),
                 Library::Note(command) => command.execute(library, &directory),
+                Library::DeletePreview { paper_id } => {
+                    print_value(library.and_then(|lib| lib.delete_preview(paper_id)))
+                }
+                Library::Delete {
+                    paper_id,
+                    authorized_revision,
+                } => print_value(library.and_then(|lib| {
+                    lib.delete(paper_id, authorized_revision)?;
+                    Ok(serde_json::json!({"paper_id":paper_id, "status":"deleted"}))
+                })),
             }
         }
         Commands::Run(command) => command.execute(&cli.directory),

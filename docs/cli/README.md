@@ -190,6 +190,24 @@ ai4ld library note save "$id" --base latest.json --proposed merged.md
 
 基准无法读取、格式错误或属于另一篇文献时，命令报告 `invalid_note_base` 和重新读取方式。保存的提案中残留上述起止标记行时报告 `unresolved_note_conflict`。Git 无法执行合并时报告 `note_merge_failed`。以上业务失败均退出 1，stdout 为空。
 
+## 永久删除全局文献
+
+先用 UUID 预览目标和影响。预览只读，返回 `paper_id`、题名、主要身份、笔记是否有内容（`has_note`）、删除影响（`impact`）及当前版本（`revision`）。
+
+```sh
+ai4ld library delete-preview "$id"
+```
+
+宿主须向研究者明确展示目标 UUID 和影响，并取得研究者的明确授权。删除会永久移除全局文献、各版本的全部身份、书目证据和共享笔记。所有项目中的原 UUID 引用都将失效，科研文件和 Git 历史保持原样。即使以后再次收录同一出版记录，也会分配新 UUID。
+
+外部 AI 无权自行决定删除。`revision` 只用于核对文献状态，CLI 无法验证真人授权。仅在取得授权后，将研究者已核对的预览中的 `revision` 作为下列命令的 `$revision`。
+
+```sh
+ai4ld library delete "$id" --authorized-revision "$revision"
+```
+
+命令在同一事务中核对目标和版本并删除，成功返回 `paper_id` 和 `status: "deleted"`。若版本属于其他文献，或预览后发生晋升、身份或书目证据变更、笔记写入，命令保留当前内容，报告 `user_intervention_required` 并退出 4。此时必须重新预览并取得研究者授权。目标已不存在时报告 `paper_not_found` 并退出 1。
+
 ## 结果和诊断
 
 成功时退出码为 0，默认 stderr 为空。业务诊断只写入 stderr，每行一个 JSON 对象，含 `level`、`code` 和 `message`，可附 `path` 和 `cause`。警告 `worktree_unavailable`、`project_unavailable` 和 `index_update_failed` 不影响退出码及成功结果。失败时 stdout 为空。
@@ -198,7 +216,7 @@ ai4ld library note save "$id" --base latest.json --proposed merged.md
 | --- | --- |
 | 1 | 业务失败。目录和仓库诊断包括 `invalid_directory`、`not_a_repository`、`not_a_worktree`、`project_not_registered`、`nested_repository`、`unsupported_repository_layout`。笔记路径被目录、符号链接或特殊文件占用时报告 `workspace_note_conflict`，其他访问和 Git 故障分别报告 `io_error`、`git_error`。 |
 | 2 | 参数或用法错误，使用 clap 原生诊断。 |
-| 4 | 预留给明确需要用户介入的业务情况，诊断将说明原因。 |
+| 4 | 需要用户介入。例如，删除依据已变化时须重新取得研究者授权。 |
 
 普通 `cargo test --workspace --locked` 会比较命令参考和实际 clap 定义。更新方式见[命令参考](reference.md)。
 

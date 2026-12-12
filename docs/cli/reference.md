@@ -231,10 +231,12 @@ Options:
 Usage: ai4ld library [OPTIONS] <COMMAND>
 
 Commands:
-  list  列出文献 UUID、题名和主要身份
-  show  按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
-  note  读取或保存全局共享的文献笔记
-  help  Print this message or the help of the given subcommand(s)
+  list            列出文献 UUID、题名和主要身份
+  show            按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
+  note            读取或保存全局共享的文献笔记
+  delete-preview  预览永久删除的目标、影响和当前版本，供研究者核对
+  delete          仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
+  help            Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
@@ -355,6 +357,51 @@ Options:
 
       --proposed <FILE>
           编辑后的完整 UTF-8 Markdown 文件
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library delete-preview`
+
+```text
+预览永久删除的目标、影响和当前版本，供研究者核对
+
+Usage: ai4ld library delete-preview [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library delete`
+
+```text
+仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
+
+Usage: ai4ld library delete [OPTIONS] --authorized-revision <REVISION> <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+      --authorized-revision <REVISION>
+          研究者授权所依据的 delete-preview 结果中的 revision
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
 
   -h, --help
           Print help
