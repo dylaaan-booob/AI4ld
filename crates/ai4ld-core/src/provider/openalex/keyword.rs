@@ -68,6 +68,14 @@ impl Scope {
 
 impl Keyword {
     pub(crate) fn plan(&self, scope: Option<&Scope>) -> crate::Result<KeywordPlan> {
+        self.plan_with(scope, vec![])
+    }
+
+    pub(crate) fn plan_with(
+        &self,
+        scope: Option<&Scope>,
+        mut params: Vec<(String, String)>,
+    ) -> crate::Result<KeywordPlan> {
         let scope = scope.ok_or_else(|| invalid("缺少生效范围"))?;
         self.validate()?;
         let keywords = normalized(&self.keyword_id, keyword_id)
@@ -76,7 +84,7 @@ impl Keyword {
             normalized(&self.topic_id, topic_id).ok_or_else(|| invalid("需要有效的 Topic ID"))?;
         let primary = normalized(&self.primary_topic_id, topic_id)
             .ok_or_else(|| invalid("需要有效的 Primary Topic ID"))?;
-        let mut params = vec![("corpus".into(), "core".into())];
+        params.push(("corpus".into(), "core".into()));
         for (name, value) in [
             ("search", &self.search),
             ("search.exact", &self.search_exact),
@@ -450,11 +458,19 @@ impl KeywordPlan {
         })
     }
 
-    pub(crate) fn count_requests(&self) -> impl ExactSizeIterator<Item = Vec<(String, String)>> {
+    pub(crate) fn aggregate_requests(
+        &self,
+    ) -> impl ExactSizeIterator<Item = Vec<(String, String)>> {
         self.filters.iter().map(|KeywordFilter { filter, .. }| {
             let mut params = self.params.clone();
+            params.push(("filter".into(), filter.clone()));
+            params
+        })
+    }
+
+    pub(crate) fn count_requests(&self) -> impl ExactSizeIterator<Item = Vec<(String, String)>> {
+        self.aggregate_requests().map(|mut params| {
             params.extend([
-                ("filter".into(), filter.clone()),
                 ("per_page".into(), "1".into()),
                 ("select".into(), "id".into()),
             ]);

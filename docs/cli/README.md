@@ -270,6 +270,31 @@ ai4ld search counts "$search_id" --offset 0 --limit 25
 
 [每个字段一次最多用 OR 连接 100 个值](https://help.openalex.org/api/filtering/)。拆分后，只有全部分项核实且非零部分互斥时才合计。例如一个 [Work](https://help.openalex.org/data/works/attributes/) 至多有一个 Primary Topic，按互不相交的主主题拆分时可以相加。同刊多个 ISSN、多个会议位置、Keyword 或 Topic 可能让同一个 Work 在不同请求中命中。若不同请求实际返回相同的首个 Work ID，即使主主题条件互斥，也会报告 `duplicate` 并保留分项。无法排除重叠时，状态为 `partial`，`aggregate.possible_overlap` 为 true，总量为 null。超时、访问受限、预算耗尽或取消时同样保留已核实的分项，总量未知。
 
+## OpenAlex Group
+
+```sh
+ai4ld search group "$session_id" --provider openalex --scope journal --issn 0028-0836 --from 2024-01-01 --to 2024-12-31 --group-by publication_year,type --group-limit 5
+ai4ld search group "$session_id" --provider openalex --scope preprint --topic-id T10283 --group-by primary_topic.id --sort cited_by_count.mean:desc --include-unknown
+ai4ld search group "$session_id" --provider openalex --scope preprint --search-exact 'machin*' --group-by topics.id --all-groups --background
+ai4ld search wait "$search_id"
+ai4ld search show "$search_id"
+ai4ld search group-pages "$search_id" --offset 0 --limit 10
+ai4ld search groups "$search_id" --offset 0 --limit 25
+ai4ld search groups "$search_id" --part 1
+```
+
+Group 沿用 Count 的语料和全部[过滤条件](https://help.openalex.org/api/filtering/)，直接统计 OpenAlex Work，不取书目，不产生候选。每次 Group 在调查中保存一条历史。原始查询见 `query`，例如 `--sort` 记作 `group_sort`，提交时的生效范围见 `effective_scope`。
+
+用 `--group-by` 按顺序给出一至三个[支持 group_by 的 Works 字段](https://api.openalex.org/properties/works)，用逗号分隔。布尔字段（如 `has_doi`）和主题层级字段（`primary_topic` 或 `topics` 下的 `domain.id`、`field.id`、`subfield.id`）只能单独使用。默认隐藏未知值，`--include-unknown` 请求每层包含未知值。按[原生 Group 规则](https://help.openalex.org/api/grouping/)，各层默认按 `count:desc` 返回前 25 组。可选 `count:asc`、`key:asc`、`key:desc`，或按数值字段的 `mean`、`sum`、`min`、`max` 升序或降序排列。返回的统计量保留原名，例如 `mean_cited_by_count`。
+
+`--group-limit N` 作用于顶层及每个父组下的子组，按[分页文档](https://help.openalex.org/api/paging/)支持的范围取 1 至 100。上游仍可接受的旧页长不作为依赖。默认不续页。只有可分页的单字段分组可以用 `--all-groups` 请求完整分布，此时每页最多 100 组，按原生键序取到 `next_cursor` 为 null，与 `--sort` 和 `--group-limit` 互斥。布尔分组和多层分组不能用游标。续页[需要 Key](https://help.openalex.org/api/authentication/)。缺少 Key、超时、预算耗尽、取消、计数变化或游标无进展时，已经核实的页可以继续回读，不能把已取回的键序前缀当成计数排名。
+
+- `search show` 中的 `aggregate.work_count` 是可核实的 Work 总量，`planned` 和 `verified` 按原生范围计数，同一范围的游标续页不重复累加。一个 Work 可以属于多组，不能用组内计数之和替代总量。空范围不会发请求，实际查无结果时总量为 0。
+- `search group-pages` 按页给出原生范围序号 `part`（从 1 起）、请求参数、观测时间、本范围的 Work 总量、当页顶层组数 `groups_count`、顶层截断风险 `limited` 和未完成原因。布尔字段有时一次返回真、假两组，展示时仍按指定数量截取。概要中的 `retrieved` 为原生页返回的顶层组数之和，`valid` 是各分项保存的顶层组数之和。
+- `search groups` 分页返回顶层分组，每组保留字段、原生键、显示名、计数及下级 `groups`，同名不同键分别列出。子组数见父组的 `groups_count`，父组的 `limited` 提示该层子组可能截断。概要的 `limited` 汇总各层。未知组标有 `unknown`，保留 `unknown`、数值哨兵 `-111` 等原生键。回读命令的 `--limit` 只调节本地页长。
+
+单个原生范围直接回读已保存的组。拆分后，默认只返回可证实的全局分组，也可以用 `--part N` 单独读取分项。`aggregate.groups_count` 只在能给出所请求的全局结果时记录顶层返回组数。若非空范围可能重叠，无法相加得到总量。即使总量可靠，分项任一层可能截断（`possibly_truncated`）、同键显示名冲突或按数值统计量排序但未能核实全局次序（`unconfirmed_ranking`）时，也只保留各分项。原因见 `first_problem`。例如两份榜单的第一名各有 10 篇且主题不同，同一主题在两份榜单都以 9 篇排名第二。只合并各自第一名会漏掉合计 18 篇的全局第一，详见 [ADR 0020](../adr/0020-openalex-aggregate-evidence.md)。
+
 ## bioRxiv 与 medRxiv
 
 ```sh

@@ -685,32 +685,35 @@ Options:
 Usage: ai4ld search [OPTIONS] <COMMAND>
 
 Commands:
-  guide       查看各提供方可用的查询条件、范围和限制
-  session     管理本机跨项目的文献调查
-  concept     在词表中发现词项或核实详情。用 search terms 读取，另发 search keyword 检索文献
-  keyword     按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
-  count       按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
-  counts      分页查看 Count 的实际请求参数、分项计数和未完成原因
-  interval    按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
-  exact       精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
-  citation    查询 OpenAlex、OpenCitations、PubMed 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
-  related     查询 OpenAlex 相关 Works 或 PubMed 相似文献。仅表示相似性
-  relations   按原始顺序读取关系、原始参考条目和未解析端点
-  status      查看本次检索进度或最终结局
-  wait        等待检索结束，中断等待不取消执行
-  cancel      请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
-  history     按发起顺序读取调查中的检索概要
-  show        读取检索条件、分组、原生总数和实际限制
-  sources     读取来源查找保存的出版来源及依据，包含已知竞争身份
-  terms       按原生顺序读取一次词汇检索的词项和可用详情
-  results     按原生顺序读取检索结果
-  result      读取一次出现的书目证据
-  select      按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
-  exclude     排除候选，保留共享文献和补全
-  pending     将候选恢复为待定，保留共享文献和补全
-  candidate   查看当前候选、原结果 ID、筛选历史及当前证据
-  candidates  按首次发现顺序读取当前候选
-  help        Print this message or the help of the given subcommand(s)
+  guide        查看各提供方可用的查询条件、范围和限制
+  session      管理本机跨项目的文献调查
+  concept      在词表中发现词项或核实详情。用 search terms 读取，另发 search keyword 检索文献
+  keyword      按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
+  count        按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
+  group        统计 OpenAlex Work 的原生分布，默认各层取计数最高的 25 组
+  groups       分页查看 Group 的顶层分组及其下级组。拆分后若无可靠全局结果，用 --part 查看分项
+  group-pages  分页回读 Group 逐页的原生参数、Work 总量、当页组数及未完成原因
+  counts       分页查看 Count 的实际请求参数、分项计数和未完成原因
+  interval     按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
+  exact        精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
+  citation     查询 OpenAlex、OpenCitations、PubMed 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
+  related      查询 OpenAlex 相关 Works 或 PubMed 相似文献。仅表示相似性
+  relations    按原始顺序读取关系、原始参考条目和未解析端点
+  status       查看本次检索进度或最终结局
+  wait         等待检索结束，中断等待不取消执行
+  cancel       请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
+  history      按发起顺序读取调查中的检索概要
+  show         读取检索条件、分组、原生总数和实际限制
+  sources      读取来源查找保存的出版来源及依据，包含已知竞争身份
+  terms        按原生顺序读取一次词汇检索的词项和可用详情
+  results      按原生顺序读取检索结果
+  result       读取一次出现的书目证据
+  select       按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
+  exclude      排除候选，保留共享文献和补全
+  pending      将候选恢复为待定，保留共享文献和补全
+  candidate    查看当前候选、原结果 ID、筛选历史及当前证据
+  candidates   按首次发现顺序读取当前候选
+  help         Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
@@ -1013,6 +1016,145 @@ Options:
 
       --background
           执行服务接管后返回检索身份，默认同步等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search group`
+
+```text
+统计 OpenAlex Work 的原生分布，默认各层取计数最高的 25 组
+
+Usage: ai4ld search group [OPTIONS] --provider <PROVIDER> --scope <SCOPE> --group-by <GROUP_BY> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: openalex]
+
+      --scope <SCOPE>
+          与 Keyword 共用 core 语料和范围。可省略文本只用过滤条件
+
+          [possible values: journal, conference, preprint]
+
+      --issn [<ISSN>...]
+          期刊 ISSN 或 eISSN，省略用提交时的配置，显式空列表不发请求
+
+      --source-id <SOURCE_ID>...
+          会议范围需显式指定已配置的 OpenAlex Source ID
+
+      --search <SEARCH>
+          OpenAlex 原生文本表达式
+
+      --search-exact <SEARCH_EXACT>
+          保留词形，支持布尔式和通配符
+
+      --from <YYYY-MM-DD>
+          出版日期下界，含当日
+
+      --to <YYYY-MM-DD>
+          出版日期上界，含当日
+
+      --keyword-id <KEYWORD_ID>...
+
+
+      --topic-id <TOPIC_ID>...
+
+
+      --primary-topic-id <PRIMARY_TOPIC_ID>...
+
+
+      --background
+          执行服务接管后返回检索身份，默认同步等待
+
+      --group-by <GROUP_BY>
+          一至三个原生字段，逗号分隔，例如 publication_year,type。布尔与主题层级字段只能单独使用
+
+      --group-limit <GROUP_LIMIT>
+          每层每个父组最多返回的组数，1 至 100
+
+      --all-groups
+          按键序遍历可分页的单字段分组，续页需 Key
+
+      --sort <SORT>
+          分组排序，如 count:desc、key:asc 或 cited_by_count.mean:desc
+
+      --include-unknown
+          每一层均请求包含未知值
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search groups`
+
+```text
+分页查看 Group 的顶层分组及其下级组。拆分后若无可靠全局结果，用 --part 查看分项
+
+Usage: ai4ld search groups [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --part <PART>
+          指定原生范围的序号，从 1 起，见 search group-pages
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search group-pages`
+
+```text
+分页回读 Group 逐页的原生参数、Work 总量、当页组数及未完成原因
+
+Usage: ai4ld search group-pages [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
 
   -h, --help
           Print help

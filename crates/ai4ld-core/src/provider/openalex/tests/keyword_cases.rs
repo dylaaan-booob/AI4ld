@@ -782,3 +782,508 @@ async fn count_cannot_sum_distinct_primary_topics_when_the_same_work_is_observed
         2
     );
 }
+
+#[tokio::test]
+async fn group_preserves_native_keys_multivalued_counts_and_the_works_predicate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let query = json!({"kind":"openalex_group","scope":"journal","issn":["14764687"],
+        "search_exact":"machin*","from":"2024-01-01","group_by":["topics.id"],"include_unknown":true});
+    let page = json!({"meta":{"count":10,"groups_count":3,"per_page":25},"group_by":[
+        {"key":"https://openalex.org/T25","key_display_name":"A","count":8},
+        {"key":"https://openalex.org/T31","key_display_name":"A","count":7},
+        {"key":"unknown","key_display_name":"unknown","count":1}
+    ]});
+    let (result, requests) = run(&lib, query, vec![page], false).await;
+    let s = result.summary;
+    assert_eq!(s.state, State::Completed);
+    let agg = s.aggregate.unwrap();
+    assert_eq!(
+        (agg.work_count, agg.planned, agg.verified, agg.groups_count),
+        (Some(10), 1, 1, Some(3))
+    );
+    let params = requests[0]
+        .query_pairs()
+        .into_owned()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(params["group_by"], "topics.id:include_unknown");
+    assert_eq!(params["corpus"], "core");
+    assert_eq!(params["search.exact"], "machin*");
+    assert_eq!(
+        params["filter"],
+        "primary_location.source.issn:1476-4687,primary_location.source.type:journal,primary_location.version:!submittedVersion,type:!preprint|paratext,from_publication_date:2024-01-01"
+    );
+    assert_eq!(params["per_page"], "25");
+    assert_eq!(params["sort"], "count:desc");
+    assert!(!params.contains_key("cursor") && !params.contains_key("select"));
+    let pages = lib
+        .search_group_pages(s.search_id, Default::default())
+        .unwrap();
+    assert_eq!(pages[0].params, params);
+    assert_eq!(pages[0].groups_count, Some(3));
+    let groups = lib
+        .search_groups(s.search_id, None, Default::default())
+        .unwrap();
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0].key, "https://openalex.org/T25");
+    assert_eq!(groups[1].key, "https://openalex.org/T31");
+    assert_eq!(groups[0].key_display_name, groups[1].key_display_name);
+    assert_eq!(groups[1].count, 7);
+    assert!(groups[2].unknown);
+    assert_eq!(s.distinct_candidates, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_retains_three_levels_individual_limits_and_native_metrics() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let query = json!({"kind":"openalex_group","scope":"preprint",
+        "group_by":["publication_year","type","apc_paid.value"],"group_sort":"cited_by_count.mean:desc","group_limit":2,"include_unknown":true});
+    let body = json!({"meta":{"count":12,"groups_count":1},"group_by":[
+        {"key":"2024","key_display_name":"2024","count":12,"mean_cited_by_count":3.0,
+         "groups":[{"key":"https://openalex.org/types/preprint","key_display_name":"preprint","count":12,"mean_cited_by_count":3.0,
+             "groups":[{"key":"-111.0","key_display_name":"-111.0","count":6,"mean_cited_by_count":5.0},
+                        {"key":"45","key_display_name":"45","count":3,"mean_cited_by_count":2.0}]}]}]});
+    let (result, requests) = run(&lib, query, vec![body], false).await;
+    let s = result.summary;
+    assert!(s.limited);
+    assert_eq!(s.state, State::Completed);
+    let pages = lib
+        .search_group_pages(s.search_id, Default::default())
+        .unwrap();
+    let params = &pages[0].params;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(params["per_page"], "2");
+    assert_eq!(
+        params["group_by"],
+        "publication_year:include_unknown,type:include_unknown,apc_paid.value:include_unknown"
+    );
+    assert_eq!(params["sort"], "cited_by_count.mean:desc");
+    assert!(!params.contains_key("cursor") && !pages[0].limited);
+    let rows = serde_json::to_value(
+        lib.search_groups(s.search_id, None, Default::default())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rows[0]["field"], "publication_year");
+    assert_eq!(rows[0]["groups_count"], 1);
+    let child = &rows[0]["groups"][0];
+    assert_eq!(child["groups_count"], 2);
+    assert_eq!(child["limited"], true);
+    assert_eq!(child["groups"][0]["field"], "apc_paid.value");
+    assert_eq!(child["groups"][0]["key"], "-111.0");
+    assert_eq!(child["groups"][0]["unknown"], true);
+    assert_eq!(child["groups"][0]["mean_cited_by_count"], 5.0);
+}
+
+#[tokio::test]
+async fn group_trims_boolean_native_rows_even_when_per_page_is_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let query = json!({"kind":"openalex_group","scope":"preprint","group_by":["has_doi"],"group_limit":1,"group_sort":"count:asc"});
+    let body = json!({"meta":{"count":4383,"groups_count":2,"per_page":1},"group_by":[
+        {"key":"false","key_display_name":"false","count":0},{"key":"true","key_display_name":"true","count":4383}]});
+    let (result, _) = run(&lib, query, vec![body], false).await;
+    let s = result.summary;
+    assert_eq!(s.state, State::Completed);
+    assert!(s.limited);
+    assert_eq!(s.aggregate.unwrap().groups_count, Some(1));
+    assert_eq!(
+        lib.search_group_pages(s.search_id, Default::default())
+            .unwrap()[0]
+            .groups_count,
+        Some(2)
+    );
+    let rows = lib
+        .search_groups(s.search_id, None, Default::default())
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].count, 0);
+    assert_eq!(rows[0].key, "false");
+}
+
+fn distributions(n: u64, rows: &[(&str, u64)], next: Option<&str>) -> Value {
+    let groups = rows
+        .iter()
+        .map(|(k, c)| json!({"key":k,"key_display_name":k,"count":c}))
+        .collect::<Vec<_>>();
+    json!({"meta":{"count":n,"groups_count":groups.len(),"next_cursor":next},"group_by":groups})
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_walks_single_field_by_key_only_on_request_and_keeps_the_unkeyed_first_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let query = json!({"kind":"openalex_group","scope":"preprint","group_by":["publication_year"],"all_groups":true});
+    let first = distributions(20, &[("2022", 1), ("2023", 4)], Some("abc+=="));
+    let second = distributions(20, &[("2024", 15)], None);
+    for keyed in [false, true] {
+        let responses = if keyed {
+            vec![first.clone(), second.clone()]
+        } else {
+            vec![first.clone()]
+        };
+        let (result, requests) = run(&lib, query.clone(), responses, keyed).await;
+        let s = result.summary;
+        assert_eq!(
+            s.state,
+            if keyed {
+                State::Completed
+            } else {
+                State::Partial
+            }
+        );
+        assert_eq!(
+            s.first_problem,
+            (!keyed).then_some(Problem::Transport(Failure::NoAccess))
+        );
+        let a = s.aggregate.unwrap();
+        assert_eq!((a.work_count, a.planned, a.verified), (Some(20), 1, 1));
+        assert_eq!(a.groups_count, keyed.then_some(3));
+        let pages = lib
+            .search_group_pages(s.search_id, Default::default())
+            .unwrap();
+        assert_eq!(pages.len(), 2);
+        for (i, p) in pages.iter().enumerate() {
+            assert_eq!(p.params["per_page"], "100");
+            assert_eq!(p.params["cursor"], if i == 0 { "*" } else { "abc+==" });
+            assert!(!p.params.contains_key("sort"));
+            assert!(!p.params.contains_key("api_key"));
+        }
+        assert_eq!(requests.len(), if keyed { 2 } else { 1 });
+        let rows = lib
+            .search_groups(s.search_id, None, Default::default())
+            .unwrap();
+        assert_eq!(rows.len(), if keyed { 3 } else { 2 });
+        assert_eq!(rows[0].key, "2022");
+        assert_eq!(rows[0].count, 1);
+        assert_eq!(rows[1].count, 4);
+        assert_eq!(
+            lib.search_history(s.session_id, Default::default())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_never_advances_past_unreliable_or_stalled_cursor_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let query = json!({"kind":"openalex_group","scope":"preprint","group_by":["publication_year"],"all_groups":true});
+    let first = distributions(20, &[("2022", 2), ("2023", 3)], Some("next"));
+    for (bad, problem) in [
+        (
+            distributions(21, &[("2024", 1)], None),
+            Problem::TotalChanged,
+        ),
+        (distributions(20, &[("2023", 3)], None), Problem::Duplicate),
+        (distributions(20, &[("2020", 1)], None), Problem::NoProgress),
+        (distributions(20, &[], Some("next2")), Problem::NoProgress),
+        (
+            distributions(20, &[("2024", 2)], Some("next")),
+            Problem::NoProgress,
+        ),
+        (
+            distributions(20, &[("2024", 2)], Some("*")),
+            Problem::NoProgress,
+        ),
+        (
+            json!({"meta":{"count":20,"groups_count":1,"next_cursor":null},"group_by":[]}),
+            Problem::InvalidResponse,
+        ),
+        (
+            json!({"meta":{"count":20,"groups_count":null},"group_by":[]}),
+            Problem::InvalidResponse,
+        ),
+        (
+            json!({"meta":{"count":20,"timed_out":true,"groups_count":0},"group_by":[]}),
+            Problem::TimedOut,
+        ),
+    ] {
+        let (result, _) = run(&lib, query.clone(), vec![first.clone(), bad], true).await;
+        let s = result.summary;
+        assert_eq!(s.state, State::Partial);
+        assert_eq!(s.first_problem, Some(problem));
+        let a = s.aggregate.unwrap();
+        assert_eq!(a.groups_count, None);
+        assert_eq!(
+            a.work_count,
+            (problem != Problem::TotalChanged).then_some(20)
+        );
+        assert_eq!(
+            lib.search_group_pages(s.search_id, Default::default())
+                .unwrap()[1]
+                .problem,
+            Some(problem)
+        );
+        let rows = lib
+            .search_groups(s.search_id, None, Default::default())
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].count, 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_local_winners_cannot_exclude_an_unseen_global_leader() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    // Each part contains a different winner at 10 and the same runner-up T3 at 9.
+    // T3 wins with 18 globally but is absent from both native top-one results.
+    for (filter, problem, total) in [
+        ("primary_topic_id", Problem::PossiblyTruncated, Some(38)),
+        ("topic_id", Problem::PossibleOverlap, None),
+    ] {
+        let mut q = json!({"kind":"openalex_group","scope":"preprint","group_by":["topics.id"],"group_limit":1});
+        q[filter] = json!(&topics);
+        let (result, requests) = run(
+            &lib,
+            q,
+            vec![
+                distributions(19, &[("T1", 10)], None),
+                distributions(19, &[("T2", 10)], None),
+            ],
+            false,
+        )
+        .await;
+        let s = result.summary;
+        assert_eq!(s.state, State::Partial);
+        assert_eq!(s.first_problem, Some(problem));
+        assert!(s.limited);
+        let a = s.aggregate.unwrap();
+        assert_eq!(
+            (a.work_count, a.groups_count, a.planned, a.verified),
+            (total, None, 2, 2)
+        );
+        assert_eq!(a.possible_overlap, total.is_none());
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(
+            |r| r.query_pairs().any(|(k, v)| k == "per_page" && v == "1")
+                && !r.query_pairs().any(|(k, _)| k == "cursor" || k == "select")
+        ));
+        assert!(
+            lib.search_groups(s.search_id, None, Default::default())
+                .unwrap()
+                .is_empty()
+        );
+        for part in [1, 2] {
+            let rows = lib
+                .search_groups(s.search_id, Some(part), Default::default())
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].key, format!("T{part}"));
+            assert_eq!(rows[0].count, 10);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_combines_only_complete_consistent_key_paths_and_orders_by_combined_count() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    let base = json!({"kind":"openalex_group","scope":"preprint","primary_topic_id":topics,"group_limit":3,"group_by":["publication_year","topics.id"]});
+    let by_year = |winner: &str, label: &str| {
+        json!({"meta":{"count":19,"groups_count":1},"group_by":[
+        {"key":"2024","key_display_name":"2024","count":19,"groups":[
+          {"key":winner,"key_display_name":"A","count":10},
+          {"key":"T3","key_display_name":label,"count":9}]}]})
+    };
+    for (limit, label, problem) in [
+        (3, "X", None),
+        (2, "X", Some(Problem::PossiblyTruncated)),
+        (3, "Z", Some(Problem::InvalidResponse)),
+    ] {
+        let mut q = base.clone();
+        q["group_limit"] = json!(limit);
+        let (result, _) = run(
+            &lib,
+            q,
+            vec![by_year("T1", "X"), by_year("T2", label)],
+            false,
+        )
+        .await;
+        let s = result.summary;
+        assert_eq!(s.first_problem, problem);
+        let a = s.aggregate.unwrap();
+        assert_eq!(a.work_count, Some(38));
+        let rows = lib
+            .search_groups(s.search_id, None, Default::default())
+            .unwrap();
+        if problem.is_none() {
+            assert_eq!(a.groups_count, Some(1));
+            assert_eq!(rows[0].count, 38);
+            assert_eq!(rows[0].groups_count, Some(3));
+            assert_eq!(rows[0].groups[0].key, "T3");
+            assert_eq!(rows[0].groups[0].count, 18);
+            assert_ne!(rows[0].groups[1].key, rows[0].groups[2].key);
+        } else {
+            assert!(rows.is_empty());
+            assert_eq!(s.state, State::Partial);
+            assert_eq!(a.groups_count, None);
+        }
+        assert_eq!(
+            lib.search_groups(s.search_id, Some(2), Default::default())
+                .unwrap()[0]
+                .groups[1]
+                .key_display_name,
+            label
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_requires_native_page_size_order_and_valid_child_evidence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let query = json!({"kind":"openalex_group","scope":"preprint","group_by":["publication_year","type"],"group_limit":2});
+    let body = json!({"meta":{"count":7,"per_page":2,"groups_count":1},"group_by":[
+        {"key":"2024","key_display_name":"2024","count":7,
+            "groups":[{"key":"type1","key_display_name":"a","count":5},{"key":"type2","key_display_name":"b","count":2}]}]});
+    for (path, value) in [
+        ("/meta/per_page", json!(1)),
+        ("/group_by/0/groups/0/count", json!(1)),
+        ("/group_by/0/groups/0/count", json!(8)),
+        ("/group_by/0/groups/1/key", json!("type1")),
+        ("/group_by/0/groups/0/key", json!("")),
+        ("/group_by/0/groups", Value::Null),
+    ] {
+        let mut invalid = body.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        let (result, _) = run(&lib, query.clone(), vec![invalid], false).await;
+        assert_eq!(result.summary.state, State::Failed, "{path}");
+        assert!(matches!(
+            result.summary.first_problem,
+            Some(Problem::InvalidResponse | Problem::Duplicate)
+        ));
+    }
+    let empty = json!({"meta":{"count":0,"groups_count":null},"group_by":[]});
+    let (result, _) = run(&lib, query, vec![empty], false).await;
+    let a = result.summary.aggregate.unwrap();
+    assert_eq!((a.work_count, a.groups_count), (Some(0), Some(0)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_cancelling_or_expiring_a_continuation_preserves_committed_pages() {
+    use crate::provider::{Field, access};
+    for failure in [Failure::Cancelled, Failure::BudgetExhausted] {
+        let tmp = tempfile::tempdir().unwrap();
+        access::update_in(tmp.path(), Field::OpenAlexKey, Some("fixture".into())).unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let (client, mut wire) = controlled(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let id = Uuid::new_v4();
+        let query=serde_json::from_value(json!({"kind":"openalex_group","scope":"preprint","group_by":["publication_year"],"all_groups":true})).unwrap();
+        let wait = Wait {
+            deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5)),
+            ..Default::default()
+        };
+        let cancel = wait.cancel.clone();
+        let (done, ()) = tokio::join!(
+            lib.execute_search(session, id, query, &client, wait),
+            async {
+                let (_, reply) = wire.recv().await.unwrap();
+                reply
+                    .send(Ok(response(
+                        200,
+                        distributions(30, &[("2022", 10)], Some("next"))
+                            .to_string()
+                            .as_bytes(),
+                    )))
+                    .unwrap();
+                let (request, _reply) = wire.recv().await.unwrap();
+                assert_eq!(request.headers()["authorization"], "Bearer fixture");
+                assert!(!request.url().as_str().contains("fixture"));
+                let reopened = Library::in_app_dir(tmp.path());
+                assert_eq!(reopened.search_status(id).unwrap().state, State::Running);
+                assert_eq!(
+                    reopened
+                        .search_groups(id, None, Default::default())
+                        .unwrap()[0]
+                        .count,
+                    10
+                );
+                if failure == Failure::Cancelled {
+                    cancel.cancel();
+                } else {
+                    tokio::time::advance(std::time::Duration::from_secs(6)).await;
+                }
+            }
+        );
+        let s = done.unwrap();
+        assert_eq!(
+            s.state,
+            if failure == Failure::Cancelled {
+                State::Cancelled
+            } else {
+                State::Partial
+            }
+        );
+        assert_eq!(s.first_problem, Some(Problem::Transport(failure)));
+        let a = s.aggregate.unwrap();
+        assert_eq!((a.work_count, a.groups_count), (Some(30), None));
+        let pages = lib.search_group_pages(id, Default::default()).unwrap();
+        assert_eq!(pages[1].problem, s.first_problem);
+        assert!(!serde_json::to_string(&pages).unwrap().contains("fixture"));
+        assert_eq!(
+            lib.search_groups(id, None, Default::default()).unwrap()[0].key,
+            "2022"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_repeated_work_keys_contradict_the_disjoint_plan_even_below_the_top_level() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    let q = json!({"kind":"openalex_group","scope":"preprint","primary_topic_id":topics,"group_by":["publication_year","ids.openalex"]});
+    let part = |k: &str| {
+        json!({"meta":{"count":1,"groups_count":1},"group_by":[{
+        "key":k,"key_display_name":k,"count":1,"groups":[{"key":"https://openalex.org/W42","key_display_name":"Title","count":1}]}]})
+    };
+    let (result, _) = run(&lib, q, vec![part("2022"), part("2023")], false).await;
+    let s = result.summary;
+    assert_eq!(s.first_problem, Some(Problem::Duplicate));
+    let a = s.aggregate.unwrap();
+    assert!(a.possible_overlap);
+    assert_eq!((a.work_count, a.groups_count), (None, None));
+    for n in [1, 2] {
+        let rows = lib
+            .search_groups(s.search_id, Some(n), Default::default())
+            .unwrap();
+        assert_eq!(rows[0].groups[0].key, "https://openalex.org/W42");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_never_promotes_a_short_page_with_an_unexpected_continuation_to_a_complete_distribution()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    let q = json!({"kind":"openalex_group","scope":"preprint","primary_topic_id":topics,"group_by":["topics.id"]});
+    let (result, requests) = run(
+        &lib,
+        q,
+        vec![
+            distributions(19, &[("T1", 10)], Some("more")),
+            distributions(19, &[("T2", 10)], None),
+        ],
+        false,
+    )
+    .await;
+    let s = result.summary;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(s.first_problem, Some(Problem::PossiblyTruncated));
+    let a = s.aggregate.unwrap();
+    assert_eq!((a.work_count, a.groups_count), (Some(38), None));
+    assert!(
+        lib.search_group_pages(s.search_id, Default::default())
+            .unwrap()[0]
+            .limited
+    );
+}
