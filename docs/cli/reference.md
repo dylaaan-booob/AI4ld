@@ -677,9 +677,92 @@ Options:
 Usage: ai4ld config [OPTIONS] <COMMAND>
 
 Commands:
-  get   读取当前生效的配置
-  set   设置默认科研目录，按需创建目录并返回实际路径
-  help  Print this message or the help of the given subcommand(s)
+  provider  管理全局文献数据提供方的访问配置
+  get       读取当前生效的配置
+  set       设置默认科研目录，按需创建目录并返回实际路径
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config provider`
+
+```text
+管理全局文献数据提供方的访问配置
+
+Usage: ai4ld config provider [OPTIONS] <COMMAND>
+
+Commands:
+  show   查看全局访问配置。密钥仅显示是否已设置
+  set    从非终端标准输入读取一行新值，更新一项访问配置
+  clear  清除一项访问配置
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config provider show`
+
+```text
+查看全局访问配置。密钥仅显示是否已设置
+
+Usage: ai4ld config provider show [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config provider set`
+
+```text
+从非终端标准输入读取一行新值，更新一项访问配置
+
+Usage: ai4ld config provider set [OPTIONS] <FIELD>
+
+Arguments:
+  <FIELD>
+          [possible values: openalex-key, crossref-key, crossref-mailto]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config provider clear`
+
+```text
+清除一项访问配置
+
+Usage: ai4ld config provider clear [OPTIONS] <FIELD>
+
+Arguments:
+  <FIELD>
+          [possible values: openalex-key, crossref-key, crossref-mailto]
 
 Options:
   -C, --directory <DIR>

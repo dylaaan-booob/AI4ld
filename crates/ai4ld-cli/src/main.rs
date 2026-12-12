@@ -1,4 +1,5 @@
 mod note;
+mod provider;
 mod run;
 
 use ai4ld_core as core;
@@ -124,6 +125,9 @@ enum Worktree {
 
 #[derive(Subcommand)]
 enum Config {
+    /// 管理全局文献数据提供方的访问配置
+    #[command(subcommand)]
+    Provider(provider::Provider),
     /// 读取当前生效的配置
     Get { key: ConfigKey },
     /// 设置默认科研目录，按需创建目录并返回实际路径
@@ -147,7 +151,21 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         };
     }
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        // clap normally echoes rejected arguments, including misplaced credentials.
+        if error.use_stderr()
+            && std::env::args_os()
+                .skip_while(|arg| arg != "config")
+                .any(|arg| arg == "provider")
+        {
+            clap::Error::raw(
+                error.kind(),
+                "请参阅 ai4ld config provider --help，配置值只能从标准输入读取。\n",
+            )
+            .exit();
+        }
+        error.exit();
+    });
     match cli.command {
         Commands::Library(command) => {
             let directory = match core::resolve_directory(&cli.directory) {
@@ -204,25 +222,26 @@ fn main() -> ExitCode {
             print_result(core::unregister_project(&cli.directory))
         }
         Commands::Config(config) => {
-            let result =
-                core::resolve_directory(&cli.directory).and_then(|directory| match config {
-                    Config::Get {
-                        key: ConfigKey::ResearchDir,
-                    } => core::research_dir().map(|dir| dir.path),
-                    Config::Set {
-                        key: ConfigKey::ResearchDir,
-                        dir,
-                    } => core::set_research_dir(&directory, &dir),
-                });
+            let directory = match core::resolve_directory(&cli.directory) {
+                Ok(path) => path,
+                Err(error) => return print_error(&error),
+            };
+            let result = match config {
+                Config::Provider(command) => return print_value(command.execute()),
+                Config::Get {
+                    key: ConfigKey::ResearchDir,
+                } => core::research_dir().map(|dir| dir.path),
+                Config::Set {
+                    key: ConfigKey::ResearchDir,
+                    dir,
+                } => core::set_research_dir(&directory, &dir),
+            };
             match result {
                 Ok(path) => {
                     println!("{}", path.display());
                     ExitCode::SUCCESS
                 }
-                Err(err) => {
-                    diagnose("error", &err);
-                    failure_status(&err.kind)
-                }
+                Err(err) => print_error(&err),
             }
         }
         Commands::Project(Project::Create { name }) => print_result(

@@ -16,6 +16,24 @@ ai4ld config set research-dir "$HOME/科研 项目/文献"
 
 即使显式选择 `~/Research`，也会保存该选择。显式目录后来失效时，查询仍返回已保存的路径，可以再次设置来重建目录。配置读取、解析或保存失败时报 `config_error`，保留原配置和已建立的目录。
 
+## Provider 访问配置
+
+从任意有效目录运行以下命令。设置对本机当前用户的所有调查和补全生效。正在运行的执行服务为每次新请求读取当前配置，已发出的请求和它的重试沿用原访问条件。
+
+```sh
+ai4ld config provider show
+ai4ld config provider set openalex-key < "$HOME/private/openalex-key"
+ai4ld config provider set crossref-mailto < "$HOME/private/crossref-mailto"
+ai4ld config provider clear openalex-key
+```
+
+示例中的输入文件由用户自行保管。也可以从密码管理器通过管道提供一行值，避免把密钥写入命令或 shell 历史。命令拒绝终端直接输入、空值和多行输入。重复设置会替换对应值，清除用 `clear`。成功时返回整组配置的当前状态，例如 `{"openalex_key":true,"crossref_key":false,"crossref_mailto":"researcher@example.org"}`。两个密钥字段仅表示是否已设置，不能证明服务接受密钥。
+
+- [OpenAlex](https://help.openalex.org/api/authentication/) 的 `openalex-key` 通过 Authorization 请求头发送。未设置时可用基础查询，游标的后续页需要密钥。
+- [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication/) 默认使用 Public 池。配置 `crossref-mailto` 后向服务传递联系邮箱，使用 Polite 池。Metadata Plus 用户可设置 `crossref-key`，密钥通过专用请求头发送，优先于邮箱。清除密钥后恢复已配置的邮箱或匿名访问。
+
+访问配置与普通配置分开保存。应用目录下的 `private/` 仅限本人访问（0700），其中的 `providers.json` 仅限本人读写（0600）。文件依靠操作系统权限保护，内容未加密。同一账户下的其他程序也能读取，请勿共享该文件。目录或文件权限过宽、内容无法解析或写入失败时返回 `config_error`。应用保留有效的服务冷却时间，重启执行服务不会提前恢复请求。
+
 ## 从任一工作树定位
 
 假设一个已注册的科研项目有主工作树 `~/Research/概率/main`，以及在其他位置由 Git 创建的关联工作树 `~/proof`。从任一工作树根目录或其中的子目录执行以下命令。

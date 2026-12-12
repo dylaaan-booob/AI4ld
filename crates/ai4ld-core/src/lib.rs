@@ -3,6 +3,7 @@ mod create;
 mod git;
 mod index;
 pub mod library;
+pub mod provider;
 mod register;
 pub mod run;
 mod storage;
