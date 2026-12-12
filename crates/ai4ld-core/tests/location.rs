@@ -48,3 +48,24 @@ fn configured_worktree_root_must_resolve_relative_to_main() {
     assert_eq!(future, base.join("未来 目录/sub"));
     assert!(!future.exists());
 }
+
+#[test]
+fn registration_keeps_worktree_root_relative_to_main() {
+    use ai4ld_core::registration_worktree_root;
+    use std::path::Path;
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let main = base.join("projects/main");
+    fs::create_dir_all(&main).unwrap();
+    for (input, expected) in [
+        ("projects/main", "."),
+        ("projects/main/proof", "proof"),
+        ("projects", ".."),
+        ("external/trees", "../../external/trees"),
+    ] {
+        assert_eq!(
+            registration_worktree_root(&base, &main, Path::new(input)).unwrap(),
+            Path::new(expected)
+        );
+    }
+}

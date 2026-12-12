@@ -120,3 +120,20 @@ ai4ld -C "$(ai4ld config get research-dir)/概率 研究/main" context
 命令在容器的 `main/` 中运行 `git init`，初始分支遵循 Git 的 `init.defaultBranch`。随后将共享配置 `ai4ld.worktreeRoot` 设为 `..`，写入 `ai4ld.name`，创建空的 `WORKSPACE.md` 并只提交这份笔记。成功时返回主工作树根目录的 Context，其中 `head` 是初始化后的实际提交 SHA。
 
 遇到忽略规则时报告 `workspace_note_ignored`，暂存或提交失败时报告 `workspace_note_commit_failed`。命令保留已有文件、配置和暂存状态。项目身份已写入时，可用上面的 `context` 命令核实现场。若 Git 尚未完成首次提交，`branch` 仍是实际分支名，`head` 为 `null`。
+
+## 原地注册已有目录或工作树
+
+假设 `~/Documents/Thesis` 是已有资料目录，或是某个仓库的主工作树。以下两种首次注册方式任选其一。
+
+```sh
+ai4ld project register "$HOME/Documents/Thesis"
+ai4ld -C "$HOME/Documents" project register Thesis --name '概率 研究' --worktree-root explorations
+```
+
+第一条使用主工作树目录名 `Thesis`，共享配置 `ai4ld.worktreeRoot` 默认为 `../Thesis.worktrees`。第二条将 `explorations` 解析为 `~/Documents/explorations`，相对主工作树保存为 `../explorations`。注册时不创建这个目录。项目名称可以独立于目录名，空白名称会触发 `invalid_project_name`。
+
+目标目录须已存在。可从主工作树或关联工作树的子目录接入整个仓库，返回的 Context 保留实际子目录。普通目录会原地运行 `git init`，遵循 Git 的默认初始分支。默认科研目录本身不能注册（`research_dir_registration`）。初始化前若发现直接子目录中有仓库或工作树入口，命令会报告 `nested_repository`，请指定实际工作树。
+
+首次注册只在目标工作树根目录补建缺失的空 `WORKSPACE.md`，保留已有笔记和进行中的删除，不暂存、不提交。Git 忽略规则不影响注册。笔记准备完成后依次写入位置和项目名称，写入失败时保留已完成的步骤。重复注册沿用已有配置，不补建笔记，仍会报告笔记路径冲突。
+
+完整复制含本地配置的仓库会保留注册身份，原仓库与副本可以分别收录。普通 `git clone` 不带此身份，需要在克隆目录显式注册。

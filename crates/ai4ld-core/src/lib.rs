@@ -2,6 +2,7 @@ mod config;
 mod create;
 mod git;
 mod index;
+mod register;
 mod storage;
 mod workspace;
 mod worktree_create;
@@ -9,6 +10,7 @@ mod worktree_create;
 pub use config::*;
 pub use create::*;
 pub use index::list_projects;
+pub use register::*;
 pub use workspace::*;
 pub use worktree_create::*;
 
@@ -26,7 +28,9 @@ pub struct Error {
 pub enum ErrorKind {
     Config,
     ResearchDirInRepository,
+    ResearchDirRegistration,
     InvalidDirectory,
+    InvalidProjectName,
     InvalidDirectoryName,
     PathAlreadyExists,
     UserInterventionRequired,

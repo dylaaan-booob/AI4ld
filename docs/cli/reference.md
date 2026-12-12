@@ -55,6 +55,7 @@ Usage: ai4ld project [OPTIONS] <COMMAND>
 
 Commands:
   create      在默认科研目录中新建项目，提交空工作区笔记并返回主工作树上下文
+  register    原地注册已有目录或工作树，返回目标目录的上下文
   list        列出索引中可核实的科研项目
   unregister  从当前工作树解除整个项目的注册，保留仓库和文件
   help        Print this message or the help of the given subcommand(s)
@@ -85,6 +86,33 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld project register`
+
+```text
+原地注册已有目录或工作树，返回目标目录的上下文
+
+Usage: ai4ld project register [OPTIONS] <DIR>
+
+Arguments:
+  <DIR>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --name <NAME>
+          首次注册时使用的项目名称，默认为主工作树目录名
+
+      --worktree-root <DIR>
+          新增工作树的默认存放目录，相对路径以本次调用的工作目录为基准
 
   -h, --help
           Print help

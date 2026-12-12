@@ -40,6 +40,16 @@ enum Project {
         /// 单个目录名，允许中文和空格
         name: String,
     },
+    /// 原地注册已有目录或工作树，返回目标目录的上下文
+    Register {
+        dir: PathBuf,
+        /// 首次注册时使用的项目名称，默认为主工作树目录名
+        #[arg(long)]
+        name: Option<String>,
+        /// 新增工作树的默认存放目录，相对路径以本次调用的工作目录为基准
+        #[arg(long, value_name = "DIR")]
+        worktree_root: Option<PathBuf>,
+    },
     /// 列出索引中可核实的科研项目
     List,
     /// 从当前工作树解除整个项目的注册，保留仓库和文件
@@ -87,6 +97,16 @@ enum ConfigKey {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
+        Commands::Project(Project::Register {
+            dir,
+            name,
+            worktree_root,
+        }) => print_result(core::register_project(
+            &cli.directory,
+            &dir,
+            name.as_deref(),
+            worktree_root.as_deref(),
+        )),
         Commands::Project(Project::List) => print_result(
             core::resolve_directory(&cli.directory).and_then(|_| core::list_projects()),
         ),
@@ -167,6 +187,7 @@ fn failure_status(kind: &core::ErrorKind) -> ExitCode {
 fn diagnose(level: &str, error: &core::Error) {
     use core::ErrorKind::*;
     let code = match error.kind {
+        ResearchDirRegistration => "research_dir_registration",
         ResearchDirInRepository => "research_dir_in_repository",
         Config => "config_error",
         InvalidBranchName => "invalid_branch_name",
@@ -176,6 +197,7 @@ fn diagnose(level: &str, error: &core::Error) {
         WorktreeUnavailable => "worktree_unavailable",
         PathAlreadyExists => "path_already_exists",
         InvalidDirectoryName => "invalid_directory_name",
+        InvalidProjectName => "invalid_project_name",
         InvalidDirectory => "invalid_directory",
         UserInterventionRequired => "user_intervention_required",
         IndexReadFailed => "index_read_failed",
