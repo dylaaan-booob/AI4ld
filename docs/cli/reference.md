@@ -474,6 +474,9 @@ Commands:
   session     管理本机跨项目的文献调查
   keyword     按指定出版范围检索 OpenAlex Works
   exact       精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
+  citation    查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
+  related     查询 OpenAlex 相关 Works，仅表示相似性
+  relations   按原始顺序读取关系、原始参考条目和未解析端点
   status      查看本次检索进度或最终结局
   wait        等待检索结束，中断等待不取消执行
   cancel      请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
@@ -706,6 +709,115 @@ Options:
 
       --background
           执行服务接管后返回检索身份，默认同步等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search citation`
+
+```text
+查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
+
+Usage: ai4ld search citation [OPTIONS] --provider <PROVIDER> --direction <DIRECTION> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: openalex]
+
+      --doi <DOI>
+          种子自身的 DOI
+
+      --work-id <WORK_ID>
+          种子 Work ID 或 OpenAlex Work URL
+
+      --limit <LIMIT>
+          最多取得的原始关系数，默认不限
+
+      --background
+          执行服务接管后返回检索身份，默认同步等待
+
+      --direction <DIRECTION>
+          Possible values:
+          - referenced-works: 种子引用的 Works
+          - cites:            引用种子的 Works
+          - raw-references:   参考条目原文及提供方链接，不生成候选
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `ai4ld search related`
+
+```text
+查询 OpenAlex 相关 Works，仅表示相似性
+
+Usage: ai4ld search related [OPTIONS] --provider <PROVIDER> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: openalex]
+
+      --doi <DOI>
+          种子自身的 DOI
+
+      --work-id <WORK_ID>
+          种子 Work ID 或 OpenAlex Work URL
+
+      --limit <LIMIT>
+          最多取得的原始关系数，默认不限
+
+      --background
+          执行服务接管后返回检索身份，默认同步等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search relations`
+
+```text
+按原始顺序读取关系、原始参考条目和未解析端点
+
+Usage: ai4ld search relations [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
 
   -h, --help
           Print help

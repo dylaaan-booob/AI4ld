@@ -27,6 +27,17 @@ pub enum Query {
         work_id: Vec<String>,
         doi: Vec<String>,
     },
+    #[serde(rename = "openalex_citation")]
+    OpenAlexCitation {
+        seed: pages::TargetKey,
+        direction: openalex::Citation,
+        limit: Option<u64>,
+    },
+    #[serde(rename = "openalex_related")]
+    OpenAlexRelated {
+        seed: pages::TargetKey,
+        limit: Option<u64>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -59,8 +70,6 @@ pub enum ExecutionProblem {
 pub struct Summary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty_scope: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub limited: bool,
     pub delivery: Delivery,
     pub execution_problem: Option<ExecutionProblem>,
     pub session_id: Uuid,
@@ -71,6 +80,8 @@ pub struct Summary {
     pub started_at_ms: u64,
     pub finished_at_ms: Option<u64>,
     pub retrieved: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
     pub matched_papers: i64,
     pub distinct_candidates: i64,
     pub confirmed: u64,
@@ -486,6 +497,12 @@ impl Library {
         .map_err(|e| self.problem(e))
     }
 
+    pub fn search_relations(&self, id: Uuid, page: Page) -> Result<Vec<openalex::Relation>> {
+        self.search_status(id)?;
+        self.page("SELECT detail FROM search_relations WHERE search_id=?1 ORDER BY position LIMIT ?2 OFFSET ?3",
+            params![id,page.limit,page.offset])
+    }
+
     pub fn search_history(&self, session: Uuid, page: Page) -> Result<Vec<Summary>> {
         self.session(session)?;
         let mut history = self.page(
@@ -536,6 +553,7 @@ fn save_page(
     summary: &mut Summary,
     page: &pages::Page,
     original: &HashMap<String, Uuid>,
+    relations: &mut [openalex::Relation],
 ) -> rusqlite::Result<()> {
     for (index, row) in page.rows.iter().enumerate() {
         let mut result = SearchResult {
@@ -553,7 +571,11 @@ fn save_page(
             doi: row.doi.clone(),
             problem: row.problem,
         };
-        summary.retrieved += 1;
+        if let Some(relation) = relations.get_mut(index) {
+            relation.result_id = Some(result.result_id);
+        } else {
+            summary.retrieved += 1;
+        }
         if let Some(evidence) = &row.evidence {
             summary.valid += 1;
             let ids = evidence.with_publication(|record| record.identifiers());
@@ -607,6 +629,12 @@ fn save_page(
                 encode(&row.evidence)?,
                 result.paper_id
             ],
+        )?;
+    }
+    for relation in relations {
+        db.execute(
+            "INSERT OR REPLACE INTO search_relations (search_id,position,detail) VALUES (?1,?2,?3)",
+            params![summary.search_id, relation.index as i64, encode(relation)?],
         )?;
     }
     (summary.matched_papers, summary.distinct_candidates) = db.query_row(
@@ -721,6 +749,7 @@ pub(crate) enum Plan {
     Keyword(openalex::KeywordPlan),
     Crossref(crossref::Exact),
     OpenAlex(openalex::Exact),
+    Relations(openalex::Relations),
 }
 
 impl Plan {
@@ -729,6 +758,7 @@ impl Plan {
             Self::Keyword(_) => Box::new(std::iter::empty()),
             Self::Crossref(q) => Box::new(q.groups().flatten()),
             Self::OpenAlex(q) => Box::new(q.dois()),
+            Self::Relations(_) => Box::new(std::iter::empty()),
         }
     }
 }
@@ -737,6 +767,8 @@ impl Query {
     fn kind(&self) -> &'static str {
         match self {
             Self::OpenAlexKeyword(_) => "keyword",
+            Self::OpenAlexCitation { .. } => "citation",
+            Self::OpenAlexRelated { .. } => "related",
             _ => "exact",
         }
     }
@@ -744,7 +776,10 @@ impl Query {
     fn provider(&self) -> &'static str {
         match self {
             Self::CrossrefExact { .. } => "crossref",
-            Self::OpenAlexKeyword(_) | Self::OpenAlexExact { .. } => "openalex",
+            Self::OpenAlexKeyword(_)
+            | Self::OpenAlexExact { .. }
+            | Self::OpenAlexCitation { .. }
+            | Self::OpenAlexRelated { .. } => "openalex",
         }
     }
 
@@ -757,13 +792,28 @@ impl Query {
             Self::OpenAlexExact { work_id, doi } => {
                 openalex::Exact::new(work_id, doi).map(Plan::OpenAlex)
             }
+            Self::OpenAlexCitation {
+                seed,
+                direction,
+                limit,
+            } => openalex::Relations::new(seed, Some(*direction), *limit).map(Plan::Relations),
+            Self::OpenAlexRelated { seed, limit } => {
+                openalex::Relations::new(seed, None, *limit).map(Plan::Relations)
+            }
         }
         .map_err(|_| Error {
             kind: ErrorKind::InvalidQuery,
-            message: format!(
-                "{} Exact 需要至少一个目标，所有标识均须有效",
-                self.provider()
-            ),
+            message: if matches!(
+                self,
+                Self::OpenAlexCitation { .. } | Self::OpenAlexRelated { .. }
+            ) {
+                "请提供一个有效 DOI 或 Work ID 作为种子，限量必须为正数".into()
+            } else {
+                format!(
+                    "{} Exact 需要至少一个目标，所有标识均须有效",
+                    self.provider()
+                )
+            },
             path: None,
             cause: None,
             run_id: None,
@@ -817,20 +867,29 @@ impl Execution<'_> {
                 }
             }
         };
-        let emit = |page: &pages::Page, group: &pages::Group| {
+        let mut commit = |page: &pages::Page,
+                          group: &pages::Group,
+                          relations: &mut [openalex::Relation]| {
             let tx =
                 rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
                     .map_err(|e| library.problem(e))?;
             check(&tx)?;
-            save_page(&tx, &mut summary, page, &original).map_err(|e| library.problem(e))?;
+            if !relations.is_empty() {
+                summary.retrieved = group.retrieved;
+                summary.limited = group.limited;
+            }
+            save_page(&tx, &mut summary, page, &original, relations)
+                .map_err(|e| library.problem(e))?;
             save_group(&tx, search_id, page.group, group).map_err(|e| library.problem(e))?;
             tx.commit().map_err(|e| library.problem(e))
         };
         let fetch = async {
+            let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Crossref(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::OpenAlex(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::Relations(q) => q.fetch(client, wait, &mut commit).await,
             }
         };
         let groups = tokio::select! {
@@ -848,6 +907,8 @@ impl Execution<'_> {
         } else if summary.first_problem.is_none() {
             State::Completed
         } else if summary.valid > 0
+            || (matches!(summary.kind.as_str(), "citation" | "related" | "keyword")
+                && summary.retrieved > 0)
             || groups
                 .iter()
                 .any(|g| g.observed_at > 0 && g.problems.is_empty())

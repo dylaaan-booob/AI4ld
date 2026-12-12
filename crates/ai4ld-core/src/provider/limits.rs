@@ -18,7 +18,7 @@ impl Scope {
         // https://help.openalex.org/api/authentication/#rate-limits
         if matches!(
             request,
-            Request::OpenAlexWork(_) | Request::OpenAlexWorks(_)
+            Request::OpenAlexWork(_) | Request::OpenAlexReferences(_) | Request::OpenAlexWorks(_)
         ) {
             let keyed = access.openalex_key.is_some();
             let pool = access

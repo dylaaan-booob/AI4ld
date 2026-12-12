@@ -1,5 +1,6 @@
 use crate::{print_result, print_value};
 use ai4ld_core::library::search::{Page, Query};
+use ai4ld_core::provider::{openalex::Citation, pages::TargetKey};
 use ai4ld_core::{library::Library, resolve_directory};
 use clap::Subcommand;
 use std::{path::Path, process::ExitCode};
@@ -27,6 +28,21 @@ pub enum Search {
         /// 执行服务接管后返回检索身份，默认同步等待
         #[arg(long)]
         background: bool,
+    },
+    /// 查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
+    Citation {
+        #[command(flatten)]
+        options: RelationOptions,
+        #[arg(long, value_enum)]
+        direction: Direction,
+    },
+    /// 查询 OpenAlex 相关 Works，仅表示相似性
+    Related(RelationOptions),
+    /// 按原始顺序读取关系、原始参考条目和未解析端点
+    Relations {
+        search_id: Uuid,
+        #[command(flatten)]
+        page: Pagination,
     },
     /// 查看本次检索进度或最终结局
     Status { search_id: Uuid },
@@ -91,6 +107,44 @@ pub enum Provider {
     Crossref,
     #[value(name = "openalex")]
     OpenAlex,
+}
+
+#[derive(Clone, clap::ValueEnum)]
+pub enum Direction {
+    /// 种子引用的 Works
+    ReferencedWorks,
+    /// 引用种子的 Works
+    Cites,
+    /// 参考条目原文及提供方链接，不生成候选
+    RawReferences,
+}
+
+#[derive(clap::Args)]
+pub struct RelationOptions {
+    session_id: Uuid,
+    #[arg(long, value_parser=["openalex"])]
+    provider: String,
+    /// 种子自身的 DOI
+    #[arg(long, required_unless_present = "work_id", conflicts_with = "work_id")]
+    doi: Option<String>,
+    /// 种子 Work ID 或 OpenAlex Work URL
+    #[arg(long)]
+    work_id: Option<String>,
+    /// 最多取得的原始关系数，默认不限
+    #[arg(long, value_parser=clap::value_parser!(u64).range(1..))]
+    limit: Option<u64>,
+    /// 执行服务接管后返回检索身份，默认同步等待
+    #[arg(long)]
+    background: bool,
+}
+
+impl RelationOptions {
+    fn seed(&self) -> TargetKey {
+        match &self.doi {
+            Some(d) => TargetKey::Doi(d.clone()),
+            None => TargetKey::WorkId(self.work_id.clone().unwrap()),
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -218,6 +272,18 @@ impl Search {
                     "scope":"至少一个 Work ID 或 DOI，先查 Work ID 再查 DOI，各自按首次出现顺序去重，不限制出版来源",
                     "execution":"默认同步联网，--background 在接管后返回 search_id。按组保留原生顺序，不限制取得量",
                     "limitations":"位置关联保留发现证据，不能证明直接命中。用 search show 查看目标状态"
+                },{
+                    "provider":"openalex","kind":"citation","one_of":["work_id","doi"],
+                    "usage":"search citation <SESSION_ID> --provider openalex (--work-id <WORK_ID> | --doi <DOI>) --direction <referenced-works|cites|raw-references> [--limit <N>] [--background]",
+                    "scope":"仅按种子自身的标识核实，不限制出版来源。依次对应出向参考文献、入向施引文献和原始参考条目",
+                    "execution":"默认同步，不设限量。--limit 按原始关系计数，重复和未解析端点占用名额",
+                    "limitations":"原始条目不生成候选。用 search relations 查看原文、标识和未解析原因。出向列表最多 5000 项，施引续页需要 Key"
+                },{
+                    "provider":"openalex","kind":"related","one_of":["work_id","doi"],
+                    "usage":"search related <SESSION_ID> --provider openalex (--work-id <WORK_ID> | --doi <DOI>) [--limit <N>] [--background]",
+                    "scope":"按单个种子读取 OpenAlex related_works，不限制出版来源",
+                    "execution":"默认同步，取得全部推荐。--limit 按原始顺序限制关系数，用 search relations 核对端点",
+                    "limitations":"最多 10 个相似 Work。相似性不能证明引用或版本关系"
                 }])
             })),
             Self::Keyword(args) => print_result(library.and_then(|_| args.execute())),
@@ -237,6 +303,21 @@ impl Search {
                     ai4ld_core::run::search(session_id, query, background)
                 }))
             }
+            Self::Citation { options, direction } => print_result(library.and_then(|_| {
+                ai4ld_core::run::search(options.session_id,Query::OpenAlexCitation {
+                    seed: options.seed(),
+                    direction: match direction {
+                        Direction::ReferencedWorks => Citation::ReferencedWorks,
+                        Direction::Cites => Citation::Cites,
+                        Direction::RawReferences => Citation::RawReferences,
+                    },
+                    limit:options.limit,
+                }, options.background)
+            })),
+            Self::Related(options) => print_result(library.and_then(|_| {
+                ai4ld_core::run::search(options.session_id, Query::OpenAlexRelated {seed:options.seed(),limit:options.limit}, options.background)
+            })),
+            Self::Relations {search_id,page} => print_value(library.and_then(|lib|lib.search_relations(search_id,page.into()))),
             Self::Status { search_id } => {
                 print_value(library.and_then(|lib| lib.search_status(search_id)))
             }
