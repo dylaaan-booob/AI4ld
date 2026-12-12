@@ -1,3 +1,4 @@
+use crate::library::{Library, sources::SharedIssn};
 use crate::{Error, ErrorKind, Result, git, resolve_directory, storage};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -154,10 +155,23 @@ struct SourceSettings {
     other: toml::Table,
 }
 
-#[derive(Default, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct FollowedJournal {
+    pub source_id: String,
+    pub name: String,
+    pub issn: Vec<String>,
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Sources {
+    /// Ordered default scope. A number appears once regardless of its owners.
     pub issn: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub journals: Vec<FollowedJournal>,
+    /// Only overlaps need an explicit record of the independent selection.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also_by_number: Vec<String>,
     pub conference: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub arxiv: Vec<String>,
@@ -192,12 +206,17 @@ pub(crate) fn normalized(
     Some(out)
 }
 
+fn journal_numbers(issn: &[String], path: &Path) -> Result<Vec<String>> {
+    normalized(issn, crate::library::normalize_issn)
+        .ok_or_else(|| Error::new(ErrorKind::Config, "需要有效的期刊 ISSN 或 eISSN", path))
+}
+
 impl Sources {
     fn checked(self, path: &Path) -> Result<Self> {
         Ok(Self {
-            issn: normalized(&self.issn, crate::library::normalize_issn).ok_or_else(|| {
-                Error::new(ErrorKind::Config, "需要有效的期刊 ISSN 或 eISSN", path)
-            })?,
+            journals: self.journals,
+            also_by_number: self.also_by_number,
+            issn: journal_numbers(&self.issn, path)?,
             biorxiv: normalized(&self.biorxiv, crate::provider::rxiv::category)
                 .ok_or_else(|| Error::new(ErrorKind::Config, "需要有效的 bioRxiv 类别", path))?,
             medrxiv: normalized(&self.medrxiv, crate::provider::rxiv::category)
@@ -216,8 +235,30 @@ impl Sources {
     }
 }
 
-pub fn sources() -> Result<Sources> {
-    Sources::read(&config_path()?)
+#[derive(Debug, Serialize)]
+pub struct SourcePreferences {
+    #[serde(flatten)]
+    pub sources: Sources,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared_issn: Vec<SharedIssn>,
+}
+
+impl SourcePreferences {
+    fn current(sources: Sources) -> Result<Self> {
+        let shared_issn = if sources.issn.is_empty() {
+            vec![]
+        } else {
+            Library::local()?.shared_issns(&sources.issn)?
+        };
+        Ok(Self {
+            sources,
+            shared_issn,
+        })
+    }
+}
+
+pub fn sources() -> Result<SourcePreferences> {
+    SourcePreferences::current(Sources::read(&config_path()?)?)
 }
 
 pub fn set_sources(
@@ -226,25 +267,132 @@ pub fn set_sources(
     arxiv: Option<Vec<String>>,
     biorxiv: Option<Vec<String>>,
     medrxiv: Option<Vec<String>>,
-) -> Result<Sources> {
+) -> Result<SourcePreferences> {
+    update_sources(|sources, path| {
+        if let Some(issn) = issn {
+            sources.issn = journal_numbers(&issn, path)?;
+            sources.also_by_number.retain(|n| sources.issn.contains(n));
+            sources.journals.retain_mut(|journal| {
+                if journal.issn.is_empty() {
+                    return true;
+                }
+                journal.issn.retain(|n| sources.issn.contains(n));
+                !journal.issn.is_empty()
+            });
+        }
+        if let Some(conference) = conference {
+            sources.conference = conference;
+        }
+        if let Some(arxiv) = arxiv {
+            sources.arxiv = arxiv;
+        }
+        if let Some(biorxiv) = biorxiv {
+            sources.biorxiv = biorxiv;
+        }
+        if let Some(medrxiv) = medrxiv {
+            sources.medrxiv = medrxiv;
+        }
+        Ok(())
+    })
+}
+
+fn journal_id(id: &str, path: &Path) -> Result<String> {
+    source_id(id)
+        .ok_or_else(|| Error::new(ErrorKind::Config, "需要有效的期刊 OpenAlex Source ID", path))
+}
+
+pub fn follow_journal(id: &str, issn: Vec<String>) -> Result<SourcePreferences> {
+    update_sources(|sources, path| {
+        let id = journal_id(id, path)?;
+        let facts = Library::local()?.source_descriptions(&id)?;
+        let source = facts
+            .first()
+            .ok_or_else(|| Error::new(ErrorKind::Config, "请先核实期刊来源", path))?;
+        if facts.iter().any(|s| s.kind != "journal") {
+            return Err(Error::new(
+                ErrorKind::Config,
+                "指定来源的期刊身份不成立或存在冲突",
+                path,
+            ));
+        }
+        let issn = journal_numbers(&issn, path)?;
+        if (issn.is_empty() && facts.iter().any(|s| !s.issns.is_empty()))
+            || issn
+                .iter()
+                .any(|n| !facts.iter().any(|s| s.issns.contains(n)))
+        {
+            return Err(Error::new(
+                ErrorKind::Config,
+                "请用 --issn 选择该刊已核实的一个或多个号码",
+                path,
+            ));
+        }
+        let selected = FollowedJournal {
+            source_id: id,
+            name: source.name.clone(),
+            issn,
+        };
+        for n in &selected.issn {
+            if sources.issn.contains(n) && !sources.journals.iter().any(|j| j.issn.contains(n)) {
+                sources.also_by_number.push(n.clone());
+            }
+        }
+        sources.issn.extend_from_slice(&selected.issn);
+        if let Some(current) = sources
+            .journals
+            .iter_mut()
+            .find(|j| j.source_id == selected.source_id)
+        {
+            let old = std::mem::replace(current, selected);
+            sources.release(old);
+        } else {
+            sources.journals.push(selected);
+        }
+        Ok(())
+    })
+}
+
+impl Sources {
+    fn release(&mut self, old: FollowedJournal) {
+        for n in old.issn {
+            if !self.journals.iter().any(|j| j.issn.contains(&n)) {
+                if self.also_by_number.contains(&n) {
+                    self.also_by_number.retain(|direct| *direct != n);
+                } else {
+                    self.issn.retain(|number| *number != n);
+                }
+            }
+        }
+    }
+}
+
+pub fn unfollow_journal(id: &str) -> Result<SourcePreferences> {
+    update_sources(|sources, path| {
+        let id = journal_id(id, path)?;
+        if let Some(index) = sources.journals.iter().position(|j| j.source_id == id) {
+            let old = sources.journals.remove(index);
+            sources.release(old);
+        }
+        Ok(())
+    })
+}
+
+fn update_sources(
+    change: impl FnOnce(&mut Sources, &Path) -> Result<()>,
+) -> Result<SourcePreferences> {
     let path = config_path()?;
     let error = || Error::new(ErrorKind::Config, "无法保存关注来源", &path);
     let _lock = storage::write_lock(&path).map_err(|e| error().because(e))?;
     let mut settings = read(&path)?;
     let previous = &mut settings.sources.get_or_insert_default().known;
-    let value = Sources {
-        issn: issn.unwrap_or_else(|| previous.issn.clone()),
-        biorxiv: biorxiv.unwrap_or_else(|| previous.biorxiv.clone()),
-        medrxiv: medrxiv.unwrap_or_else(|| previous.medrxiv.clone()),
-        arxiv: arxiv.unwrap_or_else(|| previous.arxiv.clone()),
-        conference: conference.unwrap_or_else(|| previous.conference.clone()),
-    }
-    .checked(&path)?;
-    if value == *previous {
+    let mut value = previous.clone();
+    change(&mut value, &path)?;
+    let value = SourcePreferences::current(value.checked(&path)?)?;
+    if value.sources == *previous {
         return Ok(value);
     }
-    *previous = value;
+    *previous = value.sources.clone();
     let contents = toml::to_string(&settings).map_err(|e| error().because(e))?;
     storage::publish(&path, contents.as_bytes()).map_err(|e| error().because(e))?;
-    Ok(settings.sources.unwrap().known)
+    Ok(value)
 }

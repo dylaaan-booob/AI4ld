@@ -1775,9 +1775,11 @@ Options:
 Usage: ai4ld config sources [OPTIONS] <COMMAND>
 
 Commands:
-  show  读取期刊、会议和预印本类别等关注来源
-  set   替换指定的列表，选项后不提供值表示清空该列表
-  help  Print this message or the help of the given subcommand(s)
+  show      查看默认号码、各刊选用的号码、已知共享号码、会议和预印本类别
+  follow    关注已核实的期刊，或替换该刊选用的号码
+  unfollow  取消对期刊的关注，保留其他选择仍需的号码
+  set       替换指定的列表，选项后不提供值表示清空该列表
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
@@ -1792,7 +1794,7 @@ Options:
 ## `ai4ld config sources show`
 
 ```text
-读取期刊、会议和预印本类别等关注来源
+查看默认号码、各刊选用的号码、已知共享号码、会议和预印本类别
 
 Usage: ai4ld config sources show [OPTIONS]
 
@@ -1801,6 +1803,49 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config sources follow`
+
+```text
+关注已核实的期刊，或替换该刊选用的号码
+
+Usage: ai4ld config sources follow [OPTIONS] --source-id <SOURCE_ID>
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --source-id <SOURCE_ID>
+          在本机已知的期刊 OpenAlex Source ID
+
+      --issn <ISSN>...
+          选用的一个或多个 ISSN 或 eISSN，仅当期刊缺号时省略
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config sources unfollow`
+
+```text
+取消对期刊的关注，保留其他选择仍需的号码
+
+Usage: ai4ld config sources unfollow [OPTIONS] --source-id <SOURCE_ID>
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --source-id <SOURCE_ID>
+          已关注期刊的 OpenAlex Source ID
 
   -h, --help
           Print help
@@ -1820,7 +1865,7 @@ Options:
           [default: .]
 
       --issn [<ISSN>...]
-          期刊的 ISSN 或 eISSN
+          离线替换期刊默认号码，移除某刊最后一个选用号码会取消对该刊的关注
 
       --conference [<CONFERENCE>...]
           会议的 OpenAlex Source ID

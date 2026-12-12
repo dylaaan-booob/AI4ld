@@ -163,7 +163,29 @@ ai4ld source known --issn 0028-0836
 - `confirmed` 表示在本次精查及已知证据内可核实目标。`ambiguous` 保留共享号码的 `competing_ids`，`previously_known` 列明本机已有但本次未返回的身份。`empty` 表示本次没有命中。`incomplete` 表示响应不足以确认结论，`failed` 表示访问失败。部分成果随警告返回，未取得有效结果的失败会退出 1，已关联调查时可凭诊断中的 `search_id` 查看原因。
 - `--limit` 默认 25，可设为 1 至 100。按名称只取指定数量，按号码一次检查至多 100 条再限制显示，上游还有记录时不能判为唯一。`total` 为上游总数或未知，`retrieved` 为取得的原始行数，`limited` 提醒显示或取得量受限。`search sources` 可分页回读全部已保存证据，原生行在前，已知的其他竞争身份在后。
 
-## 关注来源与 OpenAlex Keyword
+## 关注来源
+
+```sh
+ai4ld source lookup --source-id S137773608
+ai4ld config sources follow --source-id S137773608 --issn 0028-0836
+ai4ld config sources show
+ai4ld config sources follow --source-id S137773608 --issn 1476-4687
+ai4ld config sources unfollow --source-id S137773608
+```
+
+`follow` 按本机已核实的 OpenAlex Source ID 关注期刊。选用一个或多个该刊的 ISSN 或 eISSN，重复执行会替换该刊的选择。例如 Nature 的两个号码都已核实，第一次只选 `0028-0836`，第二次改用 `1476-4687`。只有确实缺号的期刊才可省略 `--issn`，此时只关注该刊的 ID。来源身份尚未核实、类型冲突或号码与期刊不符时，原配置保持不变。
+
+通过 `config sources show` 查看应用级设置。配置变更也返回同样的结果。
+
+- `issn` 是有序的默认期刊范围。可用 `config sources set --issn 0036-8075` 离线直接选号，无须先确定所属来源。
+- `journals` 逐刊列出 `source_id`、关注时的 `name` 和实际选用的 `issn`。直接选号不会自动分配期刊身份。先直接选了某号码，后来又在关注期刊时选用它，`also_by_number` 会标出这种重叠。
+- `shared_issn` 列出本机已知的共用号码和相关 `source_ids`。即使只关注其中一家，按号码检索也可能检出其他来源。没有这项提示并不能证明号码只属于一家。
+
+`unfollow` 取消对指定期刊的关注。其他期刊或独立的按号选择仍需的号码会保留。`config sources set` 只替换指定的完整列表，依输入顺序规范化去重，选项后不传值可清空对应列表。替换默认号码后，各刊保留仍在列表内的选择。移除某刊最后一个选用号码即取消对它的关注，原本仅按 ID 关注的缺号期刊不受影响。关注与取消都保留已核实的来源事实、文献和历史。
+
+OpenAlex、PubMed 和 Europe PMC 的期刊 Keyword 共用提交时的默认号码。`--issn` 后的列表只替换本次范围。显式空列表或空的默认范围都记为 `empty_scope: true`，不会向提供方发请求。`search show` 会保留当时的查询条件和生效范围。
+
+## OpenAlex Keyword
 
 ```sh
 ai4ld config sources set --issn 0028-0836 1476-4687 --conference S183492911
@@ -173,8 +195,6 @@ ai4ld search keyword "$session_id" --provider openalex --scope journal --issn 00
 ai4ld search keyword "$session_id" --provider openalex --scope conference --source-id S183492911 --keyword-id machine-learning
 ai4ld search keyword "$session_id" --provider openalex --scope preprint --search-exact 'machin* AND learning' --limit 10
 ```
-
-`config sources set` 只替换给出的列表。选项后不传值可清空对应列表。应用按输入顺序规范化标识并去重，校验 ISSN / eISSN 校验位和 OpenAlex Source ID 格式。配置不查询来源名录，请使用已核实的标识。名称不能代替标识。实际出版来源保存在书目中，收录和精查不会改变关注来源。
 
 | 范围 | 生效条件 |
 | --- | --- |
