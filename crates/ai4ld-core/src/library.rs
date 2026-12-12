@@ -569,7 +569,7 @@ fn unmatched(mut ids: Vec<Identifier>, record: Publication<'_>) -> RecordMatch {
             && (draft.is_some() || !targets.is_empty()))
     {
         ConflictReason::IncompatibleVersion
-    } else if draft.is_some() && targets.len() > 1 {
+    } else if draft.is_some() && inconsistent(&targets) {
         ConflictReason::CompetingPublication
     } else if inconsistent(&ids) {
         ConflictReason::IncompatibleIdentifier
@@ -751,19 +751,24 @@ fn resolve(
                 && p.confirms_existing(&paper)
         });
     let mut declared = targets;
-    for doi in paper.preprints.iter().flat_map(|p| &p.published_dois) {
+    for doi in paper.preprints.iter().flat_map(Preprint::declarations) {
         if !declared.contains(doi) {
             declared.push(doi.clone());
         }
     }
-    let competing = declared.len() > 1
-        || declared.iter().any(|key| {
-            if incoming_preprint && current_preprint {
-                ids.contains(key)
-            } else {
-                !formal_ids.contains(&key) && (incoming_preprint || !ids.contains(key))
-            }
-        });
+    // The article may report only one of a declaration's identifiers.
+    // Compare like namespaces and require an actual common identifier.
+    let article = formal_ids
+        .iter()
+        .copied()
+        .chain(ids.iter().filter(|_| !incoming_preprint));
+    let competing = inconsistent(&declared)
+        || declared
+            .iter()
+            .any(|key| article.clone().any(|id| incompatible(key, id)))
+        || (!declared.is_empty()
+            && (!incoming_preprint || !current_preprint)
+            && !article.clone().any(|id| declared.contains(id)));
     if unconfirmed_formal || competing {
         for key in declared {
             if !owners.iter().any(|(saved, _)| saved == &key) {
@@ -798,7 +803,10 @@ fn resolve(
         }
         if !ids.contains(saved)
             && ((unrelated_ppr && preprint::is_ppr(saved))
-                || ids.iter().any(|claim| incompatible(claim, saved)))
+                || ids.iter().any(|claim| {
+                    incompatible(claim, saved)
+                        && !matched_draft.is_some_and(|d| d.distinct_revision(saved, claim, record))
+                }))
         {
             owners.push((saved.clone(), Some(id)));
         }

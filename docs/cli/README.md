@@ -248,7 +248,7 @@ ai4ld search show "$search_id"
 
 PubMed Exact 接受一个或多个 PMID、PubMed 文章 URL 或 DOI，不套用期刊范围。先处理 PMID，再处理 DOI，各自按首次出现顺序去重。PMID 每组最多 100 项，直接 EFetch 并按实际 PMID 还原顺序。上游不提供可信总量时 `total` 为 null。DOI 各自用带引号的 `[aid]` 查询 ESearch。用 ESummary 核实唯一正式记录自身的 DOI，缺少直接 DOI 或类型不明确时继续查 EFetch。此时 `total` 和 `retrieved` 指 ESearch 的总量和取回的 PMID 数，不能据此推断已核实的条数。
 
-`search show` 的 `groups[].targets` 按 PMID 或 DOI 给出结局。缺失、重复、应用错误、查询被改写、身份矛盾或多个竞争正式结果均不证明查无结果。原样精确短语的明确零命中可记为空。用 `search result` 查看各次证据。完整记录区分自身 ArticleIdList、有效 ELocationID、作者关键词、MeSH 主题与限定词、摘要段落、日期及参考文献。参考文献和关联版本的标识不归当前文章，也不触发后续查询。
+`search show` 的 `groups[].targets` 按 PMID 或 DOI 给出结局。缺失、重复、应用错误、查询被改写、身份矛盾或多个竞争正式结果均不证明查无结果。原样精确短语的明确零命中可记为空。用 `search result` 查看各次证据。完整记录区分自身 ArticleIdList、有效 ELocationID、作者关键词、MeSH 主题与限定词、摘要段落、日期及参考文献。参考文献和关联版本的标识不归当前文章。参考文献不触发后续查询。明确的 PreprintOf 和 PreprintIn 声明可用于核对版本归属。
 
 arXiv Exact 使用[原生 Atom API](https://info.arxiv.org/help/api/user-manual.html) 的 `id_list`，无需凭据，不套用期刊或类别范围。`--id` 接受新旧编号、带 `arXiv:` 前缀的编号和 `https://arxiv.org/abs/…` 链接。裸号取最新版，附 `vN` 则精查第 N 次修订。按首次出现顺序去重，每组最多 10 项，同一编号的不同目标分别请求。执行服务按[使用条款](https://info.arxiv.org/help/api/tou.html)共享单连接，间隔至少三秒。上游仍可能限流。
 
@@ -440,9 +440,13 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 | arXiv | `2301.01001`、`arxiv:math.AG/0101234v2` | 新旧编号、arxiv.org 的 `/abs/` 链接或相应的 DataCite DOI（如 `10.48550/arXiv.2301.01001`） |
 | bioRxiv、medRxiv | `biorxiv:10.1101/123456v2`、`medrxiv:10.64898/2025.12.07.123456` | 平台前缀和原生 DOI，末尾可带修订号。预印本自身的 DOI 也可按 DOI 查询 |
 
-查询带修订号的标识会定位整篇文献。详情的 `preprints` 按收录顺序列出各条预印本记录。每条记录有自己的 `primary_identity`、`direct_identifiers`、`title`、`bibliography` 和已知修订（`revisions`）。预印本自身的 DOI 属于其直接标识，包括 arXiv 的 DataCite DOI。明确标为预印本时，可先凭 DOI 确认身份，平台标识和修订只在取得相应证据后补入。bioRxiv 与 medRxiv 的修订按平台区分。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一条预印本记录。
+查询带修订号的标识会定位整篇文献。详情的 `preprints` 按收录顺序列出各条预印本记录。每条记录有自己的 `primary_identity`、`direct_identifiers`、`title`、`bibliography` 和已知修订（`revisions`）。预印本自身的 DOI 属于其直接标识，包括 arXiv 的 DataCite DOI。明确标为预印本时，可先凭 DOI 确认身份，平台标识和修订只在取得相应证据后补入。bioRxiv 与 medRxiv 的修订按平台区分。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一条预印本记录。不同修订可能各有 DOI。只有原生列表能确认同一预印本的不同修订，各版又直接给出自身 DOI 且无其他冲突时，才同时保留这些 DOI。在 `revisions[].doi` 查看对应修订。不会按后缀推造标识。
 
-预印本声明的正式版 DOI 见 `published_dois`，正式版声明的预印本见 `bibliography.has_preprints`。声明本身不占用目标标识。多条有可靠直接身份的预印本明确指向同一正式 DOI 且没有冲突时，即可共用 UUID 和笔记，正式记录取得前仍不能用该 DOI 查询。共同发表不能证明预印本互为修订或内容相同。若存在竞争声明、版本冲突或多个已有 UUID，文献库保留原有归属。
+Europe PMC 的 `Preprint of` 及跨阶段版本列表可指明正式目标，`Preprint in` 指向预印本。根据题名和第一作者相似性推断的链接只作线索，其原始 note 仍在 `discovery.europe_pmc.comments`。
+
+预印本声明的正式版 DOI 见 `published_dois`，正式 PMID 和 PMCID 见 `published_ids`，正式版声明的预印本见 `bibliography.has_preprints`。声明本身不占用目标标识。多条有可靠直接身份的预印本明确指向同一正式 DOI、PMID 或 PMCID 且没有冲突时，即可共用 UUID 和笔记，正式记录取得前仍不能用声明中的标识定位文献。共同发表不能证明预印本互为修订或内容相同。若存在竞争声明、版本冲突或多个已有 UUID，文献库保留原有归属。
+
+一条声明可同时给出正式 DOI 和 PMID。若不同声明各自只给其中一项，在同一调查或文献库中有相同来源身份或规范化题名等配对线索时，选入前可按 PMID 定向请求 PubMed EFetch。内部核验不新增 Search。`publication.status` 为 `verified` 表示查回正式记录且自身 DOI 相同，`distinct` 表示两篇预印本对应的正式 DOI 不同。`unresolved` 的 `reason` 区分查询不可用（`efetch_unavailable`）、缺少自身 DOI（`missing_article_doi`）、缺少正式出版角色（`missing_article_role`）和核验未完成（`verification_incomplete`）。关系未决时合格记录可独立收录，日后可能发生 UUID 冲突。角色矛盾或多个已有 UUID 时不自动合并。
 
 arXiv 各修订定位同一预印本。`bibliography_revision` 标明当前书目所据的修订。新版书目缺少的摘要或完整作者不会从旧版补入，单独出现的较高版本号和晚到的旧版也不会替换当前书目。`published` 提供首发证据，`updated` 对应实际返回的修订。新版更正首发日期后会重新计算时间线，旧依据标记为 `corrected_by_source`。不会按编号推造 DataCite DOI，也不会仅凭首发日期补入 v1。
 
@@ -481,6 +485,8 @@ ai4ld completion wait "$completion_id"
 ai4ld completion cancel "$completion_id"
 ```
 
+Europe PMC 对已确认的正式 PMID 查询 MED core，按明确声明查证 PPR。反查的 `reverse` 覆盖归正式记录和该 PMID，预印本的书目及 `core` 覆盖归预印本自身。确认零命中只关闭所查用途的缺口。缺少可用关系字段时反查为 `partial` 并报告 `missing_relation_fields`，失败或不完整的刷新仍保留旧覆盖。已关联预印本时默认不穷尽反查，仍可执行 `library refresh "$paper_id" --europe-pmc-reverse 31012313 --wait`。
+
 Europe PMC 按来源键补全。已取回的完整 PPR core 满足对应键的查证，新增兄弟键另行补查。OpenAlex 的 PMCID 线索须有同一出版记录的 DOI 等独立标识可核对，查得的记录交叉核对一致才可补入身份。单独执行 `library refresh "$paper_id" --europe-pmc MED:31452104 --wait` 可强制重查适用键。失败时保留原有可靠覆盖和其他已核实成果。
 
 `complete` 按出版记录补缺。PMLR 正式出版记录按文章键查证。合格的 Exact 或选入核验可满足该目标，缺少摘要或 DOI 不会重复触发查证。根据自身 DOI 向适用的 Crossref 或 OpenAlex 查证。正式版 `has-preprint` 指向 arXiv DataCite DOI 时，`relations` 保留规范化 DOI，`has_preprints` 保留 arXiv 身份。声明本身不占用该身份，也不会把平台标识提交给 Crossref。该预印本的 DOI 经核实成为直接标识后，可按 DOI 向 OpenAlex 查 Work，自动补全跳过该 DataCite DOI 的 Crossref 精查。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
@@ -508,6 +514,7 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 | `--pubmed-doi` | 查证符合条件或曾经查证的期刊正式 DOI |
 | `--pubmed-pmid` | EFetch 已确认的 PMID 或有独立核对依据的 Work 线索 |
 | `--pubmed-summary` | 按已确认的 PMID 刷新 ESummary |
+| `--europe-pmc-reverse` | 按已确认的正式 PMID 反查预印本 |
 | `--europe-pmc` | 按已知来源键或具备独立核对依据的 PMC 线索刷新 Europe PMC core |
 | `--pmlr` | PMLR 按已确认的文章键或规范文章 URL 精查 |
 

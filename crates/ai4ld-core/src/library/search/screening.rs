@@ -28,6 +28,8 @@ pub struct Receipt {
     pub outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conference: Option<ConferenceOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publication: Option<PublicationOutcome>,
     pub paper_id: Option<Uuid>,
     pub completion_id: Option<Uuid>,
     pub delivery: Option<completion::Delivery>,
@@ -141,6 +143,7 @@ impl Library {
                         |r| r.get::<_, bool>(0),
                     )
                     .map_err(|e| self.problem(e))?
+                    || publication::needs_check(&db, session, id).map_err(|e| self.problem(e))?
                     || conference::needs_check(&db, session, id).map_err(|e| self.problem(e))?);
             let verification = if !needs_verification {
                 None
@@ -170,6 +173,7 @@ impl Library {
                 candidate_id: origin.map(|o| o.0),
                 outcome: Outcome::NotFound,
                 conference: None,
+                publication: None,
                 paper_id: None,
                 completion_id: None,
                 delivery: None,
@@ -435,7 +439,26 @@ pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Eviden
                     .get_or_insert(library::PublicationType::Preprint);
             }
             if ids.contains(&source) {
+                if !reverse && let Identifier::Pmid(value) | Identifier::Pmcid(value) = &target {
+                    let link = library::Relation {
+                        kind: "PreprintOf".into(),
+                        namespace: if matches!(target, Identifier::Pmid(_)) {
+                            "pmid"
+                        } else {
+                            "pmcid"
+                        }
+                        .into(),
+                        target: value.clone(),
+                    };
+                    if !record.relations.contains(&link) {
+                        record.relations.push(link);
+                    }
+                    continue;
+                }
                 let key = match &target {
+                    Identifier::Pmid(id) => format!("pmid:{id}"),
+                    Identifier::Pmcid(id) => format!("pmcid:{id}"),
+                    Identifier::EuropePmc(id) if reverse => format!("europe_pmc:{id}"),
                     Identifier::Doi(doi) => doi.clone(),
                     Identifier::Arxiv(id) => format!("arxiv:{id}"),
                     _ => continue,
@@ -534,6 +557,15 @@ pub(super) fn index_versions(
             r.preprint_targets()
         }
     });
+    let mut separate = targets
+        .iter()
+        .filter(|key| matches!(key, Identifier::Doi(_) | Identifier::Pmid(_)));
+    if draft
+        && let (Some(key), None) = (separate.next(), separate.next())
+        && let Some(source) = e.with_publication(|r| r.identifiers().into_iter().next())
+    {
+        publication::clue(db, None, Some(id), e.title.as_deref(), &source, key)?;
+    }
     for key in targets {
         db.execute(
             "INSERT OR IGNORE INTO candidate_versions VALUES(?1,?2,?3,?4)",
@@ -550,6 +582,9 @@ fn admit(
     before: &mut Option<library::Paper>,
 ) -> rusqlite::Result<Outcome> {
     let mut records = evidence(db, current)?;
+    if let Some(c) = publication::verified(db, current, &mut records, receipt)? {
+        return Ok(Outcome::Conflict(c));
+    }
     let proof = match conference::proof(db, current, &mut records, receipt)? {
         Ok(proof) => proof,
         Err(c) => return Ok(Outcome::Conflict(c)),
@@ -710,6 +745,8 @@ impl Library {
         {
             return Ok(Some(problem));
         }
+        self.verify_publication(session, id, client, wait.clone())
+            .await?;
         self.verify_conference(session, id, client, wait).await?;
         Ok(None)
     }

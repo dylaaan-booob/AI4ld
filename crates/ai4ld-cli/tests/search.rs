@@ -2450,3 +2450,121 @@ fn online_pubmed_keyword_nature_title_and_publication_date() {
         );
     }
 }
+
+#[test]
+fn offline_publication_pair_select_pending_and_reverse_refresh() {
+    let s = RunSandbox::new();
+    let project = "Research/study/main";
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let app = s.path("Library/Application Support/AI4ld");
+    ai4ld_core::provider::publication_sample(&app, session.parse().unwrap());
+    let candidates = s.json(project, &["search", "candidates", session]);
+    let a = candidates[0]["candidate_id"].as_str().unwrap();
+    let b = candidates[1]["candidate_id"].as_str().unwrap();
+    fs::write(app.join("private"), "blocked").unwrap();
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+    fs::write(
+        app.join("provider-cooldowns.json"),
+        json!({"europe-pmc-service":deadline,"ncbi-service":deadline}).to_string(),
+    )
+    .unwrap();
+    let receipt = s.json(".", &["search", "select", session, a, b]);
+    assert_eq!(receipt[0]["publication"]["status"], "verified");
+    assert_eq!(receipt[0]["requested_ids"], json!([a, b]));
+    let id = receipt[0]["paper_id"].as_str().unwrap();
+    let completion = receipt[0]["completion_id"].as_str().unwrap();
+    assert_eq!(
+        s.json(project, &["completion", "wait", completion])["state"],
+        "failed"
+    );
+    s.wait_for_exit();
+    for key in ["PPR:PPR1", "PPR:PPR2", "pmid:123", "10.1234/example"] {
+        let p = s.json(project, &["library", "show", key]);
+        assert_eq!(p["paper_id"], id);
+        assert_eq!(p["preprints"].as_array().unwrap().len(), 2);
+    }
+    s.json(".", &["search", "pending", session, b]);
+    assert_eq!(
+        s.json(project, &["search", "candidates", session])[0]["decision"],
+        "pending"
+    );
+    assert_eq!(
+        s.json(".", &["search", "history", session])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let attempts = s.json(
+        project,
+        &[
+            "library",
+            "refresh",
+            id,
+            "--europe-pmc-reverse",
+            "123",
+            "--wait",
+        ],
+    );
+    assert_eq!(attempts["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(attempts["attempts"][0]["target"]["purpose"], "reverse");
+    assert_eq!(
+        attempts["attempts"][0]["problem"],
+        json!({"provider":{"transport":"service_limit"}})
+    );
+}
+
+#[test]
+#[ignore = "uses public Europe PMC REST"]
+fn online_europe_pmc_chemrxiv_revision_dois_and_article() {
+    let s = RunSandbox::new();
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let h = s.json(
+        ".",
+        &[
+            "search",
+            "exact",
+            session,
+            "--provider",
+            "europe-pmc",
+            "--key",
+            "PPR:PPR36064",
+            "PPR:PPR97325",
+            "MED:31012313",
+        ],
+    );
+    assert_eq!(h["confirmed"], 3, "{h}");
+    let candidates = s.json(".", &["search", "candidates", session]);
+    assert_eq!(candidates.as_array().unwrap().len(), 1, "{candidates}");
+    s.wait_for_exit();
+    let app = s.path("Library/Application Support/AI4ld");
+    fs::write(app.join("private"), "blocked").unwrap();
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+    fs::write(
+        app.join("provider-cooldowns.json"),
+        json!({"europe-pmc-service":deadline,"ncbi-service":deadline}).to_string(),
+    )
+    .unwrap();
+    let receipt = s.json(
+        ".",
+        &[
+            "search",
+            "select",
+            session,
+            candidates[0]["candidate_id"].as_str().unwrap(),
+        ],
+    );
+    let id = receipt[0]["paper_id"].as_str().unwrap();
+    for key in [
+        "10.26434/chemrxiv.5901226.v1",
+        "10.26434/chemrxiv.5901226.v3",
+        "10.1021/acsinfecdis.9b00099",
+    ] {
+        let p = s.json(".", &["library", "show", key]);
+        assert_eq!(p["paper_id"], id);
+        assert_eq!(p["preprints"].as_array().unwrap().len(), 1);
+        assert_eq!(p["preprints"][0]["bibliography_revision"]["version"], "v3");
+    }
+}
