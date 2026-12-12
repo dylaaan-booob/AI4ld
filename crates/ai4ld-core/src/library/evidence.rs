@@ -46,6 +46,12 @@ impl Evidence {
         let issns = self.issns.iter().map(String::as_str).collect::<Vec<_>>();
         let mut versions = vec![];
         let preprint = match (self.source.provider.as_str(), &self.discovery.europe_pmc) {
+            ("biorxiv", _) => Some(super::NativePreprint::Biorxiv {
+                version: self.discovery.version.as_deref(),
+            }),
+            ("medrxiv", _) => Some(super::NativePreprint::Medrxiv {
+                version: self.discovery.version.as_deref(),
+            }),
             ("arxiv", _) => Some(super::NativePreprint::Arxiv(&self.source.record_id)),
             ("europe_pmc", Some(entry)) if self.source.record_id.starts_with("PPR:") => {
                 versions.push(super::PprVersion {
@@ -190,6 +196,13 @@ pub struct ArxivEntry {
     pub authors: Vec<Option<String>>,
 }
 
+/// Native declarations and category on this revision, including the NA marker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RxivEntry {
+    pub category: Option<String>,
+    pub published: Option<String>,
+}
+
 /// Ordered evidence from a single source record. Gaps identify partial fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
@@ -203,6 +216,8 @@ pub struct Discovery {
     pub pmcid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arxiv: Option<Box<ArxivEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rxiv: Option<Box<RxivEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pmlr_bibtex_year: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

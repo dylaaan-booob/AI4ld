@@ -36,8 +36,10 @@ pub enum Failure {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    RxivInterval(rxiv::Interval, u64),
+    RxivExact(rxiv::Server, String),
     Pubmed(pubmed::Utility),
-    EuropePmcExact(String),
+    EuropePmcExact { query: String, cursor: String },
     ArxivExact(String),
     ArxivKeyword(Vec<(String, String)>),
     PmlrArticle(String),
@@ -105,7 +107,9 @@ impl Coordinator {
             .try_acquire()
             .map_err(|_| Failure::LocalResource)?;
         let access = match request {
-            Request::EuropePmcExact(_)
+            Request::RxivInterval(..)
+            | Request::RxivExact(..)
+            | Request::EuropePmcExact { .. }
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
@@ -181,6 +185,26 @@ impl Shared {
         request: &Request,
         access: &Credentials,
     ) -> Result<reqwest::Request, Failure> {
+        if let Request::RxivInterval(range, cursor) = request {
+            return self
+                .client
+                .get(range.url(*cursor)?)
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
+        if let Request::RxivExact(server, doi) = request {
+            let doi = rxiv::native_doi(doi).ok_or(Failure::InvalidRequest)?;
+            return self
+                .client
+                .get(format!(
+                    "https://api.biorxiv.org/details/{}/{doi}/na/json",
+                    server.name()
+                ))
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
         if let Request::Pubmed(utility) = request {
             return utility.build(&self.client, access.ncbi_key.as_deref());
         }
@@ -224,12 +248,12 @@ impl Shared {
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
         }
-        if let Request::EuropePmcExact(key) = request {
-            let (source, id) = key.split_once(':').ok_or(Failure::InvalidRequest)?;
+        if let Request::EuropePmcExact { query, cursor } = request {
             let mut url =
                 Url::parse("https://www.ebi.ac.uk/europepmc/webservices/rest/search").unwrap();
             url.query_pairs_mut()
-                .append_pair("query", &format!("(SRC:{source} AND EXT_ID:{id})"))
+                .append_pair("query", query)
+                .append_pair("cursorMark", cursor)
                 .append_pair("resultType", "core")
                 .append_pair("format", "json");
             return self
@@ -264,7 +288,9 @@ impl Shared {
         })
         .unwrap();
         match request {
-            Request::EuropePmcExact(_)
+            Request::RxivInterval(..)
+            | Request::RxivExact(..)
+            | Request::EuropePmcExact { .. }
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
@@ -420,6 +446,7 @@ pub mod opencitations;
 pub mod pages;
 pub(crate) mod pmlr;
 pub mod pubmed;
+pub mod rxiv;
 #[cfg(test)]
 mod tests;
 
@@ -623,6 +650,38 @@ pub fn conference_sample(app: &std::path::Path, session: uuid::Uuid, verify: boo
 
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
+pub fn rxiv_sample(app: &std::path::Path, session: uuid::Uuid, exact: bool) -> uuid::Uuid {
+    use crate::library::search::Query;
+    let server = rxiv::Server::Biorxiv;
+    let doi = "10.1101/339747";
+    let early = serde_json::json!({"server":"bioRxiv","doi":doi,"date":"2018-01-21","version":"1","category":"cell biology","authors":"Doe, Jane","title":"Early","published":"NA"});
+    let (query, body) = if exact {
+        (
+            Query::RxivExact {
+                server,
+                doi: vec![doi.into()],
+            },
+            serde_json::json!({"messages":[{"status":"ok","category":"all"}],"collection":[early,{"server":"bioRxiv","doi":doi,"date":"2019-02-07","version":"2","category":"cell biology","title":"Revised","authors":"Doe, Jane","published":"10.1234/example"}]}),
+        )
+    } else {
+        (
+            Query::RxivInterval(rxiv::Interval {
+                server,
+                from: "2018-01-01".into(),
+                to: "2018-01-21".into(),
+                category: Some("cell_biology".into()),
+                limit: None,
+            }),
+            serde_json::json!({"messages":[{"status":"ok","interval":"2018-01-01:2018-01-21","category":"cell biology","count":1,"total":"1","cursor":0}],"collection":[early]}),
+        )
+    };
+    delayed_sample(app, session, query, body.to_string().as_bytes(), || {})
+        .unwrap()
+        .search_id
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
 pub fn pubmed_sample(app: &std::path::Path, session: uuid::Uuid) {
     search_sample(
         app,
@@ -642,6 +701,20 @@ pub fn europe_pmc_sample(app: &std::path::Path, session: uuid::Uuid) {
         key: vec!["MED:12".into()],
     };
     search_sample(app,session,query,br#"{"hitCount":1,"resultList":{"result":[{"source":"MED","id":"12","pmid":"12","doi":"10.1234/Example","title":"Example","journalTitle":"Journal"}]}}"#)
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn europe_pmc_disputed_sample(app: &std::path::Path, session: uuid::Uuid) {
+    let query = crate::library::search::Query::EuropePmcDoiExact {
+        doi: vec!["10.1234/X".into()],
+    };
+    let body=br#"{"hitCount":2,"resultList":{"result":[
+        {"source":"PPR","id":"PPR9","title":"Draft","doi":"10.1234/X"},
+        {"source":"MED","id":"12","pmid":"12","title":"Article","doi":"10.1234/x","journalTitle":"Journal"}
+    ]}}"#;
+    let done = delayed_sample(app, session, query, body, || {}).unwrap();
+    assert_eq!(done.valid, 2);
 }
 
 #[cfg(feature = "test-support")]

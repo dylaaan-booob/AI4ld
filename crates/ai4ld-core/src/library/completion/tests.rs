@@ -1520,3 +1520,110 @@ async fn europe_pmc_reverse_distinguishes_empty_missing_fields_and_transport_fai
         );
     }
 }
+
+const RX_DOI: &str = "10.1101/339747";
+const RX_META:&[u8]=br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1101/339747","title":["Study"],"type":"posted-content","subtype":"preprint","resource":{"primary":{"URL":"https://www.biorxiv.org/content/10.1101/339747v3"}}}}"#;
+const RX_DETAILS:&[u8]=br#"{"messages":[{"status":"ok","category":"all"}],"collection":[{"doi":"10.1101/339747","server":"bioRxiv","version":"3","date":"2019-02-07","title":"Newest","category":"genetics","published":"NA"},{"doi":"10.1101/339747","server":"bioRxiv","version":"1","date":"2018-01-21","title":"Early","category":"genetics","published":"NA"}]}"#;
+
+#[tokio::test(start_paused = true)]
+async fn rxiv_completion_waits_for_platform_evidence_then_reuses_native_coverage() {
+    use crate::library::{Metadata, PublicationType};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let Admission::Created(p) = lib
+        .admit(Publication {
+            title: Some("Study"),
+            doi: Some(RX_DOI),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Preprint),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let (_, first) = probe(
+        &lib,
+        p.paper_id,
+        Mode::Complete,
+        &[(403, b""), (200, OA_EMPTY)],
+    )
+    .await;
+    assert_eq!(first.len(), 2);
+    let (done, requests) = probe(
+        &lib,
+        p.paper_id,
+        Mode::Complete,
+        &[(200, RX_META), (200, RX_DETAILS)],
+    )
+    .await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].path(),
+        "/details/biorxiv/10.1101/339747/na/json"
+    );
+    assert_eq!(done.state, State::Completed);
+    let book = lib.get(RX_DOI).unwrap();
+    assert_eq!(book.title, "Newest");
+    assert_eq!(book.preprints[0].revisions.len(), 2);
+    let (done, _) = probe(&lib, p.paper_id, Mode::Complete, &[]).await;
+    assert!(done.attempts.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn rxiv_refresh_checks_only_its_server_and_follows_new_publication() {
+    use crate::library::NativePreprint;
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let Admission::Created(p) = lib
+        .admit(Publication {
+            title: Some("Study"),
+            doi: Some(RX_DOI),
+            preprint: Some(NativePreprint::Biorxiv { version: Some("1") }),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mode = || {
+        Mode::Refresh(Refresh {
+            rxiv: Box::new(RxivRefresh {
+                biorxiv: vec![RX_DOI.into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    };
+    for (status, body) in [
+        (404, b"" as &[u8]),
+        (200, br#"{"messages":[{"status":"ok"}],"collection":[]}"#),
+    ] {
+        let (summary, _) = probe(&lib, p.paper_id, mode(), &[(status, body)]).await;
+        assert_eq!(summary.state, State::Failed);
+        assert!(lib.get(RX_DOI).unwrap().bibliography.coverage.is_empty());
+    }
+    let published=br#"{"messages":[{"status":"ok","category":"all"}],"collection":[{"doi":"10.1101/339747","server":"bioRxiv","version":"4","date":"2019-02-15","title":"Revised","category":"genetics","published":"10.1234/a"}]}"#;
+    let (done, requests) = probe(
+        &lib,
+        p.paper_id,
+        mode(),
+        &[(200, published), (200, HIT), (200, OA_EMPTY)],
+    )
+    .await;
+    assert_eq!(
+        requests[0].path(),
+        "/details/biorxiv/10.1101/339747/na/json"
+    );
+    assert_eq!(
+        done.attempts[1].target.key,
+        LookupTarget::Direct(Identifier::Doi("10.1234/a".into()))
+    );
+    assert_eq!(done.state, State::Completed);
+    let promoted = lib.get("10.1234/a").unwrap();
+    assert_eq!(promoted.paper_id, p.paper_id);
+    assert_eq!(promoted.title, "A");
+    assert_eq!(promoted.preprints[0].title.as_deref(), Some("Revised"));
+}

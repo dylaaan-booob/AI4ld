@@ -1,6 +1,11 @@
 use crate::{print_result, print_value};
 use ai4ld_core::library::search::{Decision, Page, Query};
-use ai4ld_core::provider::{openalex::Citation, opencitations, pages::TargetKey};
+use ai4ld_core::provider::{
+    openalex::Citation,
+    opencitations,
+    pages::TargetKey,
+    rxiv::{Interval, Server},
+};
 use ai4ld_core::{library::Library, resolve_directory};
 use clap::Subcommand;
 use std::{path::Path, process::ExitCode};
@@ -15,6 +20,25 @@ pub enum Search {
     Session(Session),
     /// 按出版范围检索 OpenAlex Works，或按原生表达式、类别和提交日期检索 arXiv
     Keyword(Box<KeywordArgs>),
+    /// 按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
+    Interval {
+        session_id: Uuid,
+        #[arg(long,value_parser=["biorxiv","medrxiv"])]
+        provider: String,
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        from: String,
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        to: String,
+        /// 单个原生类别，空格可以写成下划线。省略时检索全部类别
+        #[arg(long)]
+        category: Option<String>,
+        /// 按原始行截取。retrieved 包括末页超额行，included 为纳入的原始行数
+        #[arg(long)]
+        limit: Option<u64>,
+        /// 后台执行，接管后返回 search_id
+        #[arg(long)]
+        background: bool,
+    },
     /// 精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
     Exact {
         session_id: Uuid,
@@ -32,7 +56,7 @@ pub enum Search {
         /// 仅 PubMed，按 PMID 或 PubMed 文章 URL 直接 EFetch，与 DOI 分别去重
         #[arg(long,num_args=1..,conflicts_with_all=["work_id","article","id","key"])]
         pmid: Vec<String>,
-        /// Crossref 或 OpenAlex 的 DOI，PubMed 按 [aid] 核实唯一正式记录
+        /// Crossref、OpenAlex 或 Europe PMC 的 DOI。Europe PMC 逐项核对所有页，争议 DOI 不分配。PubMed 按 [aid] 核实唯一正式记录。bioRxiv、medRxiv 按自身 DOI 查全部修订
         #[arg(long,required_unless_present_any=["work_id","article","id","pmid","key"],num_args=1..)]
         doi: Vec<String>,
         /// 仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
@@ -177,6 +201,8 @@ pub enum Session {
 pub enum Provider {
     Pubmed,
     EuropePmc,
+    Biorxiv,
+    Medrxiv,
     Arxiv,
     Pmlr,
     Crossref,
@@ -422,7 +448,7 @@ impl Search {
         let library = resolve_directory(directory).and_then(|_| Library::local());
         match self {
             Self::Guide => print_value(library.map(|_| {
-                serde_json::json!([{
+                let mut guide=serde_json::json!([{
                     "provider":"crossref","kind":"exact","required":["doi"],
                     "usage":"search exact <SESSION_ID> --provider crossref --doi <DOI>... [--background]",
                     "scope":"一个或多个 DOI，按规范化标识去重，不限制出版来源",
@@ -479,11 +505,11 @@ impl Search {
                     "execution":"默认同步。PMID 每组最多 100 项。匿名或通过标准输入 config provider set ncbi-key，带 Key 由表单 POST 发送",
                     "limitations":"PMID 用 EFetch。DOI 按 [aid] 查找，经 ESummary 和必要的 EFetch 核实唯一正式记录。多个竞争记录、应用警告和缺失项不记为空。用 search show 查看逐目标结局"
                 },{
-                    "provider":"europe_pmc","kind":"exact","required":["key"],
-                    "usage":"search exact <SESSION_ID> --provider europe-pmc --key <SOURCE:ID>... [--background]",
-                    "scope":"按来源键精查，如 MED:31452104、PMC:PMC123、PPR:PPR97325。来源名转大写，记录号区分大小写，不限制期刊",
-                    "execution":"公开 REST，无需凭据。默认同步，去重后按首次出现顺序逐项取 core，按来源和记录号核实",
-                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 的关联编号不作为直接身份，仅以原生版本列表确认兄弟键。明确的 Preprint of / in 声明支持跨阶段归属，相似推断仅作线索。异常响应不记空覆盖。library refresh --europe-pmc 刷新 core，--europe-pmc-reverse 按正式 PMID 反查预印本"
+                    "provider":"europe_pmc","kind":"exact","one_of":["key","doi"],
+                    "usage":"search exact <SESSION_ID> --provider europe-pmc (--key <SOURCE:ID>... | --doi <DOI>...) [--background]",
+                    "scope":"来源键如 MED:31452104、PMC:PMC123、PPR:PPR97325，来源名转大写，记录号区分大小写。也可按 DOI 精查。不限期刊",
+                    "execution":"公开 REST，无需凭据。默认同步，按首次出现顺序去重后逐项取 core，DOI 按游标核对全部命中",
+                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 关联编号不作为直接身份。DOI 有争议或取证未完成时保留可确认的原生记录，不分配 DOI 或记空覆盖。用 search show 查看逐项目标和问题。明确的 Preprint of / in 声明支持跨阶段归属，相似推断仅作线索。library refresh --europe-pmc 刷新 core，--europe-pmc-reverse 按正式 PMID 反查预印本"
                 },{
                     "provider":"pmlr","kind":"exact","required":["article"],
                     "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",
@@ -491,7 +517,30 @@ impl Search {
                     "execution":"公开 HTML，无需凭据。默认同步逐篇核查，--background 在接管后返回 search_id",
                     "limitations":"无 DOI 也可选入。OpenAlex 会议候选缺直接身份时按需核验文章。存在明确 arXiv 线索或调查、文献库内有匹配的题名、完整有序作者和会议年份声明时，select 可查卷。须由同一次修订与完整官方卷唯一匹配。conference.status 为 unresolved 时可独立收录，日后可能发生 UUID 冲突。地址、书目或 DOI 矛盾及未核实的 404 均不能确认覆盖"
 
-                }])
+                }]);
+                for provider in ["biorxiv","medrxiv"]{
+                    guide.as_array_mut().unwrap().extend([
+                        serde_json::json!({
+                            "provider":provider,"kind":"interval","required":["from","to"],
+                            "usage":format!("search interval <SESSION_ID> --provider {provider} --from YYYY-MM-DD --to YYYY-MM-DD [--category CATEGORY] [--limit N] [--background]"),
+                            "scope":format!("发布区间含首尾，默认全部类别。config sources set --{provider} 可保存关注类别，检索时按名称显式选择一个，空格可写成下划线。无文本检索"),
+                            "execution":"公开 details，按上游顺序取首发和修订。--limit 截取原始行，重复、无效和范围外行占名额。retrieved 包括末页超额行，included 是实际纳入范围的行数，limited 表示限量截断",
+                            "limitations":"与另一平台共用访问节奏和冷却。异常保留已核实页，区间结果不提供 DOI 全修订覆盖"
+                        }),
+                        serde_json::json!({
+                            "provider":provider,"kind":"exact","required":["doi"],
+                            "usage":format!("search exact <SESSION_ID> --provider {provider} --doi <DOI>... [--background]"),
+                            "scope":"指定平台自身的 10.1101 或 10.64898 DOI，不附 vN。按首次出现顺序去重，逐项查证全部修订",
+                            "execution":"公开 details，无需凭据。仅已核实的最新版提供书目，首版提供首次公开证据，published 指向正式 DOI",
+                            "limitations":"共享前缀不能确定平台。竞争声明不分配归属。合格 Exact 满足平台查证，失败、取消或未核实的空响应不关闭缺口"
+                        })
+                    ]);
+                }
+                guide
+            })),
+            Self::Interval{session_id,provider,from,to,category,limit,background}=>print_result(library.and_then(|_|{
+                let server=if provider=="biorxiv"{Server::Biorxiv}else{Server::Medrxiv};
+                ai4ld_core::run::search(session_id,Query::RxivInterval(Interval{server,from,to,category,limit}),background)
             })),
             Self::Keyword(args) => print_result(library.and_then(|_| args.execute())),
             Self::Exact {
@@ -500,9 +549,10 @@ impl Search {
             } => {
                 let query = match provider {
                     Provider::EuropePmc if !key.is_empty()=>Query::EuropePmcExact{key},
+                    Provider::EuropePmc if !doi.is_empty() && work_id.is_empty() && pmid.is_empty()=>Query::EuropePmcDoiExact{doi},
                     Provider::EuropePmc => {
                         use clap::CommandFactory;
-                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "Europe PMC 仅支持 --key").exit()
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "Europe PMC 仅支持 --key 或 --doi").exit()
                     }
                     _ if !key.is_empty()=>{
                         use clap::CommandFactory;
@@ -535,6 +585,12 @@ impl Search {
                         use clap::CommandFactory;
                         crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "--pmid 仅适用于 PubMed 精查").exit()
                     }
+                    Provider::Biorxiv|Provider::Medrxiv if !work_id.is_empty()=>{
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,"bioRxiv 与 medRxiv 仅支持 --doi").exit()
+                    }
+                    Provider::Biorxiv=>Query::RxivExact{server:Server::Biorxiv,doi},
+                    Provider::Medrxiv=>Query::RxivExact{server:Server::Medrxiv,doi},
                     Provider::Crossref if !work_id.is_empty() => {
                         use clap::CommandFactory;
                         crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "Crossref 仅支持 --doi").exit()

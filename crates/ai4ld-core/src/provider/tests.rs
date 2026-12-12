@@ -752,3 +752,52 @@ async fn pubmed_keyed_traffic_counts_towards_anonymous_ip_limit_and_persists_coo
         Err(Failure::ServiceLimit)
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn rxiv_servers_share_pacing_and_retry_after_but_not_responses() {
+    use rxiv::Server::{Biorxiv, Medrxiv};
+    let app = tempfile::tempdir().unwrap();
+    let (c, mut wire) = controlled(app.path());
+    let query = |server| Request::RxivExact(server, "10.1101/339747".into());
+    let run = |server, wait| {
+        let c = c.clone();
+        tokio::spawn(async move { c.execute(query(server), wait).await })
+    };
+    let wait = Wait::default();
+    let cancelled = run(Biorxiv, wait.clone());
+    let (bio, answer) = wire.recv().await.unwrap();
+    let start = Instant::now();
+    let other = run(Biorxiv, Wait::default());
+    let different = run(Medrxiv, Wait::default());
+    assert!(
+        timeout(Duration::from_millis(200), wire.recv())
+            .await
+            .is_err()
+    );
+    wait.cancel.cancel();
+    assert_eq!(cancelled.await.unwrap(), Err(Failure::Cancelled));
+    assert_eq!(bio.url().path(), "/details/biorxiv/10.1101/339747/na/json");
+    answer.send(Ok(response(200, b"bio"))).unwrap();
+    assert_eq!(other.await.unwrap().unwrap().body, "bio");
+    let (med, answer) = wire.recv().await.unwrap();
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert_eq!(med.url().path(), "/details/medrxiv/10.1101/339747/na/json");
+    let mut result = response(429, b"rate limit");
+    result.headers.insert("retry-after", "120".parse().unwrap());
+    answer.send(Ok(result)).unwrap();
+    assert_eq!(different.await.unwrap(), Err(Failure::ServiceLimit));
+    drop(c);
+    let (c, _wire) = controlled(app.path());
+    let range = rxiv::Interval {
+        server: Biorxiv,
+        from: "2025-01-01".into(),
+        to: "2025-02-01".into(),
+        category: None,
+        limit: None,
+    };
+    assert_eq!(
+        c.execute(Request::RxivInterval(range, 0), Wait::default())
+            .await,
+        Err(Failure::ServiceLimit)
+    );
+}

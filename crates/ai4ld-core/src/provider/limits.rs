@@ -19,6 +19,15 @@ fn interval(rate: u32) -> Duration {
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
+        // Both servers share api.biorxiv.org. Local courtesy rate.
+        if matches!(request, Request::RxivInterval(..) | Request::RxivExact(..)) {
+            return Self {
+                service: "rxiv-service",
+                pool: "rxiv".into(),
+                rates: vec![("rxiv".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
         if matches!(request, Request::Pubmed(_)) {
             let (pool, rate) = match &access.ncbi_key {
                 Some(key) => (format!("ncbi-{:x}", Sha256::digest(key)), 10),
@@ -41,7 +50,7 @@ impl Scope {
             };
         }
         // Local courtesy limit for public EBI REST queries.
-        if matches!(request, Request::EuropePmcExact(_)) {
+        if matches!(request, Request::EuropePmcExact { .. }) {
             return Self {
                 service: "europe-pmc-service",
                 pool: "europe-pmc".into(),
