@@ -230,8 +230,10 @@ Options:
 Usage: ai4ld run [OPTIONS] <COMMAND>
 
 Commands:
-  start   在注册工作树中启动程序，确认启动后返回 Run ID
+  start   在注册工作树中启动程序，默认确认启动后返回 Run ID。Ctrl-C 可请求取消尚未完成的准备
   attach  按本次工作目录补充文件关联，记录补充时的内容
+  stop    请求停止受控进程组，默认发送 SIGTERM，不自动升级。用 wait 确认实际结果
+  wait    等待主进程退出和结果结算，返回实际退出码或信号。Ctrl-C 只中断本次等待
   status  按 Run ID 查询启动、运行和退出状态
   result  按 Run ID 读取运行结果与启动时的工作空间信息
   help    Print this message or the help of the given subcommand(s)
@@ -249,7 +251,7 @@ Options:
 ## `ai4ld run start`
 
 ```text
-在注册工作树中启动程序，确认启动后返回 Run ID
+在注册工作树中启动程序，默认确认启动后返回 Run ID。Ctrl-C 可请求取消尚未完成的准备
 
 Usage: ai4ld run start [OPTIONS] -- <COMMAND>...
 
@@ -262,6 +264,9 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+      --wait
+          等到主进程退出、结果结算后返回状态
 
       --run-id <UUID>
           预先保存的 UUID，省略时自动生成。失联后用原 ID 查询或重提，重新执行请换新 ID
@@ -301,6 +306,51 @@ Options:
 
       --defer-hash
           只记录文件大小，延后计算当前哈希
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld run stop`
+
+```text
+请求停止受控进程组，默认发送 SIGTERM，不自动升级。用 wait 确认实际结果
+
+Usage: ai4ld run stop [OPTIONS] <RUN_ID>
+
+Arguments:
+  <RUN_ID>
+          提交前保存或提交时返回的运行标识
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --force
+          发送 SIGKILL，程序将没有机会保存检查点
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld run wait`
+
+```text
+等待主进程退出和结果结算，返回实际退出码或信号。Ctrl-C 只中断本次等待
+
+Usage: ai4ld run wait [OPTIONS] <RUN_ID>
+
+Arguments:
+  <RUN_ID>
+          提交前保存或提交时返回的运行标识
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
 
   -h, --help
           Print help

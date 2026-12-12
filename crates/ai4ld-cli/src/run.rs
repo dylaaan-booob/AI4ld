@@ -8,8 +8,11 @@ use std::{
 
 #[derive(Subcommand)]
 pub enum Run {
-    /// 在注册工作树中启动程序，确认启动后返回 Run ID
+    /// 在注册工作树中启动程序，默认确认启动后返回 Run ID。Ctrl-C 可请求取消尚未完成的准备
     Start {
+        /// 等到主进程退出、结果结算后返回状态
+        #[arg(long)]
+        wait: bool,
         /// 预先保存的 UUID，省略时自动生成。失联后用原 ID 查询或重提，重新执行请换新 ID
         #[arg(long, value_name = "UUID")]
         run_id: Option<run::RunId>,
@@ -36,6 +39,19 @@ pub enum Run {
         #[arg(long)]
         defer_hash: bool,
     },
+    /// 请求停止受控进程组，默认发送 SIGTERM，不自动升级。用 wait 确认实际结果
+    Stop {
+        /// 提交前保存或提交时返回的运行标识
+        run_id: String,
+        /// 发送 SIGKILL，程序将没有机会保存检查点
+        #[arg(long)]
+        force: bool,
+    },
+    /// 等待主进程退出和结果结算，返回实际退出码或信号。Ctrl-C 只中断本次等待
+    Wait {
+        /// 提交前保存或提交时返回的运行标识
+        run_id: String,
+    },
     /// 按 Run ID 查询启动、运行和退出状态
     Status {
         /// 提交前保存或提交时返回的运行标识
@@ -56,6 +72,7 @@ impl Run {
         match self {
             Self::Start {
                 mut command,
+                wait,
                 run_id,
                 before,
                 after,
@@ -72,6 +89,7 @@ impl Run {
                         after,
                         defer_hash,
                     },
+                    wait,
                 ))
             }
             Self::Attach {
@@ -82,6 +100,12 @@ impl Run {
                 resolve_directory(directory)
                     .and_then(|dir| run::attach(&run_id, &dir, &file, defer_hash)),
             ),
+            Self::Stop { run_id, force } => {
+                print_result(resolve_directory(directory).and_then(|_| run::stop(&run_id, force)))
+            }
+            Self::Wait { run_id } => {
+                print_result(resolve_directory(directory).and_then(|_| run::wait(&run_id)))
+            }
             Self::Status { run_id } => {
                 print_result(resolve_directory(directory).and_then(|_| run::status(&run_id)))
             }

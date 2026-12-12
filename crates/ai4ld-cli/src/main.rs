@@ -223,6 +223,7 @@ fn diagnose(level: &str, error: &core::Error) {
         NestedRepository => "nested_repository",
         ProjectUnavailable => "project_unavailable",
         ProjectNotRegistered => "project_not_registered",
+        RunInterrupted => "run_interrupted",
         RunNotFound => "run_not_found",
         RunStore => "run_store_error",
         RunFile => "run_file_failed",
