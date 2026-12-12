@@ -107,6 +107,8 @@ pub enum Problem {
     MissingOci,
     CompetingPublication,
     UnexpectedDoi,
+    AmbiguousDoi,
+    UnconfirmedDoi,
     MissingDoi,
     MissingPmid,
     MissingHistory,

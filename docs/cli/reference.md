@@ -805,7 +805,7 @@ Options:
           仅 PubMed，按 PMID 或 PubMed 文章 URL 直接 EFetch，与 DOI 分别去重
 
       --doi <DOI>...
-          Crossref 或 OpenAlex 的 DOI。PubMed 按 [aid] 核实唯一正式记录。bioRxiv、medRxiv 按自身 DOI 查全部修订
+          Crossref、OpenAlex 或 Europe PMC 的 DOI。Europe PMC 逐项核对所有页，争议 DOI 不分配。PubMed 按 [aid] 核实唯一正式记录。bioRxiv、medRxiv 按自身 DOI 查全部修订
 
       --work-id <WORK_ID>...
           仅 OpenAlex，接受 W 编号或 OpenAlex Work URL

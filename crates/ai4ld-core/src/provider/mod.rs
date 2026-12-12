@@ -39,7 +39,7 @@ pub enum Request {
     RxivInterval(rxiv::Interval, u64),
     RxivExact(rxiv::Server, String),
     Pubmed(pubmed::Utility),
-    EuropePmcExact(String),
+    EuropePmcExact { query: String, cursor: String },
     ArxivExact(String),
     ArxivKeyword(Vec<(String, String)>),
     PmlrArticle(String),
@@ -109,7 +109,7 @@ impl Coordinator {
         let access = match request {
             Request::RxivInterval(..)
             | Request::RxivExact(..)
-            | Request::EuropePmcExact(_)
+            | Request::EuropePmcExact { .. }
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
@@ -248,12 +248,12 @@ impl Shared {
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
         }
-        if let Request::EuropePmcExact(key) = request {
-            let (source, id) = key.split_once(':').ok_or(Failure::InvalidRequest)?;
+        if let Request::EuropePmcExact { query, cursor } = request {
             let mut url =
                 Url::parse("https://www.ebi.ac.uk/europepmc/webservices/rest/search").unwrap();
             url.query_pairs_mut()
-                .append_pair("query", &format!("(SRC:{source} AND EXT_ID:{id})"))
+                .append_pair("query", query)
+                .append_pair("cursorMark", cursor)
                 .append_pair("resultType", "core")
                 .append_pair("format", "json");
             return self
@@ -290,7 +290,7 @@ impl Shared {
         match request {
             Request::RxivInterval(..)
             | Request::RxivExact(..)
-            | Request::EuropePmcExact(_)
+            | Request::EuropePmcExact { .. }
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
@@ -780,4 +780,18 @@ pub fn pubmed_keyword_sample(app: &std::path::Path, session: uuid::Uuid) -> uuid
             );
             done.unwrap().search_id
         })
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn europe_pmc_disputed_sample(app: &std::path::Path, session: uuid::Uuid) {
+    let query = crate::library::search::Query::EuropePmcDoiExact {
+        doi: vec!["10.1234/X".into()],
+    };
+    let body=br#"{"hitCount":2,"resultList":{"result":[
+        {"source":"PPR","id":"PPR9","title":"Draft","doi":"10.1234/X"},
+        {"source":"MED","id":"12","pmid":"12","title":"Article","doi":"10.1234/x","journalTitle":"Journal"}
+    ]}}"#;
+    let done = delayed_sample(app, session, query, body, || {}).unwrap();
+    assert_eq!(done.valid, 2);
 }

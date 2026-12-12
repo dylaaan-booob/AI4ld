@@ -234,6 +234,7 @@ ai4ld search show "$search_id"
 ai4ld search guide
 ai4ld search exact "$session_id" --provider pubmed --pmid 31452104 35361970 --doi 10.1007/978-1-4939-9752-7_10
 ai4ld search exact "$session_id" --provider europe-pmc --key MED:31452104 PPR:PPR97325
+ai4ld search exact "$session_id" --provider europe-pmc --doi 10.26434/chemrxiv.5901226.v3
 ai4ld search exact "$session_id" --provider arxiv --id 1706.03762v1 cond-mat/0207270v1 1706.03762
 ai4ld search exact "$session_id" --provider pmlr --article pmlr-v300-hirose26a https://proceedings.mlr.press/v80/chen18h.html
 ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373
@@ -253,9 +254,13 @@ arXiv Exact 使用[原生 Atom API](https://info.arxiv.org/help/api/user-manual.
 
 用 `search show` 核对 `targets[].arxiv` 和逐项状态，用 `search result` 核对当时返回的 `source.record_id`、`discovery.version`、落地页及 PDF 入口。`discovery.arxiv` 保留同次修订的类别、题名、署名、comment 和 journal_ref 等声明。遇到 `revision_mismatch`，`target` 是组内从 0 开始的目标下标，`returned` 是实际修订号或 null。错版、异常分页、未经确认的 404 或应用错误均不能确认查无结果。
 
-Europe PMC Exact 通过[公开 REST 服务](https://europepmc.org/RestfulWebService)逐项查询 `core`，无需凭据，不应用期刊范围。用 `--key` 给出一个或多个 `source:id`，来源转大写，记录号区分大小写。MED 接数字 PMID，PMC 接带 PMC 前缀的数字编号，PPR 接带 PPR 前缀的数字编号。检索与补全共享本地单连接、每秒一次的访问节奏。
+Europe PMC Exact 通过[公开 REST 服务](https://europepmc.org/RestfulWebService)逐项查询 `core`，无需凭据，不应用期刊范围。每次选择 `--key` 或 `--doi`。用 `--key` 给出一个或多个 `source:id`，来源转大写，记录号区分大小写。MED 接数字 PMID，PMC 接带 PMC 前缀的数字编号，PPR 接带 PPR 前缀的数字编号。检索与补全共享本地单连接、每秒一次的访问节奏。
 
 按首次出现顺序为每个规范键发一次查询。用 `search show` 查看 `targets[].europe_pmc` 和逐项结局。仅接受与目标的来源、记录号及 MED 的 PMID 或 PMC 的 PMCID 一致的记录。零命中且结果数组为空才能确认查无结果。非预期 HTTP 响应、应用错误、数量或身份矛盾均不形成空覆盖。
+
+用 `--doi` 给出一个或多个 DOI。原始输入保留在 `query.doi`。规范化去重后，每个 `targets[].doi` 单独一组，按首次出现顺序执行，不限制取得量。用 `cursorMark` 翻页，核对 `hitCount`、游标进展、来源键和记录自身 DOI。仅唯一命中且 DOI 归记录自身时确认 DOI 覆盖。
+
+若预印本和正式记录报告同一 DOI，或声明表明该 DOI 属于另一版本，组内报告 `ambiguous_doi`。可独立确认的原生记录按页保留，允许分别选入。首个未查完的结果可能显示 `unconfirmed_doi`。用 `search show` 和 `search candidate` 的 `problems` 查看最终争议、重复、总量变化、游标停滞或中断原因。未确认的 DOI 不分配给候选，不形成 DOI 覆盖。搜索期间不会据此给已有 Paper 补入部分别名。
 
 `search result` 中的 `discovery.europe_pmc` 保留原生 DOI 拼写、关联编号、出版类型、声明和版本列表。`Preprint in` 指向预印本，`Preprint of` 指向正式发表。声明所指编号归目标所有。PPR 记录中的关联 PMID、PMCID 不能确认自身身份。只有原生 PPR 的版本列表中合格的 PPR 成员可以补入兄弟键。仅有新版编号时仍保留已有书目。查得新版书目后，旧版缺失或多出的字段不会拼入新版。首发日期及更正依据见 `library show` 的 `timeline`、`bibliography.dates` 和各修订的 `firstPublishDate` 证据。
 

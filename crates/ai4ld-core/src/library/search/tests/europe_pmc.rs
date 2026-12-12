@@ -361,3 +361,358 @@ async fn conflicting_number_on_a_previously_known_key_does_not_install_new_sibli
     );
     assert!(lib.lookup("PPR:PPR3").unwrap().is_none());
 }
+
+fn by_doi(values: &[&str]) -> Query {
+    Query::EuropePmcDoiExact {
+        doi: values.iter().map(|v| v.to_string()).collect(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn europe_pmc_doi_checks_each_canonical_target_and_its_coverage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let raw = ["https://doi.org/10.1234/X", "doi:10.1234/x", "10.1234/y"];
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, by_doi(&raw), &client, Wait::default()),
+        async {
+            for (doi, body) in [
+                (
+                    "10.1234/x",
+                    core(
+                        json!({"source":"MED","id":"12","pmid":"12","title":"Example","doi":"10.1234/X"}),
+                    ),
+                ),
+                (
+                    "10.1234/y",
+                    json!({"hitCount":0,"resultList":{"result":[]}}),
+                ),
+            ] {
+                let (request, reply) = wire.recv().await.unwrap();
+                let params = request.url().query_pairs().collect::<HashMap<_, _>>();
+                assert_eq!(params["query"], format!("DOI:\"{doi}\""));
+                assert_eq!(params["resultType"], "core");
+                assert_eq!(params["cursorMark"], "*");
+                reply
+                    .send(Ok(response(200, body.to_string().as_bytes())))
+                    .unwrap();
+            }
+        }
+    );
+    assert_eq!(done.unwrap().state, State::Completed);
+    let history = lib.search(id).unwrap();
+    assert!(matches!(history.query,Query::EuropePmcDoiExact{doi} if doi==raw));
+    assert_eq!(history.groups.len(), 2);
+    assert_eq!(
+        history.groups[0].targets[0].key,
+        pages::TargetKey::Doi("10.1234/x".into())
+    );
+    assert_eq!(history.groups[0].targets[0].status, LookupStatus::Matched);
+    assert_eq!(history.groups[1].targets[0].status, LookupStatus::Empty);
+    let uuid = select(&lib, session).await;
+    let paper = lib.get("10.1234/x").unwrap();
+    assert_eq!(lib.get("MED:12").unwrap().paper_id, uuid);
+    assert!(paper.bibliography.coverage.iter().any(|c| c.lookup.target
+        == LookupTarget::Direct(Identifier::Doi("10.1234/x".into()))
+        && c.lookup.purpose == "exact"
+        && c.lookup.status == LookupStatus::Matched));
+}
+
+fn first(row: Value) -> Value {
+    json!({"hitCount":2,"nextCursorMark":"next+==","resultList":{"result":[row]}})
+}
+
+#[tokio::test(start_paused = true)]
+async fn europe_pmc_doi_competition_preserves_both_keys_without_claiming_existing_owner() {
+    use crate::library::{Admission, Publication};
+    let med = json!({"source":"MED","id":"12","title":"Article","doi":"10.1234/X","journalTitle":"Journal",
+        "commentCorrectionList":{"commentCorrection":[{"type":"Preprint in","source":"PPR","id":"PPR9","doi":"10.1234/X"}]}});
+    let ppr = json!({"source":"PPR","id":"PPR9","title":"Draft","doi":"10.1234/x",
+        "commentCorrectionList":{"commentCorrection":[{"type":"Preprint of","source":"MED","id":"12","doi":"10.1234/X"}]}});
+    for (a, b) in [(&med, &ppr), (&ppr, &med)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (client, mut wire) = controlled(tmp.path());
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let id = Uuid::new_v4();
+        let Admission::Created(original) = lib
+            .admit(Publication {
+                doi: Some("10.1234/x"),
+                title: Some("Original"),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let (done, ()) = tokio::join!(
+            lib.execute_search(
+                session,
+                id,
+                by_doi(&["10.1234/x", "10.1234/y"]),
+                &client,
+                Wait::default()
+            ),
+            async {
+                for (index, (cursor, body)) in [
+                    ("*", first(a.clone())),
+                    ("next+==", json!({"hitCount":2,"resultList":{"result":[b]}})),
+                    (
+                        "*",
+                        core(json!({"source":"MED","id":"16","title":"Other","doi":"10.1234/y"})),
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let (req, reply) = wire.recv().await.unwrap();
+                    let params = req.url().query_pairs().collect::<HashMap<_, _>>();
+                    assert_eq!(params["cursorMark"], cursor);
+                    if index == 1 {
+                        assert_eq!(lib.search_status(id).unwrap().valid, 1);
+                        assert_eq!(original, lib.get("10.1234/x").unwrap());
+                    }
+                    reply
+                        .send(Ok(response(200, body.to_string().as_bytes())))
+                        .unwrap();
+                }
+            }
+        );
+        assert_eq!(done.unwrap().state, State::Partial);
+        let history = lib.search(id).unwrap();
+        assert_eq!(history.groups[0].targets[0].status, LookupStatus::Partial);
+        assert_eq!(
+            serde_json::to_value(&history.groups[0].problems).unwrap()[0],
+            "ambiguous_doi"
+        );
+        assert_eq!(history.groups[1].targets[0].status, LookupStatus::Matched);
+        let results = lib.search_results(id, false, Page::default()).unwrap();
+        assert_eq!(results.len(), 3);
+        for (page, r) in results[..2].iter().enumerate() {
+            assert_eq!(r.page, page);
+            assert!(r.problem.is_some());
+            let e = lib.search_result(r.result_id).unwrap().evidence.unwrap();
+            assert!(e.doi.is_none());
+            assert!(e.discovery.europe_pmc.unwrap().raw_doi.is_some());
+            assert!(
+                e.lookups
+                    .iter()
+                    .all(|l| !matches!(l.target, LookupTarget::Direct(Identifier::Doi(_))))
+            );
+        }
+        assert_eq!(original, lib.get("10.1234/x").unwrap());
+        assert_eq!(history.summary.distinct_candidates, 3);
+        let ids: Vec<_> = results.iter().map(|r| r.candidate_id.unwrap()).collect();
+        lib.screen(session, Decision::Selected, &ids).await.unwrap();
+        assert_ne!(
+            lib.get("MED:12").unwrap().paper_id,
+            lib.get("PPR:PPR9").unwrap().paper_id
+        );
+        assert_eq!(original, lib.get("10.1234/x").unwrap());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn europe_pmc_doi_incomplete_pages_never_prove_empty_or_ownership() {
+    use crate::provider::Failure;
+    use pages::Problem::*;
+    let med = json!({"source":"MED","id":"12","title":"Article","doi":"10.1234/X"});
+    for (first_page, next_page, problem) in [
+        (
+            first(med.clone()),
+            Some(json!({"hitCount":0,"resultList":{"result":[]}})),
+            TotalChanged,
+        ),
+        (
+            first(med.clone()),
+            Some(json!({"hitCount":2,"resultList":{"result":[med]}})),
+            Duplicate,
+        ),
+        (
+            first(med.clone()),
+            Some(json!({"hitCount":2,"resultList":{"result":[]}})),
+            NoProgress,
+        ),
+        (
+            first(med.clone()),
+            Some(json!({"hitCount":2,"resultList":{"result":[med,med]}})),
+            TotalExceeded,
+        ),
+        (
+            first(med.clone()),
+            Some(json!(null)),
+            Transport(Failure::Http(404)),
+        ),
+        (
+            json!({"hitCount":2,"nextCursorMark":"*","resultList":{"result":[med]}}),
+            None,
+            NoProgress,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (client, mut wire) = controlled(tmp.path());
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let id = Uuid::new_v4();
+        let (done, ()) = tokio::join!(
+            lib.execute_search(
+                session,
+                id,
+                by_doi(&["10.1234/x"]),
+                &client,
+                Wait::default()
+            ),
+            async {
+                for body in std::iter::once(first_page).chain(next_page) {
+                    let (_, reply) = wire.recv().await.unwrap();
+                    reply
+                        .send(Ok(response(
+                            if body.is_null() { 404 } else { 200 },
+                            body.to_string().as_bytes(),
+                        )))
+                        .unwrap();
+                }
+                drop(wire);
+            }
+        );
+        assert_eq!(done.unwrap().state, State::Partial, "{problem:?}");
+        let h = lib.search(id).unwrap();
+        let g = &h.groups[0];
+        assert_eq!(g.targets[0].status, LookupStatus::Partial);
+        assert_eq!(
+            g.total,
+            if problem == TotalChanged {
+                None
+            } else {
+                Some(2)
+            }
+        );
+        assert!(g.problems.contains(&problem), "{g:?}");
+        let candidates = lib.candidates(session, Page::default()).unwrap();
+        assert_eq!(candidates.len(), 1);
+        let candidate = serde_json::to_value(&candidates[0]).unwrap();
+        assert!(
+            candidate["problems"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::to_value(problem).unwrap()),
+            "{candidate}"
+        );
+        let uuid = select(&lib, session).await;
+        assert_eq!(lib.get("MED:12").unwrap().paper_id, uuid);
+        assert!(lib.lookup("10.1234/x").unwrap().is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn europe_pmc_doi_cancel_after_first_page_keeps_native_result_without_partial_aliases() {
+    use crate::library::{Admission, Publication};
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let Admission::Created(original) = lib
+        .admit(Publication {
+            doi: Some("10.1234/x"),
+            pmid: Some("12"),
+            title: Some("Original"),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let wait = Wait::default();
+    let cancel = wait.cancel.clone();
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, by_doi(&["10.1234/x"]), &client, wait),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            let body = first(
+                json!({"source":"MED","id":"12","title":"Article","doi":"10.1234/X","pmcid":"PMC333"}),
+            );
+            reply
+                .send(Ok(response(200, body.to_string().as_bytes())))
+                .unwrap();
+            let (_, mut late) = wire.recv().await.unwrap();
+            cancel.cancel();
+            late.closed().await;
+        }
+    );
+    assert_eq!(done.unwrap().state, State::Cancelled);
+    assert_eq!(
+        lib.search(id).unwrap().groups[0].targets[0].status,
+        LookupStatus::Cancelled
+    );
+    assert!(lib.lookup("PMC333").unwrap().is_none());
+    assert_eq!(original, lib.get("10.1234/x").unwrap());
+    let candidates = lib.candidates(session, Page::default()).unwrap();
+    assert_eq!(candidates[0].paper_id, Some(original.paper_id));
+    assert_eq!(
+        candidates[0].problems,
+        [pages::Problem::Transport(
+            crate::provider::Failure::Cancelled
+        )]
+    );
+    let result = lib.search_result(candidates[0].latest_result).unwrap();
+    assert_eq!(
+        result.evidence.unwrap().discovery.pmcid.as_deref(),
+        Some("PMC333")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn europe_pmc_doi_rejects_foreign_hits_and_retains_declared_versions_separately() {
+    use pages::Problem::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let query = by_doi(&["10.1234/x", "10.1234/y", "10.1234/z", "10.1234/w"]);
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            for raw in [
+                json!({"source":"MED","id":"12","doi":"10.1234/foreign"}),
+                json!({"source":"MED","id":"13","title":"Missing"}),
+                json!({"source":"MED","id":"14","pmid":"15","doi":"10.1234/z"}),
+                json!({"source":"PPR","id":"PPR9","title":"Draft","doi":"10.1234/w",
+            "commentCorrectionList":{"commentCorrection":[{"type":"Preprint of","doi":"10.1234/W","source":"MED","id":"42"}]}}),
+            ] {
+                let (_, reply) = wire.recv().await.unwrap();
+                reply
+                    .send(Ok(response(200, core(raw).to_string().as_bytes())))
+                    .unwrap();
+            }
+        }
+    );
+    assert_eq!(done.unwrap().state, State::Partial);
+    let history = lib.search(id).unwrap();
+    assert_eq!(
+        history
+            .groups
+            .iter()
+            .map(|g| g.problems[0])
+            .collect::<Vec<_>>(),
+        [UnexpectedDoi, MissingDoi, InvalidResponse, AmbiguousDoi]
+    );
+    assert_eq!(history.summary.valid, 1);
+    assert_eq!(history.summary.retrieved, 4);
+    assert!(
+        history
+            .groups
+            .iter()
+            .all(|g| g.empty_coverage().next().is_none())
+    );
+    let candidate = lib.candidates(session, Page::default()).unwrap().remove(0);
+    let evidence = lib.candidate_evidence(candidate.candidate_id).unwrap();
+    assert!(evidence.doi.is_none());
+    let native = evidence.discovery.europe_pmc.unwrap();
+    assert_eq!(native.comments[0].doi.as_deref(), Some("10.1234/w"));
+    assert_eq!(native.comments[0].key.as_deref(), Some("MED:42"));
+}

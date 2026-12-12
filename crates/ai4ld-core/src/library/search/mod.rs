@@ -25,6 +25,9 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
     PubmedKeyword(Box<pubmed::Keyword>),
+    EuropePmcDoiExact {
+        doi: Vec<String>,
+    },
     PubmedExact {
         pmid: Vec<String>,
         doi: Vec<String>,
@@ -175,6 +178,8 @@ pub enum MatchStatus {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Candidate {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<pages::Problem>,
     pub match_status: MatchStatus,
     pub session_id: Uuid,
     pub latest_result: Uuid,
@@ -666,15 +671,20 @@ fn classify(
     if result.conflict.is_none() && !ids.is_empty() {
         summary.confirmed += 1;
         if let Some(paper) = paper {
-            match evidence.apply_to(db, &paper)? {
-                super::Admission::Conflict(c) => {
-                    result.conflict = Some(c);
-                    summary.confirmed -= 1;
-                }
-                super::Admission::InsufficientEvidence => (),
-                _ => {
-                    result.paper_id = Some(paper.paper_id);
-                    before.entry(paper.paper_id).or_insert(paper);
+            if unresolved_doi(evidence, result.problem) {
+                // A native key may already match. Don't install aliases while the DOI is disputed.
+                result.paper_id = Some(paper.paper_id);
+            } else {
+                match evidence.apply_to(db, &paper)? {
+                    super::Admission::Conflict(c) => {
+                        result.conflict = Some(c);
+                        summary.confirmed -= 1;
+                    }
+                    super::Admission::InsufficientEvidence => (),
+                    _ => {
+                        result.paper_id = Some(paper.paper_id);
+                        before.entry(paper.paper_id).or_insert(paper);
+                    }
                 }
             }
         }
@@ -933,8 +943,20 @@ fn resolve(db: &Connection, evidence: &Evidence) -> rusqlite::Result<RecordMatch
     Ok(matched)
 }
 
-const CANDIDATE: &str = "SELECT c.session_id,c.candidate_id,c.decision,c.latest_result,coalesce(v.evidence,r.evidence)
+const CANDIDATE: &str = "SELECT c.session_id,c.candidate_id,c.decision,c.latest_result,coalesce(v.evidence,r.evidence),r.summary
     FROM candidates c JOIN search_results r ON c.latest_result=r.result_id LEFT JOIN candidate_verifications v ON v.result_id=r.result_id";
+
+fn unresolved_doi(evidence: &Evidence, problem: Option<pages::Problem>) -> bool {
+    evidence.source.provider == "europe_pmc"
+        && matches!(
+            problem,
+            Some(
+                pages::Problem::UnconfirmedDoi
+                    | pages::Problem::AmbiguousDoi
+                    | pages::Problem::Duplicate
+            )
+        )
+}
 
 fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
     let evidence: Evidence = decode(row, 4)?;
@@ -945,7 +967,25 @@ fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
         RecordMatch::Matched(p) => (MatchStatus::Matched, Some(p.paper_id), None),
         RecordMatch::Conflict(c) => (MatchStatus::Conflict, None, Some(c)),
     };
+    let result: SearchResult = decode(row, 5)?;
+    let problems = match result.problem {
+        Some(problem) if unresolved_doi(&evidence, result.problem) => {
+            let group: pages::Group = db.query_row(
+                "SELECT progress FROM search_groups WHERE search_id=?1 AND position=?2",
+                params![result.search_id, result.group as i64],
+                |r| decode(r, 0),
+            )?;
+            if group.problems.is_empty() {
+                vec![problem]
+            } else {
+                group.problems
+            }
+        }
+        Some(problem) => vec![problem],
+        None => vec![],
+    };
     Ok(Candidate {
+        problems,
         match_status,
         session_id: row.get(0)?,
         candidate_id: row.get(1)?,
@@ -1025,7 +1065,7 @@ impl Query {
             Self::RxivExact { server, .. } => server.name(),
             Self::ArxivExact { .. } | Self::ArxivKeyword(_) => "arxiv",
             Self::PubmedExact { .. } | Self::PubmedKeyword(_) => "pubmed",
-            Self::EuropePmcExact { .. } => "europe_pmc",
+            Self::EuropePmcDoiExact { .. } | Self::EuropePmcExact { .. } => "europe_pmc",
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
             Self::OpenCitationsCitation { .. } => "opencitations",
@@ -1046,6 +1086,7 @@ impl Query {
             Self::RxivInterval(q) => return q.checked().map(Plan::RxivInterval),
             Self::RxivExact { server, doi } => rxiv::Exact::new(*server, doi).map(Plan::Rxiv),
             Self::ArxivExact { id } => arxiv::Exact::new(id).map(Plan::Arxiv),
+            Self::EuropePmcDoiExact { doi } => europe_pmc::Exact::by_doi(doi).map(Plan::EuropePmc),
             Self::PubmedExact { pmid, doi } => pubmed::Exact::new(pmid, doi).map(Plan::Pubmed),
             Self::EuropePmcExact { key } => europe_pmc::Exact::new(key).map(Plan::EuropePmc),
             Self::PmlrExact { article } => pmlr::Exact::new(article).map(Plan::Pmlr),
