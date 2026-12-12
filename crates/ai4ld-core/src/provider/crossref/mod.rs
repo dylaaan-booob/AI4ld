@@ -83,6 +83,7 @@ impl Exact {
         let mut groups = vec![];
         for (group, targets) in self.groups().enumerate() {
             let mut result = Group {
+                limited: false,
                 provider: "crossref".into(),
                 problems: vec![],
                 observed_at: 0,
