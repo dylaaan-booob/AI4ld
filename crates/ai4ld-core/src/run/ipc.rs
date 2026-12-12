@@ -19,7 +19,7 @@ use tokio::{
 };
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 // Charge the prefix and payload while reading only. A slow sender cannot
 // reserve unbounded frame buffers, and executing a Run consumes no permits.

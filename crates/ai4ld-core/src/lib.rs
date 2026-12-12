@@ -57,6 +57,7 @@ pub enum ErrorKind {
     RunNotFound,
     RunStore,
     RunFile,
+    RunSnapshot,
     Runtime,
     ProgramStart,
     Git,

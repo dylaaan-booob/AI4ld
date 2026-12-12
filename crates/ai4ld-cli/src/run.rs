@@ -13,6 +13,9 @@ pub enum Run {
         /// 预先保存的 UUID，省略时自动生成。失联后用原 ID 查询或重提，重新执行请换新 ID
         #[arg(long, value_name = "UUID")]
         run_id: Option<run::RunId>,
+        /// 启动前在原仓库按索引跟踪范围留存磁盘版本，失败时不启动程序
+        #[arg(long)]
+        snapshot: bool,
         /// 程序启动前采集普通文件，可重复指定
         #[arg(long, value_name = "FILE")]
         before: Vec<PathBuf>,
@@ -25,6 +28,11 @@ pub enum Run {
         /// PROGRAM [ARG…]，程序路径和原样参数。参数与输出会保存，标准输入为 EOF
         #[arg(last = true, required = true, num_args = 1..)]
         command: Vec<String>,
+    },
+    /// 在原仓库补留可证实与启动前跟踪内容一致的 Git 版本
+    Snapshot {
+        /// 提交前保存或提交时返回的运行标识
+        run_id: String,
     },
     /// 按本次工作目录补充文件关联，记录补充时的内容
     Attach {
@@ -57,6 +65,7 @@ impl Run {
             Self::Start {
                 mut command,
                 run_id,
+                snapshot,
                 before,
                 after,
                 defer_hash,
@@ -67,12 +76,16 @@ impl Run {
                     program,
                     command,
                     run_id,
+                    snapshot,
                     run::FilePlan {
                         before,
                         after,
                         defer_hash,
                     },
                 ))
+            }
+            Self::Snapshot { run_id } => {
+                print_result(resolve_directory(directory).and_then(|_| run::snapshot(&run_id)))
             }
             Self::Attach {
                 run_id,

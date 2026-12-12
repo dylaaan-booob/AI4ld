@@ -29,6 +29,7 @@ fn initial_record(request: &Submission) -> Result<RunResult> {
         files: vec![],
         directory: request.directory.clone(),
         workspace: None,
+        snapshot: None,
     })
 }
 
@@ -63,7 +64,14 @@ fn prepare(request: &Submission, record: &mut RunResult) -> Result<Report<()>> {
         project,
         worktree,
         git_common_dir: repo.common.clone(),
+        head_matches_disk: None,
+        head_available: None,
     });
+    let tracked_changes = changes
+        .stdout
+        .split(|b| *b == 0)
+        .any(|entry| !entry.is_empty() && !entry.starts_with(b"?? "));
+    record.prepare_snapshot(request.snapshot, tracked_changes)?;
     store::save(record)?;
     Ok(Report::discovered((), &repo.common, vec![]))
 }

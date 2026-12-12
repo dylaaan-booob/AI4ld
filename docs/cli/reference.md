@@ -230,11 +230,12 @@ Options:
 Usage: ai4ld run [OPTIONS] <COMMAND>
 
 Commands:
-  start   在注册工作树中启动程序，确认启动后返回 Run ID
-  attach  按本次工作目录补充文件关联，记录补充时的内容
-  status  按 Run ID 查询启动、运行和退出状态
-  result  按 Run ID 读取运行结果与启动时的工作空间信息
-  help    Print this message or the help of the given subcommand(s)
+  start     在注册工作树中启动程序，确认启动后返回 Run ID
+  snapshot  在原仓库补留可证实与启动前跟踪内容一致的 Git 版本
+  attach    按本次工作目录补充文件关联，记录补充时的内容
+  status    按 Run ID 查询启动、运行和退出状态
+  result    按 Run ID 读取运行结果与启动时的工作空间信息
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
@@ -266,6 +267,9 @@ Options:
       --run-id <UUID>
           预先保存的 UUID，省略时自动生成。失联后用原 ID 查询或重提，重新执行请换新 ID
 
+      --snapshot
+          启动前在原仓库按索引跟踪范围留存磁盘版本，失败时不启动程序
+
       --before <FILE>
           程序启动前采集普通文件，可重复指定
 
@@ -274,6 +278,27 @@ Options:
 
       --defer-hash
           只记录文件大小，后续校验不追溯补写历史哈希
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld run snapshot`
+
+```text
+在原仓库补留可证实与启动前跟踪内容一致的 Git 版本
+
+Usage: ai4ld run snapshot [OPTIONS] <RUN_ID>
+
+Arguments:
+  <RUN_ID>
+          提交前保存或提交时返回的运行标识
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
 
   -h, --help
           Print help

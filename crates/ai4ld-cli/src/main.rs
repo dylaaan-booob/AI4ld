@@ -225,6 +225,7 @@ fn diagnose(level: &str, error: &core::Error) {
         ProjectNotRegistered => "project_not_registered",
         RunNotFound => "run_not_found",
         RunStore => "run_store_error",
+        RunSnapshot => "run_snapshot_failed",
         RunFile => "run_file_failed",
         Runtime => "runtime_error",
         ProgramStart => "program_start_failed",
