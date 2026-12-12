@@ -89,13 +89,13 @@ struct RefreshArgs {
     /// 用 PubMed 核实正式出版记录自身的 DOI
     #[arg(long,num_args=1..,value_name="DOI")]
     pubmed_doi: Vec<String>,
-    /// 用 PubMed EFetch 按 PMID 刷新完整书目
+    /// 用 PubMed EFetch 按 PMID 刷新完整书目，包括版本声明所指的正式版或预印本
     #[arg(long,num_args=1..,value_name="PMID")]
     pubmed_pmid: Vec<String>,
     /// 仅用 PubMed ESummary 更新指定 PMID 的概要
     #[arg(long,num_args=1..,value_name="PMID")]
     pubmed_summary: Vec<String>,
-    /// 用 Europe PMC 来源键（如 MED:31452104）刷新 core
+    /// 用 Europe PMC 来源键刷新 core，含版本声明所指的正式 PMCID（如 PMC:PMC456）
     #[arg(long,num_args=1..,value_name="KEY")]
     europe_pmc: Vec<String>,
     /// 用 Europe PMC 按已确认的正式 PMID 反查预印本
@@ -134,7 +134,7 @@ enum Library {
     Refresh(Box<RefreshArgs>),
     /// 列出文献 UUID、题名和主要身份
     List,
-    /// 按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
+    /// 按 UUID、正式版或预印本的直接标识读取当前书目、各出版记录的来源与版本证据及出版时间线
     Show {
         /// 文献 UUID 或直接标识，PMLR 可用完整文章键或出版方文章链接
         key: String,
@@ -208,11 +208,26 @@ enum Worktree {
 
 #[derive(Subcommand)]
 enum Sources {
-    /// 读取期刊、会议和预印本类别等关注来源
+    /// 查看默认号码、各刊选用的号码、已知共享号码、会议和预印本类别
     Show,
+    /// 关注已核实的期刊，或替换该刊选用的号码
+    Follow {
+        /// 在本机已知的期刊 OpenAlex Source ID
+        #[arg(long)]
+        source_id: String,
+        /// 选用的一个或多个 ISSN 或 eISSN，仅当期刊缺号时省略
+        #[arg(long, num_args = 1..)]
+        issn: Vec<String>,
+    },
+    /// 取消对期刊的关注，保留其他选择仍需的号码
+    Unfollow {
+        /// 已关注期刊的 OpenAlex Source ID
+        #[arg(long)]
+        source_id: String,
+    },
     /// 替换指定的列表，选项后不提供值表示清空该列表
     Set {
-        /// 期刊的 ISSN 或 eISSN
+        /// 离线替换期刊默认号码，移除某刊最后一个选用号码会取消对该刊的关注
         #[arg(long,num_args=0..,required_unless_present_any=["conference","arxiv","biorxiv","medrxiv"])]
         issn: Option<Vec<String>>,
         /// 会议的 OpenAlex Source ID
@@ -405,6 +420,12 @@ fn main() -> ExitCode {
             };
             let result = match config {
                 Config::Sources(Sources::Show) => return print_value(core::sources()),
+                Config::Sources(Sources::Follow { source_id, issn }) => {
+                    return print_value(core::follow_journal(&source_id, issn));
+                }
+                Config::Sources(Sources::Unfollow { source_id }) => {
+                    return print_value(core::unfollow_journal(&source_id));
+                }
                 Config::Sources(Sources::Set {
                     issn,
                     conference,

@@ -49,7 +49,6 @@ fn parse_source(
                 | "other"
                 | "metadata"
         )
-        || issns.iter().any(|n| n == "0000-0000")
         || (!ids.is_null() && !ids.is_object())
         || (!ids["openalex"].is_null()
             && ids["openalex"].as_str().and_then(source_id).as_ref() != Some(&id))

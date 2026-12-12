@@ -68,3 +68,17 @@ pub fn europe_pmc_keyword_sample(
         before_response,
     )
 }
+
+pub fn medical_declarations_sample(app: &std::path::Path, session: uuid::Uuid) {
+    let query = crate::library::search::Query::EuropePmcExact {
+        key: vec!["PPR:PPR3".into()],
+    };
+    let body = br#"{"hitCount":1,"resultList":{"result":[{
+        "source":"PPR","id":"PPR3","title":"Draft","pmid":"77",
+        "commentCorrectionList":{"commentCorrection":[
+            {"type":"Preprint of","source":"MED","id":"123","doi":"10.1234/Example"},
+            {"type":"Preprint of","source":"PMC","id":"PMC456","doi":"10.1234/Example"}
+        ]}
+    }]}}"#;
+    search_sample(app, session, query, body);
+}

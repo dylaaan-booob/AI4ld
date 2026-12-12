@@ -30,6 +30,22 @@ pub struct Relation {
     pub target: String,
 }
 
+impl Relation {
+    pub(super) fn preprint_of(target: &Identifier) -> Option<Self> {
+        let (namespace, value) = match target {
+            Identifier::Pmid(value) => ("pmid", value),
+            Identifier::Pmcid(value) => ("pmcid", value),
+            _ => return None,
+        };
+        Some(Self {
+            asserted_by: None,
+            kind: "PreprintOf".into(),
+            namespace: namespace.into(),
+            target: value.clone(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CitationCount {
     pub count: u64,
@@ -156,6 +172,8 @@ pub struct Fact<T> {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bibliography {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub publication_sources: Vec<Fact<super::PublicationSource>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub doi_spellings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub discovery: Vec<Fact<super::Discovery>>,
@@ -241,13 +259,27 @@ impl Bibliography {
     pub(super) fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+    fn competing_sources(&self) -> bool {
+        self.source_id.as_ref().is_some_and(|old| {
+            self.publication_sources
+                .iter()
+                .filter_map(|fact| fact.value.source_id.as_ref())
+                .any(|id| *id != old.value)
+        })
+    }
+
     fn compatible_venue(&self, record: Publication<'_>) -> bool {
         let mut shared_id = false;
-        if let (Some(old), Some(new)) = (&self.source_id, text(record.source_id)) {
-            if old.value != new {
+        if let Some(old) = &self.source_id {
+            if let Some(new) = text(record.source_id) {
+                if old.value != new {
+                    return false;
+                }
+                shared_id = true;
+            } else if self.competing_sources() {
+                // An ISSN-only observation cannot disambiguate competing sources.
                 return false;
             }
-            shared_id = true;
         }
         if self.issn.is_some() && text(record.issn).is_some() {
             let supplied = record
@@ -262,14 +294,51 @@ impl Bibliography {
             {
                 return false;
             }
-            shared_id = true;
         }
         shared_id
             || match (&self.source_name, text(record.metadata.source_name)) {
-                (Some(old), Some(new)) => old.value == new,
+                (Some(old), Some(new)) => old.value.eq_ignore_ascii_case(new),
                 _ => true,
             }
     }
+    fn compatible_imprint(&self, record: Publication<'_>) -> bool {
+        use super::{IssnRole, SourceNumber};
+        let meta = record.metadata;
+        let Some(discovery) = meta.discovery else {
+            return true;
+        };
+        let fields = [
+            (&self.volume, meta.volume),
+            (&self.issue, meta.issue),
+            (&self.pages, meta.pages),
+            (&self.article_number, meta.article_number),
+        ];
+        if fields
+            .iter()
+            .any(|(old, new)| matches!((old,text(*new)), (Some(value),Some(s)) if value.value != s))
+        {
+            return false;
+        }
+        let carrier = |n: &&SourceNumber| matches!(n.role, IssnRole::Print | IssnRole::Electronic);
+        let mut incoming = discovery.issn_roles.iter().filter(carrier).peekable();
+        if incoming.peek().is_none() {
+            return true;
+        }
+        // Only an observation that actually supplied the current imprint can
+        // constrain later additions. Another edition stays in the evidence.
+        self.publication_sources
+            .iter()
+            .filter(|fact| {
+                fields
+                    .iter()
+                    .any(|(f, _)| f.as_ref().is_some_and(|v| v.source == fact.source))
+            })
+            .all(|fact| {
+                let mut saved = fact.value.issns.iter().filter(carrier).peekable();
+                saved.peek().is_none() || saved.any(|n| incoming.clone().any(|m| m == n))
+            })
+    }
+
     fn cover(&mut self, record: Publication<'_>, source: &Observation) {
         use LookupStatus::{Empty, Matched};
         let identifiers = record.identifiers();
@@ -367,8 +436,22 @@ impl Bibliography {
         {
             self.cover(record, source);
         }
+        if let Some(venue) = record.publication_source() {
+            observe(&mut self.publication_sources, &venue, source);
+        }
         if let Some(discovery) = meta.discovery {
-            observe(&mut self.discovery, discovery, source);
+            if let Some(position) = discovery.verified_location.as_ref() {
+                observe(
+                    &mut self.publication_sources,
+                    &position.value,
+                    position.source.as_ref(),
+                );
+                let mut native = discovery.clone();
+                native.verified_location = None;
+                observe(&mut self.discovery, &native, source);
+            } else {
+                observe(&mut self.discovery, discovery, source);
+            }
         }
 
         union(
@@ -421,6 +504,29 @@ impl Bibliography {
         fill(&mut self.abstract_text, meta.abstract_text, source);
         union(&mut self.keywords, terms(meta.keywords), source);
         union(&mut self.subjects, terms(meta.subjects), source);
+        // A competing Source ID can arrive *after* a number-only supplement.
+        // Keep its observation, but withdraw the now disputed journal fields.
+        if self.competing_sources()
+            && self
+                .publication_type
+                .as_ref()
+                .is_some_and(|kind| kind.value == PublicationType::Journal)
+        {
+            for field in [
+                &mut self.volume,
+                &mut self.issue,
+                &mut self.pages,
+                &mut self.article_number,
+            ] {
+                if field.as_ref().is_some_and(|saved| {
+                    self.publication_sources
+                        .iter()
+                        .any(|fact| fact.source == saved.source && fact.value.source_id.is_none())
+                }) {
+                    *field = None;
+                }
+            }
+        }
         if self.compatible_venue(record) {
             if let Some(value) = meta.publication_type {
                 self.publication_type.get_or_insert_with(|| Fact {
@@ -431,11 +537,20 @@ impl Bibliography {
             fill(&mut self.issn, record.issn, source);
             union(&mut self.issns, terms(meta.issns), source);
             fill(&mut self.source_id, record.source_id, source);
+            if let Some(position) = meta.discovery.and_then(|d| d.verified_location.as_ref()) {
+                fill(
+                    &mut self.source_id,
+                    position.value.source_id.as_deref(),
+                    position.source.as_ref(),
+                );
+            }
             fill(&mut self.source_name, meta.source_name, source);
-            fill(&mut self.volume, meta.volume, source);
-            fill(&mut self.issue, meta.issue, source);
-            fill(&mut self.pages, meta.pages, source);
-            fill(&mut self.article_number, meta.article_number, source);
+            if self.compatible_imprint(record) {
+                fill(&mut self.volume, meta.volume, source);
+                fill(&mut self.issue, meta.issue, source);
+                fill(&mut self.pages, meta.pages, source);
+                fill(&mut self.article_number, meta.article_number, source);
+            }
         }
     }
 }
@@ -535,35 +650,39 @@ pub(super) fn apply_empty(
             owners: vec![(key.clone(), super::owner(db, key)?)],
         }));
     }
-    record_coverage(db, paper, key, empty)
+    record_coverage(db, paper, [key], empty)
 }
 
-/// The caller has verified the target against this Paper inside the transaction.
-/// A relation lookup belongs to its originating version, even if no record exists.
-pub(super) fn record_coverage(
+/// The caller has verified each target in this transaction. Multiple drafts
+/// can name the same formal record, even when the lookup finds no article.
+pub(super) fn record_coverage<'a>(
     db: &Connection,
     mut paper: Paper,
-    key: &Identifier,
+    versions: impl IntoIterator<Item = &'a Identifier>,
     coverage: &Coverage,
 ) -> rusqlite::Result<super::Admission> {
     use super::Admission;
-    if let Some(draft) = paper
-        .preprints
-        .iter_mut()
-        .find(|d| d.direct_identifiers.contains(key))
-    {
-        if !draft.bibliography.retain_coverage(coverage.clone()) {
-            return Ok(Admission::Reused(paper));
+    let mut changed = false;
+    for key in versions {
+        if let Some(draft) = paper
+            .preprints
+            .iter_mut()
+            .find(|d| d.direct_identifiers.contains(key))
+        {
+            if draft.bibliography.retain_coverage(coverage.clone()) {
+                draft.save(db, paper.paper_id)?;
+                if draft.primary_identity == paper.primary_identity {
+                    paper.bibliography = draft.bibliography.clone();
+                }
+                changed = true;
+            }
+        } else if paper.bibliography.retain_coverage(coverage.clone()) {
+            save(db, &paper)?;
+            changed = true;
         }
-        draft.save(db, paper.paper_id)?;
-        if draft.primary_identity == paper.primary_identity {
-            paper.bibliography = draft.bibliography.clone();
-        }
-    } else {
-        if !paper.bibliography.retain_coverage(coverage.clone()) {
-            return Ok(Admission::Reused(paper));
-        }
-        save(db, &paper)?;
+    }
+    if !changed {
+        return Ok(Admission::Reused(paper));
     }
     db.execute(
         "UPDATE papers SET revision=?1 WHERE paper_id=?2",

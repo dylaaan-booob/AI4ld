@@ -113,6 +113,12 @@ impl SourceResults {
     }
 }
 
+#[derive(Debug, Serialize)]
+pub struct SharedIssn {
+    pub issn: String,
+    pub source_ids: Vec<String>,
+}
+
 fn name_key(name: &str) -> SourceTarget {
     use unicode_normalization::UnicodeNormalization;
     let text = name.nfkc().collect::<String>();
@@ -134,7 +140,6 @@ impl SourceTarget {
             Self::Name(raw) if !raw.trim().is_empty() => Ok(Self::Name(raw.trim().to_owned())),
             Self::Name(_) => Err(provider::invalid("请输入来源名、别名或缩写")),
             Self::Issn(raw) => super::normalize_issn(raw)
-                .filter(|s| s != "0000-0000")
                 .map(Self::Issn)
                 .ok_or_else(|| provider::invalid("请提供有效的 ISSN 或 eISSN")),
             Self::Id(raw) => source_id(raw)
@@ -285,6 +290,47 @@ pub(crate) struct SourceReceipt {
 impl Library {
     pub fn source_registry(&self) -> crate::registry::SourceRegistry {
         crate::registry::SourceRegistry::new(self.path.with_file_name("openalex-sources.sqlite"))
+    }
+
+    // A later observation may omit identifiers verified earlier for this ID.
+    pub(crate) fn source_descriptions(&self, id: &str) -> Result<Vec<Source>> {
+        let Some(db) = self.reader()? else {
+            return Ok(vec![]);
+        };
+        db.prepare(
+            "SELECT description FROM source_facts WHERE source_id=?1
+                    ORDER BY observed_at DESC,fact_id DESC",
+        )
+        .and_then(|mut stmt| stmt.query_map([id], |row| decode(row, 0))?.collect())
+        .map_err(|e| self.problem(e))
+    }
+
+    pub(crate) fn shared_issns(&self, numbers: &[String]) -> Result<Vec<SharedIssn>> {
+        let mut shared = vec![];
+        let Some(db) = self.reader()? else {
+            return Ok(shared);
+        };
+        let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
+        let mut stmt = tx
+            .prepare(
+                "SELECT DISTINCT source_id FROM source_keys JOIN source_facts USING(fact_id)
+             WHERE lookup=?1 ORDER BY source_id",
+            )
+            .map_err(|e| self.problem(e))?;
+        for issn in numbers {
+            let key = encode(&SourceTarget::Issn(issn.clone())).map_err(|e| self.problem(e))?;
+            let source_ids = stmt
+                .query_map([key], |row| row.get(0))
+                .and_then(|ids| ids.collect::<rusqlite::Result<Vec<String>>>())
+                .map_err(|e| self.problem(e))?;
+            if source_ids.len() > 1 {
+                shared.push(SharedIssn {
+                    issn: issn.clone(),
+                    source_ids,
+                });
+            }
+        }
+        Ok(shared)
     }
 
     pub fn known_sources(&self, target: &SourceTarget) -> Result<Vec<SourceEvidence>> {

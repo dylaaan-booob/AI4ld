@@ -41,7 +41,7 @@ scripts/review-cli "$sha" --case rxiv_guide_configuration_and_invalid_combinatio
   --case rxiv::online_rxiv_biorxiv_interval_and_medrxiv_exact
 ```
 
-前两例离线核对命令、范围配置、真实 IPC 后台结局，以及受控区间和 Exact 写入后跨进程选入、晋升、笔记和首次公开日期。预置服务冷却验证补全交付及定向刷新失败。在线例匿名按 bioRxiv 2025-03-21 至 03-28 的 `cell_biology` 取前两行，再向 medRxiv 精查 `10.1101/2020.09.09.20191205`，核实修订和正式声明。两站共享同一主机，请串行运行。`scripts/test-offline -p ai4ld-core --lib '::rxiv'` 另核对受控分页、跨页竞争声明、修订书目、自动补全、请求共享、单订阅取消和跨重启冷却。
+前两例离线核对命令、范围配置、真实 IPC 后台结局，以及受控区间和 Exact 写入后跨进程选入、晋升、笔记和首次公开日期。删除调查后另查正式版的 Crossref 纸本及电子版号码、bioRxiv 两次修订的来源、原 UUID 和笔记。预置服务冷却验证补全交付及定向刷新失败。在线例匿名按 bioRxiv 2025-03-21 至 03-28 的 `cell_biology` 取前两行，再向 medRxiv 精查 `10.1101/2020.09.09.20191205`，核实修订和正式声明。两站共享同一主机，请串行运行。`scripts/test-offline -p ai4ld-core --lib '::rxiv'` 另核对受控分页、跨页竞争声明、修订书目、自动补全、请求共享、单订阅取消和跨重启冷却。
 
 ### arXiv 验收
 
@@ -196,6 +196,15 @@ scripts/review-cli "$sha" --case publication_pair_guide_and_targeted_refresh_are
 
 离线用例核对原生帮助与 guide。受控 Search 和 PMID EFetch 核验后，由真实 CLI 跨目录选入两篇预印本，复查共同 UUID、历史和旧 ID 改判。预置冷却仅检查定向反查的 IPC 与失败结算。在线用例匿名查询 Europe PMC 的 PPR36064、PPR97325 和 MED:31012313，再隔离后续补全，验证 ChemRxiv 两个实测 DOI 对应同一条预印本及正式论文。运行 `scripts/test-offline -p ai4ld-core --lib europe_pmc` 核对受控的正反向声明、角色冲突、核验期间所有者变更、反查覆盖及预印本书目。
 
+### PMID 和 PMCID 版本声明验收
+
+```sh
+scripts/review-cli "$sha" --case medical_version_help_distinguishes_declarations_from_reverse_discovery \
+  --case europe_pmc::offline_medical_declarations_reopen_automatic_complete_and_targeted_refresh
+```
+
+两例均离线。第一例核对帮助和 Query Guide。第二例用受控 Europe PMC core 写入含正式 PMID 和 PMCID 的预印本声明，跨目录用真实 CLI 选入、等待自动补全、补缺和定向刷新。预置服务冷却核对 IPC 交付、`service_limit`、历史回读和重选，不验证线上取回。另用 `scripts/test-offline -p ai4ld-core --lib medical_completion` 核对双向声明、晋升、覆盖、竞争身份及迟到响应。
+
 ### Europe PMC 引用验收
 
 ```sh
@@ -248,3 +257,18 @@ scripts/review-cli "$sha" --case sources::source_lookup_validates_locally_and_ca
 前三例离线。真实 IPC 通过预置 OpenAlex 冷却验证取消、独立查询失败及关联调查的失败结算。受控 Search 按名称、Source ID 和号码取得 Nature，跨进程回读、复查本机身份，删除调查后拒收迟到结果。最后一例使用匿名公开接口，按 ID 和名称查 Nature，按 1476-4687 查证并保存，再查 2698-6752。公开接口返回数量会随时间变化，单条结果只代表本次观察。
 
 `scripts/test-offline -p ai4ld-core --lib -- ::sources:: identical_source_lookups` 使用受控传输。共享号码的样本取自 [Allfold 固定提交](https://github.com/dylaaan-booob/allfold/tree/336f47f2f9a5bafd78cd9063f9954102c80ec792/resources) 中的 OpenAlex CC0 来源数据。2026-10-14 的投影同时包含 S7407053284 和 S7407061930。测试先返回两条再只返回后一条，核对限量下的竞争身份、历史和重启回读。另验标识冲突、同名异源、旧名、无号条目、不完整响应、认证头和共享请求中的独立取消。
+
+### 关注期刊与默认范围验收
+
+```sh
+scripts/review-cli "$sha" --case sources::source_preferences_are_discoverable_without_a_session_or_network \
+  --case sources::follow_selects_only_the_requested_numbers_of_a_verified_journal \
+  --case sources::follow_requires_matching_journal_evidence_and_allows_an_id_only_when_numbers_are_absent \
+  --case sources::changing_or_removing_a_journals_last_number_preserves_independent_preferences_and_evidence \
+  --case sources::shared_number_keeps_each_selected_identity_after_a_concurrent_update_or_cancellation \
+  --case sources::an_offline_number_survives_removing_a_later_selection_of_the_same_journal \
+  --case sources::keyword_providers_use_the_selected_number_at_submission_and_accept_only_usable_overrides \
+  --case sources::offline_follow_uses_verified_numbers_even_when_a_later_observation_omits_them
+```
+
+均为离线用例。用受控来源查找提供期刊、会议、同名条目、缺号和共享号码的证据。隔离 CLI 跨目录验证帮助、按号设置、选刊、并发更新、调整和取消。OpenAlex、PubMed、Europe PMC 的真实 IPC 通过预置冷却检查默认范围、临时替换、显式空列表和非空请求的 `service_limit`。最后一例以受控 Europe PMC 查询检查请求在途时取消对 Science 的关注，核对已保存的范围和候选。

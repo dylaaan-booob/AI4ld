@@ -252,6 +252,401 @@ fn online_openalex_source_nature_and_shared_issn() {
     assert_eq!(s.json(".", &["search", "candidates", id]), json!([]));
 }
 
+const NATURE_ID: &str = "S137773608";
+const SHOW: &[&str] = &["config", "sources", "show"];
+const PROJECT: &str = "Research/study/main";
+
+fn observe_source(s: &RunSandbox, session: &str, row: serde_json::Value) {
+    source_sample(
+        &s.path("Library/Application Support/AI4ld"),
+        session.parse().unwrap(),
+        SourceLookup {
+            target: SourceTarget::Id(row["id"].as_str().unwrap().into()),
+            limit: 25,
+        },
+        row.to_string().as_bytes(),
+        || {},
+    )
+    .unwrap();
+}
+
+fn nature(s: &RunSandbox, session: &str) {
+    observe_source(
+        s,
+        session,
+        json!({"id":"https://openalex.org/S137773608","display_name":"Nature","type":"journal","issn_l":"0028-0836","issn":["0028-0836","1476-4687"]}),
+    );
+}
+
+#[test]
+fn follow_selects_only_the_requested_numbers_of_a_verified_journal() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    nature(&s, session["session_id"].as_str().unwrap());
+    let selected = s.json(
+        ".",
+        &[
+            "config",
+            "sources",
+            "follow",
+            "--source-id",
+            "https://openalex.org/s137773608",
+            "--issn",
+            "14764687",
+            "1476-4687",
+        ],
+    );
+    assert_eq!(selected["issn"], json!(["1476-4687"]));
+    assert_eq!(
+        selected["journals"],
+        json!([{"source_id":NATURE_ID,"name":"Nature","issn":["1476-4687"]}])
+    );
+    assert_eq!(s.json(PROJECT, SHOW), selected);
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+fn follow_requires_matching_journal_evidence_and_allows_an_id_only_when_numbers_are_absent() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    nature(&s, id);
+    observe_source(
+        &s,
+        id,
+        json!({"id":"https://openalex.org/S2","type":"conference","display_name":"Nature","issn":["0036-8075"]}),
+    );
+    observe_source(
+        &s,
+        id,
+        json!({"id":"https://openalex.org/S3","type":"journal","display_name":"Nature","issn":null,"issn_l":null}),
+    );
+    let follow = ["config", "sources", "follow", "--source-id"];
+    for bad in [
+        &[NATURE_ID][..],
+        &[NATURE_ID, "--issn", "14764687", "0036-8075"],
+        &["S2", "--issn", "0036-8075"],
+        &["S2"],
+        &["S3", "--issn", "0028-0836"],
+        &["S4"],
+        &["W1"],
+    ] {
+        s.failure(".", &[&follow[..], bad].concat(), "config_error");
+    }
+    let selected = s.json(".", &[&follow[..], &["s3"]].concat());
+    assert_eq!(selected["issn"], json!([]));
+    assert_eq!(
+        selected["journals"],
+        json!([{"source_id":"S3","name":"Nature","issn":[]}])
+    );
+    assert_eq!(s.json(PROJECT, SHOW), selected);
+}
+
+#[test]
+fn changing_or_removing_a_journals_last_number_preserves_independent_preferences_and_evidence() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    nature(&s, id);
+    let follow = [
+        "config",
+        "sources",
+        "follow",
+        "--source-id",
+        NATURE_ID,
+        "--issn",
+    ];
+    let set = ["config", "sources", "set", "--issn"];
+    let original = s.json(
+        ".",
+        &[
+            &set[..],
+            &["0036-8075", "--conference", "s12", "--arxiv", "cs.CL"],
+        ]
+        .concat(),
+    );
+    s.json(PROJECT, &[&follow[..], &["0028-0836"]].concat());
+    let changed = s.json(".", &[&follow[..], &["1476-4687"]].concat());
+    assert_eq!(changed["issn"], json!(["0036-8075", "1476-4687"]));
+    assert_eq!(
+        changed["journals"],
+        json!([{"source_id":NATURE_ID,"name":"Nature","issn":["1476-4687"]}])
+    );
+    let both = s.json(".", &[&follow[..], &["14764687", "00280836"]].concat());
+    assert_eq!(both["issn"], json!(["0036-8075", "1476-4687", "0028-0836"]));
+    let reduced = s.json(".", &[&set[..], &["00368075", "14764687"]].concat());
+    assert_eq!(reduced, changed);
+    let removed = s.json(PROJECT, &[&set[..], &["00368075"]].concat());
+    assert_eq!(removed, original);
+    s.json(".", &["search", "session", "delete", id]);
+    let known = s.json(".", &["source", "known", "--source-id", NATURE_ID]);
+    assert_eq!(known[0]["issns"], json!(["0028-0836", "1476-4687"]));
+}
+
+#[test]
+fn shared_number_keeps_each_selected_identity_after_a_concurrent_update_or_cancellation() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    // OpenAlex Sources CC0 2026-10-14, Allfold 336f47f2.
+    observe_source(
+        &s,
+        id,
+        json!({"id":"https://openalex.org/S7407053284","display_name":"ZGD","type":"journal","issn_l":"2698-6752","issn":["2698-6752"]}),
+    );
+    let follow = |id| {
+        s.json(
+            PROJECT,
+            &[
+                "config",
+                "sources",
+                "follow",
+                "--source-id",
+                id,
+                "--issn",
+                "26986752",
+            ],
+        )
+    };
+    let unfollow = |id| s.json(".", &["config", "sources", "unfollow", "--source-id", id]);
+    let first = follow("S7407053284");
+    assert!(first.get("shared_issn").is_none());
+    observe_source(
+        &s,
+        id,
+        json!({"id":"https://openalex.org/S7407061930","display_name":"Zeitschrift für Geographiedidaktik","type":"journal","issn_l":"2198-4298","issn":["2198-4298","2698-6752"]}),
+    );
+    let warned = s.json(".", SHOW);
+    assert_eq!(
+        warned["shared_issn"],
+        json!([{"issn":"2698-6752","source_ids":["S7407053284","S7407061930"]}])
+    );
+    assert_eq!(warned["journals"], first["journals"]);
+    std::thread::scope(|threads| {
+        threads.spawn(|| follow("S7407061930"));
+        threads.spawn(|| follow("S7407053284"));
+        threads.spawn(|| {
+            s.json(
+                ".",
+                &["config", "sources", "set", "--biorxiv", "cell_biology"],
+            )
+        });
+    });
+    let both = s.json(".", SHOW);
+    assert_eq!(both["issn"], json!(["2698-6752"]));
+    assert_eq!(both["journals"].as_array().unwrap().len(), 2);
+    assert_eq!(both["biorxiv"], json!(["cell biology"]));
+    let remaining = unfollow("S7407053284");
+    assert_eq!(remaining["issn"], both["issn"]);
+    assert_eq!(remaining["journals"][0]["source_id"], "S7407061930");
+    assert_eq!(remaining["shared_issn"], warned["shared_issn"]);
+    assert_eq!(
+        unfollow("s7407061930"),
+        json!({"issn":[],"conference":[],"biorxiv":["cell biology"]})
+    );
+    assert_eq!(
+        s.json(PROJECT, &["source", "known", "--issn", "26986752"])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn an_offline_number_survives_removing_a_later_selection_of_the_same_journal() {
+    let s = RunSandbox::new();
+    let original = s.json(".", &["config", "sources", "set", "--issn", "14764687"]);
+    assert_eq!(original, json!({"issn":["1476-4687"],"conference":[]}));
+    let session = s.json(".", &["search", "session", "create"]);
+    nature(&s, session["session_id"].as_str().unwrap());
+    assert_eq!(s.json(PROJECT, SHOW), original);
+    let follow = [
+        "config",
+        "sources",
+        "follow",
+        "--source-id",
+        NATURE_ID,
+        "--issn",
+        "14764687",
+        "00280836",
+    ];
+    let selected = s.json(".", &follow);
+    assert_eq!(selected["issn"], json!(["1476-4687", "0028-0836"]));
+    let unfollow = ["config", "sources", "unfollow", "--source-id", NATURE_ID];
+    assert_eq!(s.json(PROJECT, &unfollow), original);
+    s.json(".", &follow);
+    assert_eq!(
+        s.json(".", &["config", "sources", "set", "--issn"]),
+        json!({"issn":[],"conference":[]})
+    );
+    assert_eq!(
+        s.json(PROJECT, &follow)["issn"],
+        json!(["1476-4687", "0028-0836"])
+    );
+    assert_eq!(s.json(".", &unfollow)["issn"], json!([]));
+}
+
+#[test]
+fn keyword_providers_use_the_selected_number_at_submission_and_accept_only_usable_overrides() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    nature(&s, id);
+    s.json(
+        ".",
+        &[
+            "config",
+            "sources",
+            "follow",
+            "--source-id",
+            NATURE_ID,
+            "--issn",
+            "00280836",
+        ],
+    );
+    s.failure(
+        ".",
+        &["config", "sources", "set", "--issn", "00000000"],
+        "config_error",
+    );
+    network::cool_services(&s, std::time::Duration::from_secs(3600));
+    let mut history = vec![];
+    for provider in ["openalex", "europe-pmc", "pubmed"] {
+        let base = [
+            "search",
+            "keyword",
+            id,
+            "--provider",
+            provider,
+            "--scope",
+            "journal",
+            "--search",
+            "cancer",
+        ];
+        s.failure(
+            ".",
+            &[&base[..], &["--issn", "0000-0000"]].concat(),
+            "invalid_query",
+        );
+        for (extra, expected) in [
+            (&[][..], json!(["0028-0836"])),
+            (&["--issn", "14764687"], json!(["1476-4687"])),
+            (&["--issn"], json!([])),
+        ] {
+            let args = [&base[..], extra].concat();
+            let outcome = if extra.len() == 1 {
+                let empty = s.json(".", &args);
+                assert_eq!(empty["empty_scope"], true);
+                empty
+            } else {
+                s.failure(".", &args, "search_failed")
+            };
+            history.push((outcome, expected, extra.is_empty()));
+        }
+    }
+    s.json(
+        PROJECT,
+        &["config", "sources", "unfollow", "--source-id", NATURE_ID],
+    );
+    for (outcome, expected, omitted) in history {
+        let detail = s.json(
+            PROJECT,
+            &["search", "show", outcome["search_id"].as_str().unwrap()],
+        );
+        assert_eq!(detail["query"]["issn"].is_null(), omitted);
+        assert_eq!(detail["effective_scope"]["issn"], expected);
+        if expected == json!([]) {
+            assert_eq!(detail["groups"], json!([]));
+        } else {
+            assert_eq!(
+                detail["first_problem"],
+                json!({"transport":"service_limit"})
+            );
+        }
+    }
+}
+
+#[test]
+fn offline_follow_uses_verified_numbers_even_when_a_later_observation_omits_them() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let science = "S3880285";
+    observe_source(
+        &s,
+        id,
+        json!({"id":"https://openalex.org/S3880285","type":"journal","display_name":"Science","issn_l":"0036-8075","issn":["0036-8075","0193-4511","1095-9203"]}),
+    );
+    observe_source(
+        &s,
+        id,
+        json!({"id":"https://openalex.org/S3880285","type":"journal","display_name":"Science","issn_l":null,"issn":null}),
+    );
+    let follow = ["config", "sources", "follow", "--source-id", science];
+    s.failure(".", &follow, "config_error");
+    s.json(PROJECT, &[&follow[..], &["--issn", "10959203"]].concat());
+    let done = ai4ld_core::provider::europe_pmc_keyword_sample(
+        &s.path("Library/Application Support/AI4ld"),
+        id.parse().unwrap(),
+        false,
+        || {
+            s.json(
+                ".",
+                &["config", "sources", "unfollow", "--source-id", science],
+            );
+        },
+    )
+    .unwrap();
+    assert_eq!(done.valid, 1);
+    let search = done.search_id.to_string();
+    let detail = s.json(".", &["search", "show", &search]);
+    assert_eq!(detail["effective_scope"]["issn"], json!(["1095-9203"]));
+    assert_eq!(s.json(PROJECT, SHOW)["issn"], json!([]));
+    let rows = s.json(PROJECT, &["search", "results", &search]);
+    assert!(rows[0]["candidate_id"].is_string());
+}
+
+#[test]
+fn source_preferences_are_discoverable_without_a_session_or_network() {
+    let s = RunSandbox::new();
+    let help = String::from_utf8(
+        s.cli(".", &["config", "sources", "follow", "--help"])
+            .stdout,
+    )
+    .unwrap();
+    assert!(help.contains("--source-id") && help.contains("--issn") && help.contains("缺号"));
+    let guide = s.json(".", &["search", "guide"]);
+    let lookup = guide
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "source_lookup")
+        .unwrap()
+        .to_string();
+    for term in [
+        "config sources follow",
+        "config sources unfollow",
+        "shared_issn",
+    ] {
+        assert!(lookup.contains(term), "{term}");
+    }
+    s.expect_exit(
+        ".",
+        &[
+            "config",
+            "sources",
+            "follow",
+            "--source-id",
+            NATURE_ID,
+            "--issn",
+        ],
+        2,
+    );
+    assert_eq!(s.json(".", &["search", "session", "list"]), json!([]));
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
 #[test]
 fn source_registry_local_status_and_removal_need_no_service() {
     let s = RunSandbox::new();

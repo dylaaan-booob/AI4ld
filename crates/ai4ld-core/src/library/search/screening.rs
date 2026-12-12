@@ -422,18 +422,7 @@ pub(super) fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid>
 impl Evidence {
     pub(super) fn bind_publication(&mut self, target: &Identifier) {
         match target {
-            Identifier::Pmid(value) | Identifier::Pmcid(value) => {
-                let link = library::Relation {
-                    asserted_by: None,
-                    kind: "PreprintOf".into(),
-                    namespace: if matches!(target, Identifier::Pmid(_)) {
-                        "pmid"
-                    } else {
-                        "pmcid"
-                    }
-                    .into(),
-                    target: value.clone(),
-                };
+            _ if let Some(link) = library::Relation::preprint_of(target) => {
                 if !self.relations.contains(&link) {
                     self.relations.push(link);
                 }
@@ -847,7 +836,7 @@ impl Library {
         {
             return Ok(Some(*problem));
         }
-        let Some(hit) = hit.filter(|e| {
+        let Some(mut hit) = hit.filter(|e| {
             if publisher.is_some() {
                 pmlr::confirms(&original, e)
             } else {
@@ -856,6 +845,16 @@ impl Library {
         }) else {
             return Ok(groups[0].problems.first().copied());
         };
+        if publisher.is_some() {
+            // Only the verified position belongs to this PMLR article. Work-level
+            // identifiers, bibliographic fields and coverage may describe a draft.
+            hit.discovery.verified_location = original.with_publication(|record| {
+                Some(Box::new(library::Fact {
+                    value: record.publication_source()?,
+                    source: Some(original.source.clone()),
+                }))
+            });
+        }
         let mut db = self
             .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
             .ok_or_else(|| self.missing_session(session))?;

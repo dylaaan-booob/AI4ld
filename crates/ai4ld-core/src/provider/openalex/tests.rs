@@ -10,7 +10,7 @@ async fn search(
     lib: &Library,
     session: Uuid,
     query: Query,
-    replies: &[(u16, &'static [u8])],
+    replies: &[(u16, &[u8])],
 ) -> (crate::library::search::Search, Vec<reqwest::Url>) {
     let tmp = tempfile::tempdir().unwrap();
     let (client, mut wire) = controlled(tmp.path());
@@ -106,12 +106,149 @@ async fn direct_doi_hit_adds_the_observed_work_and_bibliography_to_its_owner() {
     assert_eq!(book.abstract_text.unwrap().value, "one two one three");
     assert_eq!(book.keywords[0].value, "Term");
     assert_eq!(book.citation_counts["openalex"].count, 18);
+    let venue = serde_json::to_value(&book.publication_sources[0]).unwrap();
+    assert_eq!(venue["source"]["record_id"], "W1");
+    assert_eq!(venue["value"]["source_id"], "S1");
+    assert_eq!(venue["value"]["location"]["index"], 0);
+    assert_eq!(venue["value"]["location"]["primary"], true);
+    assert_eq!(venue["value"]["location"]["id"], "doi:10.1234/a");
+    assert_eq!(venue["value"]["version"], "publishedVersion");
+    assert_eq!(
+        venue["value"]["issns"],
+        serde_json::json!([
+            {"value":"0028-0836","role":"unspecified"},
+            {"value":"1476-4687","role":"unspecified"},
+            {"value":"0028-0836","role":"linking"}
+        ])
+    );
     assert_eq!(book.source_name.unwrap().value, "Nature");
     assert_eq!(book.issns.len(), 2);
     assert_eq!(book.source_id.unwrap().value, "S1");
     assert_eq!(book.volume.unwrap().value, "13");
     assert_eq!(book.issue.unwrap().value, "2");
     assert_eq!(book.pages.unwrap().value, "22-30");
+}
+
+#[tokio::test]
+async fn a_truncated_location_list_preserves_the_native_primary_without_inventing_an_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let mut data: serde_json::Value = serde_json::from_slice(ARTICLE).unwrap();
+    let work = &mut data["results"][0];
+    work["primary_location"] = work["locations"][0].clone();
+    work["locations"] = serde_json::json!([]);
+    let body = serde_json::to_vec(&data).unwrap();
+    search(&lib, session, query(&["W1"], &[]), &[(200, &body)]).await;
+    let id = lib.candidates(session, Default::default()).unwrap()[0].candidate_id;
+    lib.screen(session, crate::library::search::Decision::Selected, &[id])
+        .await
+        .unwrap();
+    let book = lib.get("10.1234/a").unwrap().bibliography;
+    let venue = serde_json::to_value(&book.publication_sources[0]).unwrap();
+    assert_eq!(venue["value"]["location"]["primary"], true);
+    assert_eq!(venue["value"]["location"]["id"], "doi:10.1234/a");
+    assert_eq!(venue["value"]["location"]["source_type"], "journal");
+    assert!(venue["value"]["location"]["index"].is_null());
+    assert!(book.coverage.is_empty());
+}
+
+#[tokio::test]
+async fn a_hosted_copy_is_a_discovery_clue_even_when_it_is_the_primary_location() {
+    for kind in ["article", "preprint"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let mut data: serde_json::Value = serde_json::from_slice(ARTICLE).unwrap();
+        let work = &mut data["results"][0];
+        work["type"] = serde_json::json!(kind);
+        work["locations"][0]["source"] = serde_json::json!({
+            "type":"repository","id":"https://openalex.org/S900","display_name":"Campus archive"
+        });
+        work["primary_location"] = work["locations"][0].clone();
+        lib.admit(Publication {
+            doi: Some("10.1234/a"),
+            title: Some("Original"),
+            ..Default::default()
+        })
+        .unwrap();
+        let body = &serde_json::to_vec(&data).unwrap();
+        search(&lib, session, query(&["W1"], &[]), &[(200, body)]).await;
+        let book = lib.get("10.1234/a").unwrap().bibliography;
+        assert_eq!(
+            book.discovery[0].value.openalex.as_ref().unwrap().positions[0]
+                .source_id
+                .as_deref(),
+            Some("S900")
+        );
+        assert!(book.publication_sources.is_empty());
+        assert!(book.source_name.is_none() && book.source_id.is_none() && book.volume.is_none());
+    }
+}
+
+#[tokio::test]
+async fn competing_journals_keep_their_own_imprints_even_with_a_shared_number() {
+    for shared_after in ["S7407053284", "S7407061930"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        lib.admit(Publication {
+            doi: Some("10.1234/a"),
+            title: Some("Original"),
+            ..Default::default()
+        })
+        .unwrap();
+        for (id, biblio) in [
+            ("S7407053284", serde_json::json!({"volume":"10"})),
+            ("S7407061930", serde_json::json!({"issue":"7"})),
+        ] {
+            let mut data: serde_json::Value = serde_json::from_slice(ARTICLE).unwrap();
+            let work = &mut data["results"][0];
+            work["locations"][0]["source"] = serde_json::json!({
+                "type":"journal","id":id,"display_name":"Same name","issn":["2698-6752"]
+            });
+            work["primary_location"] = work["locations"][0].clone();
+            work["biblio"] = biblio;
+            let body = serde_json::to_vec(&data).unwrap();
+            search(&lib, session, query(&["W1"], &[]), &[(200, &body)]).await;
+            if id == shared_after {
+                let lookup = Query::CrossrefExact {
+                    doi: vec!["10.1234/a".into()],
+                };
+                let shared = br#"{"status":"ok","message-type":"work","message":{
+                        "DOI":"10.1234/a","type":"journal-article","container-title":["Same name"],"ISSN":["2698-6752"],"page":"99"
+                    }}"#;
+                search(&lib, session, lookup, &[(200, shared)]).await;
+            }
+        }
+        lib.delete_session(session).unwrap();
+        let paper = lib.get("10.1234/a").unwrap();
+        assert_eq!(
+            paper.direct_identifiers,
+            [Identifier::Doi("10.1234/a".into())]
+        );
+        let b = paper.bibliography;
+        assert_eq!(b.volume.unwrap().value, "10");
+        assert!(b.issue.is_none() && b.pages.is_none());
+        let facts = serde_json::to_value(&b.publication_sources).unwrap();
+        assert_eq!(facts.as_array().unwrap().len(), 3);
+        assert_eq!(facts[0]["value"]["source_id"], "S7407053284");
+        assert_eq!(facts[0]["value"]["volume"], "10");
+        let other = facts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["value"]["source_id"] == "S7407061930")
+            .unwrap();
+        assert_eq!(other["value"]["issue"], "7");
+        assert!(
+            facts
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["value"]["pages"] == "99")
+        );
+    }
 }
 
 // Reduced from W2146292423. The DOI filter finds the repository copy too.
@@ -695,10 +832,15 @@ async fn ordinary_deposits_and_dataset_versions_never_prove_a_preprint_link() {
         "dataset",
         "conflicting_primary",
         "conflicting_secondary",
+        "platform_only",
     ] {
         let mut data: serde_json::Value = serde_json::from_slice(NUMPY).unwrap();
         let work = &mut data["results"][0];
         work["type"] = serde_json::json!(kind);
+        if kind == "platform_only" {
+            work["type"] = serde_json::json!("article");
+            work["locations"][1] = serde_json::json!({"version":"submittedVersion","doi":"10.1234/other","raw_type":"posted-content","source":{"type":"repository","is_preprint_repository":true}});
+        }
         if kind == "conflicting_secondary" {
             work["type"] = serde_json::json!("article");
             work["locations"][2] =

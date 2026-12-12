@@ -186,7 +186,29 @@ ai4ld source known --issn 0028-0836
 - `confirmed` 表示在本次精查及已知证据内可核实目标。`ambiguous` 保留共享号码的 `competing_ids`，`previously_known` 列明本机已有但本次未返回的身份。`empty` 表示本次没有命中。`incomplete` 表示响应不足以确认结论，`failed` 表示访问失败。部分成果随警告返回，未取得有效结果的失败会退出 1，已关联调查时可凭诊断中的 `search_id` 查看原因。
 - `--limit` 默认 25，可设为 1 至 100。按名称只取指定数量。按号码先检查本机名录中全部匹配或在线至多 100 条，再限制显示，上游还有记录时不能判为唯一。`total` 为所用名录或在线服务的匹配数，可能未知，`retrieved` 为取得的原始行数，`limited` 提醒显示或取得量受限。`search sources` 可分页回读全部已保存证据，原生行在前，已知的其他竞争身份在后。
 
-## 关注来源与 OpenAlex Keyword
+## 关注来源
+
+```sh
+ai4ld source lookup --source-id S137773608
+ai4ld config sources follow --source-id S137773608 --issn 0028-0836
+ai4ld config sources show
+ai4ld config sources follow --source-id S137773608 --issn 1476-4687
+ai4ld config sources unfollow --source-id S137773608
+```
+
+`follow` 按本机已核实的 OpenAlex Source ID 关注期刊。选用一个或多个该刊的 ISSN 或 eISSN，重复执行会替换该刊的选择。例如 Nature 的两个号码都已核实，第一次只选 `0028-0836`，第二次改用 `1476-4687`。只有确实缺号的期刊才可省略 `--issn`，此时只关注该刊的 ID。来源身份尚未核实、类型冲突或号码与期刊不符时，原配置保持不变。
+
+通过 `config sources show` 查看应用级设置。配置变更也返回同样的结果。
+
+- `issn` 是有序的默认期刊范围。可用 `config sources set --issn 0036-8075` 离线直接选号，无须先确定所属来源。
+- `journals` 逐刊列出 `source_id`、关注时的 `name` 和实际选用的 `issn`。直接选号不会自动分配期刊身份。先直接选了某号码，后来又在关注期刊时选用它，`also_by_number` 会标出这种重叠。
+- `shared_issn` 列出本机已知的共用号码和相关 `source_ids`。即使只关注其中一家，按号码检索也可能检出其他来源。没有这项提示并不能证明号码只属于一家。
+
+`unfollow` 取消对指定期刊的关注。其他期刊或独立的按号选择仍需的号码会保留。`config sources set` 只替换指定的完整列表，依输入顺序规范化去重，选项后不传值可清空对应列表。替换默认号码后，各刊保留仍在列表内的选择。移除某刊最后一个选用号码即取消对它的关注，原本仅按 ID 关注的缺号期刊不受影响。关注与取消都保留已核实的来源事实、文献和历史。
+
+OpenAlex、PubMed 和 Europe PMC 的期刊 Keyword 共用提交时的默认号码。`--issn` 后的列表只替换本次范围。显式空列表或空的默认范围都记为 `empty_scope: true`，不会向提供方发请求。`search show` 会保留当时的查询条件和生效范围。
+
+## OpenAlex Keyword
 
 ```sh
 ai4ld config sources set --issn 0028-0836 1476-4687 --conference S183492911
@@ -196,8 +218,6 @@ ai4ld search keyword "$session_id" --provider openalex --scope journal --issn 00
 ai4ld search keyword "$session_id" --provider openalex --scope conference --source-id S183492911 --keyword-id machine-learning
 ai4ld search keyword "$session_id" --provider openalex --scope preprint --search-exact 'machin* AND learning' --limit 10
 ```
-
-`config sources set` 只替换给出的列表。选项后不传值可清空对应列表。应用按输入顺序规范化标识并去重，校验 ISSN / eISSN 校验位和 OpenAlex Source ID 格式。配置不查询来源名录，请使用已核实的标识。名称不能代替标识。实际出版来源保存在书目中，收录和精查不会改变关注来源。
 
 | 范围 | 生效条件 |
 | --- | --- |
@@ -516,9 +536,16 @@ ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 
 有增量书目时，`show` 在 `bibliography` 中给出当前版本的有序作者、出版类型、出版来源和卷期页等信息。加上 `--abstract` 可同时读取已有摘要（`abstract_text`）。列表不含书目详情和摘要。
 
-`source_name`、`issn` 和 `source_id` 表示实际出版来源。字段的 `source` 与题名的 `title_source` 记录证据提供方、来源记录号和观测时间（`observed_at`，Unix 毫秒）。引用数 `citation_counts` 按提供方分别保留较新观测，数值可以下降。`coverage` 只记录对具体目标和用途的可靠命中（`matched`）或确认无结果（`empty`）。缺少记录时不能推断查无结果。CLI 查询只读取本地证据。
+`bibliography.publication_sources` 逐条列出当前出版记录的来源依据。晋升后，这里只列正式版，各条预印本的依据仍在 `preprints[].bibliography.publication_sources` 中。删除原调查后可照常读取。
 
-同一出版来源的多个 ISSN 见 `issns`。`discovery` 按观测保留提供方的原始类型、版本、参考条目、未能完整解析的作者和链接线索。`gaps` 标明不完整的字段。`locations` 中的 `field` 和从 0 开始的 `index` 标识原位置，`target` 和 `version` 标明指向的记录和已知版本。PDF 和落地页链接只表示发现线索，不能证明已取得正文。
+- 每项的 `source` 记录提供方、原生记录号和观测时间（`observed_at`，Unix 毫秒）。`value` 给出来源类型 `kind`、名称、已知的 OpenAlex `source_id`、版本或修订 `version`，以及这次观测的卷、期、页码和文章号。期刊、会议、预印本平台及其他来源分别标为 `journal`、`conference`、`preprint_platform` 和 `other`。
+- `value.issns[]` 按号码及其角色保存。纸本为 `print`，电子版为 `electronic`，ISSN-L 为 `linking`，载体未明为 `unspecified`。同号可兼有多种角色。[OpenAlex 的号码列表和 ISSN-L](https://help.openalex.org/data/sources/attributes/) 分别记录，不按列表顺序分配载体。[PubMed EFetch](https://dtd.nlm.nih.gov/ncbi/pubmed/doc/out/250101/el-ISSN.html) 按 `IssnType` 和 `ISSNLinking` 区分。
+- OpenAlex 位置见 `value.location`，其中 `index` 从 0 开始，`primary` 表示是否为主位置。若主位置未在返回的数组中找到，`index` 为 `null`。普通托管副本仅保留在发现线索中。PMLR 核实会议文章时，出版方事实与 OpenAlex 会议位置各自保留提供方和原生标识。Work 上另一预印本的 DOI 仍归该预印本。
+- `bibliography` 中的 `source_name`、`issn`、`issns`、`source_id` 和卷期页是当前书目采用的字段。存在竞争来源时，请逐项核对 `publication_sources`。共享号码不能消除来源冲突，不相容的卷期页不会拼到一起。
+
+字段的 `source` 与题名的 `title_source` 标明各自依据。引用数 `citation_counts` 按提供方分别保留较新观测，数值可以下降。`coverage` 只记录对具体目标和用途的可靠命中（`matched`）或确认无结果（`empty`）。缺少记录时不能推断查无结果。CLI 查询只读取本地证据。
+
+`discovery` 按观测保留提供方的原始类型、版本、参考条目、未能完整解析的作者和链接线索。`gaps` 标明不完整的字段。`locations` 中的 `field` 和从 0 开始的 `index` 标识原位置，`target` 和 `version` 标明指向的记录和已知版本。PDF 和落地页链接只表示发现线索，不能证明已取得正文。
 
 `show` 的 `timeline` 根据已保存的事件计算两个日期。没有合格证据的日期为 `null`。
 
@@ -588,6 +615,10 @@ ai4ld completion wait "$completion_id"
 ai4ld completion cancel "$completion_id"
 ```
 
+已收录的预印本用 `PreprintOf` 或 `Preprint of` 明确指出正式 PMID 或 PMCID 时，补全分别通过 PubMed EFetch 或 Europe PMC 的 PMC 来源键查证。正式版用 `PreprintIn` 或 `Preprint in` 指出预印本 PMID 时，补全也会用 EFetch 查证。普通关联编号、推测性匹配、引用和相似性关系不会触发这类补查。声明本身不授予标识。确认目标自身标识、出版角色和归属后，才晋升或补入预印本。Europe PMC 将几个目标分列在没有共同标识的声明里时，需要同一正式记录的自身标识分别印证每组声明。遇到竞争声明、角色冲突或多个 UUID 时，查看 `attempts[].problem` 中的冲突依据。
+
+即使目标尚未绑定，也可以用 `library refresh "$paper_id" --pubmed-pmid 123 --wait` 或 `library refresh "$paper_id" --europe-pmc PMC:PMC456 --wait` 重查适用的声明。`attempts[].target.version` 标明发起查证的记录，查实的书目和命中覆盖归返回的出版记录。多条预印本共同声明一个正式 PMCID 时，确认查无的覆盖分别归各条声明记录。EFetch 未返回所查 PMID 时仍保留缺口，可用 `library complete "$paper_id" --wait` 补查。内部补查不会增改原调查结果。
+
 Europe PMC 对已确认的正式 PMID 查询 MED core，按明确声明查证 PPR。反查的 `reverse` 覆盖归正式记录和该 PMID，预印本的书目及 `core` 覆盖归预印本自身。确认零命中只关闭所查用途的缺口。缺少可用关系字段时反查为 `partial` 并报告 `missing_relation_fields`，失败或不完整的刷新仍保留旧覆盖。已关联预印本时默认不穷尽反查，仍可执行 `library refresh "$paper_id" --europe-pmc-reverse 31012313 --wait`。
 
 Europe PMC 按来源键补全。已取回的完整 PPR core 满足对应键的查证，新增兄弟键另行补查。OpenAlex 的 PMCID 线索须有同一出版记录的 DOI 等独立标识可核对，查得的记录交叉核对一致才可补入身份。单独执行 `library refresh "$paper_id" --europe-pmc MED:31452104 --wait` 可强制重查适用键。失败时保留原有可靠覆盖和其他已核实成果。
@@ -619,10 +650,10 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 | `--biorxiv`、`--medrxiv` | 按已确认或有可靠线索的平台刷新预印本自身 DOI 的全部修订 |
 | `--arxiv` | arXiv 裸号刷新最新版，附 `vN` 重查已有对应精查覆盖的修订 |
 | `--pubmed-doi` | 查证符合条件或曾经查证的期刊正式 DOI |
-| `--pubmed-pmid` | EFetch 已确认的 PMID 或有独立核对依据的 Work 线索 |
+| `--pubmed-pmid` | EFetch 已确认的 PMID、版本声明中的正式版或预印本 PMID、具备独立核对依据的 Work 线索 |
 | `--pubmed-summary` | 按已确认的 PMID 刷新 ESummary |
 | `--europe-pmc-reverse` | 按已确认的正式 PMID 反查预印本 |
-| `--europe-pmc` | 按已知来源键或具备独立核对依据的 PMC 线索刷新 Europe PMC core |
+| `--europe-pmc` | 按已知来源键、版本声明中的正式 PMCID 或具备独立核对依据的 PMC 线索刷新 Europe PMC core |
 | `--pmlr` | PMLR 按已确认的文章键或规范文章 URL 精查 |
 
 普通读取、修改笔记和重启均不发起补全。每批写入时重新核实原 UUID 和记录归属。指定刷新只强制查询所选目标，执行期间新增的适用目标按补缺规则继续处理。已删除的文献即使以相同 DOI 重新收录，也不会接收原补全的迟到证据。内部查证不会在调查中新增 Search。

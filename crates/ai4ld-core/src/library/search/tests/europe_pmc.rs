@@ -141,6 +141,15 @@ async fn journal_core_keeps_medical_topics_and_native_links() {
     assert_eq!(b.keywords[0].value, "genomics");
     assert_eq!(b.subjects[0].value, "Science");
     assert_eq!(b.issns.len(), 2);
+    let venue = serde_json::to_value(&b.publication_sources[0]).unwrap();
+    assert_eq!(venue["source"]["record_id"], "MED:21");
+    assert_eq!(
+        venue["value"]["issns"],
+        json!([
+            {"value":"0036-8075","role":"print"},
+            {"value":"1095-9203","role":"electronic"}
+        ])
+    );
     assert_eq!(b.volume.as_ref().unwrap().value, "1");
     assert_eq!(b.pages.as_ref().unwrap().value, "33-42");
     assert_eq!(
@@ -2073,3 +2082,5 @@ async fn a_ppr_peer_alone_cannot_prove_a_med_record_is_formal() {
     assert_eq!(lib.get("PPR:PPR1").unwrap().paper_id, paper);
     assert_eq!(lib.candidates(s, Page::default()).unwrap().len(), 2);
 }
+
+mod medical_completion;
