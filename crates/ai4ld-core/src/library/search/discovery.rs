@@ -50,16 +50,7 @@ impl Library {
         let mut result = self
             .verify_while_open(summary.session_id, async {
                 match lookup.fetch(self, client, wait).await {
-                    Err(error) => {
-                        let problem = match error.kind {
-                            ErrorKind::UnsupportedRegistryFormat => {
-                                pages::Problem::UnsupportedRegistryFormat
-                            }
-                            ErrorKind::InvalidRegistry => pages::Problem::InvalidRegistry,
-                            _ => pages::Problem::Transport(crate::provider::Failure::LocalResource),
-                        };
-                        Ok(SourceResults::registry_failure(problem))
-                    }
+                    Err(error) => Ok(SourceResults::registry_error(error)),
                     result => result,
                 }
             })

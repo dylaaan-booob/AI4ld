@@ -86,6 +86,9 @@ struct RefreshArgs {
     /// 用 OpenAlex 按 DOI 查 Work
     #[arg(long,num_args=1..,value_name="DOI")]
     openalex_doi: Vec<String>,
+    /// 按出版记录的 ISSN 或 eISSN 重新查证 OpenAlex 来源，优先查本机名录
+    #[arg(long,num_args=1..,value_name="ISSN")]
+    source_issn: Vec<String>,
     /// 用 PubMed 核实正式出版记录自身的 DOI
     #[arg(long,num_args=1..,value_name="DOI")]
     pubmed_doi: Vec<String>,
@@ -123,7 +126,7 @@ struct RefreshArgs {
 
 #[derive(Subcommand)]
 enum Library {
-    /// 查证当前缺少可靠覆盖的目标，默认在接管后返回
+    /// 查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
     Complete {
         paper_id: uuid::Uuid,
         /// 同次等待补全结局
@@ -308,6 +311,7 @@ fn main() -> ExitCode {
                         doi,
                         reverse,
                         openalex_doi,
+                        source_issn,
                         pubmed_doi,
                         pubmed_pmid,
                         pubmed_summary,
@@ -327,6 +331,7 @@ fn main() -> ExitCode {
                                 doi,
                                 reverse,
                                 openalex_doi,
+                                source_issn: source_issn.into(),
                                 pubmed_doi: pubmed_doi.into(),
                                 pubmed_pmid: pubmed_pmid.into(),
                                 pubmed_summary: pubmed_summary.into(),

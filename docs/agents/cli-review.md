@@ -258,6 +258,20 @@ scripts/review-cli "$sha" --case sources::source_lookup_validates_locally_and_ca
 
 `scripts/test-offline -p ai4ld-core --lib -- ::sources:: identical_source_lookups` 使用受控传输。共享号码的样本取自 [Allfold 固定提交](https://github.com/dylaaan-booob/allfold/tree/336f47f2f9a5bafd78cd9063f9954102c80ec792/resources) 中的 OpenAlex CC0 来源数据。2026-10-14 的投影同时包含 S7407053284 和 S7407061930。测试先返回两条再只返回后一条，核对限量下的竞争身份、历史和重启回读。另验标识冲突、同名异源、旧名、无号条目、不完整响应、认证头和共享请求中的独立取消。
 
+### 出版来源补全验收
+
+```sh
+scripts/review-cli "$sha" --case sources::source_completion_reopens_known_proofs_and_refreshes_only_the_selected_number
+```
+
+此例用受控来源查证和 Crossref 记录建立调查，再通过真实 CLI 选入。用 IPC 验证自动查证的交付、两个号码各自的覆盖、删除调查后的跨目录回读、补缺和定向刷新。按[名录构建说明](../../tools/registry/README.md)准备 2026-10-14 版并设置 `OPENALEX_REGISTRY` 后，还可运行
+
+```sh
+scripts/review-cli "$sha" --case sources::rebuilt_registry_completes_both_nature_numbers_via_ipc
+```
+
+第二例由受控传输安装完整制品，核对 Nature 的 0028-0836 和 1476-4687 均归 S137773608。两例都用服务冷却检查移除名录后定向刷新的 `service_limit` 和已有覆盖，不访问外部服务。运行 `scripts/test-offline -p ai4ld-core --lib -- completion::tests::source verified_positions_compete` 检查实际按号请求、空结果和不完整响应、竞争身份、类型冲突、新增号码、名录损坏、共享请求的取消和删除重收录。
+
 ### 关注期刊与默认范围验收
 
 ```sh

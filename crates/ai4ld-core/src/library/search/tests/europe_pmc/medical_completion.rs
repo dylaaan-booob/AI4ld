@@ -426,6 +426,8 @@ async fn separate_medical_declarations_require_one_article_to_confirm_the_whole_
             (200, verified.as_bytes()),
             (404, b"Resource not found."),
             (200, OA_EMPTY),
+            (200, OA_EMPTY),
+            (200, OA_EMPTY),
         ],
     )
     .await;
@@ -435,4 +437,20 @@ async fn separate_medical_declarations_require_one_article_to_confirm_the_whole_
     assert_eq!(promoted.paper_id, id);
     assert_eq!(promoted.preprints[0].published_ids.len(), 2);
     assert_eq!(promoted.title, "Testing markers");
+    assert_eq!(
+        ok.attempts
+            .iter()
+            .filter(
+                |a| a.target.purpose == "source" && a.target.version == promoted.primary_identity
+            )
+            .count(),
+        2
+    );
+    assert!(
+        promoted.preprints[0]
+            .bibliography
+            .coverage
+            .iter()
+            .all(|c| c.lookup.purpose != "source")
+    );
 }

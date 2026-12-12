@@ -143,14 +143,22 @@ CREATE TABLE IF NOT EXISTS source_facts (
     fact_id INTEGER PRIMARY KEY,
     source_id TEXT NOT NULL,
     description TEXT NOT NULL,
+    record_id TEXT NOT NULL,
     observed_at INTEGER NOT NULL,
     registry_release TEXT NOT NULL,
-    UNIQUE(source_id, description, registry_release)
+    UNIQUE(source_id, description, registry_release, record_id)
 );
 CREATE TABLE IF NOT EXISTS source_keys (
     lookup TEXT NOT NULL,
     fact_id INTEGER NOT NULL REFERENCES source_facts(fact_id),
     PRIMARY KEY(lookup,fact_id)
+);
+
+-- A Source ID or a partial list does not prove that the number was checked.
+CREATE TABLE IF NOT EXISTS source_checks (
+    issn TEXT PRIMARY KEY NOT NULL,
+    observed_at INTEGER NOT NULL,
+    receipt TEXT NOT NULL
 );
 
 -- Non-bibliographic rows have no link to screening or the Library.

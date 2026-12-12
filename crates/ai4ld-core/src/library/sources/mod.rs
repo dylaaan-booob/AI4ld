@@ -9,7 +9,7 @@ use crate::{
     provider::{self, Coordinator, Wait, pages::Problem},
     registry::RegistryQuery,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
@@ -56,6 +56,7 @@ pub struct SourceEvidence {
 pub enum SourceRoute {
     Online,
     Registry,
+    Known,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -94,7 +95,15 @@ pub struct SourceResults {
 }
 
 impl SourceResults {
-    pub(crate) fn registry_failure(problem: Problem) -> Self {
+    pub(super) fn registry_error(error: crate::Error) -> Self {
+        Self::registry_failure(match error.kind {
+            crate::ErrorKind::UnsupportedRegistryFormat => Problem::UnsupportedRegistryFormat,
+            crate::ErrorKind::InvalidRegistry => Problem::InvalidRegistry,
+            _ => Problem::Transport(provider::Failure::LocalResource),
+        })
+    }
+
+    fn registry_failure(problem: Problem) -> Self {
         Self {
             report: SourceReport {
                 status: SourceStatus::Failed,
@@ -211,6 +220,16 @@ impl SourceLookup {
         client: &Coordinator,
         wait: Wait,
     ) -> Result<SourceResults> {
+        self.fetch_with_evidence(library, client, wait, None).await
+    }
+
+    pub(super) async fn fetch_with_evidence(
+        &self,
+        library: &Library,
+        client: &Coordinator,
+        wait: Wait,
+        reuse: Option<&Connection>,
+    ) -> Result<SourceResults> {
         let release = match self.local(library)? {
             Some(local) if wait.cancel.is_cancelled() => {
                 let mut result = SourceResults::registry_failure(Problem::Transport(
@@ -223,6 +242,44 @@ impl SourceLookup {
             Some(miss) => miss.report.registry_release,
             None => None,
         };
+        if let (Some(db), SourceTarget::Issn(issn)) = (reuse, &self.target)
+            && !wait.cancel.is_cancelled()
+            && let Some(mut receipt) = db
+                .query_row(
+                    "SELECT receipt FROM source_checks WHERE issn=?1",
+                    [issn],
+                    |row| decode::<SourceReceipt>(row, 0),
+                )
+                .optional()
+                .map_err(|e| library.problem(e))?
+        {
+            receipt.report.route = SourceRoute::Known;
+            receipt.report.limited = false;
+            return library.read_sources(receipt);
+        }
+        if let Some(db) = reuse
+            && !wait.cancel.is_cancelled()
+        {
+            let facts = known(db, &self.target).map_err(|e| library.problem(e))?;
+            if facts.len() > 1 {
+                let sources: Vec<_> = facts.into_iter().map(|(_, item)| item).collect();
+                return Ok(SourceResults {
+                    report: SourceReport {
+                        route: SourceRoute::Known,
+                        status: SourceStatus::Ambiguous,
+                        registry_release: release,
+                        problems: vec![],
+                        total: None,
+                        retrieved: sources.len() as u64,
+                        observed_at: super::search::now(),
+                        limited: false,
+                        competing_ids: vec![],
+                        previously_known: vec![],
+                    },
+                    sources,
+                });
+            }
+        }
         let mut results =
             provider::openalex::fetch_sources(&self.target, self.limit, client, wait).await;
         results.report.registry_release = release;
@@ -230,12 +287,56 @@ impl SourceLookup {
     }
 }
 
+/// Only a publication position already accepted for this record is eligible.
+/// A Work can confirm a source ID and its numbers, never uniqueness by ISSN.
+pub(super) fn remember_position(
+    db: &Connection,
+    venue: &super::PublicationSource,
+    observation: Option<&Observation>,
+) -> rusqlite::Result<()> {
+    let (Some(observation), Some(id), Some(kind)) = (
+        observation.filter(|o| o.provider == "openalex"),
+        venue.source_id.as_ref(),
+        venue.location.as_ref().and_then(|p| p.source_type.as_ref()),
+    ) else {
+        return Ok(());
+    };
+    let mut issns = vec![];
+    let mut issn_l = None;
+    for number in &venue.issns {
+        if number.role == super::IssnRole::Linking {
+            issn_l = Some(number.value.clone());
+        }
+        if !issns.contains(&number.value) {
+            issns.push(number.value.clone());
+        }
+    }
+    remember(
+        db,
+        &SourceEvidence {
+            observation: observation.clone(),
+            registry_release: None,
+            source: Source {
+                id: id.clone(),
+                kind: kind.clone(),
+                name: venue.name.clone().unwrap_or_default(),
+                issns,
+                issn_l,
+                publisher: None,
+                aliases: vec![],
+                abbreviation: None,
+            },
+        },
+    )?;
+    Ok(())
+}
+
 fn remember(db: &Connection, item: &SourceEvidence) -> rusqlite::Result<i64> {
     let fact: i64 = db.query_row(
-        "INSERT INTO source_facts(source_id,description,observed_at,registry_release) VALUES (?1,?2,?3,?4)
-         ON CONFLICT(source_id,description,registry_release) DO UPDATE SET observed_at=max(excluded.observed_at,observed_at)
+        "INSERT INTO source_facts(source_id,description,observed_at,registry_release,record_id) VALUES (?1,?2,?3,?4,?5)
+         ON CONFLICT(source_id,description,registry_release,record_id) DO UPDATE SET observed_at=max(excluded.observed_at,observed_at)
          RETURNING fact_id",
-        params![item.source.id, encode(&item.source)?, item.observation.observed_at as i64, item.registry_release.as_deref().unwrap_or_default()],
+        params![item.source.id, encode(&item.source)?, item.observation.observed_at as i64, item.registry_release.as_deref().unwrap_or_default(), item.observation.record_id],
         |row| row.get(0),
     )?;
     let src = &item.source;
@@ -244,7 +345,11 @@ fn remember(db: &Connection, item: &SourceEvidence) -> rusqlite::Result<i64> {
         .chain(&src.abbreviation);
     for key in std::iter::once(SourceTarget::Id(src.id.clone()))
         .chain(src.issns.iter().cloned().map(SourceTarget::Issn))
-        .chain(names.map(|name| name_key(name)))
+        .chain(
+            names
+                .filter(|name| !name.is_empty())
+                .map(|name| name_key(name)),
+        )
     {
         db.execute(
             "INSERT OR IGNORE INTO source_keys(lookup,fact_id) VALUES(?1,?2)",
@@ -254,9 +359,22 @@ fn remember(db: &Connection, item: &SourceEvidence) -> rusqlite::Result<i64> {
     Ok(fact)
 }
 
+// The latest display record alone cannot rule out a conflicting source type.
+pub(super) fn identities(
+    db: &Connection,
+    target: &SourceTarget,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    db.prepare(
+        "SELECT DISTINCT source_id, json_extract(description, '$.kind')
+         FROM source_facts WHERE source_id IN (
+            SELECT f.source_id FROM source_keys k JOIN source_facts f USING(fact_id) WHERE k.lookup=?1
+         )",
+    )?.query_map([encode(target)?], |row| Ok((row.get(0)?,row.get(1)?)))?.collect()
+}
+
 fn known(db: &Connection, target: &SourceTarget) -> rusqlite::Result<Vec<(i64, SourceEvidence)>> {
     let mut stmt = db.prepare(
-        "SELECT description,observed_at,source_id,fact_id,NULLIF(registry_release,'') FROM
+        "SELECT description,observed_at,record_id,fact_id,NULLIF(registry_release,'') FROM
           (SELECT f.*, row_number() OVER(PARTITION BY source_id ORDER BY observed_at DESC,fact_id DESC) AS rank
            FROM source_keys k JOIN source_facts f USING(fact_id) WHERE k.lookup=?1)
          WHERE rank=1 ORDER BY source_id",
@@ -362,15 +480,15 @@ impl Library {
                 .reader()?
                 .ok_or_else(|| self.problem("出版来源不存在"))?;
             let mut stmt = db
-                .prepare("SELECT description,NULLIF(registry_release,'') FROM source_facts WHERE fact_id=?1")
+                .prepare("SELECT description,NULLIF(registry_release,''),record_id FROM source_facts WHERE fact_id=?1")
                 .map_err(|e| self.problem(e))?;
             for (id, observed_at) in receipt.facts {
-                let (source, registry_release): (Source, Option<String>) = stmt
-                    .query_row([id], |r| Ok((decode(r, 0)?, r.get(1)?)))
+                let (source, registry_release, record_id): (Source, Option<String>, String) = stmt
+                    .query_row([id], |r| Ok((decode(r, 0)?, r.get(1)?, r.get(2)?)))
                     .map_err(|e| self.problem(e))?;
                 let observation = Observation {
                     provider: "openalex".into(),
-                    record_id: source.id.clone(),
+                    record_id,
                     observed_at,
                 };
                 sources.push(SourceEvidence {
@@ -464,6 +582,22 @@ impl Library {
                     }
                 }
             }
+        }
+        if let SourceTarget::Issn(issn) = target
+            && results.report.route != SourceRoute::Known
+            && results.report.status == SourceStatus::Confirmed
+        {
+            let time = results.report.observed_at;
+            let receipt = SourceReceipt {
+                report: results.report.clone(),
+                facts: vec![(ids[0], time)],
+            };
+            tx.execute(
+                "INSERT INTO source_checks VALUES(?1,?2,?3)
+                 ON CONFLICT(issn) DO UPDATE SET observed_at=excluded.observed_at,receipt=excluded.receipt
+                 WHERE excluded.observed_at >= observed_at",
+                params![issn, time as i64, encode(&receipt).map_err(|e|self.problem(e))?],
+            ).map_err(|e| self.problem(e))?;
         }
         results.report.limited |= results.sources.len() > lookup.limit;
         Ok(ids)

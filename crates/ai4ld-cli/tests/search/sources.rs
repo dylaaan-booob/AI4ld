@@ -888,3 +888,124 @@ fn rebuilt_source_registry_cli_uses_real_aliases_numbers_and_the_recorded_snapsh
         "Nature"
     );
 }
+
+#[test]
+fn source_completion_reopens_known_proofs_and_refreshes_only_the_selected_number() {
+    check_source_completion(None)
+}
+
+#[test]
+#[ignore = "requires the rebuilt CC0 2026-10-14 database in OPENALEX_REGISTRY"]
+fn rebuilt_registry_completes_both_nature_numbers_via_ipc() {
+    let path = std::path::PathBuf::from(std::env::var_os("OPENALEX_REGISTRY").unwrap());
+    check_source_completion(Some(&path))
+}
+
+fn check_source_completion(rebuilt: Option<&std::path::Path>) {
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let project = "Research/study/main";
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let uid = id.parse().unwrap();
+    let route = if rebuilt.is_some() {
+        ai4ld_core::provider::registry_sample(&app, rebuilt);
+        "registry"
+    } else {
+        for number in ["0028-0836", "1476-4687"] {
+            source_sample(&app,uid,SourceLookup {target:SourceTarget::Issn(number.into()),limit:1},
+                br#"{"meta":{"count":1},"results":[{"id":"S137773608","display_name":"Nature","type":"journal","issn":["0028-0836","1476-4687"]}]}"#,
+                ||{}).unwrap();
+        }
+        "known"
+    };
+    ai4ld_core::provider::crossref_sample(&app, uid);
+    network::cool_services(&s, std::time::Duration::from_secs(3600));
+    let before = s.json(".", &["search", "history", id]);
+    let candidates = s.json(project, &["search", "candidates", id]);
+    let candidate = candidates[0]["candidate_id"].as_str().unwrap();
+    let selected = s.json(project, &["search", "select", id, candidate]);
+    let paper = selected[0]["paper_id"].as_str().unwrap();
+    assert_eq!(selected[0]["delivery"], "accepted");
+    let cid = selected[0]["completion_id"].as_str().unwrap();
+    let done = s.json(".", &["completion", "wait", cid]);
+    assert_eq!(done["state"], "partial", "{done}");
+    let mut verified = vec![];
+    for a in done["attempts"].as_array().unwrap() {
+        if a["target"]["purpose"] == "source" {
+            assert_eq!(a["status"], "matched");
+            assert_eq!(a["target"]["provider"], "openalex");
+            assert_eq!(a["source_lookup"]["route"], route);
+            assert_eq!(a["source_lookup"]["sources"][0]["id"], "S137773608");
+            if rebuilt.is_some() {
+                assert_eq!(a["source_lookup"]["registry_release"], "2026-10-14");
+            }
+            verified.push(a["target"]["key"]["issn"].as_str().unwrap());
+        } else {
+            assert_eq!(
+                a["problem"],
+                json!({"provider":{"transport":"service_limit"}})
+            );
+        }
+    }
+    verified.sort();
+    assert_eq!(verified, ["0028-0836", "1476-4687"]);
+    assert_eq!(s.json(project, &["search", "history", id]), before);
+    assert!(s.json(".", &["search", "select", id, candidate])[0]["completion_id"].is_null());
+    s.json(project, &["search", "session", "delete", id]);
+    s.json(".", &["source", "registry", "remove"]);
+    s.wait_for_exit();
+    let book = &s.json(project, &["library", "show", paper])["bibliography"];
+    assert_eq!(book["source_attribution"]["source_id"], "S137773608");
+    assert_eq!(s.json(".", &["completion", "status", cid]), done);
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+    let next = s.json(project, &["library", "complete", paper, "--wait"]);
+    assert_cooled_completion(&next);
+    assert!(
+        next["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["target"]["purpose"] != "source")
+    );
+    for invalid in ["bogus", "2698-6752"] {
+        s.failure(
+            ".",
+            &["library", "refresh", paper, "--source-issn", invalid],
+            "invalid_query",
+        );
+    }
+    let refresh = s.json(
+        ".",
+        &[
+            "library",
+            "refresh",
+            paper,
+            "--source-issn",
+            "14764687",
+            "--wait",
+        ],
+    );
+    assert_cooled_completion(&refresh);
+    assert_eq!(refresh["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        refresh["attempts"][0]["target"]["key"],
+        json!({"issn":"1476-4687"})
+    );
+    assert_eq!(
+        s.json(project, &["library", "show", paper])["bibliography"],
+        *book
+    );
+    assert!(
+        s.json(project, &["search", "guide"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "source_lookup"
+                && r["completion"].as_str().unwrap().contains("--source-issn"))
+    );
+    assert!(
+        String::from_utf8_lossy(&s.cli(".", &["library", "refresh", "--help"]).stdout)
+            .contains("--source-issn")
+    );
+}
