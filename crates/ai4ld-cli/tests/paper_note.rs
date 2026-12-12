@@ -349,3 +349,148 @@ exec git "$@"
     assert_eq!(next["status"], "needs_review");
     assert_eq!(next["current"]["markdown"], "第三人的修改");
 }
+
+#[test]
+fn global_delete_requires_the_reviewed_uuid_and_keeps_project_history() {
+    let s = Sandbox::new();
+    let id = admit(&s, "10.1234/abc");
+    let other = admit(&s, "10.1234/other");
+    let cwd = "Research/A/main";
+    s.json(".", &["project", "create", "A"]);
+    fs::write(s.path(cwd).join("WORKSPACE.md"), &id).unwrap();
+    s.git(cwd, &["commit", "-am", "记录文献 UUID"]);
+    let revision = s.git(cwd, &["rev-parse", "HEAD"]);
+    let preview = s.json(cwd, &["library", "delete-preview", &id]);
+    assert_eq!(preview["paper_id"], id);
+    assert_eq!(preview["title"], "边界条件");
+    assert_eq!(preview["primary_identity"], json!({"doi":"10.1234/abc"}));
+    assert_eq!(preview["has_note"], false);
+    for effect in ["全局", "永久删除", "身份", "证据", "共享笔记", "引用"] {
+        assert!(preview["impact"].as_str().unwrap().contains(effect));
+    }
+    let version = preview["revision"].as_str().unwrap();
+    s.expect_exit(".", &["library", "delete", &id], 2);
+    s.expect_exit(
+        ".",
+        &[
+            "library",
+            "delete",
+            "10.1234/abc",
+            "--authorized-revision",
+            version,
+        ],
+        2,
+    );
+    let delete = ["library", "delete", &id, "--authorized-revision", version];
+    s.failure(
+        ".",
+        &[
+            "-C",
+            "absent",
+            "library",
+            "delete",
+            &id,
+            "--authorized-revision",
+            version,
+        ],
+        "invalid_directory",
+    );
+    s.json(cwd, &["project", "unregister"]);
+    assert_eq!(s.json(".", &["library", "show", &id])["paper_id"], id);
+    // The sandbox simulates the host having obtained explicit authorization.
+    assert_eq!(
+        s.json(".", &delete),
+        json!({"paper_id":id,"status":"deleted"})
+    );
+    s.failure(".", &delete, "paper_not_found");
+    s.failure(".", &["library", "show", &id], "paper_not_found");
+    s.failure(".", &["library", "show", "10.1234/abc"], "paper_not_found");
+    s.failure(".", &["library", "delete-preview", &id], "paper_not_found");
+    assert_eq!(s.json(".", &["library", "show", &other])["paper_id"], other);
+    assert_eq!(s.git(cwd, &["rev-parse", "HEAD"]), revision);
+    assert_eq!(s.git(cwd, &["status", "--porcelain"]), "");
+    assert_eq!(
+        fs::read_to_string(s.path(cwd).join("WORKSPACE.md")).unwrap(),
+        id
+    );
+}
+
+#[test]
+fn a_later_note_write_requires_authorization_again_even_if_text_was_restored() {
+    let s = Sandbox::new();
+    let id = admit(&s, "10.1234/abc");
+    let read = ["library", "note", "read", &id, "--base"];
+    let empty = s.json(".", &read);
+    let review = s.json(".", &["library", "delete-preview", &id]);
+    let delete = [
+        "library",
+        "delete",
+        &id,
+        "--authorized-revision",
+        review["revision"].as_str().unwrap(),
+    ];
+    for text in ["新证据", ""] {
+        submit(&s, &id, &s.json(".", &read), text);
+        let out = s.expect_exit(".", &delete, 4);
+        let diagnostic: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "user_intervention_required");
+        assert_eq!(diagnostic["cause"], id);
+        assert!(diagnostic["message"].as_str().unwrap().contains("授权"));
+        assert_eq!(s.json(".", &read)["markdown"], text);
+    }
+    assert_eq!(s.json(".", &read), empty);
+}
+
+#[test]
+fn deletion_during_merge_prevents_reviewed_candidates_from_recreating_the_note() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let s = Sandbox::new();
+    let id = admit(&s, "10.1234/abc");
+    let read = ["library", "note", "read", &id, "--base"];
+    submit(&s, &id, &s.json(".", &read), "甲\n\n乙");
+    let base = s.json(".", &read);
+    submit(&s, &id, &base, "甲改\n\n乙");
+    let preview = s.json(".", &["library", "delete-preview", &id]);
+    assert_eq!(preview["has_note"], true);
+    fs::write(s.path("draft.md"), "甲\n\n乙改").unwrap();
+
+    // Simulate the authorized host deleting the paper before system Git returns.
+    let wrapper = s.path("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -e
+export PATH="$SYSTEM_PATH"
+"$CLI" -C "$HOME" library delete "$PAPER" --authorized-revision "$REVISION" > "$HOME/deleted"
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = s
+        .command(env!("CARGO_BIN_EXE_ai4ld"), ".")
+        .env("PATH", s.path(""))
+        .env("SYSTEM_PATH", std::env::var_os("PATH").unwrap())
+        .env("CLI", env!("CARGO_BIN_EXE_ai4ld"))
+        .env("PAPER", &id)
+        .env("REVISION", preview["revision"].as_str().unwrap())
+        .args(save_args(&id))
+        .output()
+        .unwrap();
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let review: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(review["status"], "needs_review");
+    assert_eq!(review["candidate"], "甲改\n\n乙改");
+    fs::write(s.path("base.json"), review["current"].to_string()).unwrap();
+    fs::write(s.path("draft.md"), review["candidate"].as_str().unwrap()).unwrap();
+    s.failure(".", &save_args(&id), "paper_not_found");
+    let replacement = admit(&s, "10.1234/abc");
+    assert_ne!(replacement, id);
+    s.failure(".", &save_args(&id), "paper_not_found");
+    s.failure(".", &read, "paper_not_found");
+    assert_eq!(
+        s.json(".", &["library", "note", "read", &replacement, "--base"])["markdown"],
+        ""
+    );
+}
