@@ -84,7 +84,11 @@ impl Scope {
         // https://help.openalex.org/api/authentication/#rate-limits
         if matches!(
             request,
-            Request::OpenAlexWork(_) | Request::OpenAlexReferences(_) | Request::OpenAlexWorks(_)
+            Request::OpenAlexSources(_)
+                | Request::OpenAlexSource(_)
+                | Request::OpenAlexWork(_)
+                | Request::OpenAlexReferences(_)
+                | Request::OpenAlexWorks(_)
         ) {
             let keyed = access.openalex_key.is_some();
             let pool = access
@@ -93,7 +97,7 @@ impl Scope {
                 .map(|key| format!("openalex-{:x}", Sha256::digest(key)))
                 .unwrap_or_else(|| "openalex".into());
             let mut rates = vec![(pool.clone(), interval(if keyed { 30 } else { 10 }))];
-            if let Request::OpenAlexWorks(params) = request {
+            if let Request::OpenAlexSources(params) | Request::OpenAlexWorks(params) = request {
                 for (name, value) in params {
                     if matches!(name.as_str(), "search" | "search.exact")
                         && value

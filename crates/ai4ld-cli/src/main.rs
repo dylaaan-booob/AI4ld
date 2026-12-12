@@ -2,6 +2,7 @@ mod note;
 mod provider;
 mod run;
 mod search;
+mod source;
 
 use ai4ld_core as core;
 use clap::{Parser, Subcommand};
@@ -40,6 +41,9 @@ enum Commands {
     /// 访问本机跨项目共享的文献库
     #[command(subcommand)]
     Library(Library),
+    /// 查找出版来源与核实原生标识
+    #[command(subcommand)]
+    Source(source::Source),
     /// 检索文献与管理调查
     #[command(subcommand)]
     Search(search::Search),
@@ -375,6 +379,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Commands::Source(command) => command.execute(&cli.directory),
         Commands::Search(command) => command.execute(&cli.directory),
         Commands::Run(command) => command.execute(&cli.directory),
         Commands::Project(Project::Register {
@@ -509,6 +514,8 @@ fn diagnostic(level: &str, error: &core::Error) -> serde_json::Value {
         IndexReadFailed => "index_read_failed",
         IndexUpdateFailed => "index_update_failed",
         LibraryStore => "library_store_error",
+        InvalidRegistry => "invalid_registry",
+        UnsupportedRegistryFormat => "unsupported_registry_format",
         SearchInterrupted => "search_interrupted",
         SearchFailed => "search_failed",
         CompletionInterrupted => "completion_interrupted",

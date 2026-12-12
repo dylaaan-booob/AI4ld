@@ -33,12 +33,16 @@ fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
         | Request::ArxivKeyword(_) => false,
         Request::Pubmed(_)
         | Request::EuropePmcExact { .. }
+        | Request::OpenAlexSource(_)
         | Request::OpenAlexWork(_)
         | Request::CrossrefDoi(_)
         | Request::PmlrArticle(_)
         | Request::PmlrVolume(_)
         | Request::RxivExact(..)
         | Request::ArxivExact(_) => true,
+        Request::OpenAlexSources(params) => params
+            .iter()
+            .any(|(name, value)| name == "filter" && value.starts_with("issn:")),
         Request::OpenAlexWorks(params) | Request::CrossrefWorks(params) => {
             params.iter().any(|(name, value)| {
                 name == "filter"

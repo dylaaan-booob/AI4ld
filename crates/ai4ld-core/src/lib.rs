@@ -5,6 +5,7 @@ mod index;
 pub mod library;
 pub mod provider;
 mod register;
+pub mod registry;
 pub mod run;
 mod storage;
 mod workspace;
@@ -47,6 +48,8 @@ pub enum ErrorKind {
     IndexReadFailed,
     IndexUpdateFailed,
     LibraryStore,
+    InvalidRegistry,
+    UnsupportedRegistryFormat,
     PaperNotFound,
     SearchSessionNotFound,
     SearchInterrupted,

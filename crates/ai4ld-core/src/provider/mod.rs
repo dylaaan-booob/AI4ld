@@ -59,6 +59,8 @@ pub enum Request {
     PmlrArticle(String),
     PmlrVolume(String),
     OpenCitations(opencitations::Direction, String),
+    OpenAlexSources(Vec<(String, String)>),
+    OpenAlexSource(String),
     OpenAlexWork(String),
     OpenAlexReferences(String),
     OpenAlexWorks(Vec<(String, String)>),
@@ -324,13 +326,24 @@ impl Shared {
         }
         let openalex = matches!(
             request,
-            Request::OpenAlexWork(_) | Request::OpenAlexReferences(_) | Request::OpenAlexWorks(_)
+            Request::OpenAlexSources(_)
+                | Request::OpenAlexSource(_)
+                | Request::OpenAlexWork(_)
+                | Request::OpenAlexReferences(_)
+                | Request::OpenAlexWorks(_)
         );
-        let mut url = Url::parse(if openalex {
-            "https://api.openalex.org/works"
-        } else {
-            "https://api.crossref.org/works"
-        })
+        let mut url = Url::parse(
+            if matches!(
+                request,
+                Request::OpenAlexSources(_) | Request::OpenAlexSource(_)
+            ) {
+                "https://api.openalex.org/sources"
+            } else if openalex {
+                "https://api.openalex.org/works"
+            } else {
+                "https://api.crossref.org/works"
+            },
+        )
         .unwrap();
         match request {
             Request::RxivInterval(..)
@@ -348,10 +361,12 @@ impl Shared {
             Request::OpenAlexReferences(id) => {
                 url.path_segments_mut().unwrap().push(id).push("references");
             }
-            Request::OpenAlexWork(id) | Request::CrossrefDoi(id) => {
+            Request::OpenAlexSource(id) | Request::OpenAlexWork(id) | Request::CrossrefDoi(id) => {
                 url.path_segments_mut().unwrap().push(id);
             }
-            Request::OpenAlexWorks(params) | Request::CrossrefWorks(params) => {
+            Request::OpenAlexSources(params)
+            | Request::OpenAlexWorks(params)
+            | Request::CrossrefWorks(params) => {
                 for (name, value) in params {
                     if matches!(
                         name.to_ascii_lowercase().as_str(),

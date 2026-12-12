@@ -116,6 +116,12 @@ pub enum Search {
     },
     /// 读取检索条件、分组、原生总数和实际限制
     Show { search_id: Uuid },
+    /// 读取来源查找保存的出版来源及依据，包含已知竞争身份
+    Sources {
+        search_id: Uuid,
+        #[command(flatten)]
+        page: Pagination,
+    },
     /// 按原生顺序读取检索结果
     Results {
         search_id: Uuid,
@@ -517,6 +523,12 @@ impl Search {
                     "execution":"默认同步联网，--background 在接管后返回 search_id。按组保留原生顺序，不限制取得量",
                     "limitations":"仅核实返回记录自身的 DOI，逐目标状态及未完成原因见 search show"
                 },{
+                    "provider":"openalex","kind":"source_lookup","one_of":["source_id","issn","name"],
+                    "usage":"source lookup (--source-id ID | --issn ISSN | --name TEXT) [--limit N] [--session SESSION_ID [--background]]",
+                    "scope":"查询各类型出版来源。名称、别名和缩写用于发现，按 Source ID 或 ISSN、eISSN 核实。source known 只读本机证据",
+                    "execution":"默认独立查找。--session 记入调查，search sources 分页读取，不产生文献候选",
+                    "limitations":"限量 1 至 100，默认 25。按号码先核对至多 100 条并检查已有竞争身份。ISSN-L 单列，不按数组顺序判定载体"
+                },{
                     "provider":"openalex","kind":"keyword",
                     "usage":"search keyword <SESSION_ID> --provider openalex --scope journal|conference|preprint [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--sort KEYS] [--limit N] [--background]",
                     "scope":"journal 默认用 config sources show 的 ISSN，--issn [ISSN...] 全部替换，空列表不联网。conference 必须用 --source-id ID... 指定已配置会议。preprint 单独查预印本。均用 core 语料",
@@ -724,6 +736,7 @@ impl Search {
                 print_value(library.and_then(|lib| lib.search_history(session_id, page.into())))
             }
             Self::Show { search_id } => print_value(library.and_then(|lib| lib.search(search_id))),
+            Self::Sources {search_id,page} => print_value(library.and_then(|lib|lib.search_sources(search_id,page.into()))),
             Self::Results {
                 search_id,
                 first,

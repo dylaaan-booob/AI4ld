@@ -145,6 +145,24 @@ ai4ld search session show 3795fad7-3b1f-44ab-a55e-14d2c1c7c788
 
 如需整体清理一次调查，运行 `ai4ld search session delete <SESSION_ID>`。成功时返回 `session_id` 和 `"status":"deleted"`，保留其他调查、共享文献、笔记和科研文件。读取或删除不存在的调查时报告 `search_session_not_found` 并退出 1。UUID 格式无效时退出 2。
 
+## 查找出版来源
+
+```sh
+ai4ld source lookup --name Nature --limit 5
+ai4ld source lookup --source-id S137773608
+ai4ld source lookup --issn 1476-4687 --session "$session_id"
+ai4ld search show "$search_id"
+ai4ld search sources "$search_id" --offset 0 --limit 20
+ai4ld source known --issn 0028-0836
+```
+
+`source lookup` 从任意有效目录查询 [OpenAlex Sources](https://help.openalex.org/data/sources/attributes/)，无需下载名录。独立查询返回 `sources` 和查证结局。加 `--session` 会保存一次主动查询，返回含 `search_id` 和 `source_lookup` 的检索概要。加 `--background` 需要指定调查，接管后用 `search status`、`wait`、`cancel` 管理。查询不产生文献候选或筛选决定。独立查找和调查内的查证均会保存已核实的来源身份，删除调查后仍可用 `source known` 在本机按标识或规范化完整名称、别名和缩写查找。
+
+- `--name` 按原生文本匹配发现来源，返回 `discovery`。显示名称、历史别名、缩写和托管组织名称按上游实际提供的值保留。OpenAlex 暂未填充缩写字段，在线名称搜索也不保证覆盖所有旧名。名称相同不证明来源相同。
+- `--source-id` 接受 S 编号或 OpenAlex 规范 URL。`--issn` 接受 ISSN 或 eISSN，用号码过滤列表并核对每条记录。结果的 `issns` 表示载体未明的号码，`issn_l` 是链接号码。数组顺序不能说明印刷版或电子版。期刊的 `publisher` 对应托管出版者，存储库的该字段也可能是托管机构。
+- `confirmed` 表示在本次精查及已知证据内可核实目标。`ambiguous` 保留共享号码的 `competing_ids`，`previously_known` 列明本机已有但本次未返回的身份。`empty` 表示本次没有命中。`incomplete` 表示响应不足以确认结论，`failed` 表示访问失败。部分成果随警告返回，未取得有效结果的失败会退出 1，已关联调查时可凭诊断中的 `search_id` 查看原因。
+- `--limit` 默认 25，可设为 1 至 100。按名称只取指定数量，按号码一次检查至多 100 条再限制显示，上游还有记录时不能判为唯一。`total` 为上游总数或未知，`retrieved` 为取得的原始行数，`limited` 提醒显示或取得量受限。`search sources` 可分页回读全部已保存证据，原生行在前，已知的其他竞争身份在后。
+
 ## 关注来源与 OpenAlex Keyword
 
 ```sh
