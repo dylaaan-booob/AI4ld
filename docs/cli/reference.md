@@ -508,7 +508,7 @@ Usage: ai4ld search [OPTIONS] <COMMAND>
 Commands:
   guide       查看各提供方可用的查询条件、范围和限制
   session     管理本机跨项目的文献调查
-  keyword     按原生条件检索 OpenAlex Works、arXiv 预印本或 PubMed 期刊文献
+  keyword     按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
   interval    按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
   exact       精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
   citation    查询 OpenAlex、OpenCitations、PubMed 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
@@ -661,7 +661,7 @@ Options:
 ## `ai4ld search keyword`
 
 ```text
-按原生条件检索 OpenAlex Works、arXiv 预印本或 PubMed 期刊文献
+按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
 
 Usage: ai4ld search keyword [OPTIONS] --provider <PROVIDER> <SESSION_ID>
 
@@ -676,10 +676,10 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: openalex, arxiv, pubmed]
+          [possible values: openalex, arxiv, pubmed, europe-pmc]
 
       --scope <SCOPE>
-          OpenAlex 必填。arXiv 固定 preprint，PubMed 固定 journal
+          OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 固定 journal
 
           [possible values: journal, conference, preprint]
 
@@ -703,13 +703,13 @@ Options:
           会议范围需显式指定已配置的 OpenAlex Source ID
 
       --search <SEARCH>
-          OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
+          Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
 
       --search-exact <SEARCH_EXACT>
           仅 OpenAlex，保留词形，支持布尔式和通配符
 
       --from <YYYY-MM-DD>
-          出版日期下界（PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
+          出版日期下界（Europe PMC 用 FIRST_PDATE，PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
 
       --to <YYYY-MM-DD>
           出版日期上界，arXiv 按 GMT 提交日期，含当日

@@ -168,3 +168,14 @@ scripts/review-cli "$sha" --case europe_pmc_citation_guide_validation_and_ipc_ca
 ```
 
 前两例离线验证帮助及本地校验、预置冷却时的真实 IPC 取消、受控端点查证后的跨目录回读、独立排除和删除调查后的迟到响应。第三例匿名查询 PMID `31452104` 的参考文献与 `MED:31452104` 的施引文献，各取前两行，核对原生顺序与 core 记录。样本可能随上游更新。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc::citations` 检查原生页码和页长、限量截断、乱序取回、重复和缺失端点、跨页 DOI 歧义、选入和未完成查证。
+
+### Europe PMC Keyword 验收
+
+```sh
+scripts/review-cli "$sha" --case europe_pmc_keyword_guide_validation_and_empty_journals_stay_local \
+  --case europe_pmc_keyword_background_cancellation_keeps_scope_until_session_deletion \
+  --case offline_europe_pmc_keyword_reloads_increment_and_blocks_late_page_after_deletion \
+  --case online_europe_pmc_keyword_nature_and_preprints
+```
+
+前三例离线。用预置服务冷却检查范围替换、IPC 取消和调查删除。受控 core 写入后，跨目录选入、变更配置、补入摘要并复查原始结果和 Paper，覆盖调查删除后的迟到响应。自动补全仅检查失败结算。最后一例通过公开 REST 在同一调查按 `TITLE:cancer` 和 2024 年首次出版日期分别查询 Nature（0028-0836）与 PPR，各取前两行。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc::keyword` 核对角色与修订、跨组重叠、游标、总量变化和异常页。

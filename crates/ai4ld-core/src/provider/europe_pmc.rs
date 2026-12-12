@@ -11,6 +11,10 @@ use crate::library::*;
 use serde_json::Value;
 use std::{collections::HashSet, time::SystemTime};
 
+mod keyword;
+pub use keyword::Keyword;
+pub(crate) use keyword::KeywordPlan;
+
 pub(crate) struct Exact {
     targets: Vec<Identifier>,
     spellings: DoiSpellings,

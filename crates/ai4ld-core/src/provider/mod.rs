@@ -39,6 +39,11 @@ pub enum Request {
     RxivInterval(rxiv::Interval, u64),
     RxivExact(rxiv::Server, String),
     Pubmed(pubmed::Utility),
+    EuropePmcKeyword {
+        query: String,
+        cursor: String,
+        size: u64,
+    },
     EuropePmcRelations {
         key: String,
         direction: opencitations::Direction,
@@ -118,6 +123,7 @@ impl Coordinator {
         let access = match request {
             Request::RxivInterval(..)
             | Request::RxivExact(..)
+            | Request::EuropePmcKeyword { .. }
             | Request::EuropePmcRelations { .. }
             | Request::EuropePmcExact { .. }
             | Request::PmlrArticle(_)
@@ -281,7 +287,9 @@ impl Shared {
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
         }
-        if let Request::EuropePmcExact { query, cursor } = request {
+        if let Request::EuropePmcExact { query, cursor }
+        | Request::EuropePmcKeyword { query, cursor, .. } = request
+        {
             let mut url =
                 Url::parse("https://www.ebi.ac.uk/europepmc/webservices/rest/search").unwrap();
             url.query_pairs_mut()
@@ -289,6 +297,10 @@ impl Shared {
                 .append_pair("cursorMark", cursor)
                 .append_pair("resultType", "core")
                 .append_pair("format", "json");
+            if let Request::EuropePmcKeyword { size, .. } = request {
+                url.query_pairs_mut()
+                    .append_pair("pageSize", &size.to_string());
+            }
             return self
                 .client
                 .get(url)
@@ -323,6 +335,7 @@ impl Shared {
         match request {
             Request::RxivInterval(..)
             | Request::RxivExact(..)
+            | Request::EuropePmcKeyword { .. }
             | Request::EuropePmcRelations { .. }
             | Request::EuropePmcExact { .. }
             | Request::PmlrArticle(_)
@@ -474,7 +487,7 @@ fn search_sample(
 
 pub mod arxiv;
 pub mod crossref;
-pub(crate) mod europe_pmc;
+pub mod europe_pmc;
 pub mod openalex;
 pub mod opencitations;
 pub mod pages;
@@ -621,6 +634,10 @@ pub fn arxiv_sample(app: &std::path::Path, session: uuid::Uuid) {
 // Preserve native field syntax. A closing delimiter must never end the
 // operand before its last token, even when the net bracket count is zero.
 fn valid_operand(text: &str, negation: &str) -> bool {
+    check_operand(text, negation, false)
+}
+
+fn check_operand(text: &str, negation: &str, allow_unary: bool) -> bool {
     let mut depth = 0;
     let mut quoted = false;
     let mut escaped = false;
@@ -639,7 +656,7 @@ fn valid_operand(text: &str, negation: &str) -> bool {
         } else if !quoted && (c.is_whitespace() || matches!(c, '(' | ')')) {
             if !word.is_empty() {
                 if matches!(word.as_str(), "AND" | "OR") || word == negation {
-                    if !operand {
+                    if !operand && !(allow_unary && word == negation) {
                         return false;
                     }
                     operand = false;
@@ -919,6 +936,38 @@ pub fn publication_sample(app: &std::path::Path, session: uuid::Uuid) {
             );
             assert_eq!(done.unwrap(), None);
         });
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn europe_pmc_keyword_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    refresh: bool,
+    before_response: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    use crate::library::search::Query;
+    let query = Query::EuropePmcKeyword(Box::new(europe_pmc::Keyword {
+        scope: openalex::Scope::Journal {
+            issn: refresh.then(|| vec!["00368075".into()]),
+        },
+        search: Some("TITLE:Brain".into()),
+        from: None,
+        to: None,
+        limit: Some(1),
+    }));
+    let mut article = serde_json::json!({"source":"MED","id":"12","pmid":"12","title":"Brain","journalInfo":{"journal":{"title":"Science","issn":"0036-8075","essn":"1095-9203"}}});
+    if refresh {
+        article["abstractText"] = "New abstract".into();
+    }
+    let body = serde_json::json!({"hitCount":1,"resultList":{"result":[article]}});
+    delayed_sample(
+        app,
+        session,
+        query,
+        body.to_string().as_bytes(),
+        before_response,
+    )
 }
 
 #[cfg(feature = "test-support")]

@@ -2753,6 +2753,259 @@ fn online_europe_pmc_citation_checks_both_directions_and_core_records() {
 }
 
 #[test]
+fn europe_pmc_keyword_guide_validation_and_empty_journals_stay_local() {
+    let s = RunSandbox::new();
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let base = ["search", "keyword", session, "--provider", "europe-pmc"];
+    let guide = s.json(".", &["search", "guide"]);
+    let q = guide
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["provider"] == "europe_pmc" && q["kind"] == "keyword")
+        .unwrap();
+    let help = String::from_utf8(s.cli(".", &["search", "keyword", "--help"]).stdout).unwrap();
+    for term in ["Europe PMC", "FIRST_PDATE", "SRC:PPR", "--issn"] {
+        assert!(
+            q.to_string().contains(term) && help.contains(term),
+            "{term}"
+        );
+    }
+    for args in [
+        &[][..],
+        &["--scope", "conference", "--source-id", "S1"],
+        &["--scope", "preprint", "--issn"],
+        &["--scope", "journal", "--category", "cs.LG"],
+        &["--scope", "journal", "--search-exact", "foo"],
+        &["--scope", "journal", "--sort", "title"],
+        &["--scope", "journal", "--topic-id", "T1"],
+        &["--scope", "preprint", "--limit", "0"],
+    ] {
+        s.expect_exit(".", &[&base[..], args].concat(), 2);
+    }
+    let journal = [&base[..], &["--scope", "journal"]].concat();
+    for args in [
+        &["--issn", "foo"][..],
+        &["--search", " "],
+        &["--search", "a) OR (b"],
+        &["--search", "x AND"],
+        &["--search", "TITLE:\"x"],
+        &["--from", "2025-02-29"],
+        &["--from", "2025-03-01", "--to", "2024-12-31"],
+    ] {
+        s.failure(".", &[&journal[..], args].concat(), "invalid_query");
+    }
+    assert_eq!(s.json(".", &["search", "history", session]), json!([]));
+    let empty = s.json(".", &journal);
+    s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
+    let explicit = s.json(".", &[&journal[..], &["--issn"]].concat());
+    for done in [empty, explicit] {
+        assert_eq!(done["empty_scope"], true);
+        let detail = s.json(
+            "Research/study/main",
+            &["search", "show", done["search_id"].as_str().unwrap()],
+        );
+        assert_eq!(
+            detail["effective_scope"],
+            json!({"scope":"journal","issn":[]})
+        );
+        assert_eq!(detail["groups"], json!([]));
+    }
+}
+
+#[test]
+fn offline_europe_pmc_keyword_reloads_increment_and_blocks_late_page_after_deletion() {
+    use ai4ld_core::provider::europe_pmc_keyword_sample;
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let project = "Research/study/main";
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let uid = session.parse().unwrap();
+    s.json(
+        ".",
+        &[
+            "config",
+            "sources",
+            "set",
+            "--issn",
+            "1095-9203",
+            "0036-8075",
+        ],
+    );
+    let first = europe_pmc_keyword_sample(&app, uid, false, || {}).unwrap();
+    let search = first.search_id.to_string();
+    s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
+    let detail = s.json(project, &["search", "show", &search]);
+    assert!(detail["query"]["issn"].is_null());
+    assert_eq!(
+        detail["effective_scope"]["issn"],
+        json!(["1095-9203", "0036-8075"])
+    );
+    let rows = s.json(".", &["search", "results", &search]);
+    let result = rows[0]["result_id"].as_str().unwrap();
+    let original = s.json(project, &["search", "result", result, "--abstract"]);
+    assert!(original["paper_id"].is_null());
+    assert!(original["evidence"]["abstract_text"].is_null());
+    let candidate = rows[0]["candidate_id"].as_str().unwrap();
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+    fs::write(
+        app.join("provider-cooldowns.json"),
+        json!({"ncbi-service":deadline,"europe-pmc-service":deadline}).to_string(),
+    )
+    .unwrap();
+    let selected = s.json(project, &["search", "select", session, candidate]);
+    let paper = selected[0]["paper_id"].as_str().unwrap();
+    let done = s.json(
+        ".",
+        &[
+            "completion",
+            "wait",
+            selected[0]["completion_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(done["state"], "failed");
+    s.wait_for_exit();
+    fs::remove_file(app.join("provider-cooldowns.json")).unwrap();
+    let next = europe_pmc_keyword_sample(&app, uid, true, || {}).unwrap();
+    assert_eq!(next.matched_papers, 1);
+    let candidate_now = s.json(project, &["search", "candidates", session]);
+    assert_eq!(candidate_now[0]["paper_id"], paper);
+    assert_eq!(candidate_now[0]["decision"], "selected");
+    assert_eq!(
+        s.json(".", &["search", "result", result, "--abstract"]),
+        original
+    );
+    let late = europe_pmc_keyword_sample(&app, uid, true, || {
+        s.json(project, &["search", "session", "delete", session]);
+    });
+    assert_eq!(
+        late.unwrap_err().kind,
+        ai4ld_core::ErrorKind::SearchSessionNotFound
+    );
+    s.failure(".", &["search", "show", &search], "search_not_found");
+    let updated = s.json(project, &["library", "show", "MED:12", "--abstract"]);
+    assert_eq!(updated["paper_id"], paper);
+    assert_eq!(
+        updated["bibliography"]["abstract_text"]["value"],
+        "New abstract"
+    );
+}
+
+#[test]
+fn europe_pmc_keyword_background_cancellation_keeps_scope_until_session_deletion() {
+    let s = RunSandbox::new();
+    let project = "Research/study/main";
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(50);
+    fs::write(
+        s.path("Library/Application Support/AI4ld/provider-cooldowns.json"),
+        json!({"europe-pmc-service":deadline}).to_string(),
+    )
+    .unwrap();
+    s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
+    let base = [
+        "search",
+        "keyword",
+        session,
+        "--provider",
+        "europe-pmc",
+        "--search",
+        "TITLE:brain AND NOT ABSTRACT:mouse",
+        "--background",
+        "--scope",
+    ];
+    let job = s.json(
+        project,
+        &[
+            &base[..],
+            &["journal", "--issn", "10959203", "--from", "2024-01-01"],
+        ]
+        .concat(),
+    );
+    let search = job["search_id"].as_str().unwrap();
+    assert_eq!(job["delivery"], "accepted");
+    assert_eq!(s.json(".", &["search", "cancel", search])["accepted"], true);
+    assert_eq!(
+        s.json(project, &["search", "wait", search])["state"],
+        "cancelled"
+    );
+    let cancelled = s.json(".", &["search", "show", search]);
+    assert_eq!(cancelled["effective_scope"]["issn"], json!(["1095-9203"]));
+    assert_eq!(
+        cancelled["groups"][0]["filter"],
+        r#"NOT SRC:PPR AND (ISSN:"1095-9203") AND (TITLE:brain AND NOT ABSTRACT:mouse) AND FIRST_PDATE:[2024-01-01 TO *]"#
+    );
+    let job = s.json(".", &[&base[..], &["preprint"]].concat());
+    let pending = job["search_id"].as_str().unwrap();
+    assert_eq!(
+        s.json(project, &["search", "show", pending])["effective_scope"],
+        json!({"scope":"preprint"})
+    );
+    s.json(project, &["search", "session", "delete", session]);
+    s.wait_for_exit();
+    s.failure(".", &["search", "show", pending], "search_not_found");
+}
+
+#[test]
+#[ignore = "requires public Europe PMC REST access"]
+fn online_europe_pmc_keyword_nature_and_preprints() {
+    let s = RunSandbox::new();
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
+    for scope in ["journal", "preprint"] {
+        let job = s.json(
+            ".",
+            &[
+                "search",
+                "keyword",
+                session,
+                "--provider",
+                "europe-pmc",
+                "--scope",
+                scope,
+                "--search",
+                "TITLE:cancer",
+                "--from",
+                "2024-01-01",
+                "--to",
+                "2024-12-31",
+                "--limit",
+                "2",
+                "--background",
+            ],
+        );
+        let search = job["search_id"].as_str().unwrap();
+        let result = s.json("Research/study/main", &["search", "wait", search]);
+        let detail = s.json(".", &["search", "show", search]);
+        assert_eq!(result["state"], "completed", "{detail}");
+        assert_eq!(result["valid"], 2, "{detail}");
+        assert_eq!(result["limited"], true);
+        let rows = s.json(".", &["search", "results", search]);
+        for row in rows.as_array().unwrap() {
+            let record = s.json(
+                ".",
+                &["search", "result", row["result_id"].as_str().unwrap()],
+            );
+            let e = &record["evidence"];
+            if scope == "journal" {
+                assert!(e["issns"].as_array().unwrap().contains(&json!("0028-0836")));
+            } else {
+                assert!(
+                    e["source"]["record_id"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("PPR:PPR")
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn pubmed_elink_guide_validation_and_ipc_cancellation() {
     let s = RunSandbox::new();
     let session = s.json(".", &["search", "session", "create"]);
