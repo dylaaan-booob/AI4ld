@@ -20,6 +20,8 @@ ai4ld config set research-dir "$HOME/科研 项目/文献"
 
 从任意有效目录运行以下命令。设置对本机当前用户的所有调查和补全生效。正在运行的执行服务为每次新请求读取当前配置，已发出的请求和它的重试沿用原访问条件。
 
+每次建立连接最多等待 10 秒。连接超时按网络故障处理，最多重试两次。连接建立后，读取响应不受这 10 秒限制。各次尝试共用原有的 60 秒执行预算，更早的显式截止时间和取消仍然生效。
+
 ```sh
 ai4ld config provider show
 ai4ld config provider set openalex-key < "$HOME/private/openalex-key"

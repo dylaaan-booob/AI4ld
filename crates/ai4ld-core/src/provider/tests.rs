@@ -427,3 +427,50 @@ async fn retry_transient_failures_only_and_share_service_outages_across_endpoint
     assert_eq!(exhausted, Err(Failure::Network));
     assert!(wire.try_recv().is_err());
 }
+
+#[tokio::test(start_paused = true)]
+async fn stalled_connection_retries_within_the_original_budget_and_remains_cancellable() {
+    let app = tempfile::tempdir().unwrap();
+    // Stall in connection setup while keeping the actual HTTP client and
+    // retry policy. No external resolver or network is involved.
+    struct Stalled(tokio::sync::mpsc::UnboundedSender<()>);
+    impl reqwest::dns::Resolve for Stalled {
+        fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            self.0.send(()).unwrap();
+            Box::pin(std::future::pending())
+        }
+    }
+    let (attempt, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+    let builder = Client::builder()
+        .no_proxy()
+        .dns_resolver(Arc::new(Stalled(attempt)));
+    let c = Coordinator(Arc::new(
+        Shared::with_client(app.path().to_owned(), builder).unwrap(),
+    ));
+    let wait = Wait::default();
+    let cancel = wait.cancel.clone();
+    let started = Instant::now();
+    let request = c.execute(list(), wait);
+    tokio::pin!(request);
+    tokio::select! {
+        result = &mut request => panic!("no retry before {result:?}"),
+        () = async {
+            attempts.recv().await.unwrap();
+            attempts.recv().await.unwrap();
+        } => {
+            assert!(started.elapsed() < BUDGET);
+            cancel.cancel();
+            assert_eq!(request.await,Err(Failure::Cancelled));
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let short = Wait {
+        deadline: Some(deadline),
+        ..Wait::default()
+    };
+    assert_eq!(
+        c.execute(doi("another"), short).await,
+        Err(Failure::BudgetExhausted)
+    );
+    assert!(Instant::now() < deadline + Duration::from_secs(1));
+}

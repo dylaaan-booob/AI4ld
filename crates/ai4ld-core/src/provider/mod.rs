@@ -138,9 +138,16 @@ impl Coordinator {
 
 impl Shared {
     fn new(app: PathBuf) -> Result<Self, Failure> {
-        let client = Client::builder()
+        Self::with_client(app, Client::builder())
+    }
+
+    fn with_client(app: PathBuf, builder: reqwest::ClientBuilder) -> Result<Self, Failure> {
+        let client = builder
             .user_agent(concat!("AI4ld/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
+            // Leave room for the two network retries and the response body.
+            // The overall deadline stays with each subscriber.
+            .connect_timeout(std::time::Duration::from_secs(10))
             .retry(reqwest::retry::never())
             .build()
             .map_err(|_| Failure::LocalResource)?;
