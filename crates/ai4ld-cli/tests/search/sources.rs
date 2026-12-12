@@ -568,6 +568,311 @@ fn keyword_providers_use_the_selected_number_at_submission_and_accept_only_usabl
 }
 
 #[test]
+fn journal_id_scope_uses_only_followed_journals_and_survives_unfollow() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    nature(&s, id);
+    observe_source(
+        &s,
+        id,
+        json!({"id":"https://openalex.org/S100000117","type":"journal",
+        "display_name":"Progress in Psychobiology and Physiological Psychology","issn":null,"issn_l":null}),
+    );
+    s.json(
+        ".",
+        &[
+            "config",
+            "sources",
+            "set",
+            "--conference",
+            "S104011845",
+            "--issn",
+            "0036-8075",
+        ],
+    );
+    let follow = ["config", "sources", "follow", "--source-id"];
+    s.json(".", &[&follow[..], &["S100000117"]].concat());
+    let base = [
+        "search",
+        "keyword",
+        id,
+        "--provider",
+        "openalex",
+        "--scope",
+        "journal",
+        "--source-id",
+    ];
+    for invalid in [NATURE_ID, "S104011845", "S0001"] {
+        s.failure(
+            ".",
+            &[&base[..], &["S100000117", invalid]].concat(),
+            "invalid_query",
+        );
+    }
+    assert_eq!(
+        s.json(".", &["search", "history", id])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+    s.json(
+        ".",
+        &[&follow[..], &[NATURE_ID, "--issn", "00280836"]].concat(),
+    );
+    network::cool_services(&s, std::time::Duration::from_secs(3600));
+    let raw = ["https://openalex.org/s100000117", NATURE_ID, "S100000117"];
+    let query = [&base[..], &raw].concat();
+    let result = s.failure(".", &query, "search_failed");
+    s.json(
+        PROJECT,
+        &["config", "sources", "unfollow", "--source-id", NATURE_ID],
+    );
+    s.failure(PROJECT, &query, "invalid_query");
+    let saved = s.json(
+        PROJECT,
+        &["search", "show", result["search_id"].as_str().unwrap()],
+    );
+    assert_eq!(saved["first_problem"], json!({"transport":"service_limit"}));
+    assert_eq!(saved["query"]["source_id"], json!(raw));
+    assert_eq!(
+        saved["effective_scope"],
+        json!({"scope":"journal","source_id":["S100000117",NATURE_ID]})
+    );
+    assert_eq!(
+        saved["groups"][0]["filter"],
+        "primary_location.source.id:S100000117|S137773608,primary_location.source.type:journal,primary_location.version:!submittedVersion,type:!preprint|paratext"
+    );
+}
+
+#[test]
+fn journal_id_scope_rechecks_conflicting_source_types_before_recording() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    nature(&s, id);
+    s.json(
+        ".",
+        &[
+            "config",
+            "sources",
+            "follow",
+            "--source-id",
+            NATURE_ID,
+            "--issn",
+            "00280836",
+        ],
+    );
+    observe_source(
+        &s,
+        id,
+        json!({"id":NATURE_ID,"type":"conference","display_name":"Conflict","issn":null}),
+    );
+    nature(&s, id);
+    let before = s.json(".", &["search", "history", id]);
+    network::cool_services(&s, std::time::Duration::from_secs(3600));
+    for command in ["keyword", "count", "group"] {
+        let mut args = vec![
+            "search",
+            command,
+            id,
+            "--provider",
+            "openalex",
+            "--scope",
+            "journal",
+            "--source-id",
+            NATURE_ID,
+        ];
+        if command == "group" {
+            args.extend(["--group-by", "publication_year"]);
+        }
+        s.expect_exit(".", &[&args[..], &["--issn"]].concat(), 2);
+        s.failure(".", &args, "invalid_query");
+    }
+    assert_eq!(s.json(PROJECT, &["search", "history", id]), before);
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+fn offline_journal_discovery_continues_through_terms_aggregates_and_selection() {
+    use ai4ld_core::provider::{delayed_sample, registry_sample};
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let execute = |query, body: serde_json::Value| {
+        delayed_sample(
+            &app,
+            id.parse().unwrap(),
+            serde_json::from_value(query).unwrap(),
+            body.to_string().as_bytes(),
+            || {},
+        )
+        .unwrap()
+        .search_id
+        .to_string()
+    };
+    let unnumbered = json!({"id":"https://openalex.org/S100000117","type":"journal",
+        "display_name":"Progress in Psychobiology and Physiological Psychology","issn":null,"issn_l":null});
+    let nature = json!({"id":"https://openalex.org/S137773608","type":"journal",
+        "display_name":"Nature","issn_l":"0028-0836","issn":["0028-0836","1476-4687"]});
+    let lookup = |source: &serde_json::Value| {
+        execute(
+            json!({"kind":"source_lookup","target":{"id":source["id"]},"limit":25}),
+            source.clone(),
+        )
+    };
+    let first = lookup(&unnumbered);
+    let second = lookup(&nature);
+    let sources = |search: &str| s.json(PROJECT, &["search", "sources", search]);
+    let source = sources(&first);
+    let sid = source[0]["id"].as_str().unwrap();
+    assert_eq!(sid, "S100000117");
+    assert_eq!(source[0]["issns"], json!([]));
+    s.json(".", &["config", "sources", "follow", "--source-id", sid]);
+    s.json(
+        ".",
+        &[
+            "config",
+            "sources",
+            "follow",
+            "--source-id",
+            NATURE_ID,
+            "--issn",
+            "0028-0836",
+        ],
+    );
+    let term = execute(
+        json!({"kind":"concept","vocabulary":"keyword","target":{"prefix":"machine lear"}}),
+        json!({"meta":{"count":1,"page":1,"per_page":10},"results":[
+            {"id":"https://openalex.org/keywords/machine-learning","display_name":"machine learning","entity_type":"keyword"}
+        ]}),
+    );
+    let terms = s.json(PROJECT, &["search", "terms", &term]);
+    let mut query = json!({"scope":"journal","source_id":[sid,NATURE_ID],
+        "keyword_id":[terms[0]["id"]],"search_exact":"learn*","from":"2015-01-01","to":"2015-12-31"});
+    query["kind"] = json!("openalex_count");
+    let count = execute(
+        query.clone(),
+        json!({"meta":{"count":2,"per_page":1},"results":[{"id":"https://openalex.org/W1"}]}),
+    );
+    query["kind"] = json!("openalex_group");
+    let mut grouped = query.clone();
+    grouped["group_by"] = json!(["publication_year"]);
+    let group = execute(
+        grouped,
+        json!({"meta":{"count":2,"groups_count":1,"per_page":25},
+        "group_by":[{"key":"2015","key_display_name":"2015","count":2}]}),
+    );
+    assert_eq!(s.json(".", &["search", "candidates", id]), json!([]));
+    // The Nature bibliography follows PMID 26017442. Work IDs and the
+    // unnumbered journal article are controlled examples.
+    let article = |work_id: &str, doi: &str, title: &str, source: serde_json::Value| {
+        let location = json!({"id":format!("doi:{doi}"),"doi":doi,"version":"publishedVersion","source":source});
+        json!({"id":work_id,"title":title,"doi":doi,"type":"article","publication_date":"2015-05-28",
+            "primary_location":location,"locations":[location],"locations_count":1,
+            "keywords":[{"id":"https://openalex.org/keywords/machine-learning","display_name":"machine learning","score":0.95}]})
+    };
+    let synthetic = article("W1", "10.1234/learning", "Learning", unnumbered);
+    let paper = article("W2", "10.1038/nature14539", "Deep learning", nature);
+    query["kind"] = json!("openalex_keyword");
+    query["sort"] = json!("publication_date:desc");
+    let keyword = execute(
+        query,
+        json!({"meta":{"count":2},"results":[synthetic,paper]}),
+    );
+    let hits = s.json(".", &["search", "results", &keyword]);
+    assert_eq!(hits[0]["doi"], "10.1234/learning");
+    assert_eq!(hits[1]["doi"], "10.1038/nature14539");
+    let a = hits[0]["candidate_id"].as_str().unwrap();
+    let b = hits[1]["candidate_id"].as_str().unwrap();
+    registry_sample(&app, None);
+    assert_eq!(
+        s.json(".", &["source", "lookup", "--source-id", "S11"])["status"],
+        "confirmed"
+    );
+    block_services(&s);
+    let selected = s.json(PROJECT, &["search", "select", id, a, b]);
+    for item in selected.as_array().unwrap() {
+        assert_eq!(item["delivery"], "accepted");
+        let cid = item["completion_id"].as_str().unwrap();
+        assert_cooled_completion(&s.json(".", &["completion", "wait", cid]));
+    }
+    for source in [sid, NATURE_ID] {
+        s.json(
+            ".",
+            &["config", "sources", "unfollow", "--source-id", source],
+        );
+    }
+    s.wait_for_exit();
+    let history = s.json(PROJECT, &["search", "history", id]);
+    let searches = history.as_array().unwrap();
+    assert_eq!(
+        searches
+            .iter()
+            .map(|item| item["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "source_lookup",
+            "source_lookup",
+            "concept",
+            "count",
+            "group",
+            "keyword"
+        ]
+    );
+    assert_eq!(sources(&first), source);
+    assert_eq!(sources(&second)[0]["name"], "Nature");
+    assert_eq!(s.json(PROJECT, &["search", "terms", &term]), terms);
+    let filter = "primary_location.source.id:S100000117|S137773608,primary_location.source.type:journal,primary_location.version:!submittedVersion,type:!preprint|paratext,from_publication_date:2015-01-01,to_publication_date:2015-12-31,keywords.id:machine-learning";
+    for (command, search) in [
+        ("counts", &count),
+        ("group-pages", &group),
+        ("results", &keyword),
+    ] {
+        let saved = s.json(PROJECT, &["search", "show", search]);
+        assert_eq!(saved["state"], "completed");
+        assert_eq!(
+            saved["effective_scope"],
+            json!({"scope":"journal","source_id":[sid,NATURE_ID]})
+        );
+        assert_eq!(saved["query"]["search_exact"], "learn*");
+        if command == "results" {
+            assert_eq!(saved["groups"][0]["filter"], filter);
+            assert_eq!(saved["query"]["sort"], "publication_date:desc");
+        } else {
+            let part = &s.json(PROJECT, &["search", command, search])[0];
+            assert_eq!(part["work_count"], 2);
+            assert_eq!(part["params"]["filter"], filter);
+            assert_eq!(part["params"]["search.exact"], "learn*");
+        }
+    }
+    let groups = s.json(PROJECT, &["search", "groups", &group]);
+    assert_eq!(groups[0]["key"], "2015");
+    assert_eq!(groups[0]["count"], 2);
+    for (index, source) in [sid, NATURE_ID].into_iter().enumerate() {
+        let hit = &hits[index];
+        let result = s.json(
+            PROJECT,
+            &["search", "result", hit["result_id"].as_str().unwrap()],
+        );
+        assert_eq!(
+            result["evidence"]["discovery"]["openalex"]["keywords"][0]["score"],
+            0.95
+        );
+        let stored = s.json(".", &["library", "show", hit["doi"].as_str().unwrap()]);
+        assert_eq!(stored["paper_id"], selected[index]["paper_id"]);
+        assert_eq!(
+            stored["bibliography"]["source_attribution"]["source_id"],
+            source
+        );
+    }
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
 fn offline_follow_uses_verified_numbers_even_when_a_later_observation_omits_them() {
     let s = RunSandbox::new();
     let session = s.json(".", &["search", "session", "create"]);

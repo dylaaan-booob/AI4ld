@@ -414,7 +414,10 @@ impl From<Pagination> for Page {
 
 fn works_scope(scope: &str, issn: Option<Vec<String>>, source_id: Vec<String>) -> Scope {
     match scope {
-        "journal" if source_id.is_empty() => Scope::Journal { issn },
+        "journal" => Scope::Journal {
+            issn,
+            source_id: (!source_id.is_empty()).then_some(source_id),
+        },
         "conference" if issn.is_none() && !source_id.is_empty() => Scope::Conference { source_id },
         "preprint" if source_id.is_empty() && issn.is_none() => Scope::Preprint,
         _ => {
@@ -422,7 +425,7 @@ fn works_scope(scope: &str, issn: Option<Vec<String>>, source_id: Vec<String>) -
             crate::Cli::command()
                 .error(
                     clap::error::ErrorKind::ArgumentConflict,
-                    "期刊可选 --issn，会议必须指定 --source-id，预印本不接受来源列表",
+                    "期刊可选 --issn 或 --source-id，会议必须指定 --source-id，预印本不接受来源列表",
                 )
                 .exit()
         }
@@ -437,10 +440,10 @@ pub struct AggregateArgs {
     /// 与 Keyword 共用 core 语料和范围。可省略文本只用过滤条件
     #[arg(long,value_parser=["journal","conference","preprint"])]
     scope: String,
-    /// 期刊 ISSN 或 eISSN，省略用提交时的配置，显式空列表不发请求
+    /// 临时替换期刊 ISSN 或 eISSN，显式空列表不发请求。未指定范围列表时用默认号码
     #[arg(long,num_args=0..,conflicts_with="source_id")]
     issn: Option<Vec<String>>,
-    /// 会议范围需显式指定已配置的 OpenAlex Source ID
+    /// 仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
     #[arg(long,num_args=1..)]
     source_id: Vec<String>,
     /// OpenAlex 原生文本表达式
@@ -500,10 +503,10 @@ pub struct KeywordArgs {
     /// arXiv 原生排序方向
     #[arg(long,value_parser=["ascending","descending"])]
     sort_order: Option<String>,
-    /// 期刊 ISSN 或 eISSN，省略用配置，显式空列表不发请求
-    #[arg(long,num_args=0..)]
+    /// 临时替换期刊 ISSN 或 eISSN，显式空列表不发请求。未指定范围列表时用默认号码
+    #[arg(long,num_args=0..,conflicts_with="source_id")]
     issn: Option<Vec<String>>,
-    /// 会议范围需显式指定已配置的 OpenAlex Source ID
+    /// 仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
     #[arg(long,num_args=1..)]
     source_id: Vec<String>,
     /// Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
@@ -644,6 +647,7 @@ impl Search {
         let library = resolve_directory(directory).and_then(|_| Library::local());
         match self {
             Self::Guide => print_value(library.map(|_| {
+                let works_scope="journal 默认用提交时 config sources show 的 issn，--issn [ISSN...] 临时全部替换，空范围记 empty_scope 且不联网。也可用 --source-id ID... 只查指定的已关注期刊（含缺号期刊），按主出版位置过滤，与 --issn 互斥。conference 须用 --source-id 指定已配置会议，preprint 不接受来源列表。均用 core 语料，支持纯过滤";
                 let mut guide=serde_json::json!([{
                     "provider":"crossref","kind":"exact","required":["doi"],
                     "usage":"search exact <SESSION_ID> --provider crossref --doi <DOI>... [--background]",
@@ -660,22 +664,22 @@ impl Search {
                     "limitations":"限量 1 至 100，默认 25。按号码核对本地全部或在线至多 100 条及本机已知竞争身份。名录无效时请先更新或移除。ISSN-L 单列，不按数组顺序判定载体"
                 },{
                     "provider":"openalex","kind":"keyword",
-                    "usage":"search keyword <SESSION_ID> --provider openalex --scope journal|conference|preprint [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--sort KEYS] [--limit N] [--background]",
-                    "scope":"journal 默认用提交时 config sources show 的 issn，--issn [ISSN...] 临时全部替换，空范围记为 empty_scope 且不联网。conference 必须用 --source-id ID... 指定已配置会议。preprint 单独查预印本。均用 core 语料",
+                    "usage":"search keyword <SESSION_ID> --provider openalex --scope journal|conference|preprint [--issn [ISSN...] | --source-id ID...] [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--sort KEYS] [--limit N] [--background]",
+                    "scope":works_scope,
                     "filters":"同一字段内 OR、各字段间 AND，可纯过滤。--search 有词干处理，--search-exact 保留词形并支持 machin* 或 wom?n。两者均支持大写 AND、OR、NOT",
                     "execution":"默认同步，按来源顺序逐组取完。--limit 限制跨组原始行数，重复和过滤行也计数。各组保留原生排序，例 publication_date:desc",
                     "limitations":"文本检索默认按相关度降序，跨页可重复或遗漏。续页需 Key。各组可重叠，无法保证全局前 N。用 search show 查看生效范围、各组总数与未查部分"
                 },{
                     "provider":"openalex","kind":"group","required":["scope","group-by"],
                     "usage":"search group <SESSION_ID> --provider openalex --scope journal|conference|preprint --group-by FIELD[,FIELD[,FIELD]] [--group-limit N] [--sort ORDER] [--include-unknown] [--all-groups] [--issn [ISSN...] | --source-id ID...] [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--background]",
-                    "scope":"沿用 OpenAlex Count 的条件。可纯过滤，显式空期刊范围不请求",
+                    "scope":works_scope,
                     "execution":"每层默认按 count:desc 取前 25 组，--group-limit 取 1 至 100。也可按 key 或数值字段的 mean、sum、min、max 排序。如 key:asc 或 cited_by_count.mean:desc。--include-unknown 各层均包含未知值",
                     "limitations":"布尔与主题层级字段仅限单独分组。--all-groups 只支持可分页的单字段，与限量和排序互斥，游标按键续页，续页需 Key。aggregate.work_count 是可核实的 Work 总量，不能由各组相加。limited 提示某层可能截断。拆分后分项前 N 不代表全局前 N",
                     "results":"search group-pages <SEARCH_ID> 回读各页参数、分项与问题。search groups <SEARCH_ID> [--part N] 回读已保存分组。拆分后全局分组不能确定时，用 --part 指定从 1 起的分项。--limit 仅调节本地回读页长"
                 },{
                     "provider":"openalex","kind":"count","required":["scope"],
                     "usage":"search count <SESSION_ID> --provider openalex --scope journal|conference|preprint [--issn [ISSN...] | --source-id ID...] [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--background]",
-                    "scope":"与 OpenAlex Keyword 共用 core 语料和范围。journal 省略 --issn 用默认号码，显式空列表记 empty_scope。conference 须选已配置的 --source-id，preprint 不接受来源列表",
+                    "scope":works_scope,
                     "filters":"支持纯过滤，日期含首尾。同字段内 OR，字段间 AND。--search 使用词干处理，--search-exact 保留词形并支持通配符",
                     "execution":"统计原生 Work，不创建候选。默认同步，search show 查看当时条件和范围，search counts <SEARCH_ID> 分页查看请求参数、分项和问题",
                     "limitations":"aggregate.work_count 只在完整覆盖且排除重叠时有值。空范围、未完成或可能重复时为 null。零命中为 0。不能据此推算本地复核和去重后的候选数"

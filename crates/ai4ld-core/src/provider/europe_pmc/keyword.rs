@@ -44,7 +44,10 @@ impl Keyword {
         }
         let filters = match scope {
             Some(Scope::Preprint) => vec![(None, format!("SRC:PPR{query}"))],
-            Some(Scope::Journal { issn: Some(ids) }) => ids
+            Some(Scope::Journal {
+                source_id: None,
+                issn: Some(ids),
+            }) => ids
                 .chunks(100)
                 .map(|group| {
                     let sources = group

@@ -8,8 +8,15 @@ use std::path::Path;
 #[serde(tag = "scope", rename_all = "snake_case")]
 pub enum Scope {
     Preprint,
-    Journal { issn: Option<Vec<String>> },
-    Conference { source_id: Vec<String> },
+    Journal {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issn: Option<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_id: Option<Vec<String>>,
+    },
+    Conference {
+        source_id: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,7 +62,32 @@ impl Scope {
                 }
                 Self::Conference { source_id: ids }
             }
-            Self::Journal { issn } => Self::Journal {
+            Self::Journal {
+                issn,
+                source_id: Some(raw),
+            } => {
+                if issn.is_some() || raw.is_empty() {
+                    return Err(invalid("期刊 Source ID 列表不能为空且不能与 ISSN 同用"));
+                }
+                let ids = normalized(raw, crate::source_id)
+                    .ok_or_else(|| invalid("需要有效的期刊 Source ID"))?;
+                let configured = Sources::read(path)?.journals;
+                if ids
+                    .iter()
+                    .any(|id| !configured.iter().any(|j| j.source_id == *id))
+                {
+                    return Err(invalid("请显式选择已关注的期刊 Source ID"));
+                }
+                Self::Journal {
+                    issn: None,
+                    source_id: Some(ids),
+                }
+            }
+            Self::Journal {
+                issn,
+                source_id: None,
+            } => Self::Journal {
+                source_id: None,
                 issn: Some(match issn {
                     None => Sources::read(path)?.issn,
                     Some(ids) => normalized(ids, normalize_issn)
@@ -101,9 +133,17 @@ impl Keyword {
         };
         let sources: &[String] = match scope {
             Scope::Preprint => &[],
-            Scope::Conference { source_id } => source_id,
-            Scope::Journal { issn: Some(ids) } if ids.is_empty() => return Ok(plan),
-            Scope::Journal { issn: Some(ids) } => ids,
+            Scope::Conference { source_id }
+            | Scope::Journal {
+                source_id: Some(source_id),
+                ..
+            } => source_id,
+            Scope::Journal {
+                issn: Some(ids), ..
+            } if ids.is_empty() => return Ok(plan),
+            Scope::Journal {
+                issn: Some(ids), ..
+            } => ids,
             _ => return Err(invalid("缺少生效范围")),
         };
         self.groups(&mut plan, [sources, &keywords, &topics, &primary], 0)?;
@@ -140,15 +180,32 @@ impl Keyword {
                     sources.join("|")
                 ),
             ),
-            Scope::Journal { .. } => (
-                Scope::Journal {
-                    issn: Some(sources.to_vec()),
-                },
-                format!(
-                    "primary_location.source.issn:{},primary_location.source.type:journal,primary_location.version:!submittedVersion,type:!preprint|paratext",
-                    sources.join("|")
-                ),
-            ),
+            Scope::Journal { source_id, .. } => {
+                let (field, scope) = if source_id.is_some() {
+                    (
+                        "id",
+                        Scope::Journal {
+                            issn: None,
+                            source_id: Some(sources.to_vec()),
+                        },
+                    )
+                } else {
+                    (
+                        "issn",
+                        Scope::Journal {
+                            issn: Some(sources.to_vec()),
+                            source_id: None,
+                        },
+                    )
+                };
+                (
+                    scope,
+                    format!(
+                        "primary_location.source.{field}:{},primary_location.source.type:journal,primary_location.version:!submittedVersion,type:!preprint|paratext",
+                        sources.join("|")
+                    ),
+                )
+            }
         };
         for (name, value) in [
             ("from_publication_date", &self.from),
@@ -293,27 +350,37 @@ fn verify(item: &Value, id: &str, at: u64, scope: &Scope) -> Row {
     if matches!(item["type"].as_str(), Some("preprint" | "posted-content")) {
         return row;
     }
+    let primary = mapping::position(&item["primary_location"]);
     let qualifies = |pos: &PublicationPosition| {
         if pos.version.as_deref() == Some("submittedVersion") {
             return false;
         }
         match scope {
-            Scope::Journal { issn: Some(ids) } => {
+            Scope::Journal {
+                issn: Some(ids), ..
+            } => {
                 pos.source_type.as_deref() == Some("journal")
                     && pos.issns.iter().any(|s| ids.contains(s))
+            }
+            Scope::Journal {
+                source_id: Some(ids),
+                ..
+            } => {
+                pos.source_type.as_deref() == Some("journal")
+                    && pos.source_id == primary.source_id
+                    && pos.source_id.as_ref().is_some_and(|id| ids.contains(id))
             }
             Scope::Conference { source_id } => {
                 pos.source_type.as_deref() == Some("conference")
                     && pos
                         .source_id
-                        .as_deref()
-                        .and_then(crate::source_id)
-                        .is_some_and(|s| source_id.contains(&s))
+                        .as_ref()
+                        .is_some_and(|id| source_id.contains(id))
             }
             _ => false,
         }
     };
-    let selected = if qualifies(&mapping::position(&item["primary_location"])) {
+    let selected = if qualifies(&primary) {
         None
     } else if matches!(scope, Scope::Conference { .. }) {
         let Some(i) = item["locations"].as_array().and_then(|locations| {
@@ -448,13 +515,23 @@ impl Keyword {
 }
 
 impl KeywordPlan {
-    // A Work has at most one primary topic. The ranges index normalized,
-    // unique IDs, with one common slot when no primary topic is specified.
-    // ISSNs, locations, keywords and topics can co-occur on a single Work.
+    // A Work has only one primary source and at most one primary topic.
+    // ISSNs, conference locations, keywords and non-primary topics can overlap.
+    // An unrestricted axis uses a common slot across all nonempty parts.
     pub(crate) fn possible_overlap(&self, counts: &[u64]) -> bool {
         let mut seen = HashSet::new();
         self.filters.iter().zip(counts).any(|(filter, part)| {
-            *part > 0 && filter.primary_topics.clone().any(|id| !seen.insert(id))
+            *part > 0
+                && filter
+                    .primary_topics
+                    .clone()
+                    .any(|topic| match &filter.scope {
+                        Scope::Journal {
+                            source_id: Some(ids),
+                            ..
+                        } => ids.iter().any(|id| !seen.insert((topic, Some(id)))),
+                        _ => !seen.insert((topic, None)),
+                    })
         })
     }
 

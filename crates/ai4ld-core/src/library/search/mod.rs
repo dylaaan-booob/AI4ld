@@ -1,5 +1,5 @@
 //! An active Search commits each accepted page independently of its final outcome.
-use super::sources::{SourceLookup, SourceReport};
+use super::sources::{SourceLookup, SourceReport, SourceTarget};
 use super::{Evidence, Identifier, IdentityConflict, Library, RecordMatch};
 use crate::{
     Error, ErrorKind, Result,
@@ -346,6 +346,7 @@ impl Library {
             }
             Query::PubmedKeyword(q) => Some(
                 openalex::Scope::Journal {
+                    source_id: None,
                     issn: q.issn.clone(),
                 }
                 .resolve(&self.path.with_file_name("config.toml"))?,
@@ -408,6 +409,22 @@ impl Library {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| self.problem(e))?;
+        if let Some(openalex::Scope::Journal {
+            source_id: Some(ids),
+            ..
+        }) = &effective_scope
+        {
+            for id in ids {
+                let identities = super::sources::identities(&tx, &SourceTarget::Id(id.clone()))
+                    .map_err(|e| self.problem(e))?;
+                if !matches!(identities.as_slice(), [(source, kind)] if source == id && kind == "journal")
+                {
+                    return Err(crate::provider::invalid(
+                        "所选期刊身份未核实或来源类型存在冲突",
+                    ));
+                }
+            }
+        }
         let inserted = tx
             .execute(
                 "INSERT INTO searches(search_id,session_id,summary,query)

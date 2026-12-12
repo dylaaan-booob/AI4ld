@@ -1670,6 +1670,7 @@ async fn keyword_journal_verifies_native_role_aliases_and_eissn_before_selection
     let id = Uuid::new_v4();
     let q = keyword(
         openalex::Scope::Journal {
+            source_id: None,
             issn: Some(vec!["10959203".into(), "0028-0836".into()]),
         },
         Some(5),
@@ -1889,6 +1890,7 @@ async fn keyword_raw_limit_counts_overlap_rejections_and_skipped_groups_in_order
     );
     let q = keyword(
         openalex::Scope::Journal {
+            source_id: None,
             issn: Some(journals),
         },
         Some(3),

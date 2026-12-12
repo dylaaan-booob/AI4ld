@@ -322,6 +322,20 @@ scripts/review-cli "$sha" --case sources::source_preferences_are_discoverable_wi
 
 均为离线用例。用受控来源查找提供期刊、会议、同名条目、缺号和共享号码的证据。隔离 CLI 跨目录验证帮助、按号设置、选刊、并发更新、调整和取消。OpenAlex、PubMed、Europe PMC 的真实 IPC 通过预置冷却检查默认范围、临时替换、显式空列表和非空请求的 `service_limit`。最后一例以受控 Europe PMC 查询检查请求在途时取消对 Science 的关注，核对已保存的范围和候选。
 
+### 期刊 Source ID 与调查接续验收
+
+```sh
+scripts/review-cli "$sha" --case openalex::journal_id_guide_and_help_describe_the_same_choice_for_each_works_query \
+  --case openalex::keyword_rejects_incompatible_scopes_and_invalid_native_parameters_before_recording \
+  --case sources::journal_id_scope_uses_only_followed_journals_and_survives_unfollow \
+  --case sources::journal_id_scope_rechecks_conflicting_source_types_before_recording \
+  --case sources::offline_journal_discovery_continues_through_terms_aggregates_and_selection
+```
+
+均为离线用例。隔离 CLI 和 IPC 检查选项互斥、关注与来源类型、预置冷却下的 `service_limit` 及取消关注后的回读。受控 Search 在同一次调查中查找[名录快照](../../tools/registry/README.md)里缺号的 S100000117 和 Nature，查词后按同一条件执行 Count、Group 和 Keyword。用真实 CLI 选入两篇文献，跨目录复查各次原生结果。独立名录查找和自动补全不增加历史。Nature 的题名、日期和 DOI 取自 [PMID 26017442](https://pubmed.ncbi.nlm.nih.gov/26017442/)，另一篇文献、Work ID、词项标引和统计量为测试数据。补全只验证交付和受限结算。
+
+执行 `scripts/test-offline -p ai4ld-core --lib keyword_cases::journal_ids_` 核对主次位置、同一位置的冲突身份、期刊类型和版本、101 个 ID 的拆分顺序、跨页原始限量及与词项组合后的统计重叠。
+
 ### OpenAlex Group 验收
 
 ```sh

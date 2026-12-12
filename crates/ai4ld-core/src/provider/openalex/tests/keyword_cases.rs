@@ -95,6 +95,157 @@ async fn keyword_journal_requires_the_requested_primary_source_and_non_submitted
     );
 }
 
+async fn followed_journals(lib: &Library, dir: &std::path::Path, count: usize) -> Vec<String> {
+    let ids: Vec<_> = (1..=count).map(|i| format!("S{i}")).collect();
+    for part in ids.chunks(100) {
+        let rows: Vec<_> = part
+            .iter()
+            .map(|id| {
+                json!({
+                    "id":id,"type":"journal","display_name":"Journal","issn_l":null,"issn":null
+                })
+            })
+            .collect();
+        run(
+            lib,
+            json!({"kind":"source_lookup","target":{"name":"Journal"},"limit":100}),
+            vec![json!({"meta":{"count":rows.len()},"results":rows})],
+            false,
+        )
+        .await;
+    }
+    let config: String = ids
+        .iter()
+        .map(|id| format!("[[sources.journals]]\nsource_id='{id}'\nname='Journal'\nissn=[]\n"))
+        .collect();
+    std::fs::write(dir.join("config.toml"), config).unwrap();
+    ids
+}
+
+#[tokio::test]
+async fn journal_ids_reject_secondary_locations_and_conflicting_copies_of_the_primary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let ids = followed_journals(&lib, tmp.path(), 2).await;
+    let mut rows: Vec<_> = (1..=9).map(article).collect();
+    // Only the secondary location matches. Another row gives two incompatible
+    // source IDs for the very same primary location, both in the requested set.
+    rows[1]["primary_location"]["id"] = json!("doi:10.1234/other");
+    rows[1]["primary_location"]["source"]["id"] = json!("S3");
+    rows[2]["locations"][0]["source"]["id"] = json!("S2");
+    rows[3]["primary_location"]["source"]["type"] = json!("conference");
+    rows[4]["primary_location"]["version"] = json!("submittedVersion");
+    rows[5]["is_paratext"] = json!(true);
+    rows[6]["type"] = json!("preprint");
+    rows[7]["primary_location"]["source"]["id"] = Value::Null;
+    rows[8]["locations"][0]["version"] = json!("submittedVersion");
+    let (result, requests) = run(
+        &lib,
+        json!({"kind":"openalex_keyword","scope":"journal","source_id":ids}),
+        vec![json!({"meta":{"count":9},"results":rows})],
+        false,
+    )
+    .await;
+    let params: std::collections::HashMap<_, _> = requests[0].query_pairs().collect();
+    assert_eq!(
+        params["filter"],
+        "primary_location.source.id:S1|S2,primary_location.source.type:journal,primary_location.version:!submittedVersion,type:!preprint|paratext"
+    );
+    let hits = lib
+        .search_results(result.summary.search_id, false, Default::default())
+        .unwrap();
+    assert_eq!(hits.len(), 9);
+    assert!(hits[0].candidate_id.is_some());
+    for hit in &hits[1..] {
+        assert_eq!(hit.problem, Some(Problem::OutOfScope), "{hit:?}");
+        assert!(hit.candidate_id.is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn journal_ids_split_all_works_queries_in_order_and_only_sum_disjoint_parts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let mut ids = followed_journals(&lib, tmp.path(), 101).await;
+    ids.push("https://openalex.org/s1".into());
+    let mut q = json!({"kind":"openalex_count","scope":"journal","source_id":ids,
+        "search_exact":"learn*","from":"2024-02-29","keyword_id":["learning"],"primary_topic_id":["t1"]});
+    let (count, requests) = run(
+        &lib,
+        q.clone(),
+        vec![count_response(3), count_response(4)],
+        false,
+    )
+    .await;
+    assert_eq!(count.summary.aggregate.unwrap().work_count, Some(7));
+    let predicate = |url: &reqwest::Url| {
+        let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(params["corpus"], "core");
+        assert_eq!(params["search.exact"], "learn*");
+        params["filter"].to_string()
+    };
+    let parts: Vec<_> = requests.iter().map(predicate).collect();
+    assert_eq!(parts.len(), 2);
+    assert!(parts[0].starts_with("primary_location.source.id:S1|S2|"));
+    assert!(parts[0].contains("|S100,primary_location.source.type:journal"));
+    assert_eq!(
+        parts[1],
+        "primary_location.source.id:S101,primary_location.source.type:journal,primary_location.version:!submittedVersion,type:!preprint|paratext,from_publication_date:2024-02-29,keywords.id:learning,primary_topic.id:T1"
+    );
+    let mut group = q.clone();
+    group["kind"] = json!("openalex_group");
+    group["group_by"] = json!(["publication_year"]);
+    let (group, requests) = run(
+        &lib,
+        group,
+        vec![
+            distributions(3, &[("2024", 3)], None),
+            distributions(4, &[("2024", 4)], None),
+        ],
+        false,
+    )
+    .await;
+    assert_eq!(requests.iter().map(predicate).collect::<Vec<_>>(), parts);
+    assert_eq!(group.summary.aggregate.unwrap().work_count, Some(7));
+    assert_eq!(
+        lib.search_groups(group.summary.search_id, None, Default::default())
+            .unwrap()[0]
+            .count,
+        7
+    );
+
+    let mut keyword = q.clone();
+    keyword["kind"] = json!("openalex_keyword");
+    keyword["limit"] = json!(4);
+    let (listing, requests) = run(
+        &lib,
+        keyword,
+        vec![
+            json!({"meta":{"count":3,"next_cursor":"next"},"results":[article(1),article(2)]}),
+            json!({"meta":{"count":3},"results":[article(3)]}),
+            json!({"meta":{"count":4,"next_cursor":"more"},"results":[article(4)]}),
+        ],
+        true,
+    )
+    .await;
+    assert_eq!(
+        requests.iter().map(predicate).collect::<Vec<_>>(),
+        [&parts[0], &parts[0], &parts[1]].map(String::clone)
+    );
+    assert_eq!(listing.summary.retrieved, 4);
+    // The last row belongs to S1 in the first part, not S101 in the second.
+    assert_eq!(listing.summary.valid, 3);
+    assert!(listing.summary.limited);
+
+    q["topic_id"] = json!((1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>());
+    let (overlapping, _) = run(&lib, q, [1, 2, 3, 4].map(count_response).to_vec(), false).await;
+    assert_eq!(
+        overlapping.summary.first_problem,
+        Some(Problem::PossibleOverlap)
+    );
+    assert_eq!(overlapping.summary.aggregate.unwrap().work_count, None);
+}
+
 #[tokio::test]
 async fn keyword_conference_selects_one_position_and_keeps_other_dois_as_clues() {
     let tmp = tempfile::tempdir().unwrap();

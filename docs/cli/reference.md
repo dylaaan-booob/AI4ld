@@ -928,10 +928,10 @@ Options:
           [possible values: ascending, descending]
 
       --issn [<ISSN>...]
-          期刊 ISSN 或 eISSN，省略用配置，显式空列表不发请求
+          临时替换期刊 ISSN 或 eISSN，显式空列表不发请求。未指定范围列表时用默认号码
 
       --source-id <SOURCE_ID>...
-          会议范围需显式指定已配置的 OpenAlex Source ID
+          仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
 
       --search <SEARCH>
           Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
@@ -993,10 +993,10 @@ Options:
           [possible values: journal, conference, preprint]
 
       --issn [<ISSN>...]
-          期刊 ISSN 或 eISSN，省略用提交时的配置，显式空列表不发请求
+          临时替换期刊 ISSN 或 eISSN，显式空列表不发请求。未指定范围列表时用默认号码
 
       --source-id <SOURCE_ID>...
-          会议范围需显式指定已配置的 OpenAlex Source ID
+          仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
 
       --search <SEARCH>
           OpenAlex 原生文本表达式
@@ -1052,10 +1052,10 @@ Options:
           [possible values: journal, conference, preprint]
 
       --issn [<ISSN>...]
-          期刊 ISSN 或 eISSN，省略用提交时的配置，显式空列表不发请求
+          临时替换期刊 ISSN 或 eISSN，显式空列表不发请求。未指定范围列表时用默认号码
 
       --source-id <SOURCE_ID>...
-          会议范围需显式指定已配置的 OpenAlex Source ID
+          仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
 
       --search <SEARCH>
           OpenAlex 原生文本表达式

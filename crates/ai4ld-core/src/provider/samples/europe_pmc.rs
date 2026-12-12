@@ -48,6 +48,7 @@ pub fn europe_pmc_keyword_sample(
     use crate::library::search::Query;
     let query = Query::EuropePmcKeyword(Box::new(europe_pmc::Keyword {
         scope: openalex::Scope::Journal {
+            source_id: None,
             issn: refresh.then(|| vec!["00368075".into()]),
         },
         search: Some("TITLE:Brain".into()),

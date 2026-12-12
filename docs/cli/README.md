@@ -261,9 +261,18 @@ ai4ld search keyword "$session_id" --provider openalex --scope preprint --search
 
 | 范围 | 生效条件 |
 | --- | --- |
-| `journal` | 省略 `--issn` 使用配置，显式传入的列表完全替换默认列表。若列表为空，返回 `empty_scope: true`，不发请求。有范围但线上无结果时，可在已查组中看到 `total: 0`。只接受主位置为指定期刊、ISSN 相符且未标记为提交稿的记录。 |
+| `journal` 按号码 | 未指定列表时使用默认号码。`--issn` 临时替换整个列表。空范围返回 `empty_scope: true`，不发请求。有范围但线上无结果时，已查组显示 `total: 0`。复核期刊主出版位置的 ISSN 或 eISSN，排除提交稿。 |
+| `journal` 按来源 | 用 `--source-id` 选择一个或多个已关注期刊，包括暂时缺号的期刊。按[主出版位置](https://help.openalex.org/data/works/attributes/)的 Source ID 和期刊类型复核，排除提交稿和仅次要位置符合的记录。 |
 | `conference` | 用 `--source-id` 显式选择一个或多个已配置的会议，优先取合格主位置，再按位置顺序取首个合格会议位置，排除提交稿。一次命中最多产生一个候选，其他位置保留为发现线索。 |
 | `preprint` | 单独过滤并复核预印本类型。会议和预印本均不使用期刊列表。 |
+
+按期刊 ID 查询整刊，只用本次选定的 ID，不附加默认号码。即使仅为 Nature 选用了纸本号码，按 ID 也能检出该刊电子版。号码与 ID 不能同时指定，即使 `--issn` 后没有值。提交时仍须有相符的期刊身份依据。可从 `config sources show` 的 `journals` 选取 ID，在同一调查中沿用条件先统计再取回书目。例如已关注 Nature 时可执行
+
+```sh
+ai4ld search count "$session_id" --provider openalex --scope journal --source-id S137773608 --keyword-id machine-learning
+ai4ld search group "$session_id" --provider openalex --scope journal --source-id S137773608 --keyword-id machine-learning --group-by publication_year
+ai4ld search keyword "$session_id" --provider openalex --scope journal --source-id S137773608 --keyword-id machine-learning --limit 20
+```
 
 三类检索均使用 OpenAlex core 语料，排除附属内容。可省略文本只用过滤条件。按[原生检索规则](https://help.openalex.org/api/searching/)，`--search` 使用词干处理，`--search-exact` 保留词形并支持 `machin*` 和 `wom?n`，通配符前的单词片段至少三个字符。两者互斥，均可使用大写 AND、OR、NOT、括号和引号。日期上下界都含当日。已知标识用 `--keyword-id machine-learning`、`--topic-id T10283`、`--primary-topic-id T10283`，同一字段多值取并集，字段间取交集。
 
@@ -287,7 +296,7 @@ ai4ld search counts "$search_id" --offset 0 --limit 25
 
 一次 Count 只记一条历史。`search show` 保留原始 `query` 和提交时的 `effective_scope`。`aggregate.planned` 是计划请求数，`verified` 是已核实计数的请求数。空范围记 `empty_scope: true`，不发请求，`aggregate.work_count` 为 null。非空范围实际查无结果时为 0。`search counts` 按顺序列出每个已结算请求的参数 `params`、时间 `observed_at_ms`、分项 `work_count`、核对用的首个 `sample_work_id` 和 `problem`，`--limit` 只控制本地回读页长。
 
-[每个字段一次最多用 OR 连接 100 个值](https://help.openalex.org/api/filtering/)。拆分后，只有全部分项核实且非零部分互斥时才合计。例如一个 [Work](https://help.openalex.org/data/works/attributes/) 至多有一个 Primary Topic，按互不相交的主主题拆分时可以相加。同刊多个 ISSN、多个会议位置、Keyword 或 Topic 可能让同一个 Work 在不同请求中命中。若不同请求实际返回相同的首个 Work ID，即使主主题条件互斥，也会报告 `duplicate` 并保留分项。无法排除重叠时，状态为 `partial`，`aggregate.possible_overlap` 为 true，总量为 null。超时、访问受限、预算耗尽或取消时同样保留已核实的分项，总量未知。
+[每个字段一次最多用 OR 连接 100 个值](https://help.openalex.org/api/filtering/)。拆分后，只有全部分项核实且非零部分互斥时才合计。例如一个 [Work](https://help.openalex.org/data/works/attributes/) 至多有一个主出版来源和一个 Primary Topic。只按互不相交的期刊 Source ID 或主主题拆分时可以相加。同刊多个 ISSN、多个会议位置、Keyword 或 Topic 可能让同一个 Work 在不同请求中命中。若不同请求实际返回相同的首个 Work ID，即使主主题条件互斥，也会报告 `duplicate` 并保留分项。无法排除重叠时，状态为 `partial`，`aggregate.possible_overlap` 为 true，总量为 null。超时、访问受限、预算耗尽或取消时同样保留已核实的分项，总量未知。
 
 ## OpenAlex Group
 
