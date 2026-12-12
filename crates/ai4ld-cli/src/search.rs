@@ -524,6 +524,7 @@ impl Search {
                     "limitations":"仅核实返回记录自身的 DOI，逐目标状态及未完成原因见 search show"
                 },{
                     "provider":"openalex","kind":"source_lookup","one_of":["source_id","issn","name"],
+                    "preferences":"config sources follow --source-id ID [--issn ISSN...] 关注已核实的期刊或替换其选用号码，仅缺号时省略 --issn。config sources unfollow --source-id ID 取消关注。config sources show 的 issn 是默认范围，shared_issn 提示按号码可能检出其他来源",
                     "usage":"source lookup (--source-id ID | --issn ISSN | --name TEXT) [--limit N] [--session SESSION_ID [--background]]",
                     "scope":"查询各类型出版来源。名称、别名和缩写用于发现，按 Source ID 或 ISSN、eISSN 核实。source known 只读本机证据",
                     "execution":"默认独立查找。--session 记入调查，search sources 分页读取，不产生文献候选",
@@ -531,7 +532,7 @@ impl Search {
                 },{
                     "provider":"openalex","kind":"keyword",
                     "usage":"search keyword <SESSION_ID> --provider openalex --scope journal|conference|preprint [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--sort KEYS] [--limit N] [--background]",
-                    "scope":"journal 默认用 config sources show 的 ISSN，--issn [ISSN...] 全部替换，空列表不联网。conference 必须用 --source-id ID... 指定已配置会议。preprint 单独查预印本。均用 core 语料",
+                    "scope":"journal 默认用提交时 config sources show 的 issn，--issn [ISSN...] 临时全部替换，空范围记为 empty_scope 且不联网。conference 必须用 --source-id ID... 指定已配置会议。preprint 单独查预印本。均用 core 语料",
                     "filters":"同一字段内 OR、各字段间 AND，可纯过滤。--search 有词干处理，--search-exact 保留词形并支持 machin* 或 wom?n。两者均支持大写 AND、OR、NOT",
                     "execution":"默认同步，按来源顺序逐组取完。--limit 限制跨组原始行数，重复和过滤行也计数。各组保留原生排序，例 publication_date:desc",
                     "limitations":"文本检索默认按相关度降序，跨页可重复或遗漏。续页需 Key。各组可重叠，无法保证全局前 N。用 search show 查看生效范围、各组总数与未查部分"

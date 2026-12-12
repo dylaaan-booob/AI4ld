@@ -208,11 +208,26 @@ enum Worktree {
 
 #[derive(Subcommand)]
 enum Sources {
-    /// 读取期刊、会议和预印本类别等关注来源
+    /// 查看默认号码、各刊选用的号码、已知共享号码、会议和预印本类别
     Show,
+    /// 关注已核实的期刊，或替换该刊选用的号码
+    Follow {
+        /// 在本机已知的期刊 OpenAlex Source ID
+        #[arg(long)]
+        source_id: String,
+        /// 选用的一个或多个 ISSN 或 eISSN，仅当期刊缺号时省略
+        #[arg(long, num_args = 1..)]
+        issn: Vec<String>,
+    },
+    /// 取消对期刊的关注，保留其他选择仍需的号码
+    Unfollow {
+        /// 已关注期刊的 OpenAlex Source ID
+        #[arg(long)]
+        source_id: String,
+    },
     /// 替换指定的列表，选项后不提供值表示清空该列表
     Set {
-        /// 期刊的 ISSN 或 eISSN
+        /// 离线替换期刊默认号码，移除某刊最后一个选用号码会取消对该刊的关注
         #[arg(long,num_args=0..,required_unless_present_any=["conference","arxiv","biorxiv","medrxiv"])]
         issn: Option<Vec<String>>,
         /// 会议的 OpenAlex Source ID
@@ -405,6 +420,12 @@ fn main() -> ExitCode {
             };
             let result = match config {
                 Config::Sources(Sources::Show) => return print_value(core::sources()),
+                Config::Sources(Sources::Follow { source_id, issn }) => {
+                    return print_value(core::follow_journal(&source_id, issn));
+                }
+                Config::Sources(Sources::Unfollow { source_id }) => {
+                    return print_value(core::unfollow_journal(&source_id));
+                }
                 Config::Sources(Sources::Set {
                     issn,
                     conference,

@@ -155,7 +155,8 @@ pub fn normalize_issn(value: &str) -> Option<String> {
         };
         total += (8 - i) * usize::from(d);
     }
-    (total % 11 == 0).then(|| format!("{}-{}", &digits[..4], &digits[4..]))
+    // The all-zero placeholder passes the checksum but cannot identify a serial.
+    (total > 0 && total % 11 == 0).then(|| format!("{}-{}", &digits[..4], &digits[4..]))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
