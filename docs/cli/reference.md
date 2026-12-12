@@ -595,6 +595,8 @@ Commands:
   guide       查看各提供方可用的查询条件、范围和限制
   session     管理本机跨项目的文献调查
   keyword     按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
+  count       按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
+  counts      分页查看 Count 的实际请求参数、分项计数和未完成原因
   interval    按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
   exact       精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
   citation    查询 OpenAlex、OpenCitations、PubMed 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
@@ -818,6 +820,96 @@ Options:
 
       --background
           执行服务接管后返回检索身份，默认同步等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search count`
+
+```text
+按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
+
+Usage: ai4ld search count [OPTIONS] --provider <PROVIDER> --scope <SCOPE> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: openalex]
+
+      --scope <SCOPE>
+          与 Keyword 共用 core 语料和范围。可省略文本只用过滤条件
+
+          [possible values: journal, conference, preprint]
+
+      --issn [<ISSN>...]
+          期刊 ISSN 或 eISSN，省略用提交时的配置，显式空列表不发请求
+
+      --source-id <SOURCE_ID>...
+          会议范围需显式指定已配置的 OpenAlex Source ID
+
+      --search <SEARCH>
+          OpenAlex 原生文本表达式
+
+      --search-exact <SEARCH_EXACT>
+          保留词形，支持布尔式和通配符
+
+      --from <YYYY-MM-DD>
+          出版日期下界，含当日
+
+      --to <YYYY-MM-DD>
+          出版日期上界，含当日
+
+      --keyword-id <KEYWORD_ID>...
+
+
+      --topic-id <TOPIC_ID>...
+
+
+      --primary-topic-id <PRIMARY_TOPIC_ID>...
+
+
+      --background
+          执行服务接管后返回检索身份，默认同步等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search counts`
+
+```text
+分页查看 Count 的实际请求参数、分项计数和未完成原因
+
+Usage: ai4ld search counts [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
 
   -h, --help
           Print help

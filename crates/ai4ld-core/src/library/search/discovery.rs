@@ -7,10 +7,19 @@ pub(super) fn save_rows<T: Serialize>(
     id: Uuid,
     rows: &[T],
 ) -> rusqlite::Result<()> {
+    save_rows_at(db, id, 0, rows)
+}
+
+fn save_rows_at<T: Serialize>(
+    db: &Connection,
+    id: Uuid,
+    offset: usize,
+    rows: &[T],
+) -> rusqlite::Result<()> {
     let mut st =
         db.prepare("INSERT INTO discovery_results(search_id,position,detail) VALUES(?1,?2,?3)")?;
     for (position, item) in rows.iter().enumerate() {
-        st.execute(params![id, position as i64, encode(item)?])?;
+        st.execute(params![id, (offset + position) as i64, encode(item)?])?;
     }
     Ok(())
 }
@@ -79,5 +88,80 @@ impl Library {
         summary.source_lookup = Some(report);
         self.update_summary(&tx, summary)?;
         tx.commit().map_err(|e| self.problem(e))
+    }
+}
+
+impl Library {
+    pub fn search_counts(&self, id: Uuid, page: Page) -> Result<Vec<openalex::RequestCount>> {
+        self.discovery_rows(id, "count", page)
+    }
+
+    pub(super) async fn execute_count(
+        &self,
+        db: &mut Connection,
+        summary: &mut Summary,
+        plan: openalex::KeywordPlan,
+        client: &Coordinator,
+        wait: Wait,
+    ) -> Result<()> {
+        let mut counts = vec![];
+        let mut samples = std::collections::HashSet::new();
+        let mut duplicate = false;
+        if plan.empty() {
+            summary.state = State::Completed;
+            summary.finished_at_ms = Some(now());
+            return self.update_summary(db, summary);
+        }
+        for (index, params) in plan.count_requests().enumerate() {
+            let part = self
+                .verify_while_open(summary.session_id, async {
+                    Ok(openalex::count(client, wait.clone(), params).await)
+                })
+                .await?;
+            let aggregate = summary.aggregate.as_mut().expect("recorded count plan");
+            summary.first_problem = part.problem;
+            if let Some(total) = part.work_count {
+                counts.push(total);
+                aggregate.verified += 1;
+            }
+            if let Some(id) = &part.sample_work_id {
+                duplicate |= !samples.insert(id.clone());
+            }
+            if aggregate.verified == aggregate.planned {
+                aggregate.possible_overlap = duplicate || plan.possible_overlap(&counts);
+                if duplicate {
+                    summary.first_problem = Some(pages::Problem::Duplicate);
+                } else if aggregate.possible_overlap {
+                    summary.first_problem = Some(pages::Problem::PossibleOverlap);
+                } else {
+                    aggregate.work_count = counts.iter().try_fold(0_u64, |n, v| n.checked_add(*v));
+                    if aggregate.work_count.is_none() {
+                        summary.first_problem = Some(pages::Problem::TotalExceeded);
+                    }
+                }
+            }
+            if summary.first_problem.is_some() || aggregate.verified == aggregate.planned {
+                summary.state = match summary.first_problem {
+                    None => State::Completed,
+                    Some(pages::Problem::Transport(crate::provider::Failure::Cancelled)) => {
+                        State::Cancelled
+                    }
+                    Some(_) if aggregate.verified > 0 => State::Partial,
+                    Some(_) => State::Failed,
+                };
+                summary.finished_at_ms = Some(now());
+            }
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| self.problem(e))?;
+            self.read_summary(&tx, summary.search_id)?;
+            save_rows_at(&tx, summary.search_id, index, &[part]).map_err(|e| self.problem(e))?;
+            self.update_summary(&tx, summary)?;
+            tx.commit().map_err(|e| self.problem(e))?;
+            if summary.first_problem.is_some() {
+                break;
+            }
+        }
+        Ok(())
     }
 }

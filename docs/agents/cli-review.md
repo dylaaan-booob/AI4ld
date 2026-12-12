@@ -226,6 +226,17 @@ scripts/review-cli "$sha" --case europe_pmc::europe_pmc_keyword_guide_validation
 
 前三例离线。用预置服务冷却检查范围替换、IPC 取消和调查删除。受控 core 写入后，跨目录选入、变更配置、补入摘要并复查原始结果和 Paper，覆盖调查删除后的迟到响应。自动补全仅检查失败结算。最后一例通过公开 REST 在同一调查按 `TITLE:cancer` 和 2024 年首次出版日期分别查询 Nature（0028-0836）与 PPR，各取前两行。另用 `scripts/test-offline -p ai4ld-core --lib europe_pmc::keyword` 核对角色与修订、跨组重叠、游标、总量变化和异常页。
 
+### OpenAlex Count 验收
+
+```sh
+scripts/review-cli "$sha" --case openalex::count_guide_and_empty_journals_distinguish_no_request_from_zero_works \
+  --case openalex::count_background_cancellation_keeps_the_submitted_scope_and_plan \
+  --case openalex::offline_count_reopens_native_requests_and_rejects_late_results_after_deletion \
+  --case openalex::online_openalex_count_nature_works
+```
+
+前三例离线。通过预置冷却核对真实 IPC 的限流失败和后台取消，另用受控 Works 响应验证跨进程回读分项、修改默认号码后的历史与删除保护。最后一例匿名按 Nature 两个号码查 2024 年 Works 总量，核对分项及候选，数量随服务更新。执行 `scripts/test-offline -p ai4ld-core --lib keyword_cases::count_` 验证原生请求、跨字段拆分、互斥和重叠、超时及异常计数、访问限制、取消、预算与执行器丢失。
+
 ### 出版来源验收
 
 ```sh

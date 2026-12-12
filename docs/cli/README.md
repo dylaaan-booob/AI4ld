@@ -210,6 +210,22 @@ ai4ld search keyword "$session_id" --provider openalex --scope preprint --search
 
 `search keyword --limit N` 限制跨页、跨组取得的原始行数，重复和范围复核未通过的行都占用名额。前组可能用完全部名额，后组完全未查。`limited: true` 表示由此提前停止，结果不保证是全范围排序的前 N 篇。`search results --limit` 只调节显示页长。省略取得量会继续[游标分页](https://help.openalex.org/api/paging/)，续页需要 Key。若遇访问限制、超时、游标无进展、总数变化或取消，可在 `groups[].problems` 查看原因。已保存的页仍可查阅。
 
+## OpenAlex Count
+
+```sh
+ai4ld search count "$session_id" --provider openalex --scope journal --issn 0028-0836 1476-4687 --from 2024-01-01 --to 2024-12-31
+ai4ld search count "$session_id" --provider openalex --scope preprint --search-exact 'machin* AND learning' --topic-id T10283 --background
+ai4ld search wait "$search_id"
+ai4ld search show "$search_id"
+ai4ld search counts "$search_id" --offset 0 --limit 25
+```
+
+`search count` 使用与 OpenAlex Keyword 相同的 core 语料、范围、日期、文本和词项过滤。可省略文本，不接受书目排序或取得量上限。每个原生请求只取[第一页](https://help.openalex.org/api/paging/)的[至多一个 Work ID](https://help.openalex.org/api/selecting-fields/)，检查响应与 `meta.count` 是否相符。查询不取书目，不生成候选。上游匹配的 Work 数与本地复核出版位置、版本和候选归并后的数量可能不同。
+
+一次 Count 只记一条历史。`search show` 保留原始 `query` 和提交时的 `effective_scope`。`aggregate.planned` 是计划请求数，`verified` 是已核实计数的请求数。空范围记 `empty_scope: true`，不发请求，`aggregate.work_count` 为 null。非空范围实际查无结果时为 0。`search counts` 按顺序列出每个已结算请求的参数 `params`、时间 `observed_at_ms`、分项 `work_count`、核对用的首个 `sample_work_id` 和 `problem`，`--limit` 只控制本地回读页长。
+
+[每个字段一次最多用 OR 连接 100 个值](https://help.openalex.org/api/filtering/)。拆分后，只有全部分项核实且非零部分互斥时才合计。例如一个 [Work](https://help.openalex.org/data/works/attributes/) 至多有一个 Primary Topic，按互不相交的主主题拆分时可以相加。同刊多个 ISSN、多个会议位置、Keyword 或 Topic 可能让同一个 Work 在不同请求中命中。若不同请求实际返回相同的首个 Work ID，即使主主题条件互斥，也会报告 `duplicate` 并保留分项。无法排除重叠时，状态为 `partial`，`aggregate.possible_overlap` 为 true，总量为 null。超时、访问受限、预算耗尽或取消时同样保留已核实的分项，总量未知。
+
 ## bioRxiv 与 medRxiv
 
 ```sh

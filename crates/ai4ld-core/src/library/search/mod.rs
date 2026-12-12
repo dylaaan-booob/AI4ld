@@ -62,6 +62,8 @@ pub enum Query {
     },
     #[serde(rename = "openalex_keyword")]
     OpenAlexKeyword(Box<openalex::Keyword>),
+    #[serde(rename = "openalex_count")]
+    OpenAlexCount(Box<openalex::Keyword>),
     EuropePmcKeyword(Box<europe_pmc::Keyword>),
     ArxivKeyword(Box<arxiv::Keyword>),
     RxivInterval(rxiv::Interval),
@@ -135,6 +137,8 @@ impl ExecutionProblem {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregate: Option<openalex::Aggregate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_lookup: Option<SourceReport>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty_scope: bool,
@@ -162,6 +166,12 @@ pub struct Summary {
     pub first_problem: Option<pages::Problem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_delivery_problem: Option<Uuid>,
+}
+
+impl Summary {
+    fn has_results(&self) -> bool {
+        self.retrieved > 0 || self.aggregate.as_ref().is_some_and(|a| a.verified > 0)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -330,7 +340,7 @@ impl Library {
                 }
                 .resolve(&self.path.with_file_name("config.toml"))?,
             ),
-            Query::OpenAlexKeyword(q) => {
+            Query::OpenAlexKeyword(q) | Query::OpenAlexCount(q) => {
                 Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
             }
             _ => None,
@@ -342,6 +352,13 @@ impl Library {
         db.pragma_update(None, "foreign_keys", true)
             .map_err(|e| self.problem(e))?;
         let summary = Summary {
+            aggregate: match &plan {
+                Plan::Count(q) => Some(openalex::Aggregate {
+                    planned: q.count_requests().len(),
+                    ..Default::default()
+                }),
+                _ => None,
+            },
             source_lookup: None,
             delivery: Delivery::Recorded,
             execution_problem: None,
@@ -349,7 +366,7 @@ impl Library {
             search_id,
             provider: query.provider().into(),
             kind: query.kind().into(),
-            empty_scope: matches!(&plan, Plan::Keyword(q) if q.empty())
+            empty_scope: matches!(&plan, Plan::Keyword(q) | Plan::Count(q) if q.empty())
                 || matches!(&plan, Plan::PubmedKeyword(q) if q.empty())
                 || matches!(&plan, Plan::EuropePmcKeyword(q) if q.empty()),
             limited: false,
@@ -535,7 +552,7 @@ impl Library {
         let previous = summary.state.clone();
         *summary = self.read_summary(&tx, id)?;
         if summary.state == previous {
-            summary.state = if summary.retrieved > 0 {
+            summary.state = if summary.has_results() {
                 State::Partial
             } else {
                 State::Failed
@@ -1156,6 +1173,7 @@ pub(crate) enum Plan {
     EuropePmcRelations(europe_pmc::Relations),
     EuropePmc(europe_pmc::Exact),
     Keyword(openalex::KeywordPlan),
+    Count(openalex::KeywordPlan),
     EuropePmcKeyword(europe_pmc::KeywordPlan),
     ArxivKeyword(arxiv::KeywordPlan),
     RxivInterval(rxiv::Interval),
@@ -1183,6 +1201,7 @@ impl Plan {
             | Self::RxivInterval(_)
             | Self::PubmedRelations(_)
             | Self::PubmedKeyword(_)
+            | Self::Count(_)
             | Self::Keyword(_)
             | Self::ArxivKeyword(_)
             | Self::EuropePmcKeyword(_) => Box::new(std::iter::empty()),
@@ -1199,6 +1218,7 @@ impl Query {
     fn kind(&self) -> &'static str {
         match self {
             Self::SourceLookup(_) => "source_lookup",
+            Self::OpenAlexCount(_) => "count",
             Self::RxivInterval(_) => "interval",
             Self::OpenAlexKeyword(_)
             | Self::ArxivKeyword(_)
@@ -1230,6 +1250,7 @@ impl Query {
             Self::CrossrefExact { .. } => "crossref",
             Self::OpenCitationsCitation { .. } => "opencitations",
             Self::SourceLookup(_)
+            | Self::OpenAlexCount(_)
             | Self::OpenAlexKeyword(_)
             | Self::OpenAlexExact { .. }
             | Self::OpenAlexCitation { .. }
@@ -1240,6 +1261,12 @@ impl Query {
     fn validate(&self, scope: Option<&openalex::Scope>) -> Result<Plan> {
         match self {
             Self::SourceLookup(q) => return q.checked().map(Plan::SourceLookup),
+            Self::OpenAlexCount(q) => {
+                if q.limit.is_some() || q.sort.is_some() {
+                    return Err(crate::provider::invalid("计数不接受书目限量或排序"));
+                }
+                return q.plan(scope).map(Plan::Count);
+            }
             Self::OpenAlexKeyword(q) => {
                 return q.plan(scope).map(Plan::Keyword);
             }
@@ -1335,6 +1362,11 @@ impl Execution<'_> {
             original,
         } = self;
         let result = match exact {
+            Plan::Count(q) => {
+                library
+                    .execute_count(&mut db, &mut summary, q, client, wait)
+                    .await
+            }
             Plan::SourceLookup(q) => {
                 library
                     .execute_source_search(&mut db, &mut summary, q, client, wait)
@@ -1359,7 +1391,7 @@ impl Execution<'_> {
             // A page may have mutated the in-memory summary before rollback.
             // Publish only committed counts while still holding execution ownership.
             let mut saved = library.read_summary(&db, summary.search_id)?;
-            saved.state = if saved.retrieved > 0 {
+            saved.state = if saved.has_results() {
                 State::Partial
             } else {
                 State::Failed
@@ -1458,7 +1490,7 @@ impl Execution<'_> {
         let fetch = async {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
-                Plan::SourceLookup(_) => unreachable!("non-bibliographic result"),
+                Plan::SourceLookup(_) | Plan::Count(_) => unreachable!("non-bibliographic result"),
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::EuropePmcKeyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::ArxivKeyword(q) => q.fetch_progress(client, wait, emit).await,

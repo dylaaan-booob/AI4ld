@@ -30,8 +30,14 @@ pub struct Keyword {
     pub limit: Option<u64>,
 }
 
+struct KeywordFilter {
+    scope: Scope,
+    filter: String,
+    primary_topics: std::ops::Range<usize>,
+}
+
 pub(crate) struct KeywordPlan {
-    filters: Vec<(Scope, String)>,
+    filters: Vec<KeywordFilter>,
     params: Vec<(String, String)>,
     limit: Option<u64>,
 }
@@ -92,16 +98,25 @@ impl Keyword {
             Scope::Journal { issn: Some(ids) } => ids,
             _ => return Err(invalid("缺少生效范围")),
         };
-        self.groups(&mut plan, [sources, &keywords, &topics, &primary])?;
+        self.groups(&mut plan, [sources, &keywords, &topics, &primary], 0)?;
         Ok(plan)
     }
 
     // Split one OR at a time. Every branch retains all other conjuncts.
-    fn groups(&self, plan: &mut KeywordPlan, mut axes: [&[String]; 4]) -> crate::Result<()> {
+    fn groups(
+        &self,
+        plan: &mut KeywordPlan,
+        mut axes: [&[String]; 4],
+        primary_start: usize,
+    ) -> crate::Result<()> {
         if let Some(i) = axes.iter().position(|axis| axis.len() > 100) {
-            for chunk in axes[i].chunks(100) {
+            for (index, chunk) in axes[i].chunks(100).enumerate() {
                 axes[i] = chunk;
-                self.groups(plan, axes)?;
+                self.groups(
+                    plan,
+                    axes,
+                    primary_start + if i == 3 { index * 100 } else { 0 },
+                )?;
             }
             return Ok(());
         }
@@ -151,7 +166,11 @@ impl Keyword {
             .append_pair("per_page", &self.limit.unwrap_or(100).min(100).to_string())
             .append_pair("cursor", "*");
         if url.as_str().len() <= MAX_URL {
-            plan.filters.push((scope, filter));
+            plan.filters.push(KeywordFilter {
+                scope,
+                filter,
+                primary_topics: primary_start..primary_start + primary.len().max(1),
+            });
             return Ok(());
         }
         let i = axes
@@ -160,9 +179,13 @@ impl Keyword {
             .ok_or_else(|| invalid("单组条件编码后仍超过 OpenAlex 请求长度上限"))?;
         let (left, right) = axes[i].split_at(axes[i].len() / 2);
         axes[i] = left;
-        self.groups(plan, axes)?;
+        self.groups(plan, axes, primary_start)?;
         axes[i] = right;
-        self.groups(plan, axes)
+        self.groups(
+            plan,
+            axes,
+            primary_start + if i == 3 { left.len() } else { 0 },
+        )
     }
 }
 
@@ -180,7 +203,7 @@ impl KeywordPlan {
         let mut groups = vec![];
         let mut remaining = self.limit;
         let mut stopped = false;
-        for (scope, filter) in &self.filters {
+        for KeywordFilter { scope, filter, .. } in &self.filters {
             if remaining == Some(0) || stopped {
                 groups.push(Group {
                     provider: "openalex".into(),
@@ -408,5 +431,29 @@ impl Keyword {
             return Err(invalid("出版日期应为 YYYY-MM-DD，下界不得晚于上界"));
         }
         Ok(())
+    }
+}
+
+impl KeywordPlan {
+    // A Work has at most one primary topic. The ranges index normalized,
+    // unique IDs, with one common slot when no primary topic is specified.
+    // ISSNs, locations, keywords and topics can co-occur on a single Work.
+    pub(crate) fn possible_overlap(&self, counts: &[u64]) -> bool {
+        let mut seen = HashSet::new();
+        self.filters.iter().zip(counts).any(|(filter, part)| {
+            *part > 0 && filter.primary_topics.clone().any(|id| !seen.insert(id))
+        })
+    }
+
+    pub(crate) fn count_requests(&self) -> impl ExactSizeIterator<Item = Vec<(String, String)>> {
+        self.filters.iter().map(|KeywordFilter { filter, .. }| {
+            let mut params = self.params.clone();
+            params.extend([
+                ("filter".into(), filter.clone()),
+                ("per_page".into(), "1".into()),
+                ("select".into(), "id".into()),
+            ]);
+            params
+        })
     }
 }
