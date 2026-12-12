@@ -537,3 +537,247 @@ fn online_openalex_count_nature_works() {
     assert_eq!(parts[0]["work_count"], done["aggregate"]["work_count"]);
     assert_eq!(s.json(".", &["search", "candidates", id]), json!([]));
 }
+
+#[test]
+fn group_guide_validates_native_combinations_and_empty_scope_locally() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let base = [
+        "search",
+        "group",
+        id,
+        "--provider",
+        "openalex",
+        "--scope",
+        "journal",
+    ];
+    let help = String::from_utf8(s.cli(".", &["search", "group", "--help"]).stdout).unwrap();
+    let guide = s.json(".", &["search", "guide"]);
+    let entry = guide
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "group" && e["provider"] == "openalex")
+        .unwrap();
+    for option in [
+        "--group-by",
+        "--group-limit",
+        "--all-groups",
+        "--sort",
+        "--include-unknown",
+        "--primary-topic-id",
+    ] {
+        assert!(
+            help.contains(option) && entry.to_string().contains(option),
+            "{option}"
+        );
+    }
+    for extra in [
+        &["--group-by", "type", "--limit", "5"][..],
+        &["--group-by", "type", "--all-groups", "--group-limit", "3"],
+        &["--group-by", "type", "--all-groups", "--sort", "count:desc"],
+        &[],
+    ] {
+        s.expect_exit(".", &[base.as_slice(), extra].concat(), 2);
+    }
+    for extra in [
+        &["--group-by", "publication_year,type,language,topics.id"][..],
+        &["--group-by", "publication_year,has_abstract"],
+        &["--group-by", "primary_topic.field.id,type"],
+        &["--group-by", "type,topics.domain.id"],
+        &["--group-by", "type,publication_year", "--all-groups"],
+        &["--group-by", "has_doi", "--all-groups"],
+        &["--group-by", "nonexistent"],
+        &["--group-by", "type,type"],
+        &["--group-by", "type", "--group-limit", "0"],
+        &["--group-by", "type", "--group-limit", "101"],
+        &["--group-by", "type", "--sort", "publication_date:desc"],
+        &["--group-by", "type", "--sort", "type.max:asc"],
+    ] {
+        s.failure(".", &[base.as_slice(), extra].concat(), "invalid_query");
+    }
+    assert_eq!(s.json(".", &["search", "history", id]), json!([]));
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+    network::cool_services(&s, std::time::Duration::from_secs(3600));
+    let result = s.json(
+        ".",
+        &[
+            base.as_slice(),
+            &["--group-by", "publication_year,type,language", "--issn"],
+        ]
+        .concat(),
+    );
+    assert_eq!(result["empty_scope"], true);
+    assert_eq!(result["state"], "completed");
+    assert_eq!(result["aggregate"]["planned"], 0);
+    assert!(result["aggregate"]["work_count"].is_null());
+    let detail = s.json(
+        ".",
+        &["search", "show", result["search_id"].as_str().unwrap()],
+    );
+    assert_eq!(
+        detail["query"]["group_by"],
+        json!(["publication_year", "type", "language"])
+    );
+}
+
+#[test]
+fn offline_group_reopens_partial_pages_and_rejects_late_results_after_deletion() {
+    use ai4ld_core::provider::delayed_sample;
+    let s = RunSandbox::new();
+    let project = "Research/study/main";
+    let app = s.path("Library/Application Support/AI4ld");
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let query = || {
+        serde_json::from_value(json!({"kind":"openalex_group","scope":"journal","group_by":["publication_year"],"search":"climate","all_groups":true})).unwrap()
+    };
+    s.json(".", &["config", "sources", "set", "--issn", "14764687"]);
+    let page=br#"{"meta":{"count":120,"groups_count":2,"next_cursor":"next"},"group_by":[
+        {"key":"1900","key_display_name":"1900","count":2},{"key":"1901","key_display_name":"1901","count":3}]}"#;
+    let done = delayed_sample(&app, id.parse().unwrap(), query(), page, || {}).unwrap();
+    let search = done.search_id.to_string();
+    s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
+    let detail = s.json(project, &["search", "show", &search]);
+    assert_eq!(detail["kind"], "group");
+    assert_eq!(detail["query"]["all_groups"], true);
+    assert_eq!(detail["effective_scope"]["issn"], json!(["1476-4687"]));
+    assert_eq!(detail["state"], "partial");
+    assert_eq!(detail["first_problem"], json!({"transport":"no_access"}));
+    assert_eq!(detail["aggregate"]["work_count"], 120);
+    assert_eq!(
+        s.json(project, &["search", "history", id])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let pages = s.json(project, &["search", "group-pages", &search]);
+    assert_eq!(pages[0]["params"]["cursor"], "*");
+    assert_eq!(pages[0]["groups_count"], 2);
+    assert_eq!(pages[1]["problem"], detail["first_problem"]);
+    let rows = s.json(
+        project,
+        &[
+            "search", "groups", &search, "--part", "1", "--offset", "1", "--limit", "1",
+        ],
+    );
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["key"], "1901");
+    assert_eq!(rows[0]["count"], 3);
+    s.failure(
+        ".",
+        &["search", "groups", &search, "--part", "2"],
+        "invalid_query",
+    );
+    assert_eq!(s.json(".", &["search", "candidates", id]), json!([]));
+    assert_eq!(s.json(".", &["search", "results", &search]), json!([]));
+    let late = delayed_sample(&app, id.parse().unwrap(), query(), page, || {
+        s.json(project, &["search", "session", "delete", id]);
+    });
+    assert!(late.is_err());
+    assert_eq!(s.json(".", &["search", "session", "list"]), json!([]));
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+fn group_background_cancellation_keeps_the_submitted_query_and_native_page() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    hold_for_cancel(&s);
+    let queued = s.json(
+        ".",
+        &[
+            "search",
+            "group",
+            id,
+            "--provider",
+            "openalex",
+            "--scope",
+            "preprint",
+            "--group-by",
+            "publication_year,type",
+            "--group-limit",
+            "5",
+            "--sort",
+            "key:desc",
+            "--include-unknown",
+            "--background",
+        ],
+    );
+    let search = queued["search_id"].as_str().unwrap();
+    s.json(".", &["search", "cancel", search]);
+    let done = s.json(".", &["search", "wait", search]);
+    assert_eq!(done["state"], "cancelled");
+    assert_eq!(done["first_problem"], json!({"transport":"cancelled"}));
+    s.wait_for_exit();
+    let detail = s.json("Research/study/main", &["search", "show", search]);
+    assert_eq!(detail["query"]["group_limit"], 5);
+    assert_eq!(detail["query"]["group_sort"], "key:desc");
+    let pages = s.json(".", &["search", "group-pages", search]);
+    assert_eq!(
+        pages[0]["params"]["group_by"],
+        "publication_year:include_unknown,type:include_unknown"
+    );
+    assert_eq!(pages[0]["params"]["per_page"], "5");
+    assert!(pages[0]["params"]["cursor"].is_null());
+    assert_eq!(s.json(".", &["search", "groups", search]), json!([]));
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+#[ignore = "anonymous live OpenAlex Works grouping"]
+fn online_openalex_group_nature_year_type_and_full_distribution() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let query = [
+        "search",
+        "group",
+        id,
+        "--provider",
+        "openalex",
+        "--scope",
+        "journal",
+        "--issn",
+        "0028-0836",
+        "--from",
+        "2024-01-01",
+        "--to",
+        "2024-12-31",
+    ];
+    let done = s.json(
+        ".",
+        &[
+            query.as_slice(),
+            &["--group-by", "publication_year,type", "--group-limit", "2"],
+        ]
+        .concat(),
+    );
+    let search = done["search_id"].as_str().unwrap();
+    let groups = s.json("Research/study/main", &["search", "groups", search]);
+    assert_eq!(groups[0]["key"], "2024");
+    assert_eq!(groups[0]["count"], done["aggregate"]["work_count"]);
+    assert_eq!(groups[0]["groups_count"], 2);
+    assert_eq!(groups[0]["limited"], true);
+    assert_eq!(groups[0]["groups"][0]["field"], "type");
+    let full = s.json(
+        ".",
+        &[query.as_slice(), &["--group-by", "type", "--all-groups"]].concat(),
+    );
+    let search = full["search_id"].as_str().unwrap();
+    assert_eq!(full["state"], "completed");
+    let groups = s.json(".", &["search", "groups", search, "--limit", "100"]);
+    assert!(groups.as_array().unwrap().len() > 2);
+    assert_eq!(
+        full["aggregate"]["groups_count"],
+        groups.as_array().unwrap().len()
+    );
+    let pages = s.json(".", &["search", "group-pages", search]);
+    assert_eq!(pages.as_array().unwrap().len(), 1);
+    assert_eq!(pages[0]["params"]["cursor"], "*");
+    assert!(pages[0]["next_cursor"].is_null());
+    assert_eq!(s.json(".", &["search", "candidates", id]), json!([]));
+}

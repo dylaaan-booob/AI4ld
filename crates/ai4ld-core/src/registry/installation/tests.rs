@@ -34,7 +34,7 @@ async fn check_only_reads_the_reviewed_manifest_without_provider_credentials() {
     assert_eq!(registry.status().unwrap(), RegistryStatus::NotInstalled);
 }
 
-use crate::registry::fixture::{fixture, fixture_manifest};
+use crate::registry::fixture::{fixture, fixture_for, fixture_manifest};
 
 #[tokio::test(start_paused = true)]
 async fn install_then_update_again_only_fetches_the_manifest_for_an_intact_edition() {
@@ -81,14 +81,7 @@ async fn install_then_update_again_only_fetches_the_manifest_for_an_intact_editi
 }
 
 fn edition(date: &str) -> (Vec<u8>, Vec<u8>) {
-    let file = fixture();
-    rusqlite::Connection::open(file.path())
-        .unwrap()
-        .execute(
-            "UPDATE metadata SET value=?1 WHERE key='snapshot_date'",
-            [date],
-        )
-        .unwrap();
+    let file = fixture_for(date);
     let mut manifest = fixture_manifest(file.path());
     manifest.release = date.into();
     (

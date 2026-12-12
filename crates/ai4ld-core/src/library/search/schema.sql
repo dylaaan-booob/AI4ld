@@ -168,3 +168,13 @@ CREATE TABLE IF NOT EXISTS discovery_results (
     detail TEXT NOT NULL,
     PRIMARY KEY(search_id,position)
 );
+
+-- Group pages keep their request evidence in discovery_results. The
+-- corresponding top-level buckets can be read at an independent page size.
+CREATE TABLE IF NOT EXISTS aggregate_groups (
+    search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    part INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    detail TEXT NOT NULL,
+    PRIMARY KEY(search_id,part,position)
+);

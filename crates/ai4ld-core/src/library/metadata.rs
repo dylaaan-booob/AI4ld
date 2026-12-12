@@ -264,6 +264,37 @@ impl Bibliography {
     pub(super) fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+    pub(super) fn journal_numbers(&self) -> Vec<(String, String)> {
+        use super::{IssnRole, SourceKind};
+        let mut numbers = Vec::new();
+        if self.competing_sources() {
+            return numbers;
+        }
+        for fact in &self.publication_sources {
+            let venue = &fact.value;
+            if venue.kind == SourceKind::Journal
+                && fact
+                    .source
+                    .as_ref()
+                    .is_some_and(|o| o.provider == "openalex")
+                && venue
+                    .location
+                    .as_ref()
+                    .is_some_and(|p| p.primary && p.source_type.as_deref() == Some("journal"))
+                && let Some(id) = &venue.source_id
+            {
+                for n in &venue.issns {
+                    if n.role != IssnRole::Linking
+                        && let Some(value) = super::normalize_issn(&n.value)
+                    {
+                        numbers.push((id.clone(), value));
+                    }
+                }
+            }
+        }
+        numbers
+    }
+
     fn competing_sources(&self) -> bool {
         self.source_id.as_ref().is_some_and(|old| {
             self.publication_sources

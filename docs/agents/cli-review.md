@@ -320,6 +320,23 @@ scripts/review-cli "$sha" --case sources::rebuilt_registry_completes_both_nature
 
 第二例由受控传输安装完整制品，核对 Nature 的 0028-0836 和 1476-4687 均归 S137773608。两例都用服务冷却检查移除名录后定向刷新的 `service_limit` 和已有覆盖，不访问外部服务。运行 `scripts/test-offline -p ai4ld-core --lib -- completion::tests::source verified_positions_compete` 检查实际按号请求、空结果和不完整响应、竞争身份、类型冲突、新增号码、名录损坏、共享请求的取消和删除重收录。
 
+### 缺号期刊首次自动选号验收
+
+```sh
+scripts/review-cli "$sha" --case sources::id_only_follow_accepts_the_first_uncontested_numbers_and_preserves_direct_selections \
+  --case sources::id_only_follow_rejects_shared_incomplete_or_conflicting_evidence_and_stops_after_first_selection \
+  --case sources::registry_adds_only_uncontested_numbers_of_id_only_journals_and_keeps_their_provenance \
+  --case sources::standalone_lookup_checks_the_installed_registry_for_competing_issns \
+  --case sources::an_accepted_openalex_publication_position_supplies_the_journals_first_numbers \
+  --case sources::newly_verified_position_on_an_existing_paper_sets_the_default_without_another_select \
+  --case sources::core_admission_and_targeted_supplement_apply_verified_journal_positions \
+  --case sources::a_late_source_result_respects_unfollow_and_explicit_selection_from_another_process
+```
+
+以上离线用例用受控响应和隔离 CLI 检查共享号码、类型冲突、查证不完整、已核实的出版位置、迟到结果与并发选号。另用 `scripts/test-offline -p ai4ld-core --lib source_completion_supplies` 核对按号码和 Work 补全后再次提交查询的默认范围。
+
+按[名录构建说明](../../tools/registry/README.md)准备 2026-10-14 版并设置 `OPENALEX_REGISTRY`，执行 `scripts/review-cli "$sha" --case sources::rebuilt_registry_update_supplies_three_providers_without_rewriting_earlier_searches`。通过受控传输将小型模拟前版升级到完整制品，核对 Nature 两个号码自动纳入后，三家期刊检索的默认、替换和空范围以及更新前的实际结果。非空查询通过预置冷却检查 IPC 与 `service_limit`，不访问外部服务。
+
 ### 关注期刊与默认范围验收
 
 ```sh
@@ -334,3 +351,14 @@ scripts/review-cli "$sha" --case sources::source_preferences_are_discoverable_wi
 ```
 
 均为离线用例。用受控来源查找提供期刊、会议、同名条目、缺号和共享号码的证据。隔离 CLI 跨目录验证帮助、按号设置、选刊、并发更新、调整和取消。OpenAlex、PubMed、Europe PMC 的真实 IPC 通过预置冷却检查默认范围、临时替换、显式空列表和非空请求的 `service_limit`。最后一例以受控 Europe PMC 查询检查请求在途时取消对 Science 的关注，核对已保存的范围和候选。
+
+### OpenAlex Group 验收
+
+```sh
+scripts/review-cli "$sha" --case openalex::group_guide_validates_native_combinations_and_empty_scope_locally \
+  --case openalex::group_background_cancellation_keeps_the_submitted_query_and_native_page \
+  --case openalex::offline_group_reopens_partial_pages_and_rejects_late_results_after_deletion \
+  --case openalex::online_openalex_group_nature_year_type_and_full_distribution
+```
+
+前三例离线。预置服务冷却检查真实 IPC 的后台取消，受控 Works 分组响应验证匿名续页受限后回读参数、第一页和失败原因，以及删除调查后拒收迟到响应。最后一例匿名查 2024 年 Nature（0028-0836），按年份和类型分组后另发类型全分布查询。样本随上游更新。匿名预算不足时记录实际限制。运行 `scripts/test-offline -p ai4ld-core --lib keyword_cases::group_` 核对原生排序和未知值、逐层限量、重叠与互斥、局部第一遗漏全局第一、重复键和游标停滞、计数变化、取消及预算耗尽。

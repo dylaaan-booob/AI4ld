@@ -457,3 +457,58 @@ async fn a_later_direct_source_skips_new_probes_but_keeps_the_verified_number_re
         crate::library::SourceBasis::Direct
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn source_completion_supplies_the_first_journal_numbers_to_subsequent_searches() {
+    for position in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[[sources.journals]]\nsource_id='S137773608'\nname='Nature'\nissn=[]\n",
+        )
+        .unwrap();
+        let lib = Library::in_app_dir(dir.path());
+        let checked = if position {
+            let work = br#"{"meta":{"count":1},"results":[{
+        "id":"https://openalex.org/W1","title":"Article","doi":"https://doi.org/10.1234/a","type":"article",
+        "authorships":[],"is_authors_truncated":false,"locations_count":1,"primary_location":{"id":"doi:10.1234/a","doi":"10.1234/a","source":{"type":"journal"}},
+        "locations":[{"id":"doi:10.1234/a","doi":"10.1234/a","version":"publishedVersion",
+        "source":{"display_name":"Nature","type":"journal","id":"S137773608","issn":["0028-0836","1476-4687"]}}]}]}"#;
+            probe(
+                &lib,
+                seed(&lib),
+                Mode::Complete,
+                &[
+                    (200, HIT),
+                    (200, REVERSE_EMPTY),
+                    (200, REVERSE_EMPTY),
+                    (200, work),
+                ],
+            )
+            .await
+            .0
+        } else {
+            let id = add(&lib, "WOS:9", &["1476-4687"]);
+            probe(&lib, id, Mode::Complete, &[(200, NATURE)]).await.0
+        };
+        assert_eq!(checked.state, State::Completed, "{checked:?}");
+        let reopened = Library::in_app_dir(dir.path());
+        let session = reopened.create_session(None).unwrap().session_id;
+        let qid = Uuid::new_v4();
+        let query =
+            serde_json::from_value(json!({"kind":"openalex_keyword","scope":"journal"})).unwrap();
+        let (client, _wire) = controlled(dir.path());
+        let wait = Wait::default();
+        wait.cancel.cancel();
+        reopened
+            .execute_search(session, qid, query, &client, wait)
+            .await
+            .unwrap();
+        let detail = serde_json::to_value(reopened.search(qid).unwrap()).unwrap();
+        assert_eq!(
+            detail["effective_scope"]["issn"],
+            json!(["0028-0836", "1476-4687"]),
+            "position={position}"
+        );
+    }
+}
