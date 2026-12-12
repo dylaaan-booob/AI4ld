@@ -12,6 +12,8 @@ use uuid::Uuid;
 
 mod metadata;
 pub use metadata::*;
+mod preprint;
+pub use preprint::*;
 mod note;
 pub use note::*;
 
@@ -36,6 +38,9 @@ pub struct Publication<'a> {
     pub pmcid: Option<&'a str>,
     pub wos: Option<&'a str>,
     pub europe_pmc: Option<&'a str>,
+    pub preprint: Option<NativePreprint<'a>>,
+    /// A native declaration pointing to a separate publication, never a direct alias.
+    pub published_doi: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +51,9 @@ pub enum Identifier {
     Pmcid(String),
     Wos(String),
     EuropePmc(String),
+    Arxiv(String),
+    Biorxiv(String),
+    Medrxiv(String),
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -56,6 +64,8 @@ pub struct Paper {
     pub direct_identifiers: Vec<Identifier>,
     #[serde(skip_serializing_if = "Bibliography::is_empty")]
     pub bibliography: Box<Bibliography>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub preprints: Vec<Preprint>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -102,9 +112,22 @@ pub enum ConflictReason {
 
 impl Publication<'_> {
     fn identifiers(self) -> Vec<Identifier> {
+        if let Some(preprint) = self.preprint_evidence() {
+            return preprint.direct_identifiers;
+        }
+        if self.preprint.is_some() {
+            return vec![];
+        }
         // The first valid identifier is primary on admission.
+        self.doi
+            .and_then(normalize_doi)
+            .into_iter()
+            .chain(self.other_identifiers())
+            .collect()
+    }
+
+    fn other_identifiers(self) -> impl Iterator<Item = Identifier> {
         [
-            self.doi.and_then(normalize_doi),
             self.pmid.and_then(normalize_pmid),
             self.pmcid.and_then(normalize_pmcid),
             self.wos.and_then(normalize_wos),
@@ -112,7 +135,6 @@ impl Publication<'_> {
         ]
         .into_iter()
         .flatten()
-        .collect()
     }
 }
 
@@ -153,7 +175,7 @@ impl Library {
             return Ok(RecordMatch::CluesOnly);
         }
         let Some(db) = self.reader()? else {
-            return Ok(RecordMatch::Unmatched(ids));
+            return Ok(unmatched(ids));
         };
         let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
         resolve(&tx, ids, record.metadata.publication_type).map_err(|e| self.problem(e))
@@ -215,7 +237,8 @@ impl Library {
         {
             return Err(self.missing_paper(target));
         }
-        let result = admit_record(&tx, record, Some(target)).map_err(|e| self.problem(e))?;
+        let result = admit_record(&tx, record, record.identifiers(), Some(target))
+            .map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;
         Ok(result)
     }
@@ -254,10 +277,16 @@ impl Library {
                 identity TEXT PRIMARY KEY NOT NULL,
                 paper_id BLOB NOT NULL REFERENCES papers(paper_id) ON DELETE CASCADE
             );
-            CREATE INDEX IF NOT EXISTS paper_identities ON identities(paper_id);",
+            CREATE INDEX IF NOT EXISTS paper_identities ON identities(paper_id);
+            CREATE TABLE IF NOT EXISTS preprints (
+                paper_id BLOB NOT NULL REFERENCES papers(paper_id) ON DELETE CASCADE,
+                family TEXT NOT NULL,
+                evidence TEXT NOT NULL,
+                PRIMARY KEY (paper_id, family)
+            );",
         )
         .map_err(|e| self.problem(e))?;
-        let result = admit_record(&tx, record, None).map_err(|e| self.problem(e))?;
+        let result = admit_record(&tx, record, ids, None).map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;
         Ok(result)
     }
@@ -266,9 +295,9 @@ impl Library {
 fn admit_record(
     db: &Connection,
     record: Publication<'_>,
+    ids: Vec<Identifier>,
     target: Option<Uuid>,
 ) -> rusqlite::Result<Admission> {
-    let ids = record.identifiers();
     match resolve(db, ids.clone(), record.metadata.publication_type)? {
         RecordMatch::CluesOnly => Ok(Admission::InsufficientEvidence),
         RecordMatch::Conflict(conflict) => Ok(Admission::Conflict(conflict)),
@@ -287,8 +316,9 @@ fn admit_record(
                 .into_iter()
                 .filter(|id| !paper.direct_identifiers.contains(id))
                 .collect();
+            let updated = preprint::supplement(db, &mut paper, record.preprint_evidence())?;
             let changed = metadata::supplement(db, &mut paper, record)?;
-            if added.is_empty() && !changed {
+            if added.is_empty() && !updated && !changed {
                 return Ok(Admission::Reused(paper));
             }
             add_identifiers(db, paper.paper_id, &added)?;
@@ -310,8 +340,13 @@ fn admit_record(
                 params![paper_id, title, primary_identity],
             )?;
             add_identifiers(db, paper_id, &ids)?;
+            let preprints = record.preprint_evidence().into_iter().collect::<Vec<_>>();
+            if let Some(family) = preprints.first() {
+                family.save(db, paper_id)?;
+            }
             let mut paper = Paper {
                 bibliography: Box::default(),
+                preprints,
                 paper_id,
                 title: title.to_owned(),
                 primary_identity,
@@ -346,7 +381,10 @@ fn lookup(db: &Connection, key: &str) -> rusqlite::Result<Option<Paper>> {
 fn lookup_identifier(key: &str) -> Option<Identifier> {
     if let Some((prefix, value)) = key.split_once(':') {
         match prefix.to_ascii_lowercase().as_str() {
-            "doi" => return normalize_doi(key),
+            "biorxiv" => return preprint::rxiv(Identifier::Biorxiv, value, None).map(|p| p.family),
+            "medrxiv" => return preprint::rxiv(Identifier::Medrxiv, value, None).map(|p| p.family),
+            "arxiv" => return preprint::arxiv(value).map(|p| p.family),
+            "doi" => return preprint::lookup_doi(key),
             "pmid" => return normalize_pmid(value),
             "pmcid" => return normalize_pmcid(value),
             "wos" => return normalize_wos(key),
@@ -354,7 +392,8 @@ fn lookup_identifier(key: &str) -> Option<Identifier> {
             _ => {}
         }
     }
-    normalize_doi(key)
+    preprint::lookup_doi(key)
+        .or_else(|| preprint::arxiv(key).map(|p| p.family))
         .or_else(|| normalize_pmid(key))
         .or_else(|| normalize_pmcid(key))
         .or_else(|| normalize_europe_pmc(key))
@@ -369,6 +408,28 @@ fn owner(db: &Connection, identity: &Identifier) -> rusqlite::Result<Option<Uuid
     .optional()
 }
 
+fn incompatible(a: &Identifier, b: &Identifier) -> bool {
+    a != b
+        && !(preprint::is_ppr(a) && preprint::is_ppr(b))
+        && std::mem::discriminant(a) == std::mem::discriminant(b)
+}
+
+fn inconsistent(ids: &[Identifier]) -> bool {
+    ids.iter()
+        .enumerate()
+        .any(|(i, a)| ids[..i].iter().any(|b| incompatible(a, b)))
+}
+
+fn unmatched(ids: Vec<Identifier>) -> RecordMatch {
+    if inconsistent(&ids) {
+        return RecordMatch::Conflict(IdentityConflict {
+            reason: ConflictReason::IncompatibleIdentifier,
+            owners: ids.into_iter().map(|id| (id, None)).collect(),
+        });
+    }
+    RecordMatch::Unmatched(ids)
+}
+
 fn resolve(
     db: &Connection,
     ids: Vec<Identifier>,
@@ -379,7 +440,7 @@ fn resolve(
         .map(|key| Ok((key.clone(), owner(db, key)?)))
         .collect::<rusqlite::Result<_>>()?;
     let Some(id) = owners.iter().find_map(|(_, id)| *id) else {
-        return Ok(RecordMatch::Unmatched(ids));
+        return Ok(unmatched(ids));
     };
     if owners
         .iter()
@@ -392,20 +453,41 @@ fn resolve(
     }
     let paper = read_paper(db, id)?;
     for saved in &paper.direct_identifiers {
-        if ids.iter().any(|claim| {
-            claim != saved && std::mem::discriminant(claim) == std::mem::discriminant(saved)
-        }) {
+        if !ids.contains(saved) && ids.iter().any(|claim| incompatible(claim, saved)) {
             owners.push((saved.clone(), Some(id)));
         }
     }
-    if owners.len() > ids.len() {
+    if owners.len() > ids.len() || inconsistent(&ids) {
         return Ok(RecordMatch::Conflict(IdentityConflict {
             reason: ConflictReason::IncompatibleIdentifier,
             owners,
         }));
     }
-    if let (Some(old), Some(new)) = (&paper.bibliography.publication_type, publication_type)
-        && (old.value == PublicationType::Preprint) != (new == PublicationType::Preprint)
+    let current_preprint = paper
+        .preprints
+        .iter()
+        .any(|family| family.direct_identifiers.contains(&paper.primary_identity));
+    let current = if current_preprint {
+        Some(PublicationType::Preprint)
+    } else {
+        paper
+            .bibliography
+            .publication_type
+            .as_ref()
+            .map(|fact| fact.value)
+    };
+    let incoming = publication_type.or_else(|| {
+        ids.iter()
+            .any(|id| {
+                matches!(
+                    id,
+                    Identifier::Arxiv(_) | Identifier::Biorxiv(_) | Identifier::Medrxiv(_)
+                ) || preprint::is_ppr(id)
+            })
+            .then_some(PublicationType::Preprint)
+    });
+    if let (Some(old), Some(new)) = (current, incoming)
+        && (old == PublicationType::Preprint) != (new == PublicationType::Preprint)
     {
         return Ok(RecordMatch::Conflict(IdentityConflict {
             reason: ConflictReason::IncompatibleVersion,
@@ -427,6 +509,7 @@ fn read_paper(db: &Connection, paper_id: Uuid) -> rusqlite::Result<Paper> {
         .collect::<rusqlite::Result<_>>()?;
     Ok(Paper {
         bibliography: metadata::read(db, paper_id, &primary_identity)?,
+        preprints: preprint::read(db, paper_id)?,
         paper_id,
         title,
         primary_identity,

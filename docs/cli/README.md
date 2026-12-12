@@ -107,6 +107,7 @@ ai4ld library list
 ai4ld library show 'https://doi.org/10.1234/Paper.7'
 ai4ld library show 'pmid:2991' --abstract
 ai4ld library show 'MED:2991'
+ai4ld library show 'arxiv:2301.01001v2'
 ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 ```
 
@@ -130,6 +131,12 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 | PMCID | `PMC4087`、`pmcid:PMC4087` | PMC 前缀加数字，或 PMC 文章链接。仅链接中的编号可省略 PMC |
 | WoS | `WOS:001` | WOS 前缀后接数字，或至少含一位数字的 15 位英数字登录号 |
 | Europe PMC | `MED:2991`、`europe_pmc:MED:2991` | 来源和记录号均由英文字母或数字组成。仅来源忽略大小写。来源与其他前缀重名时加 `europe_pmc:` |
+| arXiv | `2301.01001`、`arxiv:math.AG/0101234v2` | 新旧编号、arxiv.org 的 `/abs/` 链接或相应的 DataCite DOI（如 `10.48550/arXiv.2301.01001`） |
+| bioRxiv、medRxiv | `biorxiv:10.1101/123456v2`、`medrxiv:10.64898/2025.12.07.123456` | 平台前缀和原生 DOI，末尾可带修订号。家族自身的 DOI 也可按 DOI 查询 |
+
+查询带修订号的标识会定位整篇预印本。详情的 `preprints` 分别列出已确认家族的 `family`、直接标识和已观察到的修订（`revisions`）。只有列出的修订有相应记录。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一家族。普通关联、引用和托管地址不提供直接标识。
+
+预印本声明的正式版 DOI 见 `published_dois`。这项声明本身不会将该 DOI 绑定到预印本，也不会替换当前书目。
 
 题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
 

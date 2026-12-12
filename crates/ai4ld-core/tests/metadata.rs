@@ -494,3 +494,33 @@ fn a_preprint_cannot_complete_a_formal_record_with_the_same_claimed_doi() {
     assert_eq!(lib.get("10.1234/p").unwrap(), a);
     assert!(lib.lookup("123").unwrap().is_none());
 }
+
+#[test]
+fn native_family_evidence_prevents_mixing_a_formal_abstract_into_a_preprint() {
+    let app = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(app.path());
+    let preprint = Publication {
+        preprint: Some(NativePreprint::Biorxiv {
+            doi: "10.1101/123456",
+            version: Some("1"),
+        }),
+        title: Some("Trial"),
+        ..Default::default()
+    };
+    let Admission::Created(a) = lib.admit(preprint).unwrap() else {
+        panic!()
+    };
+    let formal = Publication {
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Journal),
+            abstract_text: Some("Published"),
+            ..Default::default()
+        },
+        ..trial("10.1101/123456")
+    };
+    assert!(matches!(
+        lib.complete(a.paper_id, formal).unwrap(),
+        Admission::Conflict(_)
+    ));
+    assert_eq!(lib.get("10.1101/123456").unwrap(), a);
+}
