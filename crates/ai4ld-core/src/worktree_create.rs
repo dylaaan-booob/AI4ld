@@ -61,13 +61,19 @@ pub fn create_worktree(
         args.push("--detach");
     }
     let start = from.unwrap_or("HEAD");
+    // Unqualified revisions can resolve to a tag before a local branch.
+    let revision = if from.is_some() && branch_exists(&repo.root, start)? {
+        format!("refs/heads/{start}")
+    } else {
+        start.to_owned()
+    };
     let commit = git::text(
         &repo.root,
         &[
             "rev-parse",
             "--verify",
             "--end-of-options",
-            &format!("{start}^{{commit}}"),
+            &format!("{revision}^{{commit}}"),
         ],
     )
     .map_err(|mut err| {
@@ -137,6 +143,17 @@ fn validate_branch(root: &Path, branch: &str) -> Result<()> {
             root,
         ));
     }
+    if branch_exists(root, branch)? {
+        return Err(Error::new(
+            ErrorKind::BranchAlreadyExists,
+            format!("分支 {branch} 已存在"),
+            root,
+        ));
+    }
+    Ok(())
+}
+
+fn branch_exists(root: &Path, branch: &str) -> Result<bool> {
     let exists = git::run(
         root,
         &[
@@ -147,12 +164,8 @@ fn validate_branch(root: &Path, branch: &str) -> Result<()> {
         ],
     )?;
     match exists.status.code() {
-        Some(1) => Ok(()),
-        Some(0) => Err(Error::new(
-            ErrorKind::BranchAlreadyExists,
-            format!("分支 {branch} 已存在"),
-            root,
-        )),
+        Some(1) => Ok(false),
+        Some(0) => Ok(true),
         _ => Err(git::failure(root, &exists)),
     }
 }

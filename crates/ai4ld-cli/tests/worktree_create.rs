@@ -414,3 +414,20 @@ fn signing_failure_keeps_the_branch_and_staged_note_at_the_start_commit() {
     assert_eq!(s.git(MAIN, &["rev-parse", "signed"]), start);
     assert_eq!(s.git(MAIN, &["rev-parse", "trunk"]), start);
 }
+
+#[test]
+fn from_prefers_the_named_local_branch_over_a_tag_in_both_modes() {
+    let s = project();
+    s.git(MAIN, &["tag", "feature"]);
+    s.git(MAIN, &["commit", "--allow-empty", "-m", "branch tip"]);
+    let head = s.git(MAIN, &["rev-parse", "HEAD"]);
+    s.git(MAIN, &["branch", "feature"]);
+    for args in [
+        &["worktree", "create", "copy", "--from", "feature"][..],
+        &[
+            "worktree", "create", "study", "--detach", "--from", "feature",
+        ],
+    ] {
+        assert_eq!(s.json(MAIN, args)["worktree"]["head"], head);
+    }
+}
