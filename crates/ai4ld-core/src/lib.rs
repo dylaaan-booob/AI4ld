@@ -2,6 +2,7 @@ mod config;
 mod create;
 mod git;
 mod index;
+pub mod library;
 mod register;
 pub mod run;
 mod storage;
@@ -40,6 +41,11 @@ pub enum ErrorKind {
     UserInterventionRequired,
     IndexReadFailed,
     IndexUpdateFailed,
+    LibraryStore,
+    PaperNotFound,
+    InvalidNoteBase,
+    UnresolvedNoteConflict,
+    NoteMergeFailed,
     InvalidBranchName,
     BranchAlreadyExists,
     InvalidStartPoint,

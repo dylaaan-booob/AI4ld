@@ -98,6 +98,120 @@ ai4ld -C "$HOME/proof/计算" project unregister
 
 命令依次移除共享配置中的 `ai4ld.worktreeRoot`、`ai4ld.name` 和索引记录，保留其他配置、文件、暂存状态、分支、工作树及历史。位置配置缺失和笔记冲突不影响解除注册。身份移除后若索引清理失败，命令仍成功并报告 `index_update_failed`，下次列举时可清理失效记录。
 
+## 查询共享文献库
+
+本机所有项目共享同一份文献库，存放在 `~/Library/Application Support/AI4ld/library.sqlite`。研究者可在任意有效目录查询已收录的文献。相对的 `-C` 或 `--directory` 以进程当前目录为基准。查询无需项目索引、工作区笔记或执行服务。
+
+```sh
+ai4ld library list
+ai4ld library show 'https://doi.org/10.1234/Paper.7'
+ai4ld library show 'pmid:2991' --abstract
+ai4ld library show 'MED:2991'
+ai4ld library show 'arxiv:2301.01001v2'
+ai4ld library show 'pmlr-v300-hirose26a'
+ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
+```
+
+`list` 按收录时间从新到旧返回 JSON 数组，每项包含稳定的文献 UUID（`paper_id`）、题名（`title`）和主要身份（`primary_identity`）。空库返回 `[]`。`show` 按 UUID 或任一已确认的直接标识精确读取一篇文献，另含全部直接标识（`direct_identifiers`）。例如
+
+```json
+{"paper_id":"c0452074-63ab-4204-b9c2-555d4bd7b8aa","title":"边界条件","primary_identity":{"doi":"10.1234/paper.7"},"direct_identifiers":[{"doi":"10.1234/paper.7"}]}
+```
+
+有增量书目时，`show` 在 `bibliography` 中给出当前版本的有序作者、出版类型、出版来源和卷期页等信息。加上 `--abstract` 可同时读取已有摘要（`abstract_text`）。列表不含书目详情和摘要。
+
+`source_name`、`issn` 和 `source_id` 表示实际出版来源。字段的 `source` 与题名的 `title_source` 记录证据提供方、来源记录号和观测时间（`observed_at`，Unix 毫秒）。引用数 `citation_counts` 按提供方分别保留较新观测，数值可以下降。`coverage` 只记录对具体目标和用途的可靠命中（`matched`）或确认无结果（`empty`）。缺少记录时不能推断查无结果。CLI 查询只读取本地证据。
+
+`show` 的 `timeline` 根据已保存的事件计算两个日期。没有合格证据的日期为 `null`。
+
+- `publication_date` 是当前版本的书目日期。正式版采用出版或书目来源日期，仅有在线发表日期时采用该日期。晋升后不沿用预印本日期。
+- `first_public` 是正式出版、在线发表和已确认预印本家族首次公开中最早的日期。普通来源日期、收稿、接收、会议举办、后续修订和未来日期均不能证明已公开。是否属于未来按本机当前日期判断。同一家族的后续修订明确早于声称的 v1 时，系统撤销该 v1 对首次公开日期的贡献并重新计算。先后不明时保留该证据。
+
+日期保留原精度。能确定先后时取较早者，范围重叠时取更精确者。例如 `{"day":[2026,6,7]}` 优先于 `{"year":2026}`，而 `{"month":[2026,4]}` 早于六月七日。
+
+`timeline.assessments` 逐条给出两个日期的判定。按 `version` 找到当前版本或对应的预印本家族，再用从 0 开始的 `index` 读取该版本的 `bibliography.dates`。其中 `source` 记录来源，`event` 保留原始日期、标签、精度及修订等限定。`selected` 表示采用，`replaced_by_native` 表示同版本原生出版或首次发布证据已替代该聚合日期，`contradicted_by_revision` 表示后续修订推翻了这条 v1 声明。同日的其他独立证据分别判断。
+
+DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTPS 链接。匹配时忽略首尾空白和大小写，保留后缀中的标点。其他可查标识见下表。
+
+| 标识 | 示例 | 匹配规则 |
+|---|---|---|
+| PMID | `2991`、`pmid:2991` | 数字或 PubMed 文章链接 |
+| PMCID | `PMC4087`、`pmcid:PMC4087` | PMC 前缀加数字，或 PMC 文章链接。仅链接中的编号可省略 PMC |
+| WoS | `WOS:001` | WOS 前缀后接数字，或至少含一位数字的 15 位英数字登录号 |
+| Europe PMC | `MED:2991`、`europe_pmc:MED:2991` | 来源和记录号均由英文字母或数字组成。仅来源忽略大小写。来源与其他前缀重名时加 `europe_pmc:` |
+| PMLR | `pmlr-v300-hirose26a`、`https://proceedings.mlr.press/v300/hirose26a.html` | 完整文章键或出版方文章链接，可加 `pmlr:` 前缀。卷号和区分大小写的文章键必须一致 |
+| arXiv | `2301.01001`、`arxiv:math.AG/0101234v2` | 新旧编号、arxiv.org 的 `/abs/` 链接或相应的 DataCite DOI（如 `10.48550/arXiv.2301.01001`） |
+| bioRxiv、medRxiv | `biorxiv:10.1101/123456v2`、`medrxiv:10.64898/2025.12.07.123456` | 平台前缀和原生 DOI，末尾可带修订号。家族自身的 DOI 也可按 DOI 查询 |
+
+查询带修订号的标识会定位整篇预印本。详情的 `preprints` 分别列出已确认家族的 `family`、直接标识和已观察到的修订（`revisions`）。只有列出的修订有相应记录。先凭 DOI 收录且明确标为预印本的记录，可以在确认原生平台后补入家族及修订。bioRxiv 与 medRxiv 的修订按平台区分。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一家族。普通关联、引用和托管地址不提供直接标识。
+
+预印本声明的正式版 DOI 见 `published_dois`，正式版声明的预印本见 `bibliography.has_preprints`。声明只指向一个目标，收到另一版本的记录并确认关系后，两个版本的直接标识才能定位同一篇文献。若声明指向互相竞争的出版记录，或两个版本已各有 UUID，文献库会保留原有归属。
+
+出版方确认的无 DOI 的 PMLR 文章可单独收录。文章链接可用于查询，单凭托管位置无法确认身份。关联 arXiv 时，文献库核对原生会议与年份声明（`preprints[].arxiv_claims`），并要求官方卷中规范化题名和完整有序作者唯一匹配且指向该文章。若已通过其他来源关联 arXiv，后到的 PMLR 文章键也须与该预印本的题名和作者逐项核验。核验通过后，`bibliography.conference_match` 记录双方身份、会议、年份和卷地址。声明矛盾或匹配不唯一时仍可查询已确认的正式记录。
+
+无论哪一版先收录，确认关系后都保留原 UUID 和笔记。`show` 的顶层题名、主要身份和书目采用正式出版记录。预印本的题名和书目分别保存在相应家族的 `title` 和 `bibliography` 中。`--abstract` 同时显示各版本已有的摘要。
+
+题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
+
+## 读写共享文献笔记
+
+每篇文献在文献库中有一份当前 Markdown 笔记。项目里的 `WORKSPACE.md` 随 Git 历史变化，从旧提交找到的文献 UUID 仍指向当前笔记。移除引用、移除工作树或解除项目注册都不会删除笔记。
+
+```sh
+id=c0452074-63ab-4204-b9c2-555d4bd7b8aa
+ai4ld library note read "$id" > note.md
+```
+
+原文输出保留所有换行。新收录的文献笔记为空，读取成功时输出零字节。编辑时只需一次 `read --base`，保留返回的 JSON 文件作为基准。它的 `paper_id` 是目标 UUID，`markdown` 是本次读取的完整原文。以下示例用 Python 将基准中的原文另存为草稿，保留末尾换行。
+
+```sh
+ai4ld library note read "$id" --base > base.json
+python3 -c 'import json,sys; sys.stdout.buffer.write(json.load(sys.stdin)["markdown"].encode())' < base.json > draft.md
+# 编辑 draft.md，保持 base.json 原样
+ai4ld library note save "$id" --base base.json --proposed draft.md
+```
+
+`save` 以本次工作目录解析两个文件的相对路径，提案应包含完整的 UTF-8 Markdown。命令退出 0 时，先检查 JSON 中的 `status`。
+
+| status | 保存结果 |
+|---|---|
+| `saved` | 已保存提案。 |
+| `unchanged` | 提案与当前笔记相同，无需变更。 |
+| `needs_review` | 当前正文已偏离编辑基准，提案和候选均未保存。 |
+
+收到 `needs_review` 时，`current` 是新的编辑基准，包含 UUID 和生成候选时的完整正文。`proposed` 保留原提案，`candidate` 是系统 Git 对当前正文、旧基准和提案的三方合并结果。`conflicted` 为 `true` 时，解决 `<<<<<<< Current` 和 `>>>>>>> Proposed` 之间的文本冲突，移除冲突标记。即使 `conflicted` 为 `false`，发起修改的外部 AI 也应结合最新正文复核科研语义。
+
+假设已将待复核结果保存在 `review.json`，可提取其中的 `current` 和 `candidate` 分别作为新基准和草稿。
+
+```sh
+python3 -c 'import json,sys; json.dump(json.load(sys.stdin)["current"], sys.stdout)' < review.json > latest.json
+python3 -c 'import json,sys; sys.stdout.buffer.write(json.load(sys.stdin)["candidate"].encode())' < review.json > merged.md
+# 复核并编辑 merged.md 后再次提交
+ai4ld library note save "$id" --base latest.json --proposed merged.md
+```
+
+再次提交时仍会核对目标和基准。若有人在合并或复核期间修改了笔记，按新返回的 `needs_review` 继续协调。目标已不存在时报告 `paper_not_found`，不会重新创建。
+
+基准无法读取、格式错误或属于另一篇文献时，命令报告 `invalid_note_base` 和重新读取方式。保存的提案中残留上述起止标记行时报告 `unresolved_note_conflict`。Git 无法执行合并时报告 `note_merge_failed`。以上业务失败均退出 1，stdout 为空。
+
+## 永久删除全局文献
+
+先用 UUID 预览目标和影响。预览只读，返回 `paper_id`、题名、主要身份、笔记是否有内容（`has_note`）、删除影响（`impact`）及当前版本（`revision`）。
+
+```sh
+ai4ld library delete-preview "$id"
+```
+
+宿主须向研究者明确展示目标 UUID 和影响，并取得研究者的明确授权。删除会永久移除全局文献、各版本的全部身份、书目证据和共享笔记。所有项目中的原 UUID 引用都将失效，科研文件和 Git 历史保持原样。即使以后再次收录同一出版记录，也会分配新 UUID。
+
+外部 AI 无权自行决定删除。`revision` 只用于核对文献状态，CLI 无法验证真人授权。仅在取得授权后，将研究者已核对的预览中的 `revision` 作为下列命令的 `$revision`。
+
+```sh
+ai4ld library delete "$id" --authorized-revision "$revision"
+```
+
+命令在同一事务中核对目标和版本并删除，成功返回 `paper_id` 和 `status: "deleted"`。若版本属于其他文献，或预览后发生晋升、身份或书目证据变更、笔记写入，命令保留当前内容，报告 `user_intervention_required` 并退出 4。此时必须重新预览并取得研究者授权。目标已不存在时报告 `paper_not_found` 并退出 1。
+
 ## 结果和诊断
 
 成功时退出码为 0，默认 stderr 为空。业务诊断只写入 stderr，每行一个 JSON 对象，含 `level`、`code` 和 `message`，可附 `path` 和 `cause`。警告 `worktree_unavailable`、`project_unavailable` 和 `index_update_failed` 不影响退出码及成功结果。失败时 stdout 为空。
@@ -106,7 +220,7 @@ ai4ld -C "$HOME/proof/计算" project unregister
 | --- | --- |
 | 1 | 业务失败。目录和仓库诊断包括 `invalid_directory`、`not_a_repository`、`not_a_worktree`、`project_not_registered`、`nested_repository`、`unsupported_repository_layout`。笔记路径被目录、符号链接或特殊文件占用时报告 `workspace_note_conflict`，其他访问和 Git 故障分别报告 `io_error`、`git_error`。 |
 | 2 | 参数或用法错误，使用 clap 原生诊断。 |
-| 4 | 预留给明确需要用户介入的业务情况，诊断将说明原因。 |
+| 4 | 需要用户介入。例如，删除依据已变化时须重新取得研究者授权。 |
 
 普通 `cargo test --workspace --locked` 会比较命令参考和实际 clap 定义。更新方式见[命令参考](reference.md)。
 

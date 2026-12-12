@@ -1,3 +1,4 @@
+mod note;
 mod run;
 
 use ai4ld_core as core;
@@ -5,7 +6,11 @@ use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
-#[command(name = "ai4ld", version, about = "管理科研工作空间与本地程序")]
+#[command(
+    name = "ai4ld",
+    version,
+    about = "管理科研工作空间、共享文献和本地程序"
+)]
 struct Cli {
     /// 本次调用的工作目录，默认为进程当前目录
     #[arg(
@@ -30,12 +35,48 @@ enum Commands {
     /// 管理当前科研项目的工作树
     #[command(subcommand)]
     Worktree(Worktree),
+    /// 访问本机跨项目共享的文献库
+    #[command(subcommand)]
+    Library(Library),
     /// 独立托管本地程序并查询结果
     #[command(subcommand)]
     Run(run::Run),
     /// 管理用户全局配置
     #[command(subcommand)]
     Config(Config),
+}
+
+#[derive(Subcommand)]
+enum Library {
+    /// 列出文献 UUID、题名和主要身份
+    List,
+    /// 按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
+    Show {
+        /// 文献 UUID 或直接标识，PMLR 可用完整文章键或出版方文章链接
+        key: String,
+        /// 包含摘要及其来源
+        #[arg(long = "abstract")]
+        include_abstract: bool,
+    },
+    /// 读取或保存全局共享的文献笔记
+    #[command(subcommand)]
+    Note(note::Note),
+    /// 预览永久删除的目标、影响和当前版本，供研究者核对
+    DeletePreview { paper_id: uuid::Uuid },
+    /// 仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
+    Delete {
+        paper_id: uuid::Uuid,
+        /// 研究者授权所依据的 delete-preview 结果中的 revision
+        #[arg(long, value_name = "REVISION")]
+        authorized_revision: uuid::Uuid,
+    },
+}
+
+#[derive(serde::Serialize)]
+struct PaperDetail {
+    #[serde(flatten)]
+    paper: core::library::Paper,
+    timeline: core::library::Timeline,
 }
 
 #[derive(Subcommand)]
@@ -108,6 +149,43 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     match cli.command {
+        Commands::Library(command) => {
+            let directory = match core::resolve_directory(&cli.directory) {
+                Ok(path) => path,
+                Err(error) => return print_error(&error),
+            };
+            let library = core::library::Library::local();
+            match command {
+                Library::List => print_value(library.and_then(|lib| lib.list())),
+                Library::Show {
+                    key,
+                    include_abstract,
+                } => print_value(library.and_then(|lib| {
+                    let mut paper = lib.get(&key)?;
+                    if !include_abstract {
+                        paper.bibliography.abstract_text = None;
+                        for preprint in &mut paper.preprints {
+                            preprint.bibliography.abstract_text = None;
+                        }
+                    }
+                    Ok(PaperDetail {
+                        timeline: paper.timeline(),
+                        paper,
+                    })
+                })),
+                Library::Note(command) => command.execute(library, &directory),
+                Library::DeletePreview { paper_id } => {
+                    print_value(library.and_then(|lib| lib.delete_preview(paper_id)))
+                }
+                Library::Delete {
+                    paper_id,
+                    authorized_revision,
+                } => print_value(library.and_then(|lib| {
+                    lib.delete(paper_id, authorized_revision)?;
+                    Ok(serde_json::json!({"paper_id":paper_id, "status":"deleted"}))
+                })),
+            }
+        }
         Commands::Run(command) => command.execute(&cli.directory),
         Commands::Project(Project::Register {
             dir,
@@ -173,6 +251,13 @@ fn main() -> ExitCode {
     }
 }
 
+fn print_value<T: serde::Serialize>(result: core::Result<T>) -> ExitCode {
+    print_result(result.map(|value| core::Report {
+        value,
+        warnings: Vec::new(),
+    }))
+}
+
 fn print_result<T: serde::Serialize>(result: core::Result<core::Report<T>>) -> ExitCode {
     match result {
         Ok(core::Report { value, warnings }) => {
@@ -182,11 +267,13 @@ fn print_result<T: serde::Serialize>(result: core::Result<core::Report<T>>) -> E
             println!("{}", serde_json::to_string(&value).unwrap());
             ExitCode::SUCCESS
         }
-        Err(err) => {
-            diagnose("error", &err);
-            failure_status(&err.kind)
-        }
+        Err(err) => print_error(&err),
     }
+}
+
+fn print_error(error: &core::Error) -> ExitCode {
+    diagnose("error", error);
+    failure_status(&error.kind)
 }
 
 fn failure_status(kind: &core::ErrorKind) -> ExitCode {
@@ -214,6 +301,11 @@ fn diagnose(level: &str, error: &core::Error) {
         UserInterventionRequired => "user_intervention_required",
         IndexReadFailed => "index_read_failed",
         IndexUpdateFailed => "index_update_failed",
+        LibraryStore => "library_store_error",
+        PaperNotFound => "paper_not_found",
+        InvalidNoteBase => "invalid_note_base",
+        UnresolvedNoteConflict => "unresolved_note_conflict",
+        NoteMergeFailed => "note_merge_failed",
         WorkspaceNoteCommitFailed => "workspace_note_commit_failed",
         WorkspaceNoteIgnored => "workspace_note_ignored",
         WorkspaceNoteConflict => "workspace_note_conflict",

@@ -5,7 +5,7 @@
 ## `ai4ld`
 
 ```text
-管理科研工作空间与本地程序
+管理科研工作空间、共享文献和本地程序
 
 Usage: ai4ld [OPTIONS] <COMMAND>
 
@@ -13,6 +13,7 @@ Commands:
   context   返回当前目录、科研项目、工作树和工作区笔记位置
   project   管理科研项目
   worktree  管理当前科研项目的工作树
+  library   访问本机跨项目共享的文献库
   run       独立托管本地程序并查询结果
   config    管理用户全局配置
   help      Print this message or the help of the given subcommand(s)
@@ -213,6 +214,190 @@ Options:
 Usage: ai4ld worktree list [OPTIONS]
 
 Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library`
+
+```text
+访问本机跨项目共享的文献库
+
+Usage: ai4ld library [OPTIONS] <COMMAND>
+
+Commands:
+  list            列出文献 UUID、题名和主要身份
+  show            按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
+  note            读取或保存全局共享的文献笔记
+  delete-preview  预览永久删除的目标、影响和当前版本，供研究者核对
+  delete          仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
+  help            Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library list`
+
+```text
+列出文献 UUID、题名和主要身份
+
+Usage: ai4ld library list [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library show`
+
+```text
+按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
+
+Usage: ai4ld library show [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>
+          文献 UUID 或直接标识，PMLR 可用完整文章键或出版方文章链接
+
+Options:
+      --abstract
+          包含摘要及其来源
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library note`
+
+```text
+读取或保存全局共享的文献笔记
+
+Usage: ai4ld library note [OPTIONS] <COMMAND>
+
+Commands:
+  read  输出文献笔记的 Markdown 原文
+  save  按编辑基准保存文献笔记，正文已变化时返回待复核的合并候选
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library note read`
+
+```text
+输出文献笔记的 Markdown 原文
+
+Usage: ai4ld library note read [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+      --base
+          改为输出包含文献 UUID 和准确原文的 JSON 编辑基准
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library note save`
+
+```text
+按编辑基准保存文献笔记，正文已变化时返回待复核的合并候选
+
+Usage: ai4ld library note save [OPTIONS] --base <FILE> --proposed <FILE> <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+      --base <FILE>
+          read --base 返回的 JSON 对象，或上次待复核结果中的 current 对象
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --proposed <FILE>
+          编辑后的完整 UTF-8 Markdown 文件
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library delete-preview`
+
+```text
+预览永久删除的目标、影响和当前版本，供研究者核对
+
+Usage: ai4ld library delete-preview [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library delete`
+
+```text
+仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
+
+Usage: ai4ld library delete [OPTIONS] --authorized-revision <REVISION> <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+      --authorized-revision <REVISION>
+          研究者授权所依据的 delete-preview 结果中的 revision
+
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录
 
