@@ -908,3 +908,54 @@ async fn screening_keeps_admission_and_automatic_responsibility_when_no_executor
     assert!(history[0].delivery_cause.is_some());
     assert_eq!(lib.get("10.1234/a").unwrap().paper_id, paper);
 }
+
+#[tokio::test]
+async fn screening_rediscovery_promotes_an_excluded_paper_and_only_schedules_new_targets() {
+    use crate::library::{Admission, Metadata, Publication, PublicationType};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let draft = lib
+        .admit(Publication {
+            doi: Some("10.1234/draft"),
+            title: Some("Draft"),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Preprint),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    let Admission::Created(paper) = draft else {
+        panic!()
+    };
+    let id = records(&lib, s, work_query(), WORK).await[0]
+        .candidate_id
+        .unwrap();
+    lib.screen(s, Decision::Excluded, &[id]).await.unwrap();
+    lib.admit(Publication {
+        doi: Some("10.1234/draft"),
+        published_dois: &["10.1234/a"],
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Preprint),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    for _ in 0..2 {
+        records(&lib, s, work_query(), WORK).await;
+        assert_eq!(lib.candidate(id).unwrap().decision, Decision::Excluded);
+        let updated = lib.get("10.1234/a").unwrap();
+        assert_eq!(updated.paper_id, paper.paper_id);
+        assert_eq!(updated.title, "Article");
+        let tasks = lib
+            .completion_history(paper.paper_id, Page::default())
+            .unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(
+            tasks[0].current.as_ref().unwrap().key,
+            crate::library::LookupTarget::Direct(Identifier::Doi("10.1234/a".into()))
+        );
+    }
+}

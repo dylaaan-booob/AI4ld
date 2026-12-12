@@ -86,6 +86,8 @@ pub struct Summary {
     pub new_candidates: u64,
     pub valid: u64,
     pub first_problem: Option<pages::Problem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_delivery_problem: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -216,6 +218,7 @@ impl Library {
             retrieved: 0,
             valid: 0,
             first_problem: None,
+            first_delivery_problem: None,
             matched_papers: 0,
             distinct_candidates: 0,
             confirmed: 0,
@@ -532,7 +535,8 @@ fn save_page(
     page: &pages::Page,
     original: &HashMap<String, Uuid>,
     relations: &mut [openalex::Relation],
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<HashMap<Uuid, super::Paper>> {
+    let mut before = HashMap::new();
     for (index, row) in page.rows.iter().enumerate() {
         let mut result = SearchResult {
             work_id: row.work_id.clone(),
@@ -576,6 +580,7 @@ fn save_page(
                     evidence.with_publication(|record| {
                         super::admit_record(db, record, ids.clone(), Some(paper.paper_id))
                     })?;
+                    before.entry(paper.paper_id).or_insert(paper);
                     summary.confirmed += 1;
                 }
                 RecordMatch::Unmatched(_) => summary.confirmed += 1,
@@ -626,7 +631,7 @@ fn save_page(
         "UPDATE searches SET summary=?2 WHERE search_id=?1",
         params![summary.search_id, encode(summary)?],
     )?;
-    Ok(())
+    Ok(before)
 }
 
 fn discover(
@@ -854,6 +859,7 @@ impl Execution<'_> {
                 }
             }
         };
+        let mut handoffs = tokio::task::JoinSet::new();
         let mut commit = |page: &pages::Page,
                           group: &pages::Group,
                           relations: &mut [openalex::Relation]| {
@@ -865,10 +871,34 @@ impl Execution<'_> {
                 summary.retrieved = group.retrieved;
                 summary.limited = group.limited;
             }
-            save_page(&tx, &mut summary, page, &original, relations)
+            let before = save_page(&tx, &mut summary, page, &original, relations)
                 .map_err(|e| library.problem(e))?;
             save_group(&tx, search_id, page.group, group).map_err(|e| library.problem(e))?;
-            tx.commit().map_err(|e| library.problem(e))
+            let mut pending = vec![];
+            for (id, prior) in before {
+                let after = super::read_paper(&tx, id).map_err(|e| library.problem(e))?;
+                if let Some(item) = library.record_increment(&tx, Some(&prior), &after)? {
+                    pending.push(item);
+                }
+            }
+            tx.commit().map_err(|e| library.problem(e))?;
+            // Keep delivery alive even when the session disappears on a later page.
+            if !pending.is_empty() {
+                let lib = Library {
+                    path: library.path.clone(),
+                };
+                handoffs.spawn(async move {
+                    let mut failure = None;
+                    for item in pending {
+                        let id = item.completion_id;
+                        if lib.handoff(item).await.is_err() {
+                            failure.get_or_insert(id);
+                        }
+                    }
+                    failure
+                });
+            }
+            Ok(())
         };
         let fetch = async {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
@@ -879,9 +909,15 @@ impl Execution<'_> {
             }
         };
         let groups = tokio::select! {
-            error = watch_deletion => return Err(error),
-            fetched = fetch => fetched?,
+            error = watch_deletion => Err(error),
+            fetched = fetch => fetched,
         };
+        while let Some(done) = handoffs.join_next().await {
+            if let Some(id) = done.map_err(|e| library.problem(e))? {
+                summary.first_delivery_problem.get_or_insert(id);
+            }
+        }
+        let groups = groups?;
         summary.limited = groups.iter().any(|g| g.limited);
         summary.first_problem = groups.iter().flat_map(|g| &g.problems).next().copied();
         summary.state = if groups.iter().any(|g| {

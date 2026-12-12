@@ -540,6 +540,13 @@ pub async fn search(session_id: Uuid, query: Query, background: bool) -> Result<
         e
     })?;
     let mut warnings = vec![];
+    if let Some(id) = value.first_delivery_problem {
+        warnings.push(completion_error(
+            id,
+            ErrorKind::Runtime,
+            "检索结果已保存，增量补全交付受阻，请按补全 ID 核实",
+        ));
+    }
     if !background && let Some(problem) = value.first_problem {
         let mut error = search_error(
             search_id,
