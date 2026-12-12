@@ -47,7 +47,10 @@ impl Evidence {
         use_record(Publication {
             source: Some(&self.source),
             doi: self.doi.as_deref(),
-            title: self.title.as_deref(),
+            title: self
+                .title
+                .as_deref()
+                .filter(|_| own_work || self.publication_type == Some(PublicationType::Conference)),
             source_id: self.source_id.as_deref(),
             openalex_work: (self.source.provider == "openalex").then_some(&self.source.record_id),
             authors: if own_work && self.discovery.partial_authors.is_empty() {
@@ -199,14 +202,55 @@ impl Discovery {
 }
 
 impl Evidence {
+    pub(crate) fn preprint_position(&self, doi: &str) -> Option<usize> {
+        self.linked_preprints
+            .iter()
+            .find(|p| p.doi.as_deref() == Some(doi))
+            .and_then(|p| p.discovery.openalex.as_ref()?.selected)
+    }
+
+    // An untyped Paper must first absorb the type of its own DOI. Otherwise
+    // treating the published record as the first arrival reverses its role.
+    pub(super) fn untyped_draft_index(&self, paper: &super::Paper) -> Option<usize> {
+        if paper.bibliography.publication_type.is_some() || !paper.preprints.is_empty() {
+            return None;
+        }
+        self.linked_preprints.iter().position(|draft| {
+            draft.with_publication(|r| {
+                r.identifiers()
+                    .iter()
+                    .any(|k| paper.direct_identifiers.contains(k))
+            })
+        })
+    }
+
+    pub(super) fn admission_order(
+        &self,
+        paper: Option<&super::Paper>,
+    ) -> impl Iterator<Item = &Evidence> {
+        let drafts = &self.linked_preprints;
+        let first = paper.and_then(|p| self.untyped_draft_index(p));
+        first
+            .map(|i| &drafts[i])
+            .into_iter()
+            .chain(std::iter::once(self))
+            .chain(
+                drafts
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(i, d)| (Some(i) != first).then_some(d)),
+            )
+    }
+
     /// Only augment the original Paper. An observation can confirm several
     /// records, but no part of a conflicting observation may be committed.
     pub(super) fn apply_to(
         &self,
         db: &rusqlite::Connection,
-        id: uuid::Uuid,
+        paper: &super::Paper,
     ) -> rusqlite::Result<super::Admission> {
         use super::Admission;
+        let id = paper.paper_id;
         let apply = |e: &Evidence| {
             e.with_publication(|r| super::admit_record(db, r, r.identifiers(), Some(id)))
         };
@@ -214,15 +258,20 @@ impl Evidence {
             return apply(self);
         }
         db.execute_batch("SAVEPOINT apply_observation")?;
-        let mut result = apply(self)?;
-        for draft in &self.linked_preprints {
+        let mut records = self.admission_order(Some(paper));
+        let mut result = apply(
+            records
+                .next()
+                .expect("observation contains at least one record"),
+        )?;
+        for record in records {
             if matches!(
                 result,
                 Admission::Conflict(_) | Admission::InsufficientEvidence
             ) {
                 break;
             }
-            result = apply(draft)?;
+            result = apply(record)?;
         }
         if matches!(
             result,

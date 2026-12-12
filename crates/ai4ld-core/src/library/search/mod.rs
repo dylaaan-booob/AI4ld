@@ -640,7 +640,7 @@ fn save_page(
             if result.conflict.is_none() && !ids.is_empty() {
                 summary.confirmed += 1;
                 if let Some(paper) = paper {
-                    match evidence.apply_to(db, paper.paper_id)? {
+                    match evidence.apply_to(db, &paper)? {
                         super::Admission::Conflict(c) => {
                             result.conflict = Some(c);
                             summary.confirmed -= 1;
@@ -785,10 +785,19 @@ fn discover(
 }
 
 fn resolve(db: &Connection, evidence: &Evidence) -> rusqlite::Result<RecordMatch> {
-    evidence.with_publication(|record| {
+    let matched = evidence.with_publication(|record| {
         let proof = super::pmlr::verify(db, record)?;
         super::resolve(db, record.identifiers(), record, proof.as_ref(), None)
-    })
+    })?;
+    if let RecordMatch::Conflict(c) = &matched
+        && c.reason == super::ConflictReason::IncompatibleVersion
+        && !evidence.linked_preprints.is_empty()
+        && let Some(owner) = c.owners.iter().find_map(|(_, id)| *id)
+        && let Some(index) = evidence.untyped_draft_index(&super::read_paper(db, owner)?)
+    {
+        return resolve(db, &evidence.linked_preprints[index]);
+    }
+    Ok(matched)
 }
 
 const CANDIDATE: &str = "SELECT c.session_id,c.candidate_id,c.decision,c.latest_result,coalesce(v.evidence,r.evidence)

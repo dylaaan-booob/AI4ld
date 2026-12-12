@@ -81,10 +81,7 @@ impl Relations {
                     TargetKey::Doi(d) if top.as_ref() != Some(d) => {
                         let evidence = mapping::work(&work, &id, 0, None);
                         let index = evidence
-                            .linked_preprints
-                            .iter()
-                            .find(|p| p.doi.as_ref() == Some(d))
-                            .and_then(|p| p.discovery.openalex.as_ref()?.selected)
+                            .preprint_position(d)
                             .ok_or(Problem::UnexpectedDoi)?;
                         Ok((id, top, work, Some(index)))
                     }

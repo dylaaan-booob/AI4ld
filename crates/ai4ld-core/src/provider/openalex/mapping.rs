@@ -343,7 +343,12 @@ fn link_preprints(item: &Value, article: &mut Evidence) {
     let Some(formal) = article.doi.as_ref() else {
         return;
     };
-    let work = article.discovery.openalex.as_ref().unwrap();
+    let Some(work) = article.discovery.openalex.as_ref() else {
+        return;
+    };
+    let Some(primary) = work.primary else {
+        return;
+    };
     if !matches!(
         item["type"].as_str(),
         Some("article" | "review" | "proceedings-article")
@@ -351,7 +356,14 @@ fn link_preprints(item: &Value, article: &mut Evidence) {
         article.publication_type,
         Some(PublicationType::Journal | PublicationType::Conference)
     ) || article.discovery.version.as_deref() != Some("publishedVersion")
-        || work.primary.is_none()
+        || [&item["primary_location"], &item["locations"][primary]]
+            .iter()
+            .any(|p| {
+                matches!(
+                    p["raw_type"].as_str(),
+                    Some("dataset" | "preprint" | "posted-content" | "book")
+                )
+            })
     {
         return;
     }
@@ -360,7 +372,16 @@ fn link_preprints(item: &Value, article: &mut Evidence) {
             continue;
         };
         let raw = &item["locations"][index];
-        if doi == formal || !is_preprint(raw, pos, doi) {
+        if doi == formal
+            || !is_preprint(raw, pos, doi)
+            || work.positions.iter().enumerate().any(|(i, p)| {
+                p.doi.as_ref() == Some(doi)
+                    && matches!(
+                        item["locations"][i]["raw_type"].as_str(),
+                        Some("dataset" | "journal-article" | "proceedings-article" | "book")
+                    )
+            })
+        {
             continue;
         }
         let mut discovery = Discovery {

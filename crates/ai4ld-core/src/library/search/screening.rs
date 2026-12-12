@@ -403,7 +403,7 @@ pub(super) fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid>
 }
 
 pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Evidence>> {
-    let records = db
+    let mut records = db
         .prepare(
             "SELECT coalesce(v.evidence,r.evidence) FROM candidates c
          JOIN search_results r USING(candidate_id)
@@ -412,13 +412,6 @@ pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Eviden
         )?
         .query_map([id], |r| decode(r, 0))?
         .collect::<rusqlite::Result<Vec<Evidence>>>()?;
-    let mut expanded = vec![];
-    for mut record in records {
-        let drafts = std::mem::take(&mut record.linked_preprints);
-        expanded.push(record);
-        expanded.extend(drafts);
-    }
-    let mut records = expanded;
     // Use only the verified link for matching and admission. The original
     // SearchResult and the latest provider observation remain unchanged.
     let mut stmt = db.prepare(
@@ -564,7 +557,10 @@ fn admit(
         RecordMatch::Unmatched(_) => None,
     };
     let mut outcome = Outcome::Reused;
-    let mut remaining = records;
+    let mut remaining: Vec<_> = records
+        .iter()
+        .flat_map(|r| r.admission_order(before.as_ref()))
+        .collect();
     // Partial evidence may precede the title or the declaration that binds it.
     while !remaining.is_empty() {
         let count = remaining.len();
@@ -611,7 +607,10 @@ pub(super) fn conflict(
     let mut formal = vec![];
     let mut drafts = vec![];
     let mut claims = vec![];
-    for record in records {
+    for record in records
+        .iter()
+        .flat_map(|e| std::iter::once(e).chain(&e.linked_preprints))
+    {
         let Some(kind) = record.publication_type else {
             continue;
         };

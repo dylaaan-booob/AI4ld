@@ -348,7 +348,7 @@ fn verify(
                             work_id: work.clone(),
                             index,
                         });
-                        if primary.has_preprints.contains(d) {
+                        if primary.preprint_position(d).is_some() {
                             linked = true;
                         } else if !group.problems.contains(&Problem::LocationOnly) {
                             group.problems.push(Problem::LocationOnly)
@@ -405,31 +405,28 @@ fn verify(
     }) {
         row.problem = Some(*problem);
         evidence.lookups.clear();
-    } else if (direct.is_some() || linked) && evidence.lookups.is_empty() {
-        group.problems.push(Problem::IncompleteWork);
-        row.problem = Some(Problem::IncompleteWork);
     } else if direct.is_some() || linked {
-        if let Some(target) = direct {
+        let matched = |target: &mut Target, record: &mut crate::library::Evidence| {
             target.status = LookupStatus::Matched;
-            if let TargetKey::Doi(d) = &target.key {
-                evidence.lookups.push(Lookup {
-                    target: LookupTarget::Direct(Identifier::Doi(d.clone())),
+            if let TargetKey::Doi(doi) = &target.key {
+                record.lookups.push(Lookup {
+                    target: LookupTarget::Direct(Identifier::Doi(doi.clone())),
                     purpose: "exact".into(),
                     status: LookupStatus::Matched,
                 });
             }
+        };
+        if evidence.lookups.is_empty() {
+            group.problems.push(Problem::IncompleteWork);
+            row.problem = Some(Problem::IncompleteWork);
+        } else if let Some(target) = direct {
+            matched(target, &mut evidence);
         }
+        // A truncated Work still proves an explicit DOI-position match.
         for draft in &mut evidence.linked_preprints {
             for target in &mut group.targets {
-                if let TargetKey::Doi(d) = &target.key
-                    && draft.doi.as_ref() == Some(d)
-                {
-                    target.status = LookupStatus::Matched;
-                    draft.lookups.push(Lookup {
-                        target: LookupTarget::Direct(Identifier::Doi(d.clone())),
-                        purpose: "exact".into(),
-                        status: LookupStatus::Matched,
-                    });
+                if matches!(&target.key,TargetKey::Doi(d) if draft.doi.as_ref()==Some(d)) {
+                    matched(target, draft);
                 }
             }
         }
