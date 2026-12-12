@@ -249,6 +249,18 @@ async fn request_socket(request: Request) -> io::Result<UnixStream> {
 
 type ActiveRequests = Arc<Mutex<HashMap<Uuid, CancellationToken>>>;
 
+async fn cancel_active(
+    active: &ActiveRequests,
+    id: Uuid,
+    socket: &mut UnixStream,
+) -> io::Result<()> {
+    let token = active.lock().await.get(&id).cloned();
+    if let Some(cancel) = &token {
+        cancel.cancel();
+    }
+    timeout(HANDSHAKE, send(socket, &token.is_some())).await?
+}
+
 async fn handle(
     mut socket: UnixStream,
     runs: ActiveRuns,
@@ -294,8 +306,9 @@ async fn handle(
             if background && let Ok(summary) = receipt.await {
                 let sent = timeout(HANDSHAKE, send(&mut socket, &Result::Ok(summary))).await;
                 // The handler remains in the service JoinSet even if the receipt is lost.
-                let _ = task.await;
+                let result = task.await;
                 searches.lock().await.remove(&search_id);
+                result?.map_err(|e| io::Error::other(e.message))?;
                 return sent?;
             }
             let reply = tokio::select! {
@@ -351,32 +364,21 @@ async fn handle(
                     },
                 ))
             });
-            let reply = if receipt.await.is_ok() {
-                let sent = timeout(HANDSHAKE, send(&mut socket, &Result::Ok(()))).await;
-                let _ = task.await;
-                sent
+            let sent = if receipt.await.is_ok() {
+                Some(timeout(HANDSHAKE, send(&mut socket, &Result::Ok(()))).await)
             } else {
-                let result = task.await;
-                completions.lock().await.remove(&id);
-                return timeout(HANDSHAKE, send(&mut socket, &result?.map(|_| ()))).await?;
+                None
             };
+            let result = task.await;
             completions.lock().await.remove(&id);
-            return reply?;
-        }
-        Request::CancelCompletion(id) => {
-            let active = completions.lock().await.get(&id).cloned();
-            if let Some(cancel) = &active {
-                cancel.cancel();
+            if let Some(sent) = sent {
+                result?.map_err(|e| io::Error::other(e.message))?;
+                return sent?;
             }
-            return timeout(HANDSHAKE, send(&mut socket, &active.is_some())).await?;
+            return timeout(HANDSHAKE, send(&mut socket, &result?.map(|_| ()))).await?;
         }
-        Request::CancelSearch(id) => {
-            let active = searches.lock().await.get(&id).cloned();
-            if let Some(cancel) = &active {
-                cancel.cancel();
-            }
-            return timeout(HANDSHAKE, send(&mut socket, &active.is_some())).await?;
-        }
+        Request::CancelCompletion(id) => return cancel_active(&completions, id, &mut socket).await,
+        Request::CancelSearch(id) => return cancel_active(&searches, id, &mut socket).await,
         Request::Stop(id, force) => {
             let reply = runtime::stop(&runs, id, force).await;
             return timeout(HANDSHAKE, send(&mut socket, &reply)).await?;
@@ -585,24 +587,59 @@ pub async fn search(session_id: Uuid, query: Query, background: bool) -> Result<
     Ok(Report { value, warnings })
 }
 
-#[tokio::main(flavor = "current_thread")]
-pub async fn wait_search(id: Uuid) -> Result<Summary> {
-    let lib = Library::local()?;
+// Waiting only observes persisted results. An interrupt withdraws this
+// observer, without cancelling any independent execution.
+async fn wait_until_settled<T>(
+    mut read: impl FnMut() -> Result<(SearchState, T)>,
+    interrupted: Error,
+) -> Result<T> {
     let mut interrupt =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-            .map_err(|e| search_error(id, ErrorKind::Runtime, "无法监听中断").because(e))?;
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
+            Ok(signal) => signal,
+            Err(error) => {
+                return Err(Error {
+                    kind: ErrorKind::Runtime,
+                    message: "无法监听中断".into(),
+                    ..interrupted
+                }
+                .because(error));
+            }
+        };
     loop {
-        let status = lib.search_status(id)?;
-        if !matches!(status.state, SearchState::Running | SearchState::Recorded) {
+        let (state, status) = read()?;
+        if !matches!(state, SearchState::Running | SearchState::Recorded) {
             return Ok(status);
         }
         tokio::select! {
             _ = sleep(Duration::from_millis(100)) => (),
-            _ = interrupt.recv() => return Err(search_error(
-                id, ErrorKind::SearchInterrupted, "已中断本次等待，未请求取消检索",
-            )),
+            _ = interrupt.recv() => return Err(interrupted),
         }
     }
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn wait_search(id: Uuid) -> Result<Summary> {
+    let lib = Library::local()?;
+    wait_until_settled(
+        || {
+            let status = lib.search_status(id)?;
+            Ok((status.state.clone(), status))
+        },
+        search_error(
+            id,
+            ErrorKind::SearchInterrupted,
+            "已中断本次等待，未请求取消检索",
+        ),
+    )
+    .await
+}
+
+async fn request_cancellation(state: SearchState, request: Request) -> io::Result<bool> {
+    if state != SearchState::Running {
+        return Ok(false);
+    }
+    let mut socket = request_socket(request).await?;
+    timeout(HANDSHAKE, receive(&mut socket)).await?
 }
 
 #[derive(Serialize)]
@@ -613,18 +650,14 @@ pub struct Cancellation {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn cancel_search(id: Uuid) -> Result<Cancellation> {
-    let current = Library::local()?.search_status(id)?;
-    let accepted = if current.state == SearchState::Running {
-        let send_request = async {
-            let mut socket = request_socket(Request::CancelSearch(id)).await?;
-            timeout(HANDSHAKE, receive(&mut socket)).await?
-        };
-        send_request.await.map_err(|e: io::Error| {
-            search_error(id, ErrorKind::Runtime, "无法确认取消请求，请按检索 ID 核实").because(e)
-        })?
-    } else {
-        false
-    };
+    let accepted = request_cancellation(
+        Library::local()?.search_status(id)?.state,
+        Request::CancelSearch(id),
+    )
+    .await
+    .map_err(|e| {
+        search_error(id, ErrorKind::Runtime, "无法确认取消请求，请按检索 ID 核实").because(e)
+    })?;
     Ok(Cancellation {
         search_id: id,
         accepted,
@@ -702,19 +735,18 @@ pub async fn wait_completion(id: Uuid) -> Result<completion::Summary> {
 
 async fn await_completion(id: Uuid) -> Result<completion::Summary> {
     let lib = Library::local()?;
-    let mut interrupt =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-            .map_err(|e| completion_error(id, ErrorKind::Runtime, "无法监听中断").because(e))?;
-    loop {
-        let summary = lib.completion_status(id)?;
-        if !matches!(summary.state, SearchState::Recorded | SearchState::Running) {
-            return Ok(summary);
-        }
-        tokio::select! {
-            _ = sleep(Duration::from_millis(100)) => (),
-            _ = interrupt.recv() => return Err(completion_error(id,ErrorKind::CompletionInterrupted,"已中断本次等待，未请求取消补全")),
-        }
-    }
+    wait_until_settled(
+        || {
+            let status = lib.completion_status(id)?;
+            Ok((status.state.clone(), status))
+        },
+        completion_error(
+            id,
+            ErrorKind::CompletionInterrupted,
+            "已中断本次等待，未请求取消补全",
+        ),
+    )
+    .await
 }
 
 #[derive(Serialize)]
@@ -725,18 +757,14 @@ pub struct CompletionCancellation {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn cancel_completion(id: Uuid) -> Result<CompletionCancellation> {
-    let accepted = if Library::local()?.completion_status(id)?.state == SearchState::Running {
-        let request = async {
-            let mut socket = request_socket(Request::CancelCompletion(id)).await?;
-            timeout(HANDSHAKE, receive(&mut socket)).await?
-        };
-        request.await.map_err(|e: io::Error| {
-            completion_error(id, ErrorKind::Runtime, "无法确认取消请求，请按补全 ID 核实")
-                .because(e)
-        })?
-    } else {
-        false
-    };
+    let accepted = request_cancellation(
+        Library::local()?.completion_status(id)?.state,
+        Request::CancelCompletion(id),
+    )
+    .await
+    .map_err(|e| {
+        completion_error(id, ErrorKind::Runtime, "无法确认取消请求，请按补全 ID 核实").because(e)
+    })?;
     Ok(CompletionCancellation {
         completion_id: id,
         accepted,

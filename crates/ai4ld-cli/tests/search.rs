@@ -1,4 +1,7 @@
 mod common;
+#[path = "common/network.rs"]
+mod network;
+use network::{child, cool_crossref, service};
 #[path = "common/run.rs"]
 mod run;
 use run::RunSandbox;
@@ -179,15 +182,9 @@ fn background_receipt_and_reading_a_failed_outcome_succeed_independently() {
     s.failure(".", &["search", "wait", id], "search_not_found");
 }
 
-// Model a prior Retry-After. No request should leave the sandbox before cancellation.
 fn cooling(s: &RunSandbox) -> String {
     let session = s.json(".", &["search", "session", "create"]);
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(50);
-    fs::write(
-        s.path("Library/Application Support/AI4ld/provider-cooldowns.json"),
-        json!({"crossref-service":deadline}).to_string(),
-    )
-    .unwrap();
+    cool_crossref(s);
     session["session_id"].as_str().unwrap().to_owned()
 }
 
@@ -206,16 +203,6 @@ fn background(s: &RunSandbox, session: &str) -> String {
         ],
     );
     receipt["search_id"].as_str().unwrap().to_owned()
-}
-
-fn child(s: &RunSandbox, args: &[&str]) -> std::process::Child {
-    use std::process::Stdio;
-    s.command(env!("CARGO_BIN_EXE_ai4ld"), ".")
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
 }
 
 #[test]
@@ -288,13 +275,6 @@ fn failed_handoff_preserves_the_query_without_claiming_acceptance() {
         s.json(".", &["search", "wait", search])["execution_problem"],
         "handoff_failed"
     );
-}
-
-fn service(s: &RunSandbox) -> std::process::Child {
-    use std::io::Read;
-    let mut runtime = child(s, &["--execution-runtime"]);
-    runtime.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
-    runtime
 }
 
 #[test]

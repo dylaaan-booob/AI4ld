@@ -1,4 +1,7 @@
 mod common;
+#[path = "common/network.rs"]
+mod network;
+use network::{child, cool_crossref, service};
 #[path = "common/run.rs"]
 mod run;
 
@@ -82,23 +85,8 @@ fn only_bound_dois_can_be_refreshed_and_waited_for() {
 
 fn cooling(s: &RunSandbox) -> String {
     let paper = seed(s);
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(50);
-    fs::write(
-        s.path(APP).join("provider-cooldowns.json"),
-        json!({"crossref-service":deadline}).to_string(),
-    )
-    .unwrap();
+    cool_crossref(s);
     paper
-}
-
-fn child(s: &RunSandbox, args: &[&str]) -> std::process::Child {
-    use std::process::Stdio;
-    s.command(env!("CARGO_BIN_EXE_ai4ld"), ".")
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
 }
 
 #[test]
@@ -137,13 +125,6 @@ fn interrupting_a_wait_preserves_the_owner_until_explicit_cancellation() {
         s.json(".", &["completion", "cancel", id])["accepted"],
         false
     );
-}
-
-fn service(s: &RunSandbox) -> std::process::Child {
-    use std::io::Read;
-    let mut runtime = child(s, &["--execution-runtime"]);
-    runtime.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
-    runtime
 }
 
 #[test]
