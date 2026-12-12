@@ -155,7 +155,7 @@ ai4ld run status 43dc2c03-29da-451e-a066-e2cba8b7ac48
 ai4ld run result 43dc2c03-29da-451e-a066-e2cba8b7ac48
 ```
 
-- `status` 返回 `state`（`preparing`、`start_failed`、`running`、`settling` 或 `finished`），以及已知的记录、启动和退出时间（Unix 毫秒）、程序退出码 `exit_code` 或信号编号 `signal`。成功查询时 CLI 退出 0，即使程序自身以非零状态退出。尚未观察到的结果为 `null`。
+- `status` 返回 `state`（`preparing`、`starting`、`start_failed`、`running`、`settling`、`finished` 或下文的失联状态），以及已知的记录、启动和退出时间（Unix 毫秒）、程序退出码 `exit_code` 或信号编号 `signal`。成功查询时 CLI 退出 0，即使程序自身以非零状态退出。尚未观察到的结果为 `null`。
 - 工作空间检查完成后，`result` 还返回实际的 `directory`、`project`、`worktree` 和 `git_common_dir`。启动前记录分支、完整 HEAD、是否有未提交修改 `has_uncommitted_changes` 和是否有未忽略的未跟踪文件 `has_untracked_files`。存在此类文件时两项均为真。该记录不能还原文件内容。缺失或冲突的工作区笔记不阻止启动，收录项目失败仅警告。
 - 提交使用调用方环境和普通用户权限。标准输入为 EOF，程序在独立进程组中运行。需要解释 Shell 语法时显式运行 Shell。实际程序、参数和两路输出会保存，请通过环境、凭据存储或合适的文件传递凭据。AI4ld 不把整份环境写入运行记录。
 - Run Store 位于 `~/Library/Application Support/AI4ld/runs/`。SQLite 保存运行记录，`stdout`、`stderr` 分别指向两路日志文件。主进程退出后即可结算。仍持有文件描述符的派生进程可能继续写入日志。
@@ -184,6 +184,21 @@ ai4ld run start --wait -- /bin/sh ./train.sh
 macOS 使用当前用户私有目录 `~/.ai4ld/`（0700）中的 `exec.sock`（0600）。双方核对系统提供的对端用户身份和协议版本。提交连接用独立的单字节指令请求取消准备。其余业务消息采用长度前缀和 JSON，每帧最多 4 MiB。服务为正在接收的帧共预留至多 32 MiB，接收超时、超出预算、截断或格式错误时关闭对应连接。CLI 等待服务就绪、服务接收请求各限时 5 秒，程序启动准备与执行用时不受此限。
 
 目录或端点权限不符、套接字路径过长、版本不兼容或连接失败时，CLI 报告 `runtime_error`。请保留诊断中的 Run ID 并先查证记录。服务只清理经核实已失效的自身端点。版本不兼容时，等待原服务的工作完成并空闲退出后再提交，避免手动移除套接字。
+
+### 服务异常退出后核实结果
+
+用原 Run ID 执行 `run status`、`run wait` 或 `run result`，无需重新提交或启动服务。每次 Run 的执行服务从登记到结算一直独占该 Run 目录上的文件锁。查询未完成的记录时，AI4ld 会核实锁是否已释放，再读取最新记录。已记录的终态、退出结果、停止请求、日志和文件关联仍可访问。
+
+| 服务中断时最后保存的状态 | 查询结果 |
+| --- | --- |
+| `preparing` | 确认原服务已经放弃控制时返回 `start_failed`，程序未启动。 |
+| `starting` | 服务已保存启动准备结果，即将尝试启动。返回 `start_unknown`，程序可能已启动。 |
+| `running` | 返回 `exit_unknown`，已确认启动，无法确认程序是否仍在运行或如何退出。 |
+| `settling` | 返回 `unsettled`，保留已确认的主进程退出时间、退出码或信号，结算尚未确认完成。 |
+
+等待期间失联且无法继续确认时，`wait` 结束并返回已知事实。即使 CLI 退出 0，也须检查 `state`。仅连接中断时，原服务可能仍在工作。无法确认准备是否结束时返回 `start_unknown`，稍后可再次查询。
+
+停止回执丢失时用 `stop_requests` 核对已记录的请求。缺少记录时无法排除信号已发出但尚未来得及保存的情况。程序可能继续写入日志，实际退出以明确记录为准。新服务不会重放命令、补采历史文件或凭旧 PID 发送信号。失去控制后，即使用 `stop --force` 也会返回 `accepted: false`。
 
 ### 回执丢失后找回原提交
 

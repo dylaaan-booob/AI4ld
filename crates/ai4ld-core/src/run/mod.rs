@@ -38,9 +38,13 @@ pub enum Receipt {
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Preparing,
+    Starting,
+    StartUnknown,
     StartFailed,
     Running,
+    ExitUnknown,
     Settling,
+    Unsettled,
     Finished,
 }
 
@@ -56,6 +60,34 @@ pub struct Status {
     pub error: Option<Error>,
     #[serde(default)]
     pub stop_requests: Vec<StopRequest>,
+}
+
+impl Status {
+    fn active(&self) -> bool {
+        matches!(
+            self.state,
+            State::Preparing | State::Starting | State::Running | State::Settling
+        )
+    }
+
+    fn interrupted(&mut self, owner_gone: bool) {
+        self.state = match self.state {
+            State::Preparing if owner_gone => {
+                self.error = Some(Error {
+                    kind: ErrorKind::Runtime,
+                    message: "执行服务在准备期间中断，程序未启动".into(),
+                    path: None,
+                    cause: None,
+                    run_id: Some(self.run_id.clone()),
+                });
+                State::StartFailed
+            }
+            State::Preparing | State::Starting => State::StartUnknown,
+            State::Running => State::ExitUnknown,
+            State::Settling => State::Unsettled,
+            _ => return,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -162,13 +194,13 @@ pub async fn wait(id: &str) -> Result<Report<Status>> {
 
 async fn wait_for(id: &str, interrupt: &mut Signal) -> Result<Report<Status>> {
     let current = status(id)?;
-    if matches!(current.value.state, State::Finished | State::StartFailed) {
+    if !current.value.active() {
         return Ok(current);
     }
     let run_id = RunId::parse_str(id).expect("validated Run ID");
     let id = current.value.run_id;
-    let outcome = tokio::select! {
-        result = ipc::wait(run_id) => result,
+    tokio::select! {
+        _ = ipc::wait(run_id) => (),
         _ = interrupt.recv() => return Err(Error {
             kind: ErrorKind::RunInterrupted,
             message: "已中断本次等待，未请求停止程序".into(),
@@ -177,17 +209,9 @@ async fn wait_for(id: &str, interrupt: &mut Signal) -> Result<Report<Status>> {
             run_id: Some(id),
         })
     };
-    let latest = status(&id)?;
-    if matches!(latest.value.state, State::Finished | State::StartFailed) {
-        return Ok(latest);
-    }
-    Err(Error {
-        kind: ErrorKind::Runtime,
-        message: "执行服务无法确认运行结果，请按 Run ID 核实".into(),
-        path: None,
-        cause: outcome.err().map(|err| err.to_string()),
-        run_id: Some(id),
-    })
+    let mut latest = status(&id)?;
+    latest.value.interrupted(false);
+    Ok(latest)
 }
 
 pub fn stop(id: &str, force: bool) -> Result<Report<StopReceipt>> {
