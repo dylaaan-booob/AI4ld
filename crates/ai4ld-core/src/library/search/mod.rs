@@ -26,6 +26,7 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    PubmedKeyword(Box<pubmed::Keyword>),
     EuropePmcDoiExact {
         doi: Vec<String>,
     },
@@ -277,6 +278,12 @@ impl Library {
             Query::EuropePmcKeyword(q) => {
                 Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
             }
+            Query::PubmedKeyword(q) => Some(
+                openalex::Scope::Journal {
+                    issn: q.issn.clone(),
+                }
+                .resolve(&self.path.with_file_name("config.toml"))?,
+            ),
             Query::OpenAlexKeyword(q) => {
                 Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
             }
@@ -295,7 +302,8 @@ impl Library {
             search_id,
             provider: query.provider().into(),
             kind: query.kind().into(),
-            empty_scope: matches!(&plan, Plan::Keyword(q) if q.empty()),
+            empty_scope: matches!(&plan, Plan::Keyword(q) if q.empty())
+                || matches!(&plan, Plan::PubmedKeyword(q) if q.empty()),
             limited: false,
             state: State::Recorded,
             started_at_ms: now(),
@@ -1037,6 +1045,7 @@ pub(crate) enum Plan {
     Arxiv(arxiv::Exact),
     Pmlr(pmlr::Exact),
     Pubmed(pubmed::Exact),
+    PubmedKeyword(pubmed::KeywordPlan),
     Crossref(crossref::Exact),
     OpenAlex(openalex::Exact),
     Relations(openalex::Relations),
@@ -1052,6 +1061,7 @@ impl Plan {
             Self::EuropePmc(q) => Box::new(q.identities()),
             Self::Pmlr(q) => Box::new(q.identities()),
             Self::RxivInterval(_)
+            | Self::PubmedKeyword(_)
             | Self::Keyword(_)
             | Self::ArxivKeyword(_)
             | Self::EuropePmcKeyword(_) => Box::new(std::iter::empty()),
@@ -1066,9 +1076,10 @@ impl Query {
     fn kind(&self) -> &'static str {
         match self {
             Self::RxivInterval(_) => "interval",
-            Self::OpenAlexKeyword(_) | Self::ArxivKeyword(_) | Self::EuropePmcKeyword(_) => {
-                "keyword"
-            }
+            Self::OpenAlexKeyword(_)
+            | Self::ArxivKeyword(_)
+            | Self::EuropePmcKeyword(_)
+            | Self::PubmedKeyword(_) => "keyword",
             Self::OpenAlexCitation { .. } | Self::OpenCitationsCitation { .. } => "citation",
             Self::OpenAlexRelated { .. } => "related",
             _ => "exact",
@@ -1080,7 +1091,7 @@ impl Query {
             Self::RxivInterval(q) => q.server.name(),
             Self::RxivExact { server, .. } => server.name(),
             Self::ArxivExact { .. } | Self::ArxivKeyword(_) => "arxiv",
-            Self::PubmedExact { .. } => "pubmed",
+            Self::PubmedExact { .. } | Self::PubmedKeyword(_) => "pubmed",
             Self::EuropePmcKeyword(_)
             | Self::EuropePmcDoiExact { .. }
             | Self::EuropePmcExact { .. } => "europe_pmc",
@@ -1100,6 +1111,7 @@ impl Query {
                 return q.plan(scope).map(Plan::Keyword);
             }
             Self::EuropePmcKeyword(q) => return q.plan(scope).map(Plan::EuropePmcKeyword),
+            Self::PubmedKeyword(q) => return q.plan(scope).map(Plan::PubmedKeyword),
             Self::ArxivKeyword(q) => return q.plan().map(Plan::ArxivKeyword),
             Self::RxivInterval(q) => return q.checked().map(Plan::RxivInterval),
             Self::RxivExact { server, doi } => rxiv::Exact::new(*server, doi).map(Plan::Rxiv),
@@ -1287,6 +1299,7 @@ impl Execution<'_> {
                 Plan::RxivInterval(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Rxiv(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Arxiv(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::PubmedKeyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Pubmed(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::EuropePmc(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Pmlr(q) => q.fetch_progress(client, wait, emit).await,

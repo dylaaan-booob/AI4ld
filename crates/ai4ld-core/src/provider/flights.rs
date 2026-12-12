@@ -24,6 +24,9 @@ fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
         | Request::OpenAlexReferences(_)
         | Request::OpenCitations(..)
         | Request::EuropePmcKeyword { .. }
+        | Request::Pubmed(
+            super::pubmed::Utility::Search { .. } | super::pubmed::Utility::History { .. },
+        )
         | Request::ArxivKeyword(_) => false,
         Request::Pubmed(_)
         | Request::EuropePmcExact { .. }

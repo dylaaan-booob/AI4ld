@@ -243,3 +243,318 @@ async fn pubmed_contested_direct_alias_cannot_be_assigned_to_the_first_pmid() {
     assert_eq!(history.summary.confirmed, 0);
     assert!(rows.is_empty());
 }
+
+fn keyword(limit: Option<u64>) -> Query {
+    Query::PubmedKeyword(Box::new(crate::provider::pubmed::Keyword {
+        search: r#""lung cancer"[ti] OR "Neoplasms"[MeSH Terms]"#.into(),
+        issn: Some(vec!["19406029".into(), "1064-3745".into()]),
+        from: Some("2024-02-28".into()),
+        to: Some("2024-02-29".into()),
+        limit,
+    }))
+}
+
+fn history(count: usize, ids: Vec<String>) -> String {
+    serde_json::json!({"esearchresult":{"count":count.to_string(),"retstart":"0","retmax":ids.len().to_string(),"idlist":ids,"webenv":"test-history","querykey":"3","errorlist":{"phrasesnotfound":[],"fieldsnotfound":[]}}}).to_string()
+}
+
+fn article(id: usize, issn: &str) -> String {
+    format!(
+        "<PubmedArticle><MedlineCitation><PMID>{id}</PMID><Article><Journal><ISSN>{issn}</ISSN></Journal><ArticleTitle>Article {id}</ArticleTitle></Article></MedlineCitation></PubmedArticle>"
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_keyword_verifies_history_order_scope_and_raw_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let search = Uuid::new_v4();
+    let args = |req: &reqwest::Request| {
+        req.url()
+            .query_pairs()
+            .into_owned()
+            .collect::<HashMap<_, _>>()
+    };
+    let (result, ()) = tokio::join!(
+        lib.execute_search(session, search, keyword(Some(4)), &client, Wait::default()),
+        async {
+            let (req, reply) = tokio::time::timeout(std::time::Duration::from_secs(5), wire.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let params = args(&req);
+            assert!(req.url().path().ends_with("/esearch.fcgi"));
+            assert_eq!(
+                params["term"],
+                r#"("lung cancer"[ti] OR "Neoplasms"[MeSH Terms]) AND (1940-6029[ISSN] OR 1064-3745[ISSN]) AND (2024/02/28:2024/02/29[dp])"#
+            );
+            assert_eq!(params["usehistory"], "y");
+            assert_eq!(params["retmax"], "4");
+            reply
+                .send(Ok(response(
+                    200,
+                    history(9, (1..=4).map(|n| n.to_string()).collect()).as_bytes(),
+                )))
+                .unwrap();
+            let (req, reply) = wire.recv().await.unwrap();
+            let params = args(&req);
+            assert!(req.url().path().ends_with("/efetch.fcgi"));
+            assert_eq!(params["WebEnv"], "test-history");
+            assert_eq!(params["query_key"], "3");
+            assert_eq!(params["retstart"], "0");
+            assert_eq!(params["retmax"], "4");
+            let body = format!(
+                "<PubmedArticleSet>{}{}{}{}</PubmedArticleSet>",
+                article(4, "1064-3745"),
+                article(3, "0028-0836"),
+                article(1, "1940-6029"),
+                article(8, "1940-6029")
+            );
+            reply.send(Ok(response(200, body.as_bytes()))).unwrap();
+        }
+    );
+    let done = result.unwrap();
+    assert_eq!(done.state, State::Partial);
+    assert!(done.limited);
+    assert_eq!(
+        (done.retrieved, done.valid, done.distinct_candidates),
+        (4, 2, 2)
+    );
+    let detail = lib.search(search).unwrap();
+    let g = &detail.groups[0];
+    assert_eq!(g.total, Some(9));
+    for problem in [
+        pages::Problem::MissingPmid,
+        pages::Problem::UnexpectedPmid,
+        pages::Problem::OutOfScope,
+    ] {
+        assert!(g.problems.contains(&problem));
+    }
+    let rows = lib.search_results(search, false, Page::default()).unwrap();
+    assert_eq!(rows[0].title.as_deref(), Some("Article 1"));
+    assert_eq!(rows[1].problem, Some(pages::Problem::MissingPmid));
+    assert_eq!(rows[2].problem, Some(pages::Problem::OutOfScope));
+    assert_eq!(rows[3].title.as_deref(), Some("Article 4"));
+    assert_eq!(rows[3].index, 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_keyword_requires_complete_uid_window_and_history_and_distinguishes_warnings() {
+    use pages::Problem::*;
+    let base = history(1, vec!["123".into()]);
+    for (field, value, problem) in [
+        ("webenv", serde_json::json!(" "), MissingHistory),
+        ("querykey", serde_json::json!("0"), MissingHistory),
+        ("retstart", serde_json::json!("1"), InvalidResponse),
+        ("count", serde_json::json!("2"), InvalidResponse),
+        ("idlist", serde_json::json!(["0"]), UnexpectedPmid),
+        (
+            "errorlist",
+            serde_json::json!({"fieldsnotfound":["NoField"]}),
+            EntrezError,
+        ),
+    ] {
+        let mut body: serde_json::Value = serde_json::from_str(&base).unwrap();
+        body["esearchresult"][field] = value;
+        let (s, rows) = run(keyword(None), &[&body.to_string()]).await;
+        assert_eq!(s.summary.first_problem, Some(problem));
+        assert!(rows.is_empty() && s.summary.state == State::Failed);
+    }
+    let mut body: serde_json::Value = serde_json::from_str(&base).unwrap();
+    body["esearchresult"]["warninglist"] =
+        serde_json::json!({"quotedphrasesnotfound":["lung cancer"]});
+    let (s, rows) = run(keyword(None), &[&body.to_string(), XML]).await;
+    assert_eq!(s.summary.state, State::Partial);
+    assert_eq!(s.summary.first_problem, Some(EntrezWarning));
+    assert!(s.groups[0].total.is_none());
+    assert_eq!(rows[0].source.record_id, "123");
+    let empty = r#"{"esearchresult":{"count":"0","retstart":"0","retmax":"0","idlist":[],"warninglist":{"outputmessages":["No items found."],"phrasesignored":[],"quotedphrasesnotfound":[]}}}"#;
+    let (s, _) = run(keyword(None), &[empty]).await;
+    assert_eq!(s.summary.state, State::Completed);
+    assert_eq!(s.groups[0].total, Some(0));
+}
+
+fn identifiers(ids: std::ops::RangeInclusive<usize>) -> Vec<String> {
+    ids.map(|i| i.to_string()).collect()
+}
+fn articles(ids: std::ops::RangeInclusive<usize>) -> String {
+    let rows: String = ids.map(|i| article(i, "1940-6029")).collect();
+    format!("<PubmedArticleSet>{rows}</PubmedArticleSet>")
+}
+#[tokio::test(start_paused = true)]
+async fn pubmed_keyword_date_partitions_keep_overlap_without_inflating_the_parent() {
+    let mut bodies = vec![
+        history(10000, identifiers(1..=9999)),
+        history(2, identifiers(1..=2)),
+        articles(1..=2),
+        history(9999, identifiers(2..=10000)),
+    ];
+    for start in (2..=10000).step_by(100) {
+        bodies.push(articles(start..=(start + 99).min(10000)));
+    }
+    let (s, _) = run(
+        keyword(None),
+        &bodies.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .await;
+    assert_eq!(s.summary.state, State::Completed);
+    assert!(!s.summary.limited);
+    assert_eq!(
+        (
+            s.summary.retrieved,
+            s.summary.valid,
+            s.summary.distinct_candidates
+        ),
+        (10001, 10001, 10000)
+    );
+    assert_eq!(s.groups.len(), 3);
+    assert_eq!(s.groups[0].total, Some(10000));
+    assert_eq!(s.groups[0].retrieved, 0);
+    assert!(
+        s.groups[1]
+            .filter
+            .as_ref()
+            .unwrap()
+            .contains("2024/02/28:2024/02/28[dp]")
+    );
+    assert!(
+        s.groups[2]
+            .filter
+            .as_ref()
+            .unwrap()
+            .contains("2024/02/29:2024/02/29[dp]")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_keyword_count_and_sample_drift_keep_verified_earlier_positions() {
+    // The first pair has the right cardinality but loses PMID 1.
+    for (start, end) in [(2, 10001), (1, 9999)] {
+        let mut bodies = vec![
+            history(10000, identifiers(1..=9999)),
+            history(2, identifiers(start..=start + 1)),
+            articles(start..=start + 1),
+            history(end - start - 1, identifiers(start + 2..=end)),
+        ];
+        for _ in (start + 2..=end).step_by(100) {
+            bodies.push("<PubmedArticleSet/>".into());
+        }
+        let (s, rows) = run(
+            keyword(None),
+            &bodies.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+        .await;
+        assert_eq!(s.summary.state, State::Partial);
+        assert_eq!(s.groups[0].total, None);
+        assert!(s.groups[0].problems.contains(&pages::Problem::TotalChanged));
+        assert_eq!(rows[0].source.record_id, start.to_string());
+        assert_eq!(s.summary.valid, 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_keyword_single_day_overflow_preserves_preceding_records_and_marks_the_day() {
+    let broad = history(10001, identifiers(1..=9999));
+    let first = history(1, vec!["1".into()]);
+    let second = history(10000, identifiers(2..=10000));
+    let (s, rows) = run(
+        keyword(None),
+        &[
+            &broad,
+            &first,
+            &articles(1..=1),
+            &second,
+            &articles(2..=101),
+            "<PubmedArticleSet><ERROR>expired</ERROR></PubmedArticleSet>",
+        ],
+    )
+    .await;
+    assert_eq!(s.summary.state, State::Partial);
+    assert!(!s.summary.limited);
+    assert_eq!(
+        s.groups[2].problems,
+        vec![pages::Problem::NativeWindow, pages::Problem::EntrezError]
+    );
+    assert_eq!(s.groups[2].retrieved, 100);
+    assert_eq!(s.summary.retrieved, 101);
+    assert_eq!(rows[0].source.record_id, "1");
+}
+
+fn many_journals(limit: Option<u64>) -> Query {
+    let mut query = keyword(limit);
+    let Query::PubmedKeyword(q) = &mut query else {
+        unreachable!()
+    };
+    let mut journals = vec!["1940-6029".to_owned()];
+    journals.extend(
+        (1..)
+            .filter_map(|i| crate::library::normalize_issn(&format!("{i:08}")))
+            .take(99),
+    );
+    journals.push("1064-3745".to_owned());
+    q.issn = Some(journals);
+    query
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_keyword_limit_spans_journal_groups_and_pages_including_a_repeat() {
+    let (s, _) = run(
+        many_journals(Some(102)),
+        &[
+            &history(101, identifiers(1..=101)),
+            &articles(1..=100),
+            &articles(101..=101),
+            &history(40, vec!["1".into()]),
+            &articles(1..=1).replace("1940-6029", "1064-3745"),
+        ],
+    )
+    .await;
+    assert_eq!(s.summary.state, State::Completed);
+    assert!(s.summary.limited);
+    assert_eq!(
+        (
+            s.summary.retrieved,
+            s.summary.valid,
+            s.summary.distinct_candidates
+        ),
+        (102, 102, 101)
+    );
+    assert_eq!(s.groups[0].total, Some(101));
+    assert_eq!(s.groups[1].total, Some(40));
+    assert_eq!(s.groups[1].retrieved, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_keyword_cancellation_preserves_committed_pages_and_marks_unvisited_groups() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let search = Uuid::new_v4();
+    let wait = Wait::default();
+    let (result, ()) = tokio::join!(
+        lib.execute_search(session, search, many_journals(None), &client, wait.clone()),
+        async {
+            for body in [history(101, identifiers(1..=101)), articles(1..=100)] {
+                let (_, reply) = wire.recv().await.unwrap();
+                reply.send(Ok(response(200, body.as_bytes()))).unwrap();
+            }
+            let (req, _reply) = wire.recv().await.unwrap();
+            assert!(
+                req.url()
+                    .query_pairs()
+                    .any(|(k, v)| k == "retstart" && v == "100")
+            );
+            assert_eq!(lib.search(search).unwrap().summary.valid, 100);
+            wait.cancel.cancel();
+        }
+    );
+    assert_eq!(result.unwrap().state, State::Cancelled);
+    let s = Library::in_app_dir(tmp.path()).search(search).unwrap();
+    assert_eq!((s.summary.retrieved, s.summary.valid), (100, 100));
+    assert_eq!(s.groups[1].observed_at, 0);
+    assert!(s.groups[1].problems.is_empty());
+    assert!(!s.summary.limited);
+}

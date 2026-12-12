@@ -16,7 +16,7 @@ fn has_content(v: &Value) -> bool {
     }
 }
 
-fn check(v: &Value) -> Result<(), Problem> {
+pub(super) fn check(v: &Value) -> Result<(), Problem> {
     for (name, value) in v.as_object().ok_or(Problem::InvalidResponse)? {
         match name.to_ascii_lowercase().as_str() {
             "error" | "errorlist" if has_content(value) => return Err(Problem::EntrezError),
@@ -27,12 +27,12 @@ fn check(v: &Value) -> Result<(), Problem> {
     Ok(())
 }
 
-fn json(body: &[u8], field: &str) -> Result<Value, Problem> {
+pub(super) fn json(body: &[u8], field: &str) -> Result<Value, Problem> {
     let mut root: Value = serde_json::from_slice(body).map_err(|_| Problem::InvalidResponse)?;
     check(&root)?;
     Ok(root[field].take())
 }
-fn identifiers(value: &Value) -> Result<Vec<String>, Problem> {
+pub(super) fn identifiers(value: &Value) -> Result<Vec<String>, Problem> {
     let mut seen = HashSet::new();
     value
         .as_array()
