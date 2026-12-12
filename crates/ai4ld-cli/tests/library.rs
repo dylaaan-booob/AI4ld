@@ -36,6 +36,7 @@ fn a_paper_is_visible_inside_and_outside_projects_by_uuid_or_doi() {
         .admit(Publication {
             doi: work["DOI"].as_str(),
             title: work["title"][0].as_str(),
+            ..Default::default()
         })
         .unwrap()
     else {
@@ -91,4 +92,83 @@ fn a_broken_library_link_does_not_look_like_an_empty_library() {
     fs::create_dir_all(s.path(APP)).unwrap();
     std::os::unix::fs::symlink("missing", s.path(APP).join("library.sqlite")).unwrap();
     s.failure(".", &["library", "list"], "library_store_error");
+}
+
+#[test]
+fn explicit_europe_pmc_source_disambiguates_an_accession_from_wos() {
+    use ai4ld_core::library::{Admission, Library, Publication};
+    let s = Sandbox::new();
+    let library = Library::in_app_dir(&s.path(APP));
+    for record in [
+        Publication {
+            title: Some("Europe PMC"),
+            europe_pmc: Some("WOS:123"),
+            ..Default::default()
+        },
+        Publication {
+            title: Some("Web of Science"),
+            wos: Some("WOS:123"),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            library.admit(record).unwrap(),
+            Admission::Created(_)
+        ));
+    }
+    assert_eq!(
+        s.json(".", &["library", "show", "wos:123"])["title"],
+        "Web of Science"
+    );
+    assert_eq!(
+        s.json(".", &["library", "show", "europe_pmc:WOS:123"])["title"],
+        "Europe PMC"
+    );
+}
+
+#[test]
+fn all_aliases_resolve_to_the_same_detail_and_stay_out_of_the_summary() {
+    use ai4ld_core::library::{Admission, Library, Publication};
+    let s = Sandbox::new();
+    let library = Library::in_app_dir(&s.path(APP));
+    let Admission::Created(paper) = library
+        .admit(Publication {
+            title: Some("Trial"),
+            doi: Some("10.1234/T"),
+            pmid: Some("2991"),
+            pmcid: Some("PMC4087"),
+            europe_pmc: Some("MED:2991"),
+            wos: Some("WOS:001"),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!("expected paper")
+    };
+    let detail = s.json(".", &["library", "show", &paper.paper_id.to_string()]);
+    assert_eq!(
+        detail["direct_identifiers"],
+        json!([
+            {"doi":"10.1234/t"},{"pmid":"2991"},{"pmcid":"PMC4087"},{"wos":"WOS:001"},{"europe_pmc":"MED:2991"}
+        ])
+    );
+    for key in [
+        "10.1234/t",
+        "2991",
+        "pmid:2991",
+        "https://pubmed.ncbi.nlm.nih.gov/2991/",
+        "pmc4087",
+        "pmcid:PMC4087",
+        "https://pmc.ncbi.nlm.nih.gov/articles/4087/",
+        "wos:001",
+        "med:2991",
+    ] {
+        assert_eq!(s.json(".", &["library", "show", key]), detail, "{key}");
+    }
+    assert!(
+        s.json(".", &["library", "list"])[0]
+            .get("direct_identifiers")
+            .is_none()
+    );
+    s.failure(".", &["library", "show", "PMC:2991"], "paper_not_found");
 }

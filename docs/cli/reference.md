@@ -232,7 +232,7 @@ Usage: ai4ld library [OPTIONS] <COMMAND>
 
 Commands:
   list  列出文献 UUID、题名和主要身份
-  show  按文献 UUID 或 DOI 精确读取书目和直接标识
+  show  按 UUID、DOI、PMID、PMCID、WoS 或 Europe PMC 记录键精确读取书目和直接标识
   help  Print this message or the help of the given subcommand(s)
 
 Options:
@@ -265,7 +265,7 @@ Options:
 ## `ai4ld library show`
 
 ```text
-按文献 UUID 或 DOI 精确读取书目和直接标识
+按 UUID、DOI、PMID、PMCID、WoS 或 Europe PMC 记录键精确读取书目和直接标识
 
 Usage: ai4ld library show [OPTIONS] <KEY>
 
