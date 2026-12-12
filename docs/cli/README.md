@@ -139,3 +139,162 @@ ai4ld -C "$HOME/Documents" project register Thesis --name '概率 研究' --work
 首次注册只在目标工作树根目录补建缺失的空 `WORKSPACE.md`，保留已有笔记和进行中的删除，不暂存、不提交。Git 忽略规则不影响注册。笔记准备完成后依次写入位置和项目名称，笔记或配置初始化失败时会报告已完成的步骤，保留已建立的仓库和文件。重复注册沿用已有配置，不补建笔记，仍会报告笔记路径冲突。
 
 完整复制含本地配置的仓库会保留注册身份，原仓库与副本可以分别收录。普通 `git clone` 不带此身份，需要在克隆目录显式注册。
+
+## 托管本地程序
+
+在已注册工作树的根目录或子目录中指定程序路径或名称。以 `--` 分开 AI4ld 选项和程序参数。下面的程序在实际执行目录中运行，启动后可离开发起终端。
+
+```sh
+ai4ld -C "$HOME/proof/计算" run start -- /bin/sh ./train.sh '样本 1'
+```
+
+CLI 默认在发送前生成 UUID，程序成功启动后返回类似 `{"run_id":"43dc2c03-29da-451e-a066-e2cba8b7ac48"}` 的回执。从任意有效目录使用该标识查询。
+
+```sh
+ai4ld run status 43dc2c03-29da-451e-a066-e2cba8b7ac48
+ai4ld run result 43dc2c03-29da-451e-a066-e2cba8b7ac48
+```
+
+- `status` 返回 `state`（`preparing`、`starting`、`start_failed`、`running`、`settling`、`finished` 或下文的失联状态），以及已知的记录、启动和退出时间（Unix 毫秒）、程序退出码 `exit_code` 或信号编号 `signal`。成功查询时 CLI 退出 0，即使程序自身以非零状态退出。尚未观察到的结果为 `null`。
+- 工作空间检查完成后，`result` 还返回实际的 `directory`、`project`、`worktree` 和 `git_common_dir`。启动前记录分支、完整 HEAD、是否有未提交修改 `has_uncommitted_changes` 和是否有未忽略的未跟踪文件 `has_untracked_files`。存在此类文件时两项均为真。该记录不能还原文件内容。缺失或冲突的工作区笔记不阻止启动，收录项目失败仅警告。
+- 程序使用本次调用的环境和普通用户权限，遵守宿主授权与沙箱限制，在独立进程组中运行。标准输入为 EOF。
+- Run Store 位于 `~/Library/Application Support/AI4ld/runs/`。SQLite 保存运行记录，`stdout`、`stderr` 分别指向两路日志文件。主进程退出后即可结算。仍持有文件描述符的派生进程可能继续写入日志。
+- 提交失败时 stdout 为空，stderr 诊断附可用的 `run_id`。未形成记录时查询报告 `run_not_found`。程序启动失败报告 `program_start_failed`，可查看已保存的尝试及失败原因。若通信中断，先按已有 ID 查询，避免重复执行。历史查询直接读取 Run Store，服务空闲退出后仍可用。
+
+### 选择程序与传递参数
+
+```sh
+ai4ld -C "$HOME/proof/计算" run start -- ./tools/fit -C '样本 1' '' --help
+ai4ld -C "$HOME/proof/计算" run start -- uv run train.py
+ai4ld -C "$HOME/proof/计算" run start -- /bin/sh -c 'sort data | uniq > counts'
+```
+
+含 `/` 的程序路径直接使用，相对路径以执行目录为基准。裸名称按本次调用的 `PATH` 顺序查找可执行文件。相对的搜索目录也以执行目录为基准，空项指执行目录。即使多个调用共享执行服务，每个程序的当前目录和 `PWD` 都对应本次执行目录，项目中的工具链配置由程序自行读取。
+
+仅在裸名称查找失败且调用方的 `SHELL` 指向绝对路径时，AI4ld 才启动该 Shell 的非交互登录会话补查导出的环境。补查成功后保留调用方变量，补入缺失的变量，并把新增搜索目录追加到 `PATH`。登录启动文件可能执行其中的命令。AI4ld 不向补查的 Shell 传入待运行的程序或参数，也不查找别名或函数。
+
+`--` 后的参数原样传递，包括空参数和与 AI4ld 同名的选项。管道、重定向等语法需像第三个示例那样显式运行 Shell。运行记录会保存实际程序路径 `program`、参数 `args` 和两路输出。找不到可执行程序时，`program` 保留提交的名称。AI4ld 不保存整份环境。请通过环境、凭据存储或适当的文件传递凭据，避免让程序将其写入输出。
+
+### 等待、中断和停止
+
+`run start` 默认确认程序已启动就返回。需要在同一次调用中等待结果时，可以使用
+
+```sh
+ai4ld run start --wait -- /bin/sh ./train.sh
+```
+
+也可在任意有效目录运行 `ai4ld run wait "$id"`，其中 `id` 为 Run ID。多个客户端可以同时等待。主进程退出后先记录 `settling` 和实际退出结果，完成日志及声明的退出后文件采集等结算后再返回 `finished` 状态。等待成功时 CLI 退出 0，程序自身的退出码（包括 2、4）或终止信号分别在 JSON 的 `exit_code` 或 `signal` 中。启动失败时，`start --wait` 报告业务失败，独立的 `wait` 可以读到 `start_failed` 和失败原因。
+
+退出后文件采集失败时，`start --wait` 和 `wait` 会报告警告，保留实际退出结果。若结算记录写入失败，正在等待的客户端仍可从执行服务取得已确认的退出结果和警告，最终写入失败时状态为 `unsettled`。服务退出后的查询只能返回已保存的事实，可能无法确认退出结果。
+
+按 Ctrl-C 中断当前调用时，CLI 退出 1 并报告 `run_interrupted` 和 Run ID。只有发起原始提交的连接能请求取消该次启动准备。执行服务在准备步骤之间检查取消请求，保留已形成的记录和成果。若程序先启动，独立托管继续。中断等待或重复提交不会取消原计算，也不影响其他等待者。可用 `run status` 核实结果。
+
+需要停止已托管的计算时，先执行 `ai4ld run stop "$id"`。服务向受控进程组发送 SIGTERM，程序可以继续保存检查点。服务不会超时升级。确认需要强制终止时才用 `ai4ld run stop --force "$id"` 发送 SIGKILL。
+
+停止回执中的 `signal` 是请求的信号。`accepted` 为真表示系统已接受发送请求，此时程序仍可能运行。尚未启动、已退出或无法确认控制关系时不发送信号，返回 `accepted: false`。服务只通过仍持有的主进程控制进程组，不追踪已脱离该组的程序。`status` 和 `result` 的 `stop_requests` 记录已接受的信号和时间 `accepted_at_ms`。停止和正常结束可能同时发生，使用 `run wait` 确认实际退出结果。
+
+### 执行服务与连接故障
+
+同一用户在同一应用数据目录下提交的 Run 共享执行服务。CLI 按需启动服务，核实服务就绪后再发送请求。所有启动准备、等待与停止请求、程序执行和结果结算结束后，服务空闲约一秒即退出。下一次提交会重新启动服务。
+
+macOS 使用当前用户私有目录 `~/.ai4ld/`（0700）中的 `exec.sock`（0600）。双方核对系统提供的对端用户身份和协议版本。提交连接用独立的单字节指令请求取消准备。其余业务消息采用长度前缀和 JSON，每帧最多 4 MiB。服务为正在接收的帧共预留至多 32 MiB，接收超时、超出预算、截断或格式错误时关闭对应连接。CLI 等待服务就绪、服务接收请求各限时 5 秒，程序启动准备与执行用时不受此限。
+
+目录或端点权限不符、套接字路径过长、版本不兼容或连接失败时，CLI 报告 `runtime_error`。请保留诊断中的 Run ID 并先查证记录。服务只清理经核实已失效的自身端点。版本不兼容时，等待原服务的工作完成并空闲退出后再提交，避免手动移除套接字。
+
+### 服务异常退出后核实结果
+
+用原 Run ID 执行 `run status`、`run wait` 或 `run result`，无需重新提交或启动服务。每次 Run 的执行服务从登记到结算一直独占该 Run 目录上的文件锁。查询未完成的记录时，AI4ld 会核实锁是否已释放，再读取最新记录。已记录的终态、退出结果、停止请求、日志和文件关联仍可访问。
+
+| 服务中断时最后保存的状态 | 查询结果 |
+| --- | --- |
+| `preparing` | 确认原服务已经放弃控制时返回 `start_failed`，程序未启动。 |
+| `starting` | 服务已保存启动准备结果，即将尝试启动。返回 `start_unknown`，程序可能已启动。 |
+| `running` | 返回 `exit_unknown`，已确认启动，无法确认程序是否仍在运行或如何退出。 |
+| `settling` | 返回 `unsettled`，保留已确认的主进程退出时间、退出码或信号，结算尚未确认完成。 |
+
+等待期间失联且无法继续确认时，`wait` 结束并返回已知事实。即使 CLI 退出 0，也须检查 `state`。仅连接中断时，原服务可能仍在工作。无法确认准备是否结束时返回 `start_unknown`，稍后可再次查询。
+
+停止回执丢失时用 `stop_requests` 核对已记录的请求。缺少记录时无法排除信号已发出但尚未来得及保存的情况。程序可能继续写入日志，实际退出以明确记录为准。新服务不会重放命令、补采历史文件或凭旧 PID 发送信号。失去控制后，即使用 `stop --force` 也会返回 `accepted: false`。
+
+### 回执丢失后找回原提交
+
+调用方可以在发送之前生成并保存一个全局唯一的 UUID。下面的示例用 `mktemp` 创建独立文件，请记下打印的文件路径。
+
+```sh
+id_file=$(mktemp) && uuidgen > "$id_file" && printf '%s\n' "$id_file" &&
+  ai4ld -C "$HOME/proof/计算" run start --run-id "$(cat "$id_file")" -- /bin/sh ./train.sh '样本 1'
+```
+
+失联后从该文件读出 ID，用 `ai4ld run status "$(cat "$id_file")"` 核查。UUID 的大小写不影响查找。断开连接不会取消提交。若查询时还没有记录，可以用同一 ID 重发提交。
+
+执行服务在检查工作空间之前登记 ID。并发或稍后重提同一 ID 只返回原运行的 `status`，其中 `preparing` 表示仍在准备，尚未确认程序启动。若原尝试启动失败，重提仍以退出码 1 返回原诊断。工作空间检查未完成时，记录中的目录和程序来自提交请求，项目与 Git 信息尚不可用。
+
+重提不会比较或替换目录、程序、参数、环境和文件声明，也不会再次准备或执行。修正错误后重试或重复相同实验均需使用新 ID。
+
+### 查找历史运行与读取日志
+
+在任意有效目录使用 `ai4ld run list`，按记录创建顺序从新到旧查看本机所有 Run 的 JSON 数组，包括启动失败的尝试。列表提供 Run ID、状态、时间、程序和执行目录，也保留启动准备时已取得的项目、工作树和 Git 状态。尚未取得的工作空间信息不出现在记录中。服务异常退出后，列表和 `run status` 使用相同的状态判定。列表不检查版本对象、文件和日志的当前可用性。
+
+切换分支、移除工作树、解除注册、移动或删除项目后，运行记录仍然保留。即使原位置已有其他仓库，历史查询也沿用当时记录的项目和路径。查询无需项目索引或运行中的执行服务，不注册项目或补建笔记。显式 `-C` 仍须指向有效目录。
+
+将 `id` 设为列表中的 Run ID，可按需重定向任一路日志。
+
+```sh
+ai4ld run result "$id"
+ai4ld run log "$id" stdout > output.bin
+ai4ld run log "$id" stderr > program.err
+```
+
+`run result` 中的 `stdout` 和 `stderr` 是日志路径。`logs.stdout` 和 `logs.stderr` 分别给出查询时的状态。可打开的日志为 `readable`，`size` 表示字节数，空日志为 0。缺失为 `missing`，不可读为 `unreadable`，均保留其他运行事实。
+
+`run log` 将所选日志的原始字节写入 CLI 标准输出，诊断只写入 CLI 标准错误。每次最多读取打开日志时已有的字节，后续追加内容可再次查询。空日志成功返回且不输出字节。缺失或无法打开时，命令退出 1，分别报告 `run_log_missing` 或 `run_log_unreadable`。
+
+### 留存启动前版本
+
+在提交时加上 `--snapshot`，可在程序改写工作树前将版本留在原 Git 仓库中。将 `id` 设为回执中的 Run ID，即可从任意有效目录核对记录。
+
+```sh
+ai4ld -C "$HOME/proof/计算" run start --snapshot -- /bin/sh ./train.sh
+ai4ld run result "$id"
+```
+
+快照覆盖工作树根目录下当前索引跟踪的路径，取启动准备期间的磁盘字节、执行位、符号链接目标和删除情况。暂存新增会纳入。暂存删除后重建的同名文件、其他未跟踪文件和忽略的未跟踪文件均排除。采集不冻结工作树，不能证明程序实际读取了哪些数据，也不保存外部依赖或运行环境。
+
+对子模块，快照只保留当时检出的提交引用，不复制子仓库内容。子模块目录存在但无法确认其检出提交时，快照失败。
+
+完整树与 HEAD 相同时，专用 Ref 保护该提交。其余情况保护独立的 Git 树，不改变 HEAD、普通分支、用户索引或工作树。尚无首次提交时须有可留存的跟踪内容，已有 HEAD 时可以留存空树。明确请求的快照失败会报告 `run_snapshot_failed` 并阻止程序启动。后续程序启动失败仍保留已发布的快照。
+
+- `run result` 中的 `worktree.head` 和快照的 `snapshot.oid` 是历史标识。`head_available` 和 `snapshot.available` 分别核对原 `git_common_dir` 中对应版本的树和文件对象是否仍可取得。`snapshot.reference` 是这个 Run 的专用 Ref，`snapshot.protected` 表示它当前仍指向记录的对象。`snapshot.retained_at_ms` 记录实际留存时间。移除关联工作树或删除普通分支不会移除该 Ref，移动或删除原仓库可能导致版本无法访问。
+- 普通 Run 不写快照对象或 Ref。如果有 HEAD 且 Git 未报告跟踪文件变动，启动前会读取跟踪内容，将原始字节的 Git 哈希、路径和模式与当时 HEAD 的完整树比较。`head_matches_disk` 为 `true` 表示确认一致，`false` 表示确认不同，`null` 表示未确认。事后可用 `ai4ld run snapshot "$id"` 保护已核实一致且仍可读取的原提交。若已经留存过，也可按记录中的确切对象恢复缺失的专用 Ref。证据不足或原对象不可用时操作失败。
+
+在原仓库中用 `git ls-tree -r "$oid"` 列举快照，用 `git cat-file blob "$oid:计算/train.sh"` 读取原始字节。其中 `oid` 取 `snapshot.oid`，文件路径相对于工作树根目录。普通检出可能应用 Git 过滤器或换行转换。
+
+### 关联运行文件
+
+在提交时用 `--before` 和 `--after` 分别声明要在程序启动前、主进程退出后采集的普通文件。两项都可以重复指定，支持工作树内外的路径。相对路径以提交时的执行目录为基准。下面的命令在程序覆盖 `data` 前后各采集一次，另声明一份可能尚未生成的报告。
+
+```sh
+ai4ld -C "$HOME/proof/计算" run start --before data --after data --after report.csv -- /bin/sh ./train.sh
+ai4ld -C "$HOME/资料" run attach "$id" '评估结果.csv'
+ai4ld run result "$id" --verify
+```
+
+将 `id` 设为回执中的 Run ID。`run attach` 从本次调用的工作目录解析路径，补充一条独立记录。文件关联只记录采集时观察到的事实，无法据此确认程序实际使用了哪些内容。
+
+- `run result` 的 `file_plan` 保留提交声明，`files` 列出实际采集尝试。启动失败时不会执行退出后采集。主进程正常、非零或因信号退出时都会尝试采集，结算不等待派生进程关闭输出流。
+- 每条记录包含采集阶段 `phase`（`before`、`after` 或 `supplement`）、原文件的绝对路径 `path`、实际采集时间 `observed_at_ms`（Unix 毫秒）、字节数 `size` 和可取得的 `sha256`。失败原因保存在 `error`，未取得的事实为 `null`。采集或校验失败产生 `run_file_failed` 警告，程序退出结果不变。后续查询也会报告采集失败。
+- 对大文件可在 `run start` 或 `run attach` 使用 `--defer-hash` 跳过本次内容读取。查询时 `current.readable` 表示当前能否打开原路径的普通文件。加上 `--verify` 才计算当前的 `current.sha256` 并给出校验时间 `current.verified_at_ms`。两次哈希都可用时，`current.matches` 表示是否相同，否则为 `null`。本次校验不补写历史哈希。需要保存新的观察结果时使用 `run attach`。
+
+### 保存和读取托管副本
+
+要保留某次关联的实际内容，在提交时用 `--copy-before` 或 `--copy-after` 指定文件，事后补充时用 `run attach --copy`。以下示例保存 `data` 被覆盖前后的内容，只记录 `report.csv` 的大小。将 `id` 设为回执中的 Run ID 后，再保存评估结果。
+
+```sh
+ai4ld -C "$HOME/proof/计算" run start --copy-before data --copy-after data --after report.csv --defer-hash -- /bin/sh ./train.sh
+ai4ld -C "$HOME/资料" run attach "$id" '评估结果.csv' --copy
+ai4ld run result "$id" --verify
+```
+
+- 保存副本时，AI4ld 用同一批字节计算大小和 SHA-256。相同内容在 Run Store 中只保存一份，每次关联各自保留路径、阶段和时间。主进程退出后采集的副本不会随派生进程的后续写入而改变。`run start --defer-hash` 只影响 `--before` 和 `--after`。`run attach` 的 `--copy` 与 `--defer-hash` 互斥。
+- 从任何有效目录运行 `ai4ld run result "$id"`，按 `files` 中的 `phase`、`path` 和 `observed_at_ms` 找到目标关联。用 `copy.path` 的绝对路径直接读取文件，例如将该值赋给 `saved` 后执行 `cat "$saved" > restored.bin`。文件内容不进入控制消息或 JSON。服务退出、解除注册或移除仓库后仍可读取副本。请勿修改共享副本。
+- `copy.readable` 与 `current.readable` 分别表示托管副本和原路径当前能否打开。`--verify` 还会分别给出 `copy.matches` 和 `current.matches`，可据此核对两者与采集时的内容。原路径变化不会改写原有记录。未请求或未成功保存时 `copy` 为 `null`，即使记录了哈希也无法据此恢复文件。复制或校验失败时报告 `run_file_failed` 警告，保留已取得的证据和程序退出结果。

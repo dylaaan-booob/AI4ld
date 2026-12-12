@@ -1,0 +1,356 @@
+use super::{Receipt, RunId, State, Status, Submission, runtime};
+use crate::{Report, Result, storage};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    collections::HashMap,
+    env, fs,
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    process::Command,
+    signal::unix::Signal,
+    sync::{Mutex, Semaphore, watch},
+    task::JoinSet,
+    time::{sleep, timeout},
+};
+
+pub const SERVICE_MODE: &str = "--execution-runtime";
+const VERSION: u8 = 5;
+// A single control byte on the submitting connection only. EOF never cancels.
+const CANCEL_PREPARATION: u8 = 1;
+const MAX_FRAME: usize = 4 * 1024 * 1024;
+// Charge the prefix and payload while reading only. A slow sender cannot
+// reserve unbounded frame buffers, and executing a Run consumes no permits.
+static FRAME_BYTES: Semaphore = Semaphore::const_new(32 * 1024 * 1024);
+const HANDSHAKE: Duration = Duration::from_secs(5);
+
+fn socket_path() -> io::Result<PathBuf> {
+    let dir = storage::home_dir()?.join(".ai4ld");
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
+    }
+    let meta = dir.symlink_metadata()?;
+    // SAFETY: geteuid has no arguments or preconditions.
+    if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "需要当前用户私有的服务目录",
+        ));
+    }
+    let path = dir.join("exec.sock");
+    std::os::unix::net::SocketAddr::from_pathname(&path)
+        .map_err(|_| io::Error::other("执行服务套接字路径过长"))?;
+    Ok(path)
+}
+
+fn check_peer(socket: &UnixStream) -> io::Result<()> {
+    let peer = socket.peer_cred()?;
+    // SAFETY: geteuid has no arguments or preconditions.
+    if peer.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "本地连接属于其他用户",
+        ));
+    }
+    Ok(())
+}
+
+async fn check_version(socket: &mut UnixStream) -> io::Result<()> {
+    if socket.read_u8().await? != VERSION {
+        return Err(io::Error::other("服务协议版本不一致"));
+    }
+    Ok(())
+}
+
+async fn send<T: Serialize>(socket: &mut UnixStream, value: &T) -> io::Result<()> {
+    let frame = serde_json::to_vec(value)?;
+    if frame.len() > MAX_FRAME {
+        return Err(io::Error::other("本地消息过大"));
+    }
+    socket.write_u32(frame.len() as u32).await?;
+    socket.write_all(&frame).await
+}
+
+async fn receive<T: DeserializeOwned>(socket: &mut UnixStream) -> io::Result<T> {
+    let size = socket.read_u32().await? as usize;
+    if size > MAX_FRAME {
+        return Err(io::Error::other("本地消息过大"));
+    }
+    let _budget = FRAME_BYTES
+        .try_acquire_many((size + size_of::<u32>()) as u32)
+        .map_err(|_| io::Error::other("本地消息接收缓冲区已满"))?;
+    let mut frame = vec![0; size];
+    socket.read_exact(&mut frame).await?;
+    Ok(serde_json::from_slice(&frame)?)
+}
+
+fn socket_identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    let meta = match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    // SAFETY: geteuid has no arguments or preconditions.
+    if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "服务端点不属于当前用户或不是套接字",
+        ));
+    }
+    Ok(Some((meta.dev(), meta.ino())))
+}
+
+fn remove_socket(path: &Path, identity: (u64, u64)) -> io::Result<()> {
+    if socket_identity(path)? == Some(identity) {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn lock_file(name: &str) -> io::Result<fs::File> {
+    let dir = storage::app_dir()?;
+    fs::create_dir_all(&dir)?;
+    fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join(name))
+}
+
+async fn connect(path: &Path, start_service: bool) -> io::Result<UnixStream> {
+    // Serialize cold starts through readiness, never through launch or settlement.
+    let startup = lock_file("execution-start.lock")?;
+    loop {
+        match startup.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) => sleep(Duration::from_millis(10)).await,
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+    socket_identity(path)?;
+    let mut socket = match UnixStream::connect(path).await {
+        Ok(socket) => socket,
+        Err(err)
+            if start_service
+                && matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+        {
+            let mut service = Command::new(env::current_exe()?)
+                .arg(SERVICE_MODE)
+                .current_dir(storage::home_dir()?)
+                .env_clear()
+                .env("HOME", storage::home_dir()?)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
+            if !matches!(service.stdout.take().unwrap().read_u8().await, Ok(VERSION)) {
+                return Err(io::Error::other("执行服务未就绪，已有实例可能仍在运行"));
+            }
+            UnixStream::connect(path).await?
+        }
+        Err(err) => return Err(err),
+    };
+    check_peer(&socket)?;
+    check_version(&mut socket).await?;
+    if path.symlink_metadata()?.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "需要当前用户私有的服务端点",
+        ));
+    }
+    socket.write_u8(VERSION).await?;
+    Ok(socket)
+}
+
+#[derive(Serialize, Deserialize)]
+enum Request {
+    Start(Box<Submission>),
+    Wait(RunId),
+    Stop(RunId, bool),
+}
+
+pub(super) type ActiveRuns = Arc<Mutex<HashMap<RunId, runtime::Control>>>;
+
+pub(super) async fn submit(
+    request: Submission,
+    interrupt: &mut Signal,
+) -> io::Result<Result<(Report<Receipt>, UnixStream)>> {
+    let mut socket = tokio::select! {
+        connected = request_socket(Request::Start(Box::new(request))) => connected?,
+        _ = interrupt.recv() => return Err(io::ErrorKind::Interrupted.into()),
+    };
+    tokio::select! {
+        received = receive::<Result<Report<Receipt>>>(&mut socket) => Ok(received?.map(|reply| (reply, socket))),
+        _ = interrupt.recv() => {
+            let _ = socket.write_u8(CANCEL_PREPARATION).await;
+            Err(io::ErrorKind::Interrupted.into())
+        }
+    }
+}
+
+pub(super) async fn wait(
+    id: RunId,
+    submission: Option<UnixStream>,
+) -> io::Result<Option<Report<Status>>> {
+    let mut socket = match submission {
+        Some(socket) => socket,
+        None => request_socket(Request::Wait(id)).await?,
+    };
+    receive(&mut socket).await
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub(super) async fn stop(id: RunId, force: bool) -> io::Result<Result<Report<bool>>> {
+    let mut socket = request_socket(Request::Stop(id, force)).await?;
+    receive(&mut socket).await
+}
+
+async fn request_socket(request: Request) -> io::Result<UnixStream> {
+    let start_service = matches!(request, Request::Start(_));
+    let mut socket = timeout(HANDSHAKE, connect(&socket_path()?, start_service)).await??;
+    timeout(HANDSHAKE, send(&mut socket, &request)).await??;
+    Ok(socket)
+}
+
+async fn handle(mut socket: UnixStream, runs: ActiveRuns) -> io::Result<()> {
+    check_peer(&socket)?;
+    let request: Request = timeout(HANDSHAKE, async {
+        socket.write_u8(VERSION).await?;
+        check_version(&mut socket).await?;
+        receive(&mut socket).await
+    })
+    .await??;
+    let request = match request {
+        Request::Start(request) => request,
+        Request::Stop(id, force) => {
+            let reply = runtime::stop(&runs, id, force).await;
+            return timeout(HANDSHAKE, send(&mut socket, &reply)).await?;
+        }
+        Request::Wait(id) => {
+            let done = runs.lock().await.get(&id).map(|run| run.done.clone());
+            let outcome = if let Some(mut done) = done {
+                tokio::select! {
+                    _ = done.changed() => done.borrow().clone(),
+                    _ = socket.read_u8() => return Ok(()),
+                }
+            } else {
+                None
+            };
+            return timeout(HANDSHAKE, send(&mut socket, &outcome.as_deref())).await?;
+        }
+    };
+    let id = request.run_id;
+    let registry = runs.clone();
+    let wait = request.wait_for_exit;
+    let (done, observer) = watch::channel(None);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let token = cancel.clone();
+    let mut launch =
+        tokio::task::spawn_blocking(move || runtime::launch(*request, &registry, observer, &token));
+    let (reply, running) = tokio::select! {
+        result = &mut launch => result?,
+        message = socket.read_u8() => {
+            if matches!(message, Ok(CANCEL_PREPARATION)) {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            launch.await?
+        }
+    };
+    let owned = done.receiver_count() > 0;
+    // Loss of the receipt does not release the service from its obligations.
+    let sent = timeout(HANDSHAKE, send(&mut socket, &reply)).await;
+    let Some(child) = running else {
+        if owned {
+            runs.lock().await.remove(&id);
+        }
+        return sent?;
+    };
+    let waiting = wait.then_some(socket);
+    let outcome = child.settle().await;
+    {
+        let mut runs = runs.lock().await;
+        if outcome
+            .as_ref()
+            .is_some_and(|r| matches!(r.value.state, State::Unsettled))
+        {
+            // Release the Run lock. A racing waiter can still obtain the
+            // unsaved exit from this instance until it goes idle.
+            runs.get_mut(&id).unwrap().owner.take();
+        } else {
+            runs.remove(&id);
+        }
+        done.send_replace(outcome.clone());
+    }
+    sent??;
+    if let Some(mut socket) = waiting {
+        timeout(HANDSHAKE, send(&mut socket, &outcome.as_deref())).await??;
+    }
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn serve() -> io::Result<()> {
+    // SAFETY: setsid has no pointer arguments. This is the dedicated service process.
+    if unsafe { libc::setsid() } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let path = socket_path()?;
+    // Keep ownership even when the socket is unlinked during an active Run.
+    let owner = lock_file("execution.lock")?;
+    let startup = lock_file("execution-start.lock")?;
+    owner.try_lock()?;
+    if let Some(identity) = socket_identity(&path)? {
+        match UnixStream::connect(&path).await {
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                remove_socket(&path, identity)?
+            }
+            Err(e) => return Err(e),
+            Ok(_) => return Err(io::Error::other("执行服务端点正在使用")),
+        }
+    }
+    let listener = UnixListener::bind(&path)?;
+    let identity = socket_identity(&path)?.ok_or_else(|| io::Error::other("执行服务端点已失效"))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    io::stdout().write_all(&[VERSION])?;
+    io::stdout().flush()?;
+    let runs = ActiveRuns::default();
+    let mut active = JoinSet::new();
+    loop {
+        tokio::select! {
+            connection = listener.accept() => {
+                match connection {
+                    Ok((socket, _)) => { active.spawn(handle(socket, runs.clone())); }
+                    // A transient accept error (including descriptor pressure)
+                    // must not abandon active runs or spin on a full table.
+                    Err(_) => sleep(Duration::from_millis(20)).await,
+                }
+            }
+            Some(_) = active.join_next(), if !active.is_empty() => {}
+            _ = sleep(Duration::from_secs(1)), if active.is_empty() => {
+                // A connecting CLI holds this lock until its handler is active.
+                // Otherwise keep it until new clients can safely start a successor.
+                if startup.try_lock().is_ok() {
+                    let cleanup = remove_socket(&path, identity);
+                    drop(listener);
+                    drop(owner);
+                    return cleanup;
+                }
+            }
+        }
+    }
+}

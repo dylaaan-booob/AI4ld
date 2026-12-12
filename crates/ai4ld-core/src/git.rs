@@ -32,8 +32,17 @@ pub fn in_repository(directory: &Path) -> Result<bool> {
     Ok(false)
 }
 
-fn command(cwd: &Path) -> Command {
+// Runtime preparation runs on a blocking worker. Scope Git configuration to the
+// caller without mutating the service's process environment or other requests.
+tokio::task_local! {
+    pub(crate) static CALLER_ENV: Vec<(std::ffi::OsString, std::ffi::OsString)>;
+}
+
+pub(crate) fn command(cwd: &Path) -> Command {
     let mut command = Command::new("git");
+    let _ = CALLER_ENV.try_with(|vars| {
+        command.env_clear().envs(vars.iter().map(|(k, v)| (k, v)));
+    });
     command
         .current_dir(cwd)
         .env_remove("GIT_DIR")
@@ -51,6 +60,10 @@ pub fn run(cwd: &Path, args: &[&str]) -> Result<Output> {
 }
 
 pub fn failure(cwd: &Path, out: &Output) -> Error {
+    // Git stderr may contain commands and credentials from user filters.
+    if CALLER_ENV.try_with(|_| ()).is_ok() {
+        return Error::new(ErrorKind::Git, "启动准备期间 Git 操作失败", cwd).because(out.status);
+    }
     Error::new(ErrorKind::Git, "Git 操作失败", cwd)
         .because(String::from_utf8_lossy(&out.stderr).trim_end())
 }
@@ -72,7 +85,7 @@ pub fn output(cwd: &Path, out: Output) -> Result<String> {
     Ok(s)
 }
 
-// Only the discovery probe needs a stable locale. Mutating Git operations
+// Discovery and Run status need a stable locale. Mutating Git operations
 // (including user hooks) continue to inherit the caller's locale.
 pub fn probe(cwd: &Path) -> Result<Option<String>> {
     let out = command(cwd)

@@ -16,6 +16,7 @@ fn config_path() -> Result<PathBuf> {
     storage::app_dir()
         .map(|app| app.join("config.toml"))
         .map_err(|e| Error {
+            run_id: None,
             kind: ErrorKind::Config,
             message: "无法定位应用目录".into(),
             path: None,
