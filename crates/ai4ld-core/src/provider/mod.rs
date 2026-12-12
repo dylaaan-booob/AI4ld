@@ -36,6 +36,7 @@ pub enum Failure {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    OpenCitations(opencitations::Direction, String),
     OpenAlexWork(String),
     OpenAlexReferences(String),
     OpenAlexWorks(Vec<(String, String)>),
@@ -167,6 +168,20 @@ impl Shared {
         request: &Request,
         access: &Credentials,
     ) -> Result<reqwest::Request, Failure> {
+        if let Request::OpenCitations(direction, seed) = request {
+            let mut url = Url::parse("https://api.opencitations.net/index/v2").unwrap();
+            url.path_segments_mut()
+                .unwrap()
+                .push(direction.operation())
+                .push(seed);
+            let mut builder = self.client.get(url).header("accept", "application/json");
+            if let Some(token) = &access.opencitations_token {
+                let mut value = HeaderValue::from_str(token).map_err(|_| Failure::NoAccess)?;
+                value.set_sensitive(true);
+                builder = builder.header("authorization", value);
+            }
+            return builder.build().map_err(|_| Failure::InvalidRequest);
+        }
         let openalex = matches!(
             request,
             Request::OpenAlexWork(_) | Request::OpenAlexReferences(_) | Request::OpenAlexWorks(_)
@@ -178,6 +193,7 @@ impl Shared {
         })
         .unwrap();
         match request {
+            Request::OpenCitations(..) => unreachable!(),
             Request::OpenAlexReferences(id) => {
                 url.path_segments_mut().unwrap().push(id).push("references");
             }
@@ -300,6 +316,7 @@ pub fn crossref_sample(app: &std::path::Path, session: uuid::Uuid) {
 
 pub mod crossref;
 pub mod openalex;
+pub mod opencitations;
 pub mod pages;
 #[cfg(test)]
 mod tests;

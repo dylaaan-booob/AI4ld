@@ -18,6 +18,8 @@ pub enum Provider {
 pub enum Setting {
     #[value(name = "openalex-key")]
     OpenAlexKey,
+    #[value(name = "opencitations-token")]
+    OpenCitationsToken,
     CrossrefKey,
     CrossrefMailto,
 }
@@ -26,6 +28,7 @@ impl From<Setting> for Field {
     fn from(value: Setting) -> Self {
         match value {
             Setting::OpenAlexKey => Self::OpenAlexKey,
+            Setting::OpenCitationsToken => Self::OpenCitationsToken,
             Setting::CrossrefKey => Self::CrossrefKey,
             Setting::CrossrefMailto => Self::CrossrefMailto,
         }

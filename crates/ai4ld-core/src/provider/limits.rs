@@ -15,6 +15,15 @@ pub(super) struct Scope {
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
+        // https://api.opencitations.net/index/v2 — 180 requests/minute per IP, with or without a token.
+        if matches!(request, Request::OpenCitations(..)) {
+            return Self {
+                service: "opencitations-service",
+                pool: "opencitations-ip".into(),
+                rates: vec![("opencitations-ip".into(), 3)],
+                concurrent: 1,
+            };
+        }
         // https://help.openalex.org/api/authentication/#rate-limits
         if matches!(
             request,
@@ -196,7 +205,7 @@ impl Limits {
                 return Err(Failure::ServiceLimit);
             }
         }
-        if scope.service == "openalex-service" {
+        if scope.service != "crossref-service" {
             return Ok(());
         }
         let header = |name: &str| reply.headers.get(name).and_then(|v| v.to_str().ok());
