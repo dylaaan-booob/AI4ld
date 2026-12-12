@@ -285,6 +285,28 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 
 题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
 
+## 补全和刷新元数据
+
+凭已有文献的 UUID 提交 API Completion。默认在执行服务接管后返回 `completion_id`，加 `--wait` 可在同次调用中等待结算。补全归属于该 UUID，独立于调查、项目和发起终端。
+
+```sh
+ai4ld library complete "$paper_id"
+ai4ld library refresh "$paper_id" --wait
+ai4ld library refresh "$paper_id" --doi 10.1038/nature12373
+ai4ld completion history "$paper_id" --limit 20 --offset 0
+ai4ld completion status "$completion_id"
+ai4ld completion wait "$completion_id"
+ai4ld completion cancel "$completion_id"
+```
+
+`complete` 分别检查每条出版记录，向 Crossref 精查缺少可靠覆盖的 DOI。`refresh` 重新查证所有适用目标，可用 `--doi` 选定该文献的一个或多个 DOI。普通读取、修改笔记和重启均不发起补全。每批写入时重新核实原 UUID 和记录归属，处理新出现的适用目标。已删除的文献即使以相同 DOI 重新收录，也不会接收原补全的迟到证据。
+
+`delivery` 记录责任交付。已保存为 `recorded`，已接管为 `accepted`，交付受阻为 `blocked`，接管未确认则为 `unconfirmed`。无法确认接管时，显式提交退出 1，诊断含 `completion_id`。可用 `status` 或按提交顺序排列的 `history` 查看 `delivery_cause`。执行器失联时，`execution_problem` 为 `executor_lost`，保留最后可确认的进度。再次运行 `complete` 可查证剩余缺口。
+
+`state` 记录实际进度或结局。成功读取结局时命令退出 0，即使执行结果为 `partial`、`failed` 或 `cancelled`。`current` 是最后登记的待处理目标，`attempts` 逐项列出已结算的目标、状态和原因。无缺口时 `state` 为 `completed` 且 `attempts` 为空。只有可靠命中 `matched` 或确认无结果 `empty` 才能形成相应版本、Provider、标识和用途的覆盖。部分返回、失败和取消不会清除已有覆盖。
+
+Ctrl-C 只结束本次等待。要取消执行，请用 `completion cancel`。`accepted: true` 表示执行器已收到请求，最终结局以 `wait` 或 `status` 为准。
+
 ## 读写共享文献笔记
 
 每篇文献在文献库中有一份当前 Markdown 笔记。项目里的 `WORKSPACE.md` 随 Git 历史变化，从旧提交找到的文献 UUID 仍指向当前笔记。移除引用、移除工作树或解除项目注册都不会删除笔记。
@@ -441,7 +463,7 @@ ai4ld run start --wait -- /bin/sh ./train.sh
 
 ### 执行服务与连接故障
 
-同一用户在同一应用数据目录下提交的 Run 和联网检索共享执行服务。CLI 按需启动服务，核实服务就绪后再发送请求。所有启动准备、等待与停止请求、程序执行、联网检索和结果结算结束后，服务空闲约一秒即退出。下一次提交会重新启动服务。
+同一用户在同一应用数据目录下提交的 Run、联网检索和文献补全共享执行服务。CLI 按需启动服务，核实服务就绪后再发送请求。所有启动准备、等待与停止请求、程序执行、联网检索、文献补全和结果结算结束后，服务空闲约一秒即退出。下一次提交会重新启动服务。
 
 macOS 使用当前用户私有目录 `~/.ai4ld/`（0700）中的 `exec.sock`（0600）。双方核对系统提供的对端用户身份和协议版本。提交连接用独立的单字节指令请求取消准备。其余业务消息采用长度前缀和 JSON，每帧最多 4 MiB。服务为正在接收的帧共预留至多 32 MiB，接收超时、超出预算、截断或格式错误时关闭对应连接。CLI 等待服务就绪、服务接收请求各限时 5 秒，程序启动准备与执行用时不受此限。
 

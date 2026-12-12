@@ -36,6 +36,7 @@ fn failure() -> Error {
         cause: None,
         path: None,
         run_id: None,
+        completion_id: None,
         search_id: None,
     }
 }

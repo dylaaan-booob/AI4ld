@@ -10,14 +10,15 @@
 Usage: ai4ld [OPTIONS] <COMMAND>
 
 Commands:
-  context   返回当前目录、科研项目、工作树和工作区笔记位置
-  project   管理科研项目
-  worktree  管理当前科研项目的工作树
-  library   访问本机跨项目共享的文献库
-  search    检索文献与管理调查
-  run       独立托管本地程序并查询结果
-  config    管理用户全局配置
-  help      Print this message or the help of the given subcommand(s)
+  context     返回当前目录、科研项目、工作树和工作区笔记位置
+  project     管理科研项目
+  worktree    管理当前科研项目的工作树
+  library     访问本机跨项目共享的文献库
+  search      检索文献与管理调查
+  completion  查询和控制独立执行的文献补全
+  run         独立托管本地程序并查询结果
+  config      管理用户全局配置
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
@@ -232,6 +233,8 @@ Options:
 Usage: ai4ld library [OPTIONS] <COMMAND>
 
 Commands:
+  complete        查证当前缺少可靠覆盖的目标，默认在接管后返回
+  refresh         强制刷新全部或指定目标，包括已有可靠覆盖的目标
   list            列出文献 UUID、题名和主要身份
   show            按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
   note            读取或保存全局共享的文献笔记
@@ -244,6 +247,57 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library complete`
+
+```text
+查证当前缺少可靠覆盖的目标，默认在接管后返回
+
+Usage: ai4ld library complete [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --wait
+          同次等待补全结局
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library refresh`
+
+```text
+强制刷新全部或指定目标，包括已有可靠覆盖的目标
+
+Usage: ai4ld library refresh [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --doi <DOI>...
+          仅刷新这些 DOI
+
+      --wait
+          同次等待补全结局
 
   -h, --help
           Print help
@@ -928,6 +982,124 @@ Options:
           本次最多显示的记录数，不限制联网取得量
 
           [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion`
+
+```text
+查询和控制独立执行的文献补全
+
+Usage: ai4ld completion [OPTIONS] <COMMAND>
+
+Commands:
+  cancel   请求取消独立补全，最终结局通过 wait 或 status 查询
+  history  按提交顺序读取指定 UUID 的补全记录
+  status   读取补全交付状态、目标进度与执行结局
+  wait     等待补全结算，中断等待不取消执行
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion cancel`
+
+```text
+请求取消独立补全，最终结局通过 wait 或 status 查询
+
+Usage: ai4ld completion cancel [OPTIONS] <COMPLETION_ID>
+
+Arguments:
+  <COMPLETION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion history`
+
+```text
+按提交顺序读取指定 UUID 的补全记录
+
+Usage: ai4ld completion history [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion status`
+
+```text
+读取补全交付状态、目标进度与执行结局
+
+Usage: ai4ld completion status [OPTIONS] <COMPLETION_ID>
+
+Arguments:
+  <COMPLETION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion wait`
+
+```text
+等待补全结算，中断等待不取消执行
+
+Usage: ai4ld completion wait [OPTIONS] <COMPLETION_ID>
+
+Arguments:
+  <COMPLETION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
 
   -h, --help
           Print help

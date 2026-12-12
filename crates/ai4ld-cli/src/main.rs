@@ -43,6 +43,9 @@ enum Commands {
     /// 检索文献与管理调查
     #[command(subcommand)]
     Search(search::Search),
+    /// 查询和控制独立执行的文献补全
+    #[command(subcommand)]
+    Completion(Completion),
     /// 独立托管本地程序并查询结果
     #[command(subcommand)]
     Run(run::Run),
@@ -52,7 +55,40 @@ enum Commands {
 }
 
 #[derive(Subcommand)]
+enum Completion {
+    /// 请求取消独立补全，最终结局通过 wait 或 status 查询
+    Cancel { completion_id: uuid::Uuid },
+    /// 按提交顺序读取指定 UUID 的补全记录
+    History {
+        paper_id: uuid::Uuid,
+        #[command(flatten)]
+        page: search::Pagination,
+    },
+    /// 读取补全交付状态、目标进度与执行结局
+    Status { completion_id: uuid::Uuid },
+    /// 等待补全结算，中断等待不取消执行
+    Wait { completion_id: uuid::Uuid },
+}
+
+#[derive(Subcommand)]
 enum Library {
+    /// 查证当前缺少可靠覆盖的目标，默认在接管后返回
+    Complete {
+        paper_id: uuid::Uuid,
+        /// 同次等待补全结局
+        #[arg(long)]
+        wait: bool,
+    },
+    /// 强制刷新全部或指定目标，包括已有可靠覆盖的目标
+    Refresh {
+        paper_id: uuid::Uuid,
+        /// 仅刷新这些 DOI
+        #[arg(long,num_args=1..)]
+        doi: Vec<String>,
+        /// 同次等待补全结局
+        #[arg(long)]
+        wait: bool,
+    },
     /// 列出文献 UUID、题名和主要身份
     List,
     /// 按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
@@ -178,6 +214,20 @@ fn main() -> ExitCode {
             };
             let library = core::library::Library::local();
             match command {
+                Library::Complete { paper_id, wait } => print_value(library.and_then(|_| {
+                    core::run::complete(paper_id, core::library::completion::Mode::Complete, wait)
+                })),
+                Library::Refresh {
+                    paper_id,
+                    doi,
+                    wait,
+                } => print_value(library.and_then(|_| {
+                    core::run::complete(
+                        paper_id,
+                        core::library::completion::Mode::Refresh { doi },
+                        wait,
+                    )
+                })),
                 Library::List => print_value(library.and_then(|lib| lib.list())),
                 Library::Show {
                     key,
@@ -206,6 +256,24 @@ fn main() -> ExitCode {
                     lib.delete(paper_id, authorized_revision)?;
                     Ok(serde_json::json!({"paper_id":paper_id, "status":"deleted"}))
                 })),
+            }
+        }
+        Commands::Completion(command) => {
+            let lib = core::resolve_directory(&cli.directory)
+                .and_then(|_| core::library::Library::local());
+            match command {
+                Completion::History { paper_id, page } => {
+                    print_value(lib.and_then(|lib| lib.completion_history(paper_id, page.into())))
+                }
+                Completion::Cancel { completion_id } => {
+                    print_value(lib.and_then(|_| core::run::cancel_completion(completion_id)))
+                }
+                Completion::Status { completion_id } => {
+                    print_value(lib.and_then(|lib| lib.completion_status(completion_id)))
+                }
+                Completion::Wait { completion_id } => {
+                    print_value(lib.and_then(|_| core::run::wait_completion(completion_id)))
+                }
             }
         }
         Commands::Search(command) => command.execute(&cli.directory),
@@ -328,6 +396,8 @@ fn diagnose(level: &str, error: &core::Error) {
         LibraryStore => "library_store_error",
         SearchInterrupted => "search_interrupted",
         SearchFailed => "search_failed",
+        CompletionInterrupted => "completion_interrupted",
+        CompletionNotFound => "completion_not_found",
         SearchNotFound => "search_not_found",
         InvalidQuery => "invalid_query",
         SearchSessionNotFound => "search_session_not_found",
@@ -365,6 +435,9 @@ fn diagnose(level: &str, error: &core::Error) {
     }
     if let Some(id) = &error.run_id {
         diagnostic["run_id"] = id.as_str().into();
+    }
+    if let Some(id) = &error.completion_id {
+        diagnostic["completion_id"] = id.to_string().into();
     }
     if let Some(id) = &error.search_id {
         diagnostic["search_id"] = id.to_string().into();

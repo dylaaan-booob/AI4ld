@@ -350,6 +350,12 @@ impl Library {
                 evidence TEXT NOT NULL,
                 PRIMARY KEY (paper_id, primary_identity)
             );
+            CREATE TABLE IF NOT EXISTS completions (
+                completion_id BLOB PRIMARY KEY NOT NULL,
+                paper_id BLOB NOT NULL,
+                summary TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS paper_completions ON completions(paper_id);
             CREATE TABLE IF NOT EXISTS search_sessions (
                 session_id BLOB PRIMARY KEY NOT NULL,
                 context TEXT
@@ -884,4 +890,5 @@ impl FromSql for Identifier {
 mod evidence;
 pub use evidence::*;
 
+pub mod completion;
 pub mod search;

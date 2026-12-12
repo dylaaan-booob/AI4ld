@@ -17,6 +17,7 @@ fn config_path() -> Result<PathBuf> {
         .map(|app| app.join("config.toml"))
         .map_err(|e| Error {
             run_id: None,
+            completion_id: None,
             search_id: None,
             kind: ErrorKind::Config,
             message: "无法定位应用目录".into(),
