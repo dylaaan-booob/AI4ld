@@ -7,6 +7,7 @@ mod workspace;
 
 pub use config::*;
 pub use create::*;
+pub use index::list_projects;
 pub use workspace::*;
 
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ pub enum ErrorKind {
     InvalidDirectoryName,
     PathAlreadyExists,
     UserInterventionRequired,
+    IndexReadFailed,
     IndexUpdateFailed,
     WorktreeUnavailable,
     WorkspaceNoteConflict,
@@ -37,6 +39,7 @@ pub enum ErrorKind {
     UnsupportedRepositoryLayout,
     NestedRepository,
     ProjectNotRegistered,
+    ProjectUnavailable,
     Git,
     Io,
 }

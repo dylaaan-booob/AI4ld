@@ -54,8 +54,10 @@ Options:
 Usage: ai4ld project [OPTIONS] <COMMAND>
 
 Commands:
-  create  在默认科研目录中新建项目，提交空工作区笔记并返回主工作树上下文
-  help    Print this message or the help of the given subcommand(s)
+  create      在默认科研目录中新建项目，提交空工作区笔记并返回主工作树上下文
+  list        列出索引中可核实的科研项目
+  unregister  从当前工作树解除整个项目的注册，保留仓库和文件
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
@@ -77,6 +79,40 @@ Usage: ai4ld project create [OPTIONS] <NAME>
 Arguments:
   <NAME>
           单个目录名，允许中文和空格
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld project list`
+
+```text
+列出索引中可核实的科研项目
+
+Usage: ai4ld project list [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld project unregister`
+
+```text
+从当前工作树解除整个项目的注册，保留仓库和文件
+
+Usage: ai4ld project unregister [OPTIONS]
 
 Options:
   -C, --directory <DIR>

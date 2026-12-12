@@ -40,6 +40,10 @@ enum Project {
         /// 单个目录名，允许中文和空格
         name: String,
     },
+    /// 列出索引中可核实的科研项目
+    List,
+    /// 从当前工作树解除整个项目的注册，保留仓库和文件
+    Unregister,
 }
 
 #[derive(Subcommand)]
@@ -69,6 +73,12 @@ enum ConfigKey {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
+        Commands::Project(Project::List) => print_result(
+            core::resolve_directory(&cli.directory).and_then(|_| core::list_projects()),
+        ),
+        Commands::Project(Project::Unregister) => {
+            print_result(core::unregister_project(&cli.directory))
+        }
         Commands::Config(config) => {
             let result =
                 core::resolve_directory(&cli.directory).and_then(|directory| match config {
@@ -132,6 +142,7 @@ fn diagnose(level: &str, error: &core::Error) {
         InvalidDirectoryName => "invalid_directory_name",
         InvalidDirectory => "invalid_directory",
         UserInterventionRequired => "user_intervention_required",
+        IndexReadFailed => "index_read_failed",
         IndexUpdateFailed => "index_update_failed",
         WorkspaceNoteCommitFailed => "workspace_note_commit_failed",
         WorkspaceNoteIgnored => "workspace_note_ignored",
@@ -140,6 +151,7 @@ fn diagnose(level: &str, error: &core::Error) {
         NotAWorktree => "not_a_worktree",
         UnsupportedRepositoryLayout => "unsupported_repository_layout",
         NestedRepository => "nested_repository",
+        ProjectUnavailable => "project_unavailable",
         ProjectNotRegistered => "project_not_registered",
         Git => "git_error",
         Io => "io_error",
