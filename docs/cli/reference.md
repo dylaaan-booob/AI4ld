@@ -484,7 +484,10 @@ Commands:
   show        读取检索条件、分组、原生总数和实际限制
   results     按原生顺序读取检索结果
   result      读取一次出现的书目证据
-  candidate   读取当前候选及最近一次发现的证据
+  select      按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
+  exclude     排除候选，保留共享文献和补全
+  pending     将候选恢复为待定，保留共享文献和补全
+  candidate   查看当前候选、原结果 ID、筛选历史及当前证据
   candidates  按首次发现顺序读取当前候选
   help        Print this message or the help of the given subcommand(s)
 
@@ -996,10 +999,82 @@ Options:
           Print help
 ```
 
+## `ai4ld search select`
+
+```text
+按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
+
+Usage: ai4ld search select [OPTIONS] <SESSION_ID> <CANDIDATE_ID>...
+
+Arguments:
+  <SESSION_ID>
+
+
+  <CANDIDATE_ID>...
+          接受归并前的 ID，同一候选只处理一次
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search exclude`
+
+```text
+排除候选，保留共享文献和补全
+
+Usage: ai4ld search exclude [OPTIONS] <SESSION_ID> <CANDIDATE_ID>...
+
+Arguments:
+  <SESSION_ID>
+
+
+  <CANDIDATE_ID>...
+          接受归并前的 ID，同一候选只处理一次
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search pending`
+
+```text
+将候选恢复为待定，保留共享文献和补全
+
+Usage: ai4ld search pending [OPTIONS] <SESSION_ID> <CANDIDATE_ID>...
+
+Arguments:
+  <SESSION_ID>
+
+
+  <CANDIDATE_ID>...
+          接受归并前的 ID，同一候选只处理一次
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld search candidate`
 
 ```text
-读取当前候选及最近一次发现的证据
+查看当前候选、原结果 ID、筛选历史及当前证据
 
 Usage: ai4ld search candidate [OPTIONS] <CANDIDATE_ID>
 

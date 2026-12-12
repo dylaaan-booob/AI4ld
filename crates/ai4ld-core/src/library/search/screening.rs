@@ -150,6 +150,13 @@ impl Library {
         Err(error)
     }
 
+    pub fn original_results(&self, id: Uuid) -> Result<Vec<Uuid>> {
+        let db = self.reader()?.ok_or_else(|| self.missing_search(id))?;
+        db.prepare("SELECT result_id FROM search_results WHERE candidate_id=?1 ORDER BY rowid")
+            .and_then(|mut stmt| stmt.query_map([id], |r| r.get(0))?.collect())
+            .map_err(|e| self.problem(e))
+    }
+
     pub fn decision_history(&self, id: Uuid) -> Result<Vec<DecisionRecord>> {
         let db = self.reader()?.ok_or_else(|| self.missing_search(id))?;
         db.prepare("SELECT d.candidate_id,requested_id,result_id,decided_at_ms,d.decision,d.paper_id,p.paper_id IS NOT NULL

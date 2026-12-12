@@ -343,3 +343,14 @@ pub fn status(id: &str) -> Result<Report<Status>> {
         warnings: vec![],
     })
 }
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn screen(
+    session: uuid::Uuid,
+    decision: crate::library::search::Decision,
+    requested: &[uuid::Uuid],
+) -> Result<Report<Vec<crate::library::search::Receipt>>> {
+    crate::library::Library::local()?
+        .screen(session, decision, requested)
+        .await
+}

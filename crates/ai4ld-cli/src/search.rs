@@ -1,5 +1,5 @@
 use crate::{print_result, print_value};
-use ai4ld_core::library::search::{Page, Query};
+use ai4ld_core::library::search::{Decision, Page, Query};
 use ai4ld_core::provider::{openalex::Citation, pages::TargetKey};
 use ai4ld_core::{library::Library, resolve_directory};
 use clap::Subcommand;
@@ -72,7 +72,13 @@ pub enum Search {
         #[arg(long = "abstract", help = "包含摘要")]
         include_abstract: bool,
     },
-    /// 读取当前候选及最近一次发现的证据
+    /// 按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
+    Select(Batch),
+    /// 排除候选，保留共享文献和补全
+    Exclude(Batch),
+    /// 将候选恢复为待定，保留共享文献和补全
+    Pending(Batch),
+    /// 查看当前候选、原结果 ID、筛选历史及当前证据
     Candidate {
         candidate_id: Uuid,
         #[arg(long = "abstract", help = "包含摘要")]
@@ -84,6 +90,24 @@ pub enum Search {
         #[command(flatten)]
         page: Pagination,
     },
+}
+
+#[derive(clap::Args)]
+pub struct Batch {
+    session_id: Uuid,
+    /// 接受归并前的 ID，同一候选只处理一次
+    #[arg(required=true,num_args=1..)]
+    candidate_id: Vec<Uuid>,
+}
+
+impl Batch {
+    fn execute(self, directory: &Path, decision: Decision) -> ExitCode {
+        print_result(
+            resolve_directory(directory).and_then(|_| {
+                ai4ld_core::run::screen(self.session_id, decision, &self.candidate_id)
+            }),
+        )
+    }
 }
 
 #[derive(Subcommand)]
@@ -348,18 +372,22 @@ impl Search {
                 }
                 Ok(detail)
             })),
+            Self::Select(batch)=>batch.execute(directory,Decision::Selected),
+            Self::Exclude(batch)=>batch.execute(directory,Decision::Excluded),
+            Self::Pending(batch)=>batch.execute(directory,Decision::Pending),
             Self::Candidate {
                 candidate_id,
                 include_abstract,
             } => print_value(library.and_then(|lib| {
                 let candidate = lib.candidate(candidate_id)?;
-                let mut result = lib.search_result(candidate.latest_result)?;
-                if !include_abstract && let Some(evidence) = &mut result.evidence {
-                    evidence.abstract_text = None;
-                }
+                let mut evidence=lib.candidate_evidence(candidate_id)?;
+                if !include_abstract {evidence.abstract_text=None;}
                 Ok(CandidateDetail {
+                    requested_id:candidate_id,
+                    original_results:lib.original_results(candidate_id)?,
+                    decisions:lib.decision_history(candidate_id)?,
                     candidate,
-                    evidence: result.evidence,
+                    evidence,
                 })
             })),
             Self::Candidates { session_id, page } => {
@@ -386,5 +414,8 @@ impl Search {
 struct CandidateDetail {
     #[serde(flatten)]
     candidate: ai4ld_core::library::search::Candidate,
-    evidence: Option<ai4ld_core::library::Evidence>,
+    requested_id: Uuid,
+    original_results: Vec<Uuid>,
+    decisions: Vec<ai4ld_core::library::search::DecisionRecord>,
+    evidence: ai4ld_core::library::Evidence,
 }
