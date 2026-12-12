@@ -13,7 +13,7 @@ use std::{
 };
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
-pub use files::{Association, Current, FilePlan, Phase, attach};
+pub use files::{Association, Current, FilePlan, ManagedCopy, Phase, attach};
 pub use ipc::{SERVICE_MODE, serve};
 pub use uuid::Uuid as RunId;
 
