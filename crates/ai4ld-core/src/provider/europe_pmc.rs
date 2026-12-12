@@ -165,57 +165,18 @@ impl Exact {
                     rows: vec![],
                 };
                 for row in rows {
-                    let Some(mut evidence) =
-                        record_key(row).and_then(|k| map(row, &k, observed_at))
-                    else {
-                        progress.problems.push(Problem::InvalidResponse);
-                        continue;
-                    };
-                    let mut problem = None;
-                    if let Identifier::Doi(doi) = target {
-                        let Some(reported) = record_doi(row) else {
-                            progress.problems.push(Problem::MissingDoi);
-                            continue;
-                        };
-                        if &reported != doi {
-                            progress.problems.push(Problem::UnexpectedDoi);
-                            continue;
+                    match exact_row(row, target, observed_at, total, &mut natives) {
+                        Ok(row) => {
+                            if let Some(problem) = row.problem
+                                && problem != Problem::UnconfirmedDoi
+                                && !progress.problems.contains(&problem)
+                            {
+                                progress.problems.push(problem);
+                            }
+                            page.rows.push(self.spellings.attach(row));
                         }
-                        if total == 1 && evidence.doi.as_ref() == Some(doi) {
-                            evidence.lookups.push(Lookup {
-                                target: LookupTarget::Direct(target.clone()),
-                                purpose: "exact".into(),
-                                status: LookupStatus::Matched,
-                            });
-                        } else {
-                            // Keep the native record available while a later page may
-                            // still return a competing publication. A disputed DOI
-                            // cannot link to its owner via a declaration either.
-                            evidence.doi = None;
-                            evidence.published_dois.retain(|d| d != doi);
-                            evidence.has_preprints.retain(|d| d != doi);
-                            problem = Some(if !natives.insert(evidence.source.record_id.clone()) {
-                                progress.problems.push(Problem::Duplicate);
-                                Problem::Duplicate
-                            } else if natives.len() > 1 || total == 1 {
-                                if !progress.problems.contains(&Problem::AmbiguousDoi) {
-                                    progress.problems.push(Problem::AmbiguousDoi);
-                                }
-                                Problem::AmbiguousDoi
-                            } else {
-                                Problem::UnconfirmedDoi
-                            });
-                        }
-                    } else if &evidence.source.record_id != key {
-                        progress.problems.push(Problem::InvalidResponse);
-                        continue;
+                        Err(problem) => progress.problems.push(problem),
                     }
-                    page.rows.push(self.spellings.attach(Row {
-                        work_id: None,
-                        problem,
-                        doi: evidence.doi.clone(),
-                        evidence: Some(evidence),
-                    }));
                 }
                 if !page.rows.is_empty() {
                     progress.targets[0].status = if total == 1 && progress.problems.is_empty() {
@@ -240,6 +201,58 @@ impl Exact {
         }
         Ok(groups)
     }
+}
+
+fn exact_row(
+    row: &Value,
+    target: &Identifier,
+    observed_at: u64,
+    total: u64,
+    natives: &mut HashSet<String>,
+) -> Result<Row, Problem> {
+    let native = record_key(row).ok_or(Problem::InvalidResponse)?;
+    let requested_doi = match target {
+        Identifier::EuropePmc(key) if *key == native => None,
+        Identifier::Doi(doi) => {
+            let reported = record_doi(row).ok_or(Problem::MissingDoi)?;
+            if reported != *doi {
+                return Err(Problem::UnexpectedDoi);
+            }
+            Some(doi)
+        }
+        _ => return Err(Problem::InvalidResponse),
+    };
+    let mut evidence =
+        map(row, &native, observed_at, requested_doi).ok_or(Problem::InvalidResponse)?;
+    let mut problem = None;
+    if let Some(doi) = requested_doi {
+        if total == 1 && evidence.doi.as_ref() == Some(doi) {
+            evidence.lookups.push(Lookup {
+                target: LookupTarget::Direct(target.clone()),
+                purpose: "exact".into(),
+                status: LookupStatus::Matched,
+            });
+        } else {
+            // A later page can still supply a competing publication. Keep the
+            // native core and raw statements without linking to the DOI owner.
+            evidence.doi = None;
+            evidence.published_dois.retain(|d| d != doi);
+            evidence.has_preprints.retain(|d| d != doi);
+            problem = Some(if !natives.insert(native) {
+                Problem::Duplicate
+            } else if natives.len() > 1 || total == 1 {
+                Problem::AmbiguousDoi
+            } else {
+                Problem::UnconfirmedDoi
+            });
+        }
+    }
+    Ok(Row {
+        work_id: None,
+        problem,
+        doi: evidence.doi.clone(),
+        evidence: Some(evidence),
+    })
 }
 
 fn core_response(response: super::Response) -> Result<Value, Problem> {
@@ -275,7 +288,7 @@ pub(crate) fn valid_key(key: &str) -> bool {
         None => false,
     }
 }
-fn map(row: &Value, key: &str, observed_at: u64) -> Option<Evidence> {
+fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -> Option<Evidence> {
     let (src, id) = key.split_once(':')?;
     if row["source"] != src || row["id"] != id {
         return None;
@@ -392,7 +405,11 @@ fn map(row: &Value, key: &str, observed_at: u64) -> Option<Evidence> {
             published_dois.push(value.clone())
         }
         if !preprint && link.kind.eq_ignore_ascii_case("Preprint in") {
-            if let Some(value) = &link.key {
+            // A key in the same declaration as the disputed DOI cannot
+            // independently establish a link to that preprint.
+            if let Some(value) = &link.key
+                && (queried_doi.is_none() || link.doi.as_ref() != queried_doi)
+            {
                 has_preprints.push(format!("europe_pmc:{value}"))
             }
             if let Some(value) = &link.doi {
@@ -449,7 +466,9 @@ fn map(row: &Value, key: &str, observed_at: u64) -> Option<Evidence> {
             }
             VersionRole::Published => published_dois.extend(peer_doi.clone()),
             VersionRole::Preprint => {
-                has_preprints.push(format!("europe_pmc:{peer}"));
+                if queried_doi.is_none() || peer_doi.as_ref() != queried_doi {
+                    has_preprints.push(format!("europe_pmc:{peer}"));
+                }
                 has_preprints.extend(peer_doi.clone());
             }
             VersionRole::Related => (),

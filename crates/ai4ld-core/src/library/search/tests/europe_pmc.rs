@@ -428,7 +428,8 @@ fn first(row: Value) -> Value {
 #[tokio::test(start_paused = true)]
 async fn europe_pmc_doi_competition_preserves_both_keys_without_claiming_existing_owner() {
     use crate::library::{Admission, Publication};
-    let med = json!({"source":"MED","id":"12","title":"Article","doi":"10.1234/X","journalTitle":"Journal"});
+    let med = json!({"source":"MED","id":"12","title":"Article","doi":"10.1234/X","journalTitle":"Journal",
+        "commentCorrectionList":{"commentCorrection":[{"type":"Preprint in","source":"PPR","id":"PPR9","doi":"10.1234/X"}]}});
     let ppr = json!({"source":"PPR","id":"PPR9","title":"Draft","doi":"10.1234/x",
         "commentCorrectionList":{"commentCorrection":[{"type":"Preprint of","source":"MED","id":"12","doi":"10.1234/X"}]}});
     for (a, b) in [(&med, &ppr), (&ppr, &med)] {
