@@ -359,6 +359,13 @@ impl Library {
                 evidence TEXT NOT NULL,
                 PRIMARY KEY (paper_id, primary_identity)
             );
+            CREATE TABLE IF NOT EXISTS pending_revision_fields (
+                paper_id BLOB NOT NULL REFERENCES papers(paper_id) ON DELETE CASCADE,
+                doi TEXT NOT NULL,
+                title TEXT,
+                fields TEXT NOT NULL,
+                PRIMARY KEY (paper_id, doi)
+            );
             CREATE TABLE IF NOT EXISTS completions (
                 completion_id BLOB PRIMARY KEY NOT NULL,
                 paper_id BLOB NOT NULL,

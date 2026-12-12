@@ -1168,10 +1168,92 @@ async fn distinct_native_numbers_can_confirm_verified_revision_dois_without_a_sh
             assert_eq!(p.preprints.len(), 1);
             assert_eq!(p.preprints[0].revisions.len(), 2);
             for (doi, version) in [(EARLY, 3), (LATE, 3), (EARLY, 4)] {
-                let row=native(&lib,session(),json!({"source":"PPR","id":"PPR99999","doi":doi,"versionNumber":version,"title":"Competitor"})).await;
+                let competitor = json!({"source":"PPR","id":"PPR99999","doi":doi,
+                    "versionNumber":version,"title":"Competitor"});
+                let row = native(&lib, session(), competitor).await;
                 assert!(row.conflict.is_some());
                 assert_eq!(lib.get(PPR1).unwrap(), p);
             }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn later_order_evidence_reselects_an_already_observed_book() {
+    for mode in ["ppr", "number", "posted"] {
+        for reverse in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = Library::in_app_dir(tmp.path());
+            let s = lib.create_session(None).unwrap().session_id;
+            let mut a = early();
+            let mut b = late();
+            a["posted"] = Value::Null;
+            if mode != "posted" {
+                b["posted"] = Value::Null;
+            }
+            if mode == "number" {
+                b["version"] = json!(3);
+            }
+            b["author"] = json!([{"given":"New","family":"Author"}]);
+            let mut works = [a, b];
+            if reverse {
+                works.reverse();
+            }
+            let rows = search(&lib, s, &works).await;
+            let id = select(&lib, s, rows[0].candidate_id.unwrap())
+                .await
+                .paper_id
+                .unwrap();
+            lib.delete_session(s).unwrap();
+            assert_eq!(
+                lib.get(LATE).unwrap().title,
+                if reverse { "Later" } else { "Early" }
+            );
+            let lib = Library::in_app_dir(tmp.path());
+            if mode == "ppr" {
+                for later in [!reverse, reverse] {
+                    let s = lib.create_session(None).unwrap().session_id;
+                    let mut native_work = ppr(later);
+                    if later {
+                        native_work["abstractText"] = json!("Later findings");
+                    }
+                    assert_eq!(native(&lib, s, native_work).await.paper_id, Some(id));
+                    lib.delete_session(s).unwrap();
+                }
+            } else {
+                let s = lib.create_session(None).unwrap().session_id;
+                let mut refresh = early();
+                if mode == "number" {
+                    refresh["version"] = json!(1);
+                }
+                assert_eq!(search(&lib, s, &[refresh]).await[0].paper_id, Some(id));
+            }
+            let p = lib.get(EARLY).unwrap();
+            assert_eq!(p.title, "Later", "{mode} {reverse}");
+            assert_eq!(
+                p.bibliography.title_source.as_ref().unwrap().record_id,
+                LATE
+            );
+            assert_eq!(
+                p.bibliography.authors.as_ref().unwrap().value,
+                ["New Author"]
+            );
+            assert_eq!(
+                p.bibliography
+                    .abstract_text
+                    .as_ref()
+                    .map(|f| f.value.as_str()),
+                (mode == "ppr").then_some("Later findings")
+            );
+            assert_eq!(
+                p.preprints[0]
+                    .bibliography_revision
+                    .as_ref()
+                    .unwrap()
+                    .doi
+                    .as_deref(),
+                Some(LATE)
+            );
         }
     }
 }

@@ -2,6 +2,7 @@ use super::{
     Connection, Identifier, LazyLock, Paper, Publication, Regex, Uuid, normalize_doi,
     normalize_europe_pmc, params,
 };
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy)]
@@ -327,7 +328,13 @@ impl Preprint {
 
     // A later declaration can identify two of the drafts already sharing a
     // publication. Keep the first draft's identity and its position in the Paper.
-    fn absorb(&mut self, mut other: Preprint, record: Publication<'_>) {
+    fn absorb(
+        &mut self,
+        db: &Connection,
+        id: Uuid,
+        mut other: Preprint,
+        record: Publication<'_>,
+    ) -> rusqlite::Result<()> {
         let other_doi = other.direct_identifiers.iter().find_map(|id| match id {
             Identifier::Doi(key) => Some(key.clone()),
             _ => None,
@@ -371,15 +378,20 @@ impl Preprint {
         });
         if let Some(revision) = current
             && other.title.is_some()
-            && self
+        {
+            if self
                 .bibliography_revision
                 .as_ref()
-                .is_none_or(|old| self.newer(old, &revision, record))
-        {
-            self.title = other.title;
-            self.bibliography_revision = Some(revision);
-            self.replace_book(*other.bibliography);
+                .is_none_or(|old| self.newer(old, &revision))
+            {
+                self.title = other.title;
+                self.bibliography_revision = Some(revision);
+                self.replace_book(*other.bibliography);
+            } else if let Some(doi) = self.pending_doi(&revision) {
+                retain_fields(db, id, doi, other.title.as_deref(), &other.bibliography)?;
+            }
         }
+        Ok(())
     }
 
     fn replace_book(&mut self, book: super::Bibliography) {
@@ -494,7 +506,7 @@ impl Preprint {
             .cloned()
     }
 
-    fn newer(&self, old: &Revision, new: &Revision, record: Publication<'_>) -> bool {
+    fn newer(&self, old: &Revision, new: &Revision) -> bool {
         if !old.version.is_empty() && !new.version.is_empty() {
             return (old.record == new.record
                 || (is_ppr(&old.record) && is_ppr(&new.record))
@@ -533,22 +545,64 @@ impl Preprint {
                 .collect::<Vec<_>>()
         };
         let previous = dates(old);
-        let mut incoming = dates(new);
-        if let Some(source) = record.source {
-            incoming.extend(
-                record
-                    .metadata
-                    .dates
-                    .iter()
-                    .filter(|e| posted(source, e, new))
-                    .map(|e| e.date),
-            );
-        }
+        let incoming = dates(new);
         !previous.is_empty()
             && !incoming.is_empty()
             && previous
                 .iter()
                 .all(|a| incoming.iter().all(|&b| a.precedes(b)))
+    }
+
+    fn pending_doi<'a>(&self, new: &'a Revision) -> Option<&'a str> {
+        let old = self.bibliography_revision.as_ref()?;
+        let doi = new.doi.as_deref()?;
+        (old.doi.as_deref()? != doi && !self.newer(new, old)).then_some(doi)
+    }
+
+    // Re-evaluate previously seen, unordered releases even when the new
+    // observation only supplies a number or date for the current book.
+    fn reconsider(&mut self, db: &Connection, id: Uuid) -> rusqlite::Result<bool> {
+        if !self
+            .bibliography_revision
+            .as_ref()
+            .is_some_and(|r| r.doi.is_some())
+        {
+            return Ok(false);
+        }
+        let mut changed = false;
+        let mut stmt = db.prepare(
+            "SELECT doi,title,fields FROM pending_revision_fields WHERE paper_id=?1 ORDER BY rowid",
+        )?;
+        let pending = stmt
+            .query_map([id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get(1)?,
+                    super::search::decode(r, 2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (doi, title, fields) in pending {
+            let Some(new) = self.revisions.iter().find(|r| r.doi.as_ref() == Some(&doi)) else {
+                continue;
+            };
+            let Some(old) = self.bibliography_revision.as_ref() else {
+                continue;
+            };
+            if self.newer(old, new) {
+                self.bibliography_revision = Some(new.clone());
+                self.title = title;
+                self.replace_book(fields);
+                changed = true;
+            } else if !self.newer(new, old) {
+                continue;
+            }
+            db.execute(
+                "DELETE FROM pending_revision_fields WHERE paper_id=?1 AND doi=?2",
+                params![id, doi],
+            )?;
+        }
+        Ok(changed)
     }
 
     // If Crossref already established both releases, two native records can
@@ -814,6 +868,23 @@ pub(super) fn read(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Preprint>>
         .collect()
 }
 
+// Only unresolved releases need their own descriptive fields. Dates, links,
+// discovery and coverage stay on the preprint and are never copied here.
+fn retain_fields(
+    db: &Connection,
+    id: Uuid,
+    doi: &str,
+    title: Option<&str>,
+    fields: &super::Bibliography,
+) -> rusqlite::Result<bool> {
+    Ok(db.execute(
+        "INSERT INTO pending_revision_fields VALUES(?1,?2,?3,?4)
+         ON CONFLICT(paper_id,doi) DO UPDATE SET title=excluded.title,fields=excluded.fields
+         WHERE title IS NOT excluded.title OR fields<>excluded.fields",
+        params![id, doi, title, super::search::encode(fields)?],
+    )? > 0)
+}
+
 pub(super) fn supplement(
     db: &Connection,
     paper: &mut Paper,
@@ -837,7 +908,7 @@ pub(super) fn supplement(
                     "DELETE FROM preprints WHERE paper_id=?1 AND primary_identity=?2",
                     params![paper.paper_id, other.primary_identity],
                 )?;
-                paper.preprints[first].absorb(other, record);
+                paper.preprints[first].absorb(db, paper.paper_id, other, record)?;
                 changed = true;
             } else {
                 index += 1;
@@ -938,6 +1009,11 @@ pub(super) fn supplement(
         }),
         _ => rxiv_revision.or_else(|| saved.doi_revision(record)),
     };
+    let before = saved.bibliography.clone();
+    saved
+        .bibliography
+        .merge_observation(&saved.primary_identity, record);
+    changed |= saved.reconsider(db, paper.paper_id)?;
     let has_book = record.title.is_some_and(|s| !s.trim().is_empty())
         || !record.authors.is_empty()
         || record.metadata.abstract_text.is_some();
@@ -946,7 +1022,7 @@ pub(super) fn supplement(
         && saved
             .bibliography_revision
             .as_ref()
-            .is_none_or(|old| saved.newer(old, new, record))
+            .is_none_or(|old| saved.newer(old, new))
     {
         saved.bibliography_revision = revision.clone();
         saved.title = None;
@@ -956,21 +1032,28 @@ pub(super) fn supplement(
     let current = saved.bibliography_revision.is_none()
         || revision == saved.bibliography_revision
         || (revision.is_none() && record.source.is_none());
-    if current && saved.title.is_none() {
-        saved.title = record
-            .title
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        changed |= saved.title.is_some();
+    let title = record.title.map(str::trim).filter(|s| !s.is_empty());
+    if current {
+        if saved.title.is_none() {
+            saved.title = title.map(str::to_owned);
+            changed |= saved.title.is_some();
+        }
+        saved
+            .bibliography
+            .merge_book(saved.title.as_deref().unwrap_or_default(), record);
+    } else if has_book && let Some(doi) = revision.as_ref().and_then(|new| saved.pending_doi(new)) {
+        let (first, mut fields): (Option<String>, super::Bibliography) = db
+            .query_row(
+                "SELECT title,fields FROM pending_revision_fields WHERE paper_id=?1 AND doi=?2",
+                params![paper.paper_id, doi],
+                |r| Ok((r.get(0)?, super::search::decode(r, 1)?)),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let title = first.as_deref().or(title);
+        fields.merge_book(title.unwrap_or_default(), record);
+        changed |= retain_fields(db, paper.paper_id, doi, title, &fields)?;
     }
-    let before = saved.bibliography.clone();
-    saved.bibliography.merge(
-        saved.title.as_deref().unwrap_or_default(),
-        &saved.primary_identity,
-        record,
-        current,
-    );
     changed |= saved.bibliography != before;
     if changed {
         saved.save(db, paper.paper_id)?;
