@@ -1,6 +1,8 @@
 mod common;
 
-use ai4ld_core::library::{Admission, Library, NativePreprint, Publication};
+use ai4ld_core::library::{
+    Admission, Library, Metadata, NativePreprint, Publication, PublicationType,
+};
 use common::Sandbox;
 use serde_json::json;
 use std::{env, fs, sync::Barrier, thread};
@@ -19,6 +21,10 @@ fn draft() -> Publication<'static> {
 
 fn article() -> Publication<'static> {
     Publication {
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Journal),
+            ..Default::default()
+        },
         title: Some("正式版"),
         doi: Some(DOI),
         ..Default::default()
@@ -63,7 +69,7 @@ fn concurrent_promotion_and_note_save_preserve_both_changes() {
     let id = create(
         &lib,
         Publication {
-            published_doi: Some(DOI),
+            published_dois: &[DOI],
             ..draft()
         },
     );
@@ -118,7 +124,7 @@ fn late_relation_keeps_each_paper_and_its_own_note() {
     }
 
     let relation = Publication {
-        published_doi: Some(DOI),
+        published_dois: &[DOI],
         ..draft()
     };
     assert!(matches!(
@@ -137,7 +143,7 @@ fn late_relation_keeps_each_paper_and_its_own_note() {
 
 #[test]
 fn another_project_recovers_the_note_and_first_posting_after_promotion() {
-    use ai4ld_core::library::{EventDate, EventKind, Metadata, Observation, PublicationEvent};
+    use ai4ld_core::library::{EventDate, EventKind, Observation, PublicationEvent};
 
     let s = Sandbox::new();
     let lib = Library::in_app_dir(&s.path(APP));
@@ -175,7 +181,7 @@ fn another_project_recovers_the_note_and_first_posting_after_promotion() {
     s.json(".", &["project", "create", "B"]);
     let b = "Research/B/main";
     let formal = Publication {
-        has_preprint: Some("10.48550/arXiv.2401.10001"),
+        has_preprints: &["10.48550/arXiv.2401.10001"],
         source: Some(&Observation {
             provider: "crossref".into(),
             record_id: DOI.into(),
@@ -191,7 +197,7 @@ fn another_project_recovers_the_note_and_first_posting_after_promotion() {
                 revision: None,
                 first_version: false,
             }],
-            ..Default::default()
+            ..article().metadata
         },
         ..article()
     };

@@ -3,7 +3,7 @@ use ai4ld_core::library::{
 };
 
 #[test]
-fn arxiv_revisions_resolve_to_one_family_and_retain_the_observed_versions() {
+fn arxiv_revisions_resolve_to_one_record_and_retain_the_observed_versions() {
     let app = tempfile::tempdir().unwrap();
     let library = Library::in_app_dir(app.path());
     let first = Publication {
@@ -23,8 +23,8 @@ fn arxiv_revisions_resolve_to_one_family_and_retain_the_observed_versions() {
     else {
         panic!()
     };
-    let family = Identifier::Arxiv("2401.00123".into());
-    assert_eq!(paper.primary_identity, family);
+    let arxiv = Identifier::Arxiv("2401.00123".into());
+    assert_eq!(paper.primary_identity, arxiv);
     let later = Publication {
         preprint: Some(NativePreprint::Arxiv("2401.00123v3")),
         ..Default::default()
@@ -37,7 +37,7 @@ fn arxiv_revisions_resolve_to_one_family_and_retain_the_observed_versions() {
         panic!()
     };
     assert!(added.is_empty());
-    assert_eq!(paper.preprints[0].family, family);
+    assert_eq!(paper.preprints[0].primary_identity, arxiv);
     assert_eq!(
         paper.preprints[0]
             .revisions
@@ -68,13 +68,13 @@ fn datacite_doi_is_a_preprint_identity_but_a_published_doi_is_only_a_claim() {
     let Admission::Created(original) = library.admit(datacite).unwrap() else {
         panic!()
     };
-    let family = Identifier::Arxiv("2301.1234".into());
+    let arxiv = Identifier::Arxiv("2301.1234".into());
     let doi = Identifier::Doi("10.48550/arxiv.2301.1234".into());
-    assert!(original.direct_identifiers.contains(&family));
+    assert!(original.direct_identifiers.contains(&arxiv));
     assert!(original.direct_identifiers.contains(&doi));
     let atom = Publication {
         preprint: Some(NativePreprint::Arxiv("https://arxiv.org/abs/2301.1234v3")),
-        published_doi: Some("doi:10.1234/Paper"),
+        published_dois: &["doi:10.1234/Paper"],
         ..Default::default()
     };
     let Admission::Supplemented { paper, .. } = library.admit(atom).unwrap() else {
@@ -106,7 +106,7 @@ fn arxiv_record_owns_its_doi_and_only_declares_the_publication_target() {
         title: Some("Preprint"),
         preprint: Some(NativePreprint::Arxiv("2401.00123v1")),
         doi: Some("10.1234/Draft"),
-        published_doi: Some("10.1234/Article"),
+        published_dois: &["10.1234/Article"],
         ..Default::default()
     };
     let Admission::Created(paper) = library.admit(record).unwrap() else {
@@ -133,13 +133,16 @@ fn rxiv_native_dois_and_revision_numbers_are_scoped_to_their_platform() {
         preprint: Some(NativePreprint::Biorxiv {
             version: row["version"].as_str(),
         }),
-        published_doi: row["published"].as_str(),
+        published_dois: &[row["published"].as_str().unwrap()],
         ..Default::default()
     };
     let Admission::Created(paper) = library.admit(record).unwrap() else {
         panic!()
     };
-    assert_eq!(paper.preprints[0].family, Identifier::Biorxiv(doi.into()));
+    assert_eq!(
+        paper.preprints[0].primary_identity,
+        Identifier::Biorxiv(doi.into())
+    );
     assert_eq!(paper.preprints[0].revisions[0].version, "v2");
     assert_eq!(
         paper.preprints[0].published_dois,
@@ -168,7 +171,7 @@ fn rxiv_native_dois_and_revision_numbers_are_scoped_to_their_platform() {
         panic!()
     };
     assert_eq!(
-        med.preprints[0].family,
+        med.preprints[0].primary_identity,
         Identifier::Medrxiv("10.64898/2025.12.07.a-1".into())
     );
     assert_eq!(med.preprints[0].revisions[0].version, "v3");
@@ -177,7 +180,7 @@ fn rxiv_native_dois_and_revision_numbers_are_scoped_to_their_platform() {
 }
 
 #[test]
-fn only_native_ppr_version_list_members_supplement_an_existing_family() {
+fn only_native_ppr_version_list_members_supplement_an_existing_record() {
     use ai4ld_core::library::PprVersion;
     let app = tempfile::tempdir().unwrap();
     let lib = Library::in_app_dir(app.path());
@@ -229,7 +232,7 @@ fn only_native_ppr_version_list_members_supplement_an_existing_family() {
     assert_eq!(paper.paper_id, before.paper_id);
     assert_eq!(paper.preprints.len(), 1);
     assert_eq!(
-        paper.preprints[0].family,
+        paper.preprints[0].primary_identity,
         Identifier::EuropePmc("PPR:PPR469".into())
     );
     assert_eq!(paper.preprints[0].revisions.len(), 2);
@@ -258,7 +261,7 @@ fn only_native_ppr_version_list_members_supplement_an_existing_family() {
 }
 
 #[test]
-fn a_native_family_cannot_take_another_owner_or_publish_any_partial_change() {
+fn a_native_record_cannot_take_another_owner_or_publish_any_partial_change() {
     use ai4ld_core::library::{ConflictReason, PprVersion};
     let app = tempfile::tempdir().unwrap();
     let library = Library::in_app_dir(app.path());
@@ -290,7 +293,7 @@ fn a_native_family_cannot_take_another_owner_or_publish_any_partial_change() {
         preprint: Some(NativePreprint::EuropePmc {
             versions: &versions,
         }),
-        published_doi: Some("10.1234/related"),
+        published_dois: &["10.1234/related"],
         ..Default::default()
     };
     let Admission::Conflict(conflict) = library.admit(mixed).unwrap() else {
@@ -309,6 +312,7 @@ fn a_native_family_cannot_take_another_owner_or_publish_any_partial_change() {
                 Some(second.paper_id)
             ),
             (Identifier::EuropePmc("PPR:PPR3".into()), None),
+            (Identifier::Doi("10.1234/related".into()), None),
         ]
     );
     assert_eq!(
@@ -431,7 +435,7 @@ fn invalid_native_claims_never_admit_and_legacy_arxiv_subject_codes_survive_doi_
 }
 
 #[test]
-fn incompatible_arxiv_family_and_datacite_doi_report_both_claims() {
+fn incompatible_arxiv_identifier_and_datacite_doi_report_both_claims() {
     use ai4ld_core::library::ConflictReason;
     let app = tempfile::tempdir().unwrap();
     let library = Library::in_app_dir(app.path());

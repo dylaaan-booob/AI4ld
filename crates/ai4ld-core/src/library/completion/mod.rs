@@ -1,0 +1,765 @@
+//! Each target is checked against the original Paper at commit time.
+//! Recording the next target or settling in that same transaction closes
+//! the gap between the final plan and a concurrent admission.
+#[cfg(test)]
+mod tests;
+use super::{
+    Identifier, Library, LookupStatus, LookupTarget, Paper, read_paper,
+    search::{decode, encode, now},
+};
+use crate::{
+    Error, ErrorKind, Result,
+    provider::{Coordinator, Wait, crossref, openalex},
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub use super::search::{ExecutionProblem, State};
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    Recorded,
+    Accepted,
+    Blocked,
+    Unconfirmed,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Problem {
+    Provider(crossref::Problem),
+    TargetLost,
+    Conflict(super::IdentityConflict),
+    InsufficientEvidence,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Complete,
+    Automatic { excluded: Vec<Target> },
+    Refresh(Refresh),
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Refresh {
+    pub doi: Vec<String>,
+    pub openalex_doi: Vec<String>,
+    pub reverse: Vec<String>,
+    pub work_id: Vec<String>,
+}
+
+impl Refresh {
+    fn selectors(&self) -> impl Iterator<Item = (&str, &str, Option<LookupTarget>)> {
+        [
+            ("crossref", "exact", &self.doi),
+            ("crossref", "reverse", &self.reverse),
+            ("openalex", "exact", &self.openalex_doi),
+        ]
+        .into_iter()
+        .flat_map(|(provider, purpose, keys)| {
+            keys.iter().map(move |key| {
+                (
+                    provider,
+                    purpose,
+                    super::normalize_doi(key).map(LookupTarget::Direct),
+                )
+            })
+        })
+        .chain(self.work_id.iter().map(|id| {
+            (
+                "openalex",
+                "exact",
+                openalex::work_id(id).map(LookupTarget::OpenAlex),
+            )
+        }))
+    }
+}
+
+impl Target {
+    // A pending DOI can become a direct identity in this same round.
+    // A Work ID, in contrast, can be associated with multiple publications.
+    fn same_probe(&self, other: &Target) -> bool {
+        self.key == other.key
+            && self.provider == other.provider
+            && self.purpose == other.purpose
+            && (matches!(self.key, LookupTarget::Direct(_)) || self.version == other.version)
+    }
+
+    fn automatic(&self, paper: &Paper) -> bool {
+        self.purpose != "reverse" || paper.preprints.is_empty()
+    }
+
+    fn selected(&self, (provider, purpose, key): (&str, &str, Option<LookupTarget>)) -> bool {
+        self.provider == provider && self.purpose == purpose && key.as_ref() == Some(&self.key)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub version: Identifier,
+    pub provider: String,
+    pub key: LookupTarget,
+    pub purpose: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Attempt {
+    pub target: Target,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub satisfied: Vec<Target>,
+    pub status: LookupStatus,
+    pub problem: Option<Problem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_problems: Vec<Problem>,
+}
+
+impl Attempt {
+    fn reject(&mut self, problem: Problem) {
+        if !matches!(self.status, LookupStatus::Cancelled | LookupStatus::Partial) {
+            self.status = LookupStatus::Failed;
+        }
+        if self.problem.is_some() {
+            self.additional_problems.push(problem);
+        } else {
+            self.problem = Some(problem);
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Summary {
+    pub completion_id: Uuid,
+    pub paper_id: Uuid,
+    pub mode: Mode,
+    pub delivery: Delivery,
+    pub delivery_cause: Option<String>,
+    pub execution_problem: Option<ExecutionProblem>,
+    pub current: Option<Target>,
+    pub recorded_at_ms: u64,
+    pub finished_at_ms: Option<u64>,
+    pub state: State,
+    pub attempts: Vec<Attempt>,
+}
+
+fn plan(p: &Paper) -> Vec<(Target, bool)> {
+    let mut targets = Vec::new();
+    let mut add = |version: &Identifier,
+                   bib: &super::Bibliography,
+                   provider: &str,
+                   purpose: &str,
+                   key: LookupTarget| {
+        let target = Target {
+            version: version.clone(),
+            provider: provider.into(),
+            key,
+            purpose: purpose.into(),
+        };
+        let covered = bib.coverage.iter().any(|c| {
+            c.source.provider == target.provider
+                && c.lookup.target == target.key
+                && c.lookup.purpose == target.purpose
+        });
+        if !targets.contains(&(target.clone(), covered)) {
+            targets.push((target, covered));
+        }
+    };
+    for provider in ["crossref", "openalex"] {
+        for key in &p.direct_identifiers {
+            if !matches!(key, Identifier::Doi(_))
+                || (provider == "crossref" && super::preprint::datacite(key).is_some())
+            {
+                continue;
+            }
+            let (version, bib) = match p.preprint_of(key) {
+                Some(d) => (&d.primary_identity, &d.bibliography),
+                None => (&p.primary_identity, &p.bibliography),
+            };
+            add(
+                version,
+                bib,
+                provider,
+                "exact",
+                LookupTarget::Direct(key.clone()),
+            );
+        }
+        if provider == "crossref" {
+            if p.bibliography
+                .publication_type
+                .as_ref()
+                .is_some_and(|t| t.value != super::PublicationType::Preprint)
+            {
+                for key in &p.direct_identifiers {
+                    if matches!(key, Identifier::Doi(_)) && p.preprint_of(key).is_none() {
+                        add(
+                            &p.primary_identity,
+                            &p.bibliography,
+                            provider,
+                            "reverse",
+                            LookupTarget::Direct(key.clone()),
+                        );
+                    }
+                }
+            }
+            let mut declarations = vec![];
+            for (version, bib, doi) in p
+                .preprints
+                .iter()
+                .flat_map(|d| {
+                    d.published_dois
+                        .iter()
+                        .map(move |id| (&d.primary_identity, &d.bibliography, id))
+                })
+                .chain(
+                    p.bibliography
+                        .has_preprints
+                        .iter()
+                        .map(|f| (&p.primary_identity, &p.bibliography, &f.value)),
+                )
+            {
+                if matches!(doi, Identifier::Doi(_))
+                    && !p.direct_identifiers.contains(doi)
+                    && !declarations.contains(doi)
+                {
+                    add(
+                        version,
+                        bib,
+                        provider,
+                        "exact",
+                        LookupTarget::Direct(doi.clone()),
+                    );
+                    declarations.push(doi.clone());
+                }
+            }
+        }
+    }
+    for (version, bib) in p
+        .preprints
+        .iter()
+        .map(|d| (&d.primary_identity, &d.bibliography))
+        .chain((!p.is_preprint()).then_some((&p.primary_identity, &p.bibliography)))
+    {
+        for fact in &bib.discovery {
+            if let Some(source) = &fact.source
+                && !fact.value.location_only()
+                && source.provider == "openalex"
+                && let Some(work) = openalex::work_id(&source.record_id)
+            {
+                add(
+                    version,
+                    bib,
+                    "openalex",
+                    "exact",
+                    LookupTarget::OpenAlex(work),
+                );
+            }
+        }
+    }
+    targets
+}
+
+impl Summary {
+    fn interrupted_state(&self) -> State {
+        if self
+            .attempts
+            .iter()
+            .any(|a| matches!(a.status, LookupStatus::Matched | LookupStatus::Empty))
+        {
+            State::Partial
+        } else {
+            State::Failed
+        }
+    }
+
+    fn settle(&mut self) {
+        self.finished_at_ms = Some(now());
+        let good = self
+            .attempts
+            .iter()
+            .filter(|a| matches!(a.status, LookupStatus::Matched | LookupStatus::Empty))
+            .count();
+        self.state = if self
+            .attempts
+            .iter()
+            .any(|a| a.status == LookupStatus::Cancelled)
+        {
+            State::Cancelled
+        } else if good == self.attempts.len() {
+            State::Completed
+        } else if good == 0
+            && !self
+                .attempts
+                .iter()
+                .any(|a| a.status == LookupStatus::Partial)
+        {
+            State::Failed
+        } else {
+            State::Partial
+        };
+    }
+
+    fn next(&self, p: &Paper, initial: Option<&[Target]>) -> Option<Target> {
+        plan(p).into_iter().find_map(|(target, covered)| {
+            let wanted = match &self.mode {
+                Mode::Complete => !covered && target.automatic(p),
+                Mode::Automatic { excluded } => {
+                    !covered && target.automatic(p) && !excluded.contains(&target)
+                }
+                Mode::Refresh(refresh) => {
+                    refresh.selectors().next().is_none()
+                        || refresh.selectors().any(|s| target.selected(s))
+                        || (!covered
+                            && target.automatic(p)
+                            && initial.is_some_and(|ts| !ts.contains(&target)))
+                }
+            };
+            (wanted
+                && !self
+                    .attempts
+                    .iter()
+                    .any(|a| a.target.same_probe(&target) || a.satisfied.contains(&target)))
+            .then_some(target)
+        })
+    }
+}
+
+pub struct Pending {
+    _owner: tempfile::NamedTempFile,
+    pub completion_id: Uuid,
+}
+
+impl Library {
+    fn missing_completion(&self, id: Uuid) -> Error {
+        Error::new(ErrorKind::CompletionNotFound, "未找到补全记录", &self.path).because(id)
+    }
+
+    pub fn completion_history(&self, id: Uuid, page: super::search::Page) -> Result<Vec<Summary>> {
+        let Some(db) = self.reader()? else {
+            return Ok(vec![]);
+        };
+        let ids = db.prepare(
+            "SELECT completion_id FROM completions WHERE paper_id=?1 ORDER BY rowid LIMIT ?2 OFFSET ?3"
+        ).and_then(|mut stmt| {
+            stmt.query_map(params![id,page.limit,page.offset],|r|r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        }).map_err(|e|self.problem(e))?;
+        ids.into_iter()
+            .map(|id| self.completion_status(id))
+            .collect()
+    }
+
+    fn read_completion(&self, db: &Connection, id: Uuid) -> Result<Summary> {
+        db.query_row(
+            "SELECT summary FROM completions WHERE completion_id=?1",
+            [id],
+            |r| decode(r, 0),
+        )
+        .optional()
+        .map_err(|e| self.problem(e))?
+        .ok_or_else(|| self.missing_completion(id))
+    }
+
+    fn completion_owner(&self, id: Uuid, recorded: bool) -> std::path::PathBuf {
+        let stage = if recorded { "submit" } else { "execute" };
+        self.path
+            .with_file_name(format!("completion-{id}-{stage}.lock"))
+    }
+
+    pub fn completion_status(&self, id: Uuid) -> Result<Summary> {
+        self.reconcile_completion(id, None)
+    }
+
+    pub(crate) fn reconcile_completion(
+        &self,
+        id: Uuid,
+        handoff: Option<(Delivery, String)>,
+    ) -> Result<Summary> {
+        let summary = self.read_completion(
+            &self.reader()?.ok_or_else(|| self.missing_completion(id))?,
+            id,
+        )?;
+        let recorded = summary.state == State::Recorded;
+        let path = self.completion_owner(id, recorded);
+        if (!recorded && summary.state != State::Running)
+            || (!(recorded && handoff.is_some()) && !self.owner_lost(&path)?)
+        {
+            return Ok(summary);
+        }
+        let mut db = self
+            .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.missing_completion(id))?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        let mut latest = self.read_completion(&tx, id)?;
+        if latest.state == summary.state {
+            latest.state = latest.interrupted_state();
+            latest.execution_problem = Some(if recorded {
+                let (delivery, cause) = handoff
+                    .unwrap_or_else(|| (Delivery::Unconfirmed, "提交者已失联，未确认接管".into()));
+                latest.delivery = delivery;
+                latest.delivery_cause = Some(cause);
+                ExecutionProblem::HandoffFailed
+            } else {
+                ExecutionProblem::ExecutorLost
+            });
+            self.save_completion(&tx, &latest)?;
+            tx.commit().map_err(|e| self.problem(e))?;
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(latest)
+    }
+
+    /// An admission and its new automatic obligations become visible together.
+    /// Deliver the returned responsibility only after a successful commit.
+    pub fn admit_with_completion(
+        &self,
+        record: super::Publication<'_>,
+    ) -> Result<(super::Admission, Option<Pending>)> {
+        let mut db = self.writer()?;
+        let tx = self.initialize(&mut db)?;
+        let ids = record.identifiers();
+        let proof = super::pmlr::verify(&tx, record).map_err(|e| self.problem(e))?;
+        let before = match super::resolve(&tx, ids.clone(), record, proof.as_ref(), None)
+            .map_err(|e| self.problem(e))?
+        {
+            super::RecordMatch::Matched(paper) => Some(paper),
+            _ => None,
+        };
+        let result = super::admit_record(&tx, record, ids, None).map_err(|e| self.problem(e))?;
+        let pending = match &result {
+            super::Admission::Created(paper)
+            | super::Admission::Supplemented { paper, .. }
+            | super::Admission::Promoted { paper, .. } => {
+                self.record_increment(&tx, before.as_ref(), paper)?
+            }
+            _ => None,
+        };
+        tx.commit().map_err(|e| self.problem(e))?;
+        Ok((result, pending))
+    }
+
+    /// Call inside the writer transaction with the Paper at both boundaries.
+    pub(super) fn record_increment(
+        &self,
+        db: &Connection,
+        before: Option<&Paper>,
+        after: &Paper,
+    ) -> Result<Option<Pending>> {
+        let excluded: Vec<_> = before.into_iter().flat_map(plan).map(|(t, _)| t).collect();
+        if !plan(after)
+            .iter()
+            .any(|(t, covered)| !*covered && t.automatic(after) && !excluded.contains(t))
+        {
+            return Ok(None);
+        }
+        self.record(db, after, Mode::Automatic { excluded })
+            .map(Some)
+    }
+
+    pub(crate) fn record_completion(&self, paper_id: Uuid, mode: Mode) -> Result<Pending> {
+        let mut db = self
+            .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.missing_paper(paper_id))?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        let paper = read_paper(&tx, paper_id)
+            .optional()
+            .map_err(|e| self.problem(e))?
+            .ok_or_else(|| self.missing_paper(paper_id))?;
+        if let Mode::Refresh(refresh) = &mode {
+            let targets = plan(&paper);
+            if refresh
+                .selectors()
+                .any(|s| !targets.iter().any(|(target, _)| target.selected(s.clone())))
+            {
+                return Err(Error::new(
+                    ErrorKind::InvalidQuery,
+                    "刷新目标须适用于该文献的出版记录或已知版本声明",
+                    &self.path,
+                ));
+            }
+        }
+        let pending = self.record(&tx, &paper, mode)?;
+        tx.commit().map_err(|e| self.problem(e))?;
+        Ok(pending)
+    }
+
+    fn record(&self, db: &Connection, paper: &Paper, mode: Mode) -> Result<Pending> {
+        let completion_id = Uuid::new_v4();
+        let mut summary = Summary {
+            completion_id,
+            paper_id: paper.paper_id,
+            mode,
+            delivery: Delivery::Recorded,
+            delivery_cause: None,
+            execution_problem: None,
+            current: None,
+            state: State::Recorded,
+            attempts: vec![],
+            recorded_at_ms: now(),
+            finished_at_ms: None,
+        };
+        summary.current = summary.next(paper, None);
+        db.execute(
+            "INSERT INTO completions VALUES(?1,?2,?3)",
+            params![
+                completion_id,
+                paper.paper_id,
+                encode(&summary).map_err(|e| self.problem(e))?
+            ],
+        )
+        .map_err(|e| self.problem(e))?;
+        Ok(Pending {
+            completion_id,
+            _owner: self.claim_owner(self.completion_owner(completion_id, true))?,
+        })
+    }
+
+    pub async fn execute_completion(
+        &self,
+        paper_id: Uuid,
+        mode: Mode,
+        client: &Coordinator,
+        wait: Wait,
+    ) -> Result<Summary> {
+        let pending = self.record_completion(paper_id, mode)?;
+        self.run_completion(pending.completion_id, client, wait, || {})
+            .await
+    }
+
+    pub(crate) async fn run_completion(
+        &self,
+        id: Uuid,
+        client: &Coordinator,
+        wait: Wait,
+        accepted: impl FnOnce(),
+    ) -> Result<Summary> {
+        let mut db = self
+            .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.problem(id))?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        let mut summary = self.read_completion(&tx, id)?;
+        if summary.state != State::Recorded {
+            return Err(self.problem("不能重复接管补全"));
+        }
+        let paper_id = summary.paper_id;
+        let paper = read_paper(&tx, paper_id)
+            .optional()
+            .map_err(|e| self.problem(e))?
+            .ok_or_else(|| self.missing_paper(paper_id))?;
+        let _owner = self.claim_owner(self.completion_owner(id, false))?;
+        summary.delivery = Delivery::Accepted;
+        summary.state = State::Running;
+        let initial = matches!(&summary.mode, Mode::Refresh(_))
+            .then(|| plan(&paper).into_iter().map(|(t, _)| t).collect::<Vec<_>>());
+        let next = summary.next(&paper, None);
+        if next.is_none() {
+            summary.settle();
+        }
+        summary.current = next;
+        self.save_completion(&tx, &summary)?;
+        tx.commit().map_err(|e| self.problem(e))?;
+        accepted();
+        let result = self
+            .complete_targets(&mut db, summary, initial, client, wait)
+            .await;
+        if let Err(error) = &result {
+            let mut saved = self.read_completion(&db, id)?;
+            saved.state = saved.interrupted_state();
+            saved.execution_problem = Some(ExecutionProblem::local(error));
+            saved.finished_at_ms = Some(now());
+            self.save_completion(&db, &saved)?;
+        }
+        result
+    }
+
+    async fn complete_targets(
+        &self,
+        db: &mut Connection,
+        mut summary: Summary,
+        initial: Option<Vec<Target>>,
+        client: &Coordinator,
+        wait: Wait,
+    ) -> Result<Summary> {
+        let paper_id = summary.paper_id;
+        let mut next = summary.current.clone();
+        while let Some(target) = next {
+            let mut records = vec![];
+            let mut repeated = vec![];
+            let mut collect = |page: &crossref::Page| {
+                for row in &page.rows {
+                    if target.purpose == "reverse"
+                        && row.problem == Some(crossref::Problem::Duplicate)
+                    {
+                        repeated.push(row.doi.clone());
+                    }
+                    if let Some(record) = &row.evidence {
+                        records.push(record.clone());
+                    }
+                }
+                Ok(())
+            };
+            let groups = match &target.key {
+                LookupTarget::Direct(Identifier::Doi(doi)) if target.purpose == "reverse" => {
+                    crossref::Exact::reverse(doi)
+                        .fetch(client, wait.clone(), collect)
+                        .await?
+                }
+                LookupTarget::Direct(Identifier::Doi(doi)) if target.provider == "crossref" => {
+                    crossref::Exact::new(std::slice::from_ref(doi))
+                        .map_err(|_| self.problem("无效 DOI"))?
+                        .fetch(client, wait.clone(), collect)
+                        .await?
+                }
+                key => {
+                    let exact = match key {
+                        LookupTarget::OpenAlex(work) => openalex::Exact::single_work(work),
+                        LookupTarget::Direct(Identifier::Doi(doi)) => {
+                            openalex::Exact::new(&[], std::slice::from_ref(doi))
+                                .map_err(|_| self.problem("无效 DOI"))?
+                        }
+                        _ => unreachable!(),
+                    };
+                    exact
+                        .fetch_progress(client, wait.clone(), |page, _| collect(page))
+                        .await?
+                }
+            };
+            let group = &groups[0];
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| self.problem(e))?;
+            let mut attempt = Attempt {
+                target,
+                satisfied: vec![],
+                status: group.targets[0].status,
+                problem: group.problems.first().copied().map(Problem::Provider),
+                additional_problems: group
+                    .problems
+                    .iter()
+                    .skip(1)
+                    .copied()
+                    .map(Problem::Provider)
+                    .collect(),
+            };
+            let original = read_paper(&tx, paper_id)
+                .optional()
+                .map_err(|e| self.problem(e))?;
+            if let Some(paper) = original
+                && let Some((current, _)) = plan(&paper)
+                    .into_iter()
+                    .find(|(t, _)| t.same_probe(&attempt.target))
+            {
+                for record in records {
+                    if repeated.contains(&record.doi) {
+                        continue;
+                    }
+                    if matches!(attempt.target.key, LookupTarget::OpenAlex(_))
+                        && !record.with_publication(|r| {
+                            r.identifiers().iter().any(|id| {
+                                paper.direct_identifiers.contains(id)
+                                    && paper
+                                        .preprint_of(id)
+                                        .map_or(&paper.primary_identity, |d| &d.primary_identity)
+                                        == &attempt.target.version
+                            })
+                        })
+                    {
+                        attempt.reject(Problem::InsufficientEvidence);
+                        continue;
+                    }
+                    let result = record
+                        .with_publication(|r| {
+                            super::admit_record(&tx, r, r.identifiers(), Some(paper_id))
+                        })
+                        .map_err(|e| self.problem(e))?;
+                    match result {
+                        super::Admission::Conflict(conflict) => {
+                            attempt.reject(Problem::Conflict(conflict));
+                        }
+                        super::Admission::InsufficientEvidence => {
+                            attempt.reject(Problem::InsufficientEvidence);
+                        }
+                        _ => {
+                            for lookup in &record.lookups {
+                                if matches!(lookup.target, LookupTarget::OpenAlex(_))
+                                    && lookup.target != attempt.target.key
+                                {
+                                    attempt.satisfied.push(Target {
+                                        key: lookup.target.clone(),
+                                        ..attempt.target.clone()
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                if attempt.status == LookupStatus::Empty
+                    || (attempt.target.purpose == "reverse"
+                        && attempt.status == LookupStatus::Matched)
+                {
+                    let coverage = super::Coverage {
+                        lookup: super::Lookup {
+                            target: attempt.target.key.clone(),
+                            purpose: attempt.target.purpose.clone(),
+                            status: attempt.status,
+                        },
+                        source: super::Observation {
+                            provider: group.provider.clone(),
+                            record_id: match &attempt.target.key {
+                                LookupTarget::Direct(Identifier::Doi(d))
+                                | LookupTarget::OpenAlex(d) => d.clone(),
+                                _ => unreachable!(),
+                            },
+                            observed_at: group.observed_at,
+                        },
+                    };
+                    super::metadata::record_coverage(&tx, paper, &current.version, &coverage)
+                        .map_err(|e| self.problem(e))?;
+                }
+                summary.attempts.push(attempt);
+                let paper = read_paper(&tx, paper_id).map_err(|e| self.problem(e))?;
+                next = summary.next(&paper, initial.as_deref());
+            } else {
+                attempt.status = LookupStatus::Failed;
+                attempt.problem = Some(Problem::TargetLost);
+                summary.attempts.push(attempt);
+                next = None;
+            }
+            if next.is_some() && wait.cancel.is_cancelled() {
+                summary.state = State::Cancelled;
+                summary.finished_at_ms = Some(now());
+                next = None;
+            } else if next.is_none()
+                || group.problems.contains(&crossref::Problem::Transport(
+                    crate::provider::Failure::BudgetExhausted,
+                ))
+            {
+                next = None;
+                summary.settle();
+            }
+            summary.current = next.clone();
+            self.save_completion(&tx, &summary)?;
+            tx.commit().map_err(|e| self.problem(e))?;
+        }
+        Ok(summary)
+    }
+
+    fn save_completion(&self, db: &Connection, summary: &Summary) -> Result<()> {
+        db.execute(
+            "UPDATE completions SET summary=?2 WHERE completion_id=?1",
+            params![
+                summary.completion_id,
+                encode(summary).map_err(|e| self.problem(e))?
+            ],
+        )
+        .map_err(|e| self.problem(e))?;
+        Ok(())
+    }
+}

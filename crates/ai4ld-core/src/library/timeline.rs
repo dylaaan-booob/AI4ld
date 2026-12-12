@@ -81,10 +81,13 @@ impl Paper {
             true,
             today,
         );
-        for family in &self.preprints {
+        for draft in &self.preprints {
+            if draft.primary_identity == self.primary_identity {
+                continue;
+            }
             assess(
                 &mut assessments,
-                &family.bibliography.dates,
+                &draft.bibliography.dates,
                 true,
                 false,
                 today,

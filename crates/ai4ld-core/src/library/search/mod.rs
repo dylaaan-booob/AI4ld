@@ -1,0 +1,1094 @@
+//! An active Search commits each accepted page independently of its final outcome.
+use super::{Evidence, Identifier, IdentityConflict, Library, RecordMatch};
+use crate::{
+    Error, ErrorKind, Result,
+    provider::{Coordinator, Wait, crossref, openalex, pages},
+};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{collections::HashMap, fs, os::unix::fs::OpenOptionsExt};
+use uuid::Uuid;
+
+mod screening;
+#[cfg(test)]
+mod tests;
+pub use screening::*;
+
+pub(super) const SCHEMA: &str = include_str!("schema.sql");
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Query {
+    #[serde(rename = "openalex_keyword")]
+    OpenAlexKeyword(Box<openalex::Keyword>),
+    CrossrefExact {
+        doi: Vec<String>,
+    },
+    #[serde(rename = "openalex_exact")]
+    OpenAlexExact {
+        work_id: Vec<String>,
+        doi: Vec<String>,
+    },
+    #[serde(rename = "openalex_citation")]
+    OpenAlexCitation {
+        seed: pages::TargetKey,
+        direction: openalex::Citation,
+        limit: Option<u64>,
+    },
+    #[serde(rename = "openalex_related")]
+    OpenAlexRelated {
+        seed: pages::TargetKey,
+        limit: Option<u64>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Recorded,
+    Running,
+    Completed,
+    Partial,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    Recorded,
+    Accepted,
+    Unconfirmed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionProblem {
+    HandoffFailed,
+    ExecutorLost,
+    LocalFailure(String),
+}
+
+impl ExecutionProblem {
+    pub(super) fn local(error: &Error) -> Self {
+        Self::LocalFailure(match &error.cause {
+            Some(cause) => format!("{}（{cause}）", error.message),
+            None => error.message.clone(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Summary {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_scope: bool,
+    pub delivery: Delivery,
+    pub execution_problem: Option<ExecutionProblem>,
+    pub session_id: Uuid,
+    pub search_id: Uuid,
+    pub provider: String,
+    pub kind: String,
+    pub state: State,
+    pub started_at_ms: u64,
+    pub finished_at_ms: Option<u64>,
+    pub retrieved: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
+    pub matched_papers: i64,
+    pub distinct_candidates: i64,
+    pub confirmed: u64,
+    pub new_candidates: u64,
+    pub valid: u64,
+    pub first_problem: Option<pages::Problem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_delivery_problem: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RecordedQuery {
+    #[serde(flatten)]
+    query: Query,
+    effective_scope: Option<openalex::Scope>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Search {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_scope: Option<openalex::Scope>,
+    #[serde(flatten)]
+    pub summary: Summary,
+    pub query: Query,
+    pub groups: Vec<pages::Group>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Pending,
+    Excluded,
+    Selected,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchStatus {
+    CluesOnly,
+    Unmatched,
+    Matched,
+    Conflict,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Candidate {
+    pub match_status: MatchStatus,
+    pub session_id: Uuid,
+    pub latest_result: Uuid,
+    pub paper_id: Option<Uuid>,
+    pub conflict: Option<IdentityConflict>,
+    pub candidate_id: Uuid,
+    pub decision: Decision,
+    pub title: Option<String>,
+    pub authors: Vec<Option<String>>,
+    pub source_name: Option<String>,
+    pub doi: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SearchResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_id: Option<String>,
+    pub result_id: Uuid,
+    pub paper_id: Option<Uuid>,
+    pub conflict: Option<IdentityConflict>,
+    pub search_id: Uuid,
+    pub group: usize,
+    pub page: usize,
+    pub index: usize,
+    pub candidate_id: Option<Uuid>,
+    pub first: bool,
+    pub title: Option<String>,
+    pub doi: Option<String>,
+    pub problem: Option<pages::Problem>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ResultDetail {
+    #[serde(flatten)]
+    pub result: SearchResult,
+    pub evidence: Option<Evidence>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Page {
+    pub offset: u32,
+    pub limit: u32,
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self {
+            offset: 0,
+            limit: 50,
+        }
+    }
+}
+
+pub(super) fn encode(value: &impl Serialize) -> rusqlite::Result<String> {
+    serde_json::to_string(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+
+pub(super) fn decode<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
+    serde_json::from_str(&row.get::<_, String>(index)?).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+pub(super) fn now() -> u64 {
+    std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+impl Library {
+    pub async fn execute_search(
+        &self,
+        session_id: Uuid,
+        search_id: Uuid,
+        query: Query,
+        client: &Coordinator,
+        wait: Wait,
+    ) -> Result<Summary> {
+        let recording = self.record_search(session_id, search_id, query)?;
+        let execution = self.start_search(search_id)?;
+        drop(recording);
+        execution.execute(client, wait).await
+    }
+
+    pub(crate) fn record_search(
+        &self,
+        session_id: Uuid,
+        search_id: Uuid,
+        query: Query,
+    ) -> Result<tempfile::NamedTempFile> {
+        let effective_scope = match &query {
+            Query::OpenAlexKeyword(q) => {
+                Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
+            }
+            _ => None,
+        };
+        let plan = query.validate(effective_scope.as_ref())?;
+        let mut db = self
+            .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.missing_session(session_id))?;
+        db.pragma_update(None, "foreign_keys", true)
+            .map_err(|e| self.problem(e))?;
+        let summary = Summary {
+            delivery: Delivery::Recorded,
+            execution_problem: None,
+            session_id,
+            search_id,
+            provider: query.provider().into(),
+            kind: query.kind().into(),
+            empty_scope: matches!(&plan, Plan::Keyword(q) if q.empty()),
+            limited: false,
+            state: State::Recorded,
+            started_at_ms: now(),
+            finished_at_ms: None,
+            retrieved: 0,
+            valid: 0,
+            first_problem: None,
+            first_delivery_problem: None,
+            matched_papers: 0,
+            distinct_candidates: 0,
+            confirmed: 0,
+            new_candidates: 0,
+        };
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO searches(search_id,session_id,summary,query)
+             SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM search_sessions WHERE session_id=?2)",
+                params![
+                    search_id,
+                    session_id,
+                    encode(&summary).map_err(|e| self.problem(e))?,
+                    encode(&RecordedQuery {
+                        query,
+                        effective_scope
+                    })
+                    .map_err(|e| self.problem(e))?
+                ],
+            )
+            .map_err(|e| self.problem(e))?;
+        if inserted == 0 {
+            return Err(self.missing_session(session_id));
+        }
+        let owner = self.claim_search(&summary)?;
+        tx.commit().map_err(|e| self.problem(e))?;
+        Ok(owner)
+    }
+
+    pub(crate) fn start_search(&self, search_id: Uuid) -> Result<Execution<'_>> {
+        let mut db = self
+            .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.missing_search(search_id))?;
+        db.pragma_update(None, "foreign_keys", true)
+            .map_err(|e| self.problem(e))?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        let mut summary = self.read_summary(&tx, search_id)?;
+        if summary.state != State::Recorded {
+            return Err(self.problem("不能重复接管检索"));
+        }
+        let query: RecordedQuery = tx
+            .query_row(
+                "SELECT query FROM searches WHERE search_id=?1",
+                [search_id],
+                |r| decode(r, 0),
+            )
+            .map_err(|e| self.problem(e))?;
+        let exact = query.query.validate(query.effective_scope.as_ref())?;
+        let mut original = HashMap::new();
+        for doi in exact.dois() {
+            if let Some(owner) =
+                super::owner(&tx, &Identifier::Doi(doi.clone())).map_err(|e| self.problem(e))?
+            {
+                original.insert(doi.clone(), owner);
+            }
+        }
+        summary.delivery = Delivery::Accepted;
+        summary.state = State::Running;
+        let owner = self.claim_search(&summary)?;
+        self.update_summary(&tx, &summary)?;
+        tx.commit().map_err(|e| self.problem(e))?;
+        Ok(Execution {
+            owner,
+            library: self,
+            db,
+            summary,
+            exact,
+            original,
+        })
+    }
+
+    fn update_summary(&self, db: &Connection, summary: &Summary) -> Result<()> {
+        db.execute(
+            "UPDATE searches SET summary=?2 WHERE search_id=?1",
+            params![
+                summary.search_id,
+                encode(summary).map_err(|e| self.problem(e))?
+            ],
+        )
+        .map_err(|e| self.problem(e))?;
+        Ok(())
+    }
+
+    fn search_owner(&self, summary: &Summary) -> std::path::PathBuf {
+        let stage = if summary.state == State::Recorded {
+            "submit"
+        } else {
+            "execute"
+        };
+        self.path
+            .with_file_name(format!("search-{}-{stage}.lock", summary.search_id))
+    }
+
+    fn claim_search(&self, summary: &Summary) -> Result<tempfile::NamedTempFile> {
+        self.claim_owner(self.search_owner(summary))
+    }
+
+    pub(super) fn claim_owner(&self, path: std::path::PathBuf) -> Result<tempfile::NamedTempFile> {
+        let file = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| self.problem(e))?;
+        let path = tempfile::TempPath::try_from_path(path).map_err(|e| self.problem(e))?;
+        file.try_lock().map_err(|e| self.problem(e))?;
+        Ok(tempfile::NamedTempFile::from_parts(file, path))
+    }
+
+    pub(super) fn owner_lost(&self, path: &std::path::Path) -> Result<bool> {
+        match fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+        {
+            Ok(file) => match file.try_lock_shared() {
+                Err(fs::TryLockError::WouldBlock) => return Ok(false),
+                Err(fs::TryLockError::Error(e)) => return Err(self.problem(e)),
+                Ok(()) => (),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(self.problem(e)),
+        }
+        Ok(true)
+    }
+
+    // Ownership precedes publication and lasts through the last commit. A dead
+    // executor cannot be replaced for this search, even by a new runtime.
+    fn reconcile_search(&self, summary: &mut Summary) -> Result<bool> {
+        if !matches!(summary.state, State::Recorded | State::Running) {
+            return Ok(false);
+        }
+        let id = summary.search_id;
+        let path = self.search_owner(summary);
+        if !self.owner_lost(&path)? {
+            return Ok(false);
+        }
+        // Settlement may have won between reading the first snapshot and checking the lock.
+        let mut db = self
+            .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.missing_search(id))?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        let previous = summary.state.clone();
+        *summary = self.read_summary(&tx, id)?;
+        if summary.state == previous {
+            summary.state = if summary.retrieved > 0 {
+                State::Partial
+            } else {
+                State::Failed
+            };
+            summary.execution_problem = Some(if previous == State::Recorded {
+                summary.delivery = Delivery::Unconfirmed;
+                ExecutionProblem::HandoffFailed
+            } else {
+                ExecutionProblem::ExecutorLost
+            });
+            self.update_summary(&tx, summary)?;
+            tx.commit().map_err(|e| self.problem(e))?;
+            let _ = fs::remove_file(path);
+        }
+        Ok(true)
+    }
+
+    fn read_summary(&self, db: &Connection, id: Uuid) -> Result<Summary> {
+        db.query_row(
+            "SELECT summary FROM searches WHERE search_id=?1",
+            [id],
+            |r| decode(r, 0),
+        )
+        .optional()
+        .map_err(|e| self.problem(e))?
+        .ok_or_else(|| self.missing_search(id))
+    }
+
+    pub fn search_status(&self, id: Uuid) -> Result<Summary> {
+        let mut status =
+            self.read_summary(&self.reader()?.ok_or_else(|| self.missing_search(id))?, id)?;
+        self.reconcile_search(&mut status)?;
+        Ok(status)
+    }
+
+    fn missing_search(&self, id: Uuid) -> Error {
+        Error::new(ErrorKind::SearchNotFound, "未找到检索记录", &self.path).because(id)
+    }
+
+    pub fn search(&self, id: Uuid) -> Result<Search> {
+        let db = self.reader()?.ok_or_else(|| self.missing_search(id))?;
+        let mut result = db
+            .query_row(
+                "SELECT summary,query FROM searches WHERE search_id=?1",
+                [id],
+                |r| {
+                    let groups = db
+                    .prepare(
+                        "SELECT progress FROM search_groups WHERE search_id=?1 ORDER BY position",
+                    )?
+                    .query_map([id], |r| decode(r, 0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                    let recorded: RecordedQuery = decode(r, 1)?;
+                    Ok(Search {
+                        effective_scope: recorded.effective_scope,
+                        summary: decode(r, 0)?,
+                        query: recorded.query,
+                        groups,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| self.problem(e))?
+            .ok_or_else(|| self.missing_search(id))?;
+        drop(db);
+        if self.reconcile_search(&mut result.summary)? {
+            return self.search(id);
+        }
+        Ok(result)
+    }
+
+    pub fn search_result(&self, id: Uuid) -> Result<ResultDetail> {
+        let db = self.reader()?.ok_or_else(|| self.missing_search(id))?;
+        db.query_row(
+            "SELECT summary,evidence FROM search_results WHERE result_id=?1",
+            [id],
+            |r| {
+                Ok(ResultDetail {
+                    result: decode(r, 0)?,
+                    evidence: decode(r, 1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| self.problem(e))?
+        .ok_or_else(|| self.missing_search(id))
+    }
+
+    pub fn search_results(&self, id: Uuid, first: bool, page: Page) -> Result<Vec<SearchResult>> {
+        let db = self.reader()?.ok_or_else(|| self.missing_search(id))?;
+        let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
+        tx.query_row(
+            "SELECT 1 FROM searches WHERE search_id=?1",
+            [id],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|e| self.problem(e))?
+        .ok_or_else(|| self.missing_search(id))?;
+        tx.prepare(
+            "SELECT summary FROM search_results
+                    WHERE search_id=?1 AND (NOT ?4 OR first) ORDER BY rowid LIMIT ?2 OFFSET ?3",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map(params![id, page.limit, page.offset, first], |r| {
+                decode(r, 0)
+            })?
+            .collect()
+        })
+        .map_err(|e| self.problem(e))
+    }
+
+    pub fn search_relations(&self, id: Uuid, page: Page) -> Result<Vec<openalex::Relation>> {
+        self.search_status(id)?;
+        self.page("SELECT detail FROM search_relations WHERE search_id=?1 ORDER BY position LIMIT ?2 OFFSET ?3",
+            params![id,page.limit,page.offset])
+    }
+
+    pub fn search_history(&self, session: Uuid, page: Page) -> Result<Vec<Summary>> {
+        self.session(session)?;
+        let mut history = self.page(
+            "SELECT summary FROM searches WHERE session_id=?1 ORDER BY rowid LIMIT ?2 OFFSET ?3",
+            params![session, page.limit, page.offset],
+        )?;
+        for summary in &mut history {
+            self.reconcile_search(summary)?;
+        }
+        Ok(history)
+    }
+
+    pub fn candidates(&self, session: Uuid, page: Page) -> Result<Vec<Candidate>> {
+        self.session(session)?;
+        let db = self.reader()?.ok_or_else(|| self.problem(session))?;
+        db.prepare(&format!(
+            "{CANDIDATE} WHERE c.session_id=?1 AND c.current_id=c.candidate_id ORDER BY c.rowid LIMIT ?2 OFFSET ?3"
+        ))
+        .and_then(|mut stmt| {
+            stmt.query_map(params![session, page.limit, page.offset], |r| {
+                current(&db, r)
+            })?
+            .collect()
+        })
+        .map_err(|e| self.problem(e))
+    }
+
+    pub fn candidate(&self, id: Uuid) -> Result<Candidate> {
+        let db = self.reader()?.ok_or_else(|| self.missing_search(id))?;
+        db.query_row(&format!("{CANDIDATE} WHERE c.candidate_id=(SELECT current_id FROM candidates WHERE candidate_id=?1)"), [id], |r| {
+            current(&db, r)
+        })
+        .optional()
+        .map_err(|e| self.problem(e))?
+        .ok_or_else(|| self.missing_search(id))
+    }
+
+    fn page<T: DeserializeOwned>(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<T>> {
+        let db = self.reader()?.ok_or_else(|| self.problem("无文献库"))?;
+        db.prepare(sql)
+            .and_then(|mut stmt| stmt.query_map(args, |r| decode(r, 0))?.collect())
+            .map_err(|e| self.problem(e))
+    }
+}
+
+fn save_page(
+    db: &Connection,
+    summary: &mut Summary,
+    page: &pages::Page,
+    original: &HashMap<String, Uuid>,
+    relations: &mut [openalex::Relation],
+) -> rusqlite::Result<HashMap<Uuid, super::Paper>> {
+    let mut before = HashMap::new();
+    for (index, row) in page.rows.iter().enumerate() {
+        let mut result = SearchResult {
+            work_id: row.work_id.clone(),
+            result_id: Uuid::new_v4(),
+            search_id: summary.search_id,
+            group: page.group,
+            page: page.index,
+            index,
+            paper_id: None,
+            conflict: None,
+            candidate_id: None,
+            first: false,
+            title: None,
+            doi: row.doi.clone(),
+            problem: row.problem,
+        };
+        if let Some(relation) = relations.get_mut(index) {
+            relation.result_id = Some(result.result_id);
+        } else {
+            summary.retrieved += 1;
+        }
+        if let Some(evidence) = &row.evidence {
+            summary.valid += 1;
+            let ids = evidence.with_publication(|record| record.identifiers());
+            let original_owner = evidence.doi.as_ref().and_then(|doi| original.get(doi));
+            let current = resolve(db, evidence)?;
+            let stale = original_owner
+                .is_some_and(|id| !matches!(&current,RecordMatch::Matched(p) if *id==p.paper_id));
+            let mut paper = None;
+            match current {
+                RecordMatch::Matched(_) | RecordMatch::Unmatched(_) if stale => {
+                    result.conflict = Some(IdentityConflict {
+                        reason: super::ConflictReason::TargetMismatch,
+                        owners: ids
+                            .iter()
+                            .map(|key| Ok((key.clone(), super::owner(db, key)?)))
+                            .collect::<rusqlite::Result<_>>()?,
+                    });
+                }
+                RecordMatch::Matched(p) => paper = Some(p),
+                RecordMatch::Conflict(conflict) => result.conflict = Some(conflict),
+                _ => (),
+            }
+            let (candidate, first, conflict) = discover(
+                db,
+                summary.session_id,
+                result.result_id,
+                &ids,
+                paper.as_ref().map(|p| p.paper_id),
+                result.conflict.is_none().then_some(evidence),
+                None,
+            )?;
+            result.conflict = result.conflict.or(conflict);
+            if result.conflict.is_none() && !ids.is_empty() {
+                summary.confirmed += 1;
+                if let Some(paper) = paper {
+                    result.paper_id = Some(paper.paper_id);
+                    before.entry(paper.paper_id).or_insert(paper);
+                }
+            }
+            result.candidate_id = Some(candidate);
+            result.title = evidence.title.clone();
+            result.first = first;
+            summary.new_candidates += u64::from(first);
+        }
+        db.execute(
+            "INSERT INTO search_results
+             (result_id,search_id,candidate_id,first,summary,evidence,paper_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                result.result_id,
+                summary.search_id,
+                result.candidate_id,
+                result.first,
+                encode(&result)?,
+                encode(&row.evidence)?,
+                result.paper_id
+            ],
+        )?;
+        if let (Some(id), Some(e)) = (result.paper_id, &row.evidence) {
+            e.with_publication(|record| {
+                super::admit_record(db, record, record.identifiers(), Some(id))
+            })?;
+        }
+    }
+    for relation in relations {
+        db.execute(
+            "INSERT OR REPLACE INTO search_relations (search_id,position,detail) VALUES (?1,?2,?3)",
+            params![summary.search_id, relation.index as i64, encode(relation)?],
+        )?;
+    }
+    (summary.matched_papers, summary.distinct_candidates) = db.query_row(
+        "SELECT count(DISTINCT paper_id), count(DISTINCT candidate_id)
+         FROM search_results WHERE search_id=?1",
+        [summary.search_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    db.execute(
+        "UPDATE searches SET summary=?2 WHERE search_id=?1",
+        params![summary.search_id, encode(summary)?],
+    )?;
+    Ok(before)
+}
+
+fn discover(
+    db: &Connection,
+    session: Uuid,
+    result: Uuid,
+    ids: &[Identifier],
+    paper_id: Option<Uuid>,
+    record: Option<&Evidence>,
+    verified: Option<Uuid>,
+) -> rusqlite::Result<(Uuid, bool, Option<IdentityConflict>)> {
+    let mut related = verified.into_iter().collect::<Vec<_>>();
+    for key in ids {
+        if let Some(id) = db
+            .query_row(
+                "SELECT current_id FROM candidate_identities
+             JOIN candidates USING(candidate_id,session_id)
+             WHERE session_id=?1 AND identity=?2",
+                params![session, key],
+                |r| r.get(0),
+            )
+            .optional()?
+        {
+            related.push(id);
+        }
+    }
+    let mut conflict = None;
+    if let Some(e) = record
+        && !ids.is_empty()
+    {
+        let mut links = screening::versions(db, session, e, ids)?;
+        if let Some(paper) = paper_id {
+            let mut stmt = db.prepare(
+                "SELECT DISTINCT c.current_id FROM identities i
+                 JOIN candidate_identities k ON i.identity=k.identity
+                 JOIN candidates c ON k.candidate_id=c.candidate_id
+                 WHERE k.session_id=?1 AND i.paper_id=?2",
+            )?;
+            for id in stmt.query_map(params![session, paper], |r| r.get::<_, Uuid>(0))? {
+                links.push(id?);
+            }
+        }
+        // Resolve all known occurrences before allowing a declaration to
+        // merge candidates or bind a new identity to an existing Paper.
+        let mut group = related.clone();
+        group.extend(&links);
+        group.sort_unstable();
+        group.dedup();
+        if !group.is_empty() {
+            let mut records = vec![e.clone()];
+            for &other in &group {
+                records.extend(screening::evidence(db, other)?);
+            }
+            if let RecordMatch::Conflict(c) = screening::resolve_set(db, &records)? {
+                conflict = Some(c);
+            } else {
+                related = group;
+            }
+        }
+    }
+    related.sort_unstable();
+    related.dedup();
+    let mut id = related.first().copied().unwrap_or_else(Uuid::new_v4);
+    for &other in related.iter().skip(1) {
+        id = screening::merge(db, id, other)?;
+    }
+    // Verification enriches an existing occurrence. A merge already chose
+    // the latest occurrence across both candidates.
+    if verified.is_none() {
+        db.execute(
+        "INSERT INTO candidates (candidate_id,current_id,session_id,decision,latest_result)
+         VALUES(?1,?1,?2,?3,?4) ON CONFLICT(candidate_id) DO UPDATE SET latest_result=excluded.latest_result",
+        params![id,session,encode(&Decision::Pending)?,result],
+    )?;
+    }
+    for key in ids {
+        db.execute(
+            "INSERT OR IGNORE INTO candidate_identities (session_id,identity,candidate_id) VALUES (?1,?2,?3)",
+            params![session, key, id],
+        )?;
+    }
+    if let Some(e) = record
+        && !ids.is_empty()
+    {
+        screening::index_versions(db, session, id, e)?;
+    }
+    if let Some(paper) = paper_id
+        && conflict.is_none()
+    {
+        screening::retain_bindings(db, paper, id)?;
+    }
+    Ok((id, related.is_empty(), conflict))
+}
+
+fn resolve(db: &Connection, evidence: &Evidence) -> rusqlite::Result<RecordMatch> {
+    evidence.with_publication(|record| {
+        let proof = super::pmlr::verify(db, record)?;
+        super::resolve(db, record.identifiers(), record, proof.as_ref(), None)
+    })
+}
+
+const CANDIDATE: &str = "SELECT c.session_id,c.candidate_id,c.decision,c.latest_result,coalesce(v.evidence,r.evidence)
+    FROM candidates c JOIN search_results r ON c.latest_result=r.result_id LEFT JOIN candidate_verifications v ON v.result_id=r.result_id";
+
+fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
+    let evidence: Evidence = decode(row, 4)?;
+    let records = screening::evidence(db, row.get(1)?)?;
+    let (match_status, paper_id, conflict) = match screening::resolve_set(db, &records)? {
+        RecordMatch::CluesOnly => (MatchStatus::CluesOnly, None, None),
+        RecordMatch::Unmatched(_) => (MatchStatus::Unmatched, None, None),
+        RecordMatch::Matched(p) => (MatchStatus::Matched, Some(p.paper_id), None),
+        RecordMatch::Conflict(c) => (MatchStatus::Conflict, None, Some(c)),
+    };
+    Ok(Candidate {
+        match_status,
+        session_id: row.get(0)?,
+        candidate_id: row.get(1)?,
+        decision: decode(row, 2)?,
+        latest_result: row.get(3)?,
+        paper_id,
+        conflict,
+        title: evidence.title,
+        authors: evidence.authors,
+        source_name: evidence.source_name,
+        doi: evidence.doi,
+    })
+}
+
+fn save_group(
+    db: &Connection,
+    id: Uuid,
+    position: usize,
+    group: &pages::Group,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO search_groups VALUES(?1,?2,?3)",
+        params![id, position as i64, encode(group)?],
+    )?;
+    Ok(())
+}
+
+pub(crate) enum Plan {
+    Keyword(openalex::KeywordPlan),
+    Crossref(crossref::Exact),
+    OpenAlex(openalex::Exact),
+    Relations(openalex::Relations),
+}
+
+impl Plan {
+    fn dois(&self) -> Box<dyn Iterator<Item = &String> + '_> {
+        match self {
+            Self::Keyword(_) => Box::new(std::iter::empty()),
+            Self::Crossref(q) => Box::new(q.groups().flatten()),
+            Self::OpenAlex(q) => Box::new(q.dois()),
+            Self::Relations(_) => Box::new(std::iter::empty()),
+        }
+    }
+}
+
+impl Query {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::OpenAlexKeyword(_) => "keyword",
+            Self::OpenAlexCitation { .. } => "citation",
+            Self::OpenAlexRelated { .. } => "related",
+            _ => "exact",
+        }
+    }
+
+    fn provider(&self) -> &'static str {
+        match self {
+            Self::CrossrefExact { .. } => "crossref",
+            Self::OpenAlexKeyword(_)
+            | Self::OpenAlexExact { .. }
+            | Self::OpenAlexCitation { .. }
+            | Self::OpenAlexRelated { .. } => "openalex",
+        }
+    }
+
+    fn validate(&self, scope: Option<&openalex::Scope>) -> Result<Plan> {
+        match self {
+            Self::OpenAlexKeyword(q) => {
+                return q.plan(scope).map(Plan::Keyword);
+            }
+            Self::CrossrefExact { doi } => crossref::Exact::new(doi).map(Plan::Crossref),
+            Self::OpenAlexExact { work_id, doi } => {
+                openalex::Exact::new(work_id, doi).map(Plan::OpenAlex)
+            }
+            Self::OpenAlexCitation {
+                seed,
+                direction,
+                limit,
+            } => openalex::Relations::new(seed, Some(*direction), *limit).map(Plan::Relations),
+            Self::OpenAlexRelated { seed, limit } => {
+                openalex::Relations::new(seed, None, *limit).map(Plan::Relations)
+            }
+        }
+        .map_err(|_| Error {
+            kind: ErrorKind::InvalidQuery,
+            message: if matches!(
+                self,
+                Self::OpenAlexCitation { .. } | Self::OpenAlexRelated { .. }
+            ) {
+                "请提供一个有效 DOI 或 Work ID 作为种子，限量必须为正数".into()
+            } else {
+                format!(
+                    "{} Exact 需要至少一个目标，所有标识均须有效",
+                    self.provider()
+                )
+            },
+            path: None,
+            cause: None,
+            run_id: None,
+            completion_id: None,
+            search_id: None,
+        })
+    }
+}
+
+pub(crate) struct Execution<'a> {
+    owner: tempfile::NamedTempFile,
+    library: &'a Library,
+    db: Connection,
+    pub(crate) summary: Summary,
+    exact: Plan,
+    original: HashMap<String, Uuid>,
+}
+
+impl Execution<'_> {
+    pub(crate) async fn execute(self, client: &Coordinator, wait: Wait) -> Result<Summary> {
+        let Self {
+            owner: _owner,
+            library,
+            mut db,
+            mut summary,
+            exact,
+            original,
+        } = self;
+        let result = Self::execute_pages(
+            library,
+            &mut db,
+            &mut summary,
+            exact,
+            original,
+            client,
+            wait,
+        )
+        .await;
+        if let Err(error) = &result
+            && error.kind == ErrorKind::LibraryStore
+        {
+            // A page may have mutated the in-memory summary before rollback.
+            // Publish only committed counts while still holding execution ownership.
+            let mut saved = library.read_summary(&db, summary.search_id)?;
+            saved.state = if saved.retrieved > 0 {
+                State::Partial
+            } else {
+                State::Failed
+            };
+            saved.execution_problem = Some(ExecutionProblem::local(error));
+            saved.first_delivery_problem = summary.first_delivery_problem;
+            saved.finished_at_ms = Some(now());
+            library.update_summary(&db, &saved)?;
+        }
+        result.map(|()| summary)
+    }
+
+    async fn execute_pages(
+        library: &Library,
+        db: &mut Connection,
+        summary: &mut Summary,
+        exact: Plan,
+        original: HashMap<String, Uuid>,
+        client: &Coordinator,
+        wait: Wait,
+    ) -> Result<()> {
+        let (session_id, search_id) = (summary.session_id, summary.search_id);
+        let check = |db: &Connection| {
+            if db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM searches WHERE search_id=?1)",
+                    [search_id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(|e| library.problem(e))?
+            {
+                Ok(())
+            } else {
+                Err(library.missing_session(session_id))
+            }
+        };
+        // Also notice a deletion by another process during a long provider wait.
+        // Dropping this subscriber leaves any other Exact consumers attached.
+        let watch_deletion = async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                if let Err(error) = check(db) {
+                    break error;
+                }
+            }
+        };
+        let mut handoffs = tokio::task::JoinSet::new();
+        let mut commit = |page: &pages::Page,
+                          group: &pages::Group,
+                          relations: &mut [openalex::Relation]| {
+            let tx =
+                rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| library.problem(e))?;
+            check(&tx)?;
+            if !relations.is_empty() {
+                summary.retrieved = group.retrieved;
+                summary.limited = group.limited;
+            }
+            let before = save_page(&tx, summary, page, &original, relations)
+                .map_err(|e| library.problem(e))?;
+            save_group(&tx, search_id, page.group, group).map_err(|e| library.problem(e))?;
+            let mut pending = vec![];
+            for (id, prior) in before {
+                let after = super::read_paper(&tx, id).map_err(|e| library.problem(e))?;
+                if let Some(item) = library.record_increment(&tx, Some(&prior), &after)? {
+                    pending.push(item);
+                }
+            }
+            tx.commit().map_err(|e| library.problem(e))?;
+            // Keep delivery alive even when the session disappears on a later page.
+            if !pending.is_empty() {
+                let lib = Library {
+                    path: library.path.clone(),
+                };
+                handoffs.spawn(async move {
+                    let mut failure = None;
+                    for item in pending {
+                        let id = item.completion_id;
+                        if lib.handoff(item).await.is_err() {
+                            failure.get_or_insert(id);
+                        }
+                    }
+                    failure
+                });
+            }
+            Ok(())
+        };
+        let fetch = async {
+            let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
+            match exact {
+                Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::Crossref(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::OpenAlex(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::Relations(q) => q.fetch(client, wait, &mut commit).await,
+            }
+        };
+        let groups = tokio::select! {
+            error = watch_deletion => Err(error),
+            fetched = fetch => fetched,
+        };
+        while let Some(done) = handoffs.join_next().await {
+            if let Some(id) = done.map_err(|e| library.problem(e))? {
+                summary.first_delivery_problem.get_or_insert(id);
+            }
+        }
+        let groups = groups?;
+        summary.limited = groups.iter().any(|g| g.limited);
+        summary.first_problem = groups.iter().flat_map(|g| &g.problems).next().copied();
+        summary.state = if groups.iter().any(|g| {
+            g.problems.contains(&pages::Problem::Transport(
+                crate::provider::Failure::Cancelled,
+            ))
+        }) {
+            State::Cancelled
+        } else if summary.first_problem.is_none() {
+            State::Completed
+        } else if summary.valid > 0
+            || (matches!(summary.kind.as_str(), "citation" | "related" | "keyword")
+                && summary.retrieved > 0)
+            || groups
+                .iter()
+                .any(|g| g.observed_at > 0 && g.problems.is_empty())
+        {
+            State::Partial
+        } else {
+            State::Failed
+        };
+        summary.retrieved = groups.iter().map(|g| g.retrieved).sum();
+        summary.finished_at_ms = Some(now());
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| library.problem(e))?;
+        check(&tx)?;
+        library.update_summary(&tx, summary)?;
+        for (position, group) in groups.iter().enumerate() {
+            for empty in group.empty_coverage() {
+                if let super::LookupTarget::Direct(key @ Identifier::Doi(doi)) =
+                    &empty.lookup.target
+                    && let Some(id) = original.get(doi)
+                    && super::owner(&tx, key).map_err(|e| library.problem(e))? == Some(*id)
+                {
+                    let paper = super::read_paper(&tx, *id).map_err(|e| library.problem(e))?;
+                    super::metadata::apply_empty(&tx, paper, &empty)
+                        .map_err(|e| library.problem(e))?;
+                }
+            }
+            save_group(&tx, search_id, position, group).map_err(|e| library.problem(e))?;
+        }
+        tx.commit().map_err(|e| library.problem(e))?;
+        Ok(())
+    }
+}

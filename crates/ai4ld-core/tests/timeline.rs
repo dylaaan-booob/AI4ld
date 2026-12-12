@@ -24,6 +24,7 @@ fn formal<'a>(dates: &'a [PublicationEvent], source: &'a Observation) -> Publica
         doi: Some(DOI),
         source: Some(source),
         metadata: Metadata {
+            publication_type: Some(PublicationType::Journal),
             dates,
             ..Default::default()
         },
@@ -130,7 +131,7 @@ fn draft<'a>(
     Publication {
         title: Some("Working paper"),
         preprint: Some(NativePreprint::Arxiv(id)),
-        published_doi: Some(DOI),
+        published_dois: &[DOI],
         source: Some(source),
         metadata: Metadata {
             dates,
@@ -242,7 +243,7 @@ fn revision(date: EventDate) -> PublicationEvent {
 }
 
 #[test]
-fn only_certain_inversions_retract_v1_and_recompute_from_other_families_or_the_journal() {
+fn only_certain_inversions_retract_v1_and_recompute_from_other_records_or_the_journal() {
     let app = tempfile::tempdir().unwrap();
     let lib = Library::in_app_dir(app.path());
     let x = "2206.10001";
@@ -330,4 +331,65 @@ fn only_a_native_first_posting_can_replace_an_aggregate_first_posting() {
         timeline.assessments[0].first_public,
         DateUse::ReplacedByNative
     );
+}
+
+#[test]
+fn earlier_sibling_changes_only_first_public_and_a_late_revision_retracts_only_its_own_v1() {
+    let app = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(app.path());
+    let first = "2304.10002";
+    let earlier = "2206.10001";
+    let Admission::Created(original) = lib
+        .admit(draft(
+            first,
+            &[posted(Year(2023))],
+            &observation("arxiv", first),
+        ))
+        .unwrap()
+    else {
+        panic!()
+    };
+    let id = original.paper_id;
+    let dates = [posted(Year(2022))];
+    let source = observation("arxiv", earlier);
+    let other = draft(earlier, &dates, &source);
+    assert_eq!(
+        lib.match_record(other).unwrap(),
+        RecordMatch::Matched(original)
+    );
+    let Admission::Supplemented { paper, .. } = lib.complete(id, other).unwrap() else {
+        panic!()
+    };
+    let timeline = paper.timeline();
+    assert_eq!(timeline.assessments.len(), 2);
+    assert_eq!(timeline.publication_date, Some(Year(2023)));
+    assert_eq!(timeline.first_public, Some(Year(2022)));
+    let Admission::Promoted {
+        paper: published, ..
+    } = lib
+        .admit(formal(
+            &[event(Published, Year(2024))],
+            &observation("crossref", DOI),
+        ))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(published.timeline().first_public, Some(Year(2022)));
+    lib.complete(
+        id,
+        draft(
+            "2206.10001v2",
+            &[revision(Year(2021))],
+            &observation("arxiv", "2206.10001v2"),
+        ),
+    )
+    .unwrap();
+    let corrected = lib.get(earlier).unwrap();
+    assert_eq!(corrected.paper_id, id);
+    assert_eq!(corrected.bibliography, published.bibliography);
+    assert_eq!(corrected.preprints[0], paper.preprints[0]);
+    assert_eq!(corrected.preprints[1].revisions[0].version, "v2");
+    assert_eq!(corrected.timeline().publication_date, Some(Year(2024)));
+    assert_eq!(corrected.timeline().first_public, Some(Year(2023)));
 }

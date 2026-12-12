@@ -1,0 +1,841 @@
+use super::*;
+use crate::library::{Admission, Publication};
+use crate::provider::fixture::*;
+
+const HIT:&[u8] = br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/a","type":"journal-article","title":["A"],"abstract":"Summary"}}"#;
+
+fn seed(lib: &Library) -> Uuid {
+    let Admission::Created(p) = lib
+        .admit(Publication {
+            doi: Some("doi:10.1234/A"),
+            title: Some("A"),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    p.paper_id
+}
+
+#[tokio::test]
+async fn complete_queries_a_missing_doi_then_reuses_its_coverage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let (client, _wire) = controlled(tmp.path());
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(200, HIT), (200, REVERSE_EMPTY), (200, OA_EMPTY)],
+    )
+    .await;
+    assert_eq!(done.state, State::Completed);
+    let read = lib.completion_status(done.completion_id).unwrap();
+    assert_eq!(read.attempts[0].status, LookupStatus::Matched);
+    let p = lib.get("10.1234/a").unwrap();
+    assert_eq!(
+        p.bibliography.abstract_text.as_ref().unwrap().value,
+        "Summary"
+    );
+    assert_eq!(
+        p.bibliography.coverage[0].lookup.status,
+        LookupStatus::Matched
+    );
+    let next = lib
+        .execute_completion(paper, Mode::Complete, &client, Wait::default())
+        .await
+        .unwrap();
+    assert_eq!(next.state, State::Completed);
+    assert!(next.attempts.is_empty());
+}
+
+#[tokio::test]
+async fn only_verified_empty_satisfies_a_gap_and_failed_refresh_preserves_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    for (body, mode, state) in [
+        (&b"unknown"[..], Mode::Complete, State::Failed),
+        (
+            &b"Resource not found."[..],
+            Mode::Complete,
+            State::Completed,
+        ),
+        (
+            &b"proxy"[..],
+            Mode::Refresh(Refresh {
+                doi: vec!["DOI:10.1234/A".into()],
+                ..Default::default()
+            }),
+            State::Failed,
+        ),
+    ] {
+        let second = if state == State::Completed {
+            (200, OA_EMPTY)
+        } else {
+            (403, b"" as &[u8])
+        };
+        let (summary, _) = probe(&lib, paper, mode, &[(404, body), second]).await;
+        assert_eq!(summary.state, state);
+        let p = lib.get("10.1234/a").unwrap();
+        if body == b"unknown" {
+            assert!(p.bibliography.coverage.is_empty());
+        } else {
+            assert_eq!(
+                p.bibliography.coverage[0].lookup.status,
+                LookupStatus::Empty
+            );
+            assert_eq!(p.direct_identifiers.len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn deleting_and_readmitting_the_same_doi_does_not_redirect_an_inflight_query() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, new) = tokio::join!(
+        lib.execute_completion(paper, Mode::Complete, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            lib.delete(paper, lib.delete_preview(paper).unwrap().revision)
+                .unwrap();
+            let new = seed(&lib);
+            reply.send(Ok(response(200, HIT))).unwrap();
+            new
+        }
+    );
+    let done = done.unwrap();
+    assert_eq!(done.state, State::Failed);
+    assert_eq!(done.attempts[0].status, LookupStatus::Failed);
+    let p = lib.get("10.1234/a").unwrap();
+    assert_eq!(p.paper_id, new);
+    assert!(p.bibliography.coverage.is_empty());
+    assert!(p.bibliography.abstract_text.is_none());
+}
+
+use crate::library::{Metadata, PublicationType};
+fn draft() -> Publication<'static> {
+    Publication {
+        doi: Some("10.1234/a"),
+        title: Some("Draft"),
+        published_dois: &["10.1234/b"],
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Preprint),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn incompatible_returned_version_is_reported_without_coverage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let Admission::Created(p) = lib.admit(draft()).unwrap() else {
+        panic!()
+    };
+    let (done, _) = probe(
+        &lib,
+        p.paper_id,
+        Mode::Complete,
+        &[(200, HIT), (403, b""), (403, b"")],
+    )
+    .await;
+    assert_eq!(done.state, State::Failed);
+    assert!(done.attempts[0].problem.is_some());
+    assert_eq!(p, lib.get("10.1234/a").unwrap());
+}
+
+#[tokio::test]
+async fn promotion_during_the_request_adds_a_target_and_keeps_the_draft_and_note() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let Admission::Created(p) = lib.admit(draft()).unwrap() else {
+        panic!()
+    };
+    let (client, mut wire) = controlled(tmp.path());
+    let wait = Wait::default();
+    let (done, ()) = tokio::join!(
+        lib.execute_completion(p.paper_id, Mode::Complete, &client, wait.clone()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            let final_record = Publication {
+                title: Some("Final"),
+                doi: Some("10.1234/b"),
+                metadata: Metadata {
+                    publication_type: Some(PublicationType::Journal),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            assert!(matches!(
+                lib.admit(final_record).unwrap(),
+                Admission::Promoted { .. }
+            ));
+            lib.save_note(p.paper_id, &lib.read_note(p.paper_id).unwrap(), "mine")
+                .unwrap();
+            reply.send(Ok(response(200,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/a","type":"posted-content","subtype":"preprint","abstract":"Draft summary"}}"#))).unwrap();
+            let (req, _) = wire.recv().await.unwrap();
+            assert!(req.url().path().ends_with("10.1234%2Fb"));
+            wait.cancel.cancel();
+        }
+    );
+    let done = done.unwrap();
+    let now = lib.get("10.1234/b").unwrap();
+    assert_eq!(lib.read_note(p.paper_id).unwrap().markdown, "mine");
+    assert!(now.bibliography.coverage.is_empty());
+    assert!(now.bibliography.abstract_text.is_none());
+    assert_eq!(
+        now.preprints[0]
+            .bibliography
+            .abstract_text
+            .as_ref()
+            .unwrap()
+            .value,
+        "Draft summary"
+    );
+    assert_eq!(done.attempts.len(), 2);
+    assert_eq!(done.attempts[1].status, LookupStatus::Cancelled);
+    assert_eq!(done.state, State::Cancelled);
+}
+
+#[tokio::test]
+async fn exhausted_budget_does_not_report_remaining_targets_as_attempted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let Admission::Created(p) = lib.admit(draft()).unwrap() else {
+        panic!()
+    };
+    lib.admit(Publication {
+        title: Some("Final"),
+        doi: Some("10.1234/b"),
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Journal),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let (client, _) = controlled(tmp.path());
+    let done = lib
+        .execute_completion(
+            p.paper_id,
+            Mode::Complete,
+            &client,
+            Wait {
+                deadline: Some(tokio::time::Instant::now()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.state, State::Failed);
+    assert_eq!(done.attempts.len(), 1);
+    assert!(matches!(
+        done.attempts[0].problem,
+        Some(Problem::Provider(crossref::Problem::Transport(
+            crate::provider::Failure::BudgetExhausted
+        )))
+    ));
+}
+
+#[tokio::test]
+async fn automatic_handoff_is_recorded_with_admission_and_only_includes_new_targets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let (admitted, first) = lib.admit_with_completion(draft()).unwrap();
+    let Admission::Created(paper) = admitted else {
+        panic!()
+    };
+    let first = first.unwrap();
+    assert_eq!(
+        lib.completion_status(first.completion_id).unwrap().delivery,
+        Delivery::Recorded
+    );
+    drop(first);
+    let history = lib
+        .completion_history(paper.paper_id, crate::library::search::Page::default())
+        .unwrap();
+    assert_eq!(history[0].delivery, Delivery::Unconfirmed);
+    assert!(lib.admit_with_completion(draft()).unwrap().1.is_none());
+    let (_, pending) = lib
+        .admit_with_completion(Publication {
+            title: Some("Final"),
+            doi: Some("10.1234/b"),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Journal),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    let pending = pending.unwrap();
+    let status = lib.completion_status(pending.completion_id).unwrap();
+    assert_eq!(status.paper_id, paper.paper_id);
+    assert_eq!(
+        status.current.unwrap().key,
+        LookupTarget::Direct(Identifier::Doi("10.1234/b".into()))
+    );
+}
+
+const WORK: &[u8] = br#"{"meta":{"count":1},"results":[{"id":"https://openalex.org/W42","title":"A","doi":"https://doi.org/10.1234/A","authorships":[],"locations_count":1,"locations":[{"id":"doi:10.1234/a","doi":"10.1234/a"}],"primary_location":{"id":"doi:10.1234/a"},"related_works":["W99"],"referenced_works":["W100"]}]}"#;
+const OA_EMPTY: &[u8] = br#"{"meta":{"count":0},"results":[]}"#;
+
+async fn probe(
+    lib: &Library,
+    paper: Uuid,
+    mode: Mode,
+    responses: &[(u16, &'static [u8])],
+) -> (Summary, Vec<reqwest::Url>) {
+    let (client, mut wire) = controlled(lib.path.parent().unwrap());
+    let mut requests = vec![];
+    let task = lib.execute_completion(paper, mode, &client, Wait::default());
+    tokio::pin!(task);
+    loop {
+        tokio::select! {
+            done=&mut task => return (done.unwrap(),requests),
+            event=wire.recv() => {
+                let (request, reply)=event.unwrap();
+                requests.push(request.url().clone());
+                let (status,body)=responses.get(requests.len()-1).unwrap_or_else(|| panic!("unexpected requests {requests:?}"));
+                reply.send(Ok(response(*status,body))).unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn direct_doi_response_covers_the_work_without_following_citations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let (done, requests) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(404, b"Resource not found."), (200, WORK)],
+    )
+    .await;
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1]
+            .query_pairs()
+            .any(|(k, v)| k == "filter" && v == "doi:10.1234/a")
+    );
+    let p = lib.get("10.1234/a").unwrap();
+    assert_eq!(p.bibliography.coverage.len(), 3);
+    assert!(
+        p.bibliography
+            .coverage
+            .iter()
+            .any(|c| c.lookup.target == LookupTarget::OpenAlex("W42".into()))
+    );
+    assert!(
+        probe(&lib, paper, Mode::Complete, &[])
+            .await
+            .0
+            .attempts
+            .is_empty()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn incomplete_work_is_checked_by_id_and_cannot_move_metadata_between_publications() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let list=br#"{"meta":{"count":1},"results":[{"id":"W42","doi":"10.1234/a","title":"A","is_authors_truncated":true}]}"#;
+    let other=br#"{"id":"W42","doi":"10.1234/other","title":"B","authorships":[],"locations_count":1,"locations":[{"id":"doi:10.1234/other"}],"primary_location":{"id":"doi:10.1234/other"},"abstract_inverted_index":{"Other":[0]}}"#;
+    let (done, requests) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(404, b"Resource not found."), (200, list), (200, other)],
+    )
+    .await;
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].path(), "/works/W42");
+    assert_eq!(done.attempts[1].status, LookupStatus::Partial);
+    assert_eq!(done.attempts[2].status, LookupStatus::Failed);
+    assert_eq!(lib.get("10.1234/a").unwrap().bibliography.coverage.len(), 1);
+    let single=br#"{"id":"W42","doi":"10.1234/a","title":"A","authorships":[],"locations_count":1,"locations":[{"id":"doi:10.1234/a"}],"primary_location":{"id":"doi:10.1234/a"},"abstract_inverted_index":{"OK":[0]}}"#;
+    let (done, _) = probe(&lib, paper, Mode::Complete, &[(200, list), (200, single)]).await;
+    assert_eq!(done.attempts[1].status, LookupStatus::Matched);
+    let p = lib.get("10.1234/a").unwrap();
+    assert_eq!(p.bibliography.abstract_text.as_ref().unwrap().value, "OK");
+    assert_eq!(p.bibliography.coverage.len(), 2);
+}
+const FINAL: &[u8] = br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/b","type":"journal-article","title":["Final"],"relation":{"has-preprint":[{"id-type":"doi","id":"10.1234/a"},{"id-type":"doi","id":"10.1234/c"}]}}}"#;
+const DRAFT: &[u8] = br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/a","type":"posted-content","subtype":"preprint","abstract":"First","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/b"}],"is-version-of":[{"id-type":"doi","id":"10.1234/v"}]}}}"#;
+#[tokio::test(start_paused = true)]
+async fn declarations_promote_then_add_another_draft_without_platform_or_reference_expansion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    lib.save_note(paper, &lib.read_note(paper).unwrap(), "Note")
+        .unwrap();
+    let second=br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/c","title":["Second"],"type":"posted-content","subtype":"preprint","abstract":"Second"}}"#;
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[
+            (200, DRAFT),
+            (200, FINAL),
+            (200, second),
+            (200, OA_EMPTY),
+            (200, OA_EMPTY),
+            (200, OA_EMPTY),
+        ],
+    )
+    .await;
+    assert_eq!(done.state, State::Completed, "{done:?}");
+    let p = lib.get("10.1234/b").unwrap();
+    assert_eq!(p.title, "Final");
+    assert_eq!(p.paper_id, paper);
+    assert_eq!(p.preprints.len(), 2);
+    assert_eq!(lib.read_note(paper).unwrap().markdown, "Note");
+    assert_eq!(
+        p.preprints[0]
+            .bibliography
+            .abstract_text
+            .as_ref()
+            .unwrap()
+            .value,
+        "First"
+    );
+    assert_eq!(
+        p.preprints[1]
+            .bibliography
+            .abstract_text
+            .as_ref()
+            .unwrap()
+            .value,
+        "Second"
+    );
+    assert!(p.bibliography.abstract_text.is_none());
+    assert!(
+        probe(&lib, paper, Mode::Complete, &[])
+            .await
+            .0
+            .attempts
+            .is_empty()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn verified_absence_of_a_declared_target_covers_the_probe_without_binding_the_doi() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(200, DRAFT), (404, b"Resource not found."), (200, OA_EMPTY)],
+    )
+    .await;
+    assert_eq!(done.state, State::Completed);
+    let p = lib.get("10.1234/a").unwrap();
+    assert_eq!(p.preprints[0].bibliography.coverage.len(), 3);
+    assert!(lib.get("10.1234/b").is_err());
+    assert!(
+        probe(&lib, paper, Mode::Complete, &[])
+            .await
+            .0
+            .attempts
+            .is_empty()
+    );
+}
+
+const REVERSE_EMPTY: &[u8] =
+    br#"{"status":"ok","message-type":"work-list","message":{"total-results":0,"items":[]}}"#;
+const FIRST_PAGE:&[u8]=br#"{"status":"ok","message-type":"work-list","message":{"total-results":2,"next-cursor":"cursor+/=","items":[{"DOI":"10.1234/d","title":["Draft D"],"type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/A"}]}}]}}"#;
+#[tokio::test(start_paused = true)]
+async fn formal_reverse_checks_every_page_and_keeps_coverage_on_the_query_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let second=br#"{"status":"ok","message-type":"work-list","message":{"total-results":2,"items":[{"DOI":"10.1234/e","title":["Draft E"],"type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/a"}]}}]}}"#;
+    let miss = (404, b"Resource not found." as &[u8]);
+    let (done, requests) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[
+            (200, HIT),
+            (200, FIRST_PAGE),
+            (200, second),
+            miss,
+            miss,
+            (200, OA_EMPTY),
+            (200, OA_EMPTY),
+            (200, OA_EMPTY),
+        ],
+    )
+    .await;
+    assert_eq!(done.state, State::Completed, "{done:?}");
+    assert!(requests[1].query_pairs().any(
+        |(k, v)| k == "filter" && v == "relation.type:is-preprint-of,relation.object:10.1234/a"
+    ));
+    assert!(
+        requests[2]
+            .query_pairs()
+            .any(|(k, v)| k == "cursor" && v == "cursor+/=")
+    );
+    let p = lib.get("10.1234/e").unwrap();
+    assert_eq!(p.paper_id, paper);
+    assert_eq!(p.preprints.len(), 2);
+    assert!(
+        p.bibliography
+            .coverage
+            .iter()
+            .any(|c| c.lookup.purpose == "reverse" && c.lookup.status == LookupStatus::Matched)
+    );
+    for d in p.preprints {
+        assert_eq!(d.bibliography.coverage.len(), 2);
+        assert!(
+            d.bibliography
+                .coverage
+                .iter()
+                .all(|c| c.lookup.status == LookupStatus::Empty && c.lookup.purpose == "exact")
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn refresh_checks_each_requested_capability_once_even_across_a_promotion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let second=br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/b","type":"journal-article","title":["Final"]}}"#;
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Refresh(Refresh::default()),
+        &[
+            (200, DRAFT),
+            (200, second),
+            (200, REVERSE_EMPTY),
+            (200, WORK),
+            (200, OA_EMPTY),
+        ],
+    )
+    .await;
+    assert_eq!(done.state, State::Completed, "{done:?}");
+    assert_eq!(done.attempts.len(), 5);
+    let (again, _) = probe(
+        &lib,
+        paper,
+        Mode::Refresh(Refresh {
+            reverse: vec!["10.1234/b".into()],
+            ..Default::default()
+        }),
+        &[(403, b"")],
+    )
+    .await;
+    assert_eq!(again.state, State::Failed);
+    let p = lib.get("10.1234/b").unwrap();
+    assert!(
+        p.bibliography
+            .coverage
+            .iter()
+            .any(|c| c.lookup.purpose == "reverse" && c.lookup.status == LookupStatus::Empty)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_rejects_split_edges_self_links_wrong_types_competition_and_multiple_owners() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let Admission::Created(independent) = lib
+        .admit(Publication {
+            doi: Some("10.1234/z"),
+            title: Some("Independent"),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Preprint),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let invalid=br#"{"status":"ok","message-type":"work-list","message":{"total-results":6,"items":[
+    {"DOI":"10.1234/split","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/b"}],"is-version-of":[{"id-type":"doi","id":"10.1234/a"}]}},
+    {"DOI":"10.1234/a","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/a"}]}},
+    {"DOI":"10.1234/wrong","type":"journal-article","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/a"}]}},
+    {"DOI":"10.1234/target","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/b"}]}},
+    {"DOI":"10.1234/multi","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/a"},{"id-type":"doi","id":"10.1234/b"}]}},
+    {"DOI":"10.1234/z","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/a"}]}}
+    ]}}"#;
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(200, HIT), (200, invalid), (200, OA_EMPTY)],
+    )
+    .await;
+    let p = lib.get("10.1234/a").unwrap();
+    assert_eq!(done.state, State::Partial);
+    assert!(p.preprints.is_empty());
+    assert!(
+        !p.bibliography
+            .coverage
+            .iter()
+            .any(|c| c.lookup.purpose == "reverse")
+    );
+    assert_eq!(lib.get("10.1234/z").unwrap(), independent);
+    let report = serde_json::to_value(&done.attempts[1]).unwrap().to_string();
+    assert!(
+        report.contains("competing_publication")
+            && report.contains("multiple_owners")
+            && report.contains("10.1234/b"),
+        "{report}"
+    );
+    let (done, _) = probe(&lib, paper, Mode::Complete, &[(200, REVERSE_EMPTY)]).await;
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(done.attempts.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn location_only_does_not_copy_work_fields_or_expand_the_other_publication() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let list=br#"{"meta":{"count":1},"results":[{"id":"W88","doi":"10.1234/formal","title":"Formal","type":"article",
+    "abstract_inverted_index":{"Formal":[0]},"authorships":[{"author":{"display_name":"Someone"}}],"cited_by_count":45,
+    "locations_count":2,"locations":[{"id":"doi:10.1234/formal","doi":"10.1234/formal"},{"id":"doi:10.1234/a","doi":"10.1234/a","version":"submittedVersion","pdf_url":"https://example.org/draft.pdf"}],"primary_location":{"id":"doi:10.1234/formal"}}]}"#;
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(404, b"Resource not found."), (200, list)],
+    )
+    .await;
+    assert_eq!(done.attempts[1].status, LookupStatus::Partial);
+    let b = lib.get("10.1234/a").unwrap().bibliography;
+    assert!(b.authors.is_none() && b.abstract_text.is_none() && b.citation_counts.is_empty());
+    assert_eq!(
+        b.discovery[0].value.locations[0].target,
+        Some(Identifier::Doi("10.1234/a".into()))
+    );
+    assert_eq!(b.coverage.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeated_reverse_row_cannot_win_by_arriving_before_a_competing_declaration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let repeated=br#"{"status":"ok","message-type":"work-list","message":{"total-results":2,"items":[{"DOI":"10.1234/d","type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/a"},{"id-type":"doi","id":"10.1234/b"}]}}]}}"#;
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[
+            (200, HIT),
+            (200, FIRST_PAGE),
+            (200, repeated),
+            (200, OA_EMPTY),
+        ],
+    )
+    .await;
+    assert_eq!(done.attempts[1].status, LookupStatus::Partial);
+    assert!(lib.get("10.1234/a").unwrap().preprints.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn declared_final_doi_confirmed_while_refreshing_still_updates_that_record_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let Admission::Created(p) = lib.admit(draft()).unwrap() else {
+        panic!()
+    };
+    let (client, mut wire) = controlled(tmp.path());
+    let mode = Mode::Refresh(Refresh {
+        doi: vec!["10.1234/b".into()],
+        ..Default::default()
+    });
+    let (done, ()) = tokio::join!(
+        lib.execute_completion(p.paper_id, mode, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            let article = Publication {
+                doi: Some("10.1234/b"),
+                title: Some("Article"),
+                metadata: Metadata {
+                    publication_type: Some(PublicationType::Journal),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            assert!(matches!(
+                lib.admit(article).unwrap(),
+                Admission::Promoted { .. }
+            ));
+            reply.send(Ok(response(200,br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/b","type":"journal-article","abstract":"Published abstract"}}"#))).unwrap();
+            let (_, reply) = wire.recv().await.unwrap();
+            reply.send(Ok(response(200, OA_EMPTY))).unwrap();
+        }
+    );
+    assert_eq!(done.unwrap().state, State::Completed);
+    let current = lib.get("10.1234/a").unwrap();
+    assert_eq!(
+        current.bibliography.abstract_text.as_ref().unwrap().value,
+        "Published abstract"
+    );
+    assert!(current.preprints[0].bibliography.abstract_text.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_reverse_refresh_keeps_reliable_coverage_and_a_verifiable_first_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(200, HIT), (200, REVERSE_EMPTY), (200, OA_EMPTY)],
+    )
+    .await;
+    assert_eq!(done.state, State::Completed);
+    let old = lib.get("10.1234/a").unwrap().bibliography.coverage;
+    let mode = Mode::Refresh(Refresh {
+        reverse: vec!["10.1234/a".into()],
+        ..Default::default()
+    });
+    let (done, requests) = probe(
+        &lib,
+        paper,
+        mode,
+        &[
+            (200, FIRST_PAGE),
+            (503, b"busy"),
+            (503, b"busy"),
+            (503, b"busy"),
+            (403, b""),
+            (403, b""),
+        ],
+    )
+    .await;
+    assert_eq!(requests.len(), 6);
+    assert_eq!(done.attempts[0].status, LookupStatus::Partial);
+    assert_eq!(done.state, State::Partial);
+    let current = lib.get("10.1234/a").unwrap();
+    assert_eq!(current.bibliography.coverage, old);
+    assert_eq!(current.preprints.len(), 1);
+    assert!(current.preprints[0].bibliography.coverage.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn selected_refresh_follows_new_targets_but_leaves_unrelated_old_gaps_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let mode = Mode::Refresh(Refresh {
+        doi: vec!["10.1234/a".into()],
+        ..Default::default()
+    });
+    let (done, requests) = probe(&lib, paper, mode, &[(200, HIT), (200, REVERSE_EMPTY)]).await;
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(done.attempts[1].target.purpose, "reverse");
+    let (next, _) = probe(&lib, paper, Mode::Complete, &[(200, OA_EMPTY)]).await;
+    assert_eq!(next.attempts.len(), 1);
+    assert_eq!(next.attempts[0].target.provider, "openalex");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_native_preprint_identity_is_not_a_crossref_doi_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let article=br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/a","type":"journal-article","title":["A"],"relation":{"has-preprint":[{"id-type":"doi","id":"10.48550/arXiv.2301.01001"}]}}}"#;
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(200, article), (200, REVERSE_EMPTY), (200, OA_EMPTY)],
+    )
+    .await;
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(
+        lib.get("10.1234/a").unwrap().bibliography.has_preprints[0].value,
+        Identifier::Arxiv("2301.01001".into())
+    );
+    let doi = "10.48550/arxiv.2301.01001";
+    assert_eq!(
+        lib.get("10.1234/a").unwrap().bibliography.relations[0]
+            .value
+            .target,
+        doi
+    );
+    assert!(lib.lookup(doi).unwrap().is_none());
+    lib.admit(Publication {
+        title: Some("Draft"),
+        doi: Some(doi),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(lib.get("arxiv:2301.01001").unwrap().paper_id, paper);
+    assert_eq!(lib.get(doi).unwrap().paper_id, paper);
+    let (next, _) = probe(&lib, paper, Mode::Complete, &[(200, OA_EMPTY)]).await;
+    assert_eq!(next.attempts.len(), 1);
+    assert_eq!(next.attempts[0].target.provider, "openalex");
+    assert_eq!(
+        next.attempts[0].target.key,
+        LookupTarget::Direct(Identifier::Doi(doi.into()))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn local_completion_failure_retains_the_prior_attempt_and_the_failed_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, ()) = tokio::join!(
+        lib.execute_completion(paper, Mode::Complete, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply
+                .send(Ok(response(404, b"Resource not found.")))
+                .unwrap();
+            let (_, reply) = wire.recv().await.unwrap();
+            Connection::open(&lib.path)
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER reject_revision BEFORE UPDATE ON papers
+                 BEGIN SELECT RAISE(ABORT,'rejected revision'); END;",
+                )
+                .unwrap();
+            reply.send(Ok(response(200, OA_EMPTY))).unwrap();
+        }
+    );
+    assert!(done.is_err());
+    let status = Library::in_app_dir(tmp.path())
+        .completion_history(paper, Default::default())
+        .unwrap()
+        .remove(0);
+    assert_eq!(status.state, State::Partial);
+    assert_eq!(status.attempts.len(), 1);
+    assert_eq!(status.attempts[0].target.provider, "crossref");
+    assert_eq!(status.current.unwrap().provider, "openalex");
+    assert!(
+        serde_json::to_value(status.execution_problem).unwrap()["local_failure"]
+            .as_str()
+            .unwrap()
+            .contains("rejected revision")
+    );
+    assert!(status.finished_at_ms.is_some());
+}

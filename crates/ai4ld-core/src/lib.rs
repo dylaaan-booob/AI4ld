@@ -3,6 +3,7 @@ mod create;
 mod git;
 mod index;
 pub mod library;
+pub mod provider;
 mod register;
 pub mod run;
 mod storage;
@@ -26,6 +27,10 @@ pub struct Error {
     pub cause: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_id: Option<Box<uuid::Uuid>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion_id: Option<Box<uuid::Uuid>>,
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -43,6 +48,13 @@ pub enum ErrorKind {
     IndexUpdateFailed,
     LibraryStore,
     PaperNotFound,
+    SearchSessionNotFound,
+    SearchInterrupted,
+    SearchFailed,
+    SearchNotFound,
+    CompletionNotFound,
+    CompletionInterrupted,
+    InvalidQuery,
     InvalidNoteBase,
     UnresolvedNoteConflict,
     NoteMergeFailed,
@@ -81,6 +93,8 @@ impl Error {
             path: Some(path.to_owned()),
             cause: None,
             run_id: None,
+            completion_id: None,
+            search_id: None,
         }
     }
 

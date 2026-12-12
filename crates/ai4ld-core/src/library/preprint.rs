@@ -25,7 +25,7 @@ pub struct Preprint {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "super::Bibliography::is_empty")]
     pub bibliography: Box<super::Bibliography>,
-    pub family: Identifier,
+    pub primary_identity: Identifier,
     pub direct_identifiers: Vec<Identifier>,
     pub revisions: Vec<Revision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -50,8 +50,8 @@ pub(super) fn is_ppr(id: &Identifier) -> bool {
 }
 
 fn europe_pmc(key: &str, versions: &[PprVersion<'_>]) -> Option<Preprint> {
-    let family = normalize_europe_pmc(key).filter(is_ppr)?;
-    let mut evidence = Preprint::new(family, None);
+    let record = normalize_europe_pmc(key).filter(is_ppr)?;
+    let mut evidence = Preprint::new(record, None);
     for version in versions {
         let Some(record) = normalize_europe_pmc(version.key).filter(is_ppr) else {
             continue;
@@ -91,9 +91,20 @@ impl Publication<'_> {
                 .doi
                 .and_then(normalize_doi)
                 .and_then(|doi| datacite(&doi))
-                .or_else(|| europe_pmc(self.europe_pmc?, &[]))?,
+                .or_else(|| europe_pmc(self.europe_pmc?, &[]))
+                .or_else(|| {
+                    if self.metadata.publication_type != Some(super::PublicationType::Preprint) {
+                        return None;
+                    }
+                    let id = self
+                        .doi
+                        .and_then(normalize_doi)
+                        .or_else(|| self.other_identifiers().next())?;
+                    Some(Preprint::new(id, None))
+                })?,
         };
-        if (matches!(self.preprint, Some(NativePreprint::Arxiv(_))) || is_ppr(&evidence.family))
+        if (matches!(self.preprint, Some(NativePreprint::Arxiv(_)))
+            || is_ppr(&evidence.primary_identity))
             && let Some(doi) = self.doi.and_then(normalize_doi)
         {
             if let Some(arxiv) = datacite(&doi) {
@@ -104,20 +115,26 @@ impl Publication<'_> {
             }
         }
         extend(&mut evidence.direct_identifiers, self.other_identifiers());
-        extend(
-            &mut evidence.published_dois,
-            self.published_target(&evidence.direct_identifiers),
-        );
+        evidence.published_dois = self.published_targets(&evidence.direct_identifiers);
         Some(evidence)
     }
 
-    pub(super) fn published_target(self, ids: &[Identifier]) -> Option<Identifier> {
-        let doi = normalize_doi(self.published_doi?)?;
-        (datacite(&doi).is_none() && !ids.contains(&doi)).then_some(doi)
+    pub(super) fn published_targets(self, ids: &[Identifier]) -> Vec<Identifier> {
+        let mut targets = vec![];
+        for doi in self
+            .published_dois
+            .iter()
+            .filter_map(|key| normalize_doi(key))
+        {
+            if datacite(&doi).is_none() && !ids.contains(&doi) && !targets.contains(&doi) {
+                targets.push(doi);
+            }
+        }
+        targets
     }
 }
 
-fn datacite(doi: &Identifier) -> Option<Preprint> {
+pub(super) fn datacite(doi: &Identifier) -> Option<Preprint> {
     let Identifier::Doi(value) = doi else {
         return None;
     };
@@ -130,7 +147,7 @@ fn datacite(doi: &Identifier) -> Option<Preprint> {
         }
     }
     let mut evidence = arxiv(&suffix)?;
-    let Identifier::Arxiv(id) = &evidence.family else {
+    let Identifier::Arxiv(id) = &evidence.primary_identity else {
         return None;
     };
     evidence.direct_identifiers.push(Identifier::Doi(
@@ -141,7 +158,7 @@ fn datacite(doi: &Identifier) -> Option<Preprint> {
 
 pub(super) fn lookup_doi(key: &str) -> Option<Identifier> {
     let doi = normalize_doi(key)?;
-    Some(datacite(&doi).map_or(doi, |p| p.family))
+    Some(datacite(&doi).map_or(doi, |p| p.primary_identity))
 }
 
 pub(super) fn arxiv(raw: &str) -> Option<Preprint> {
@@ -196,34 +213,34 @@ pub(super) fn rxiv(
 }
 
 impl Preprint {
-    fn new(family: Identifier, version: Option<String>) -> Self {
+    fn new(primary_identity: Identifier, version: Option<String>) -> Self {
         Self {
             title: None,
             bibliography: Box::default(),
-            direct_identifiers: vec![family.clone()],
+            direct_identifiers: vec![primary_identity.clone()],
             revisions: version
                 .map(|version| Revision {
-                    record: family.clone(),
+                    record: primary_identity.clone(),
                     version,
                 })
                 .into_iter()
                 .collect(),
             published_dois: vec![],
             arxiv_claims: vec![],
-            family,
+            primary_identity,
         }
     }
 
     pub(super) fn save(&self, db: &Connection, id: Uuid) -> rusqlite::Result<()> {
         for target in &self.published_dois {
-            db.execute("INSERT OR IGNORE INTO version_targets(target,paper_id,source,toward_preprint) VALUES (?1,?2,?3,0)", params![target,id,self.family])?;
+            db.execute("INSERT OR IGNORE INTO version_targets(target,paper_id,source,toward_preprint) VALUES (?1,?2,?3,0)", params![target,id,self.primary_identity])?;
         }
         let evidence = serde_json::to_string(self)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         db.execute(
-            "INSERT INTO preprints (paper_id,family,evidence) VALUES (?1,?2,?3)
-            ON CONFLICT(paper_id,family) DO UPDATE SET evidence=excluded.evidence",
-            params![id, self.family, evidence],
+            "INSERT INTO preprints (paper_id,primary_identity,evidence) VALUES (?1,?2,?3)
+            ON CONFLICT(paper_id,primary_identity) DO UPDATE SET evidence=excluded.evidence",
+            params![id, self.primary_identity, evidence],
         )?;
         Ok(())
     }
@@ -249,7 +266,6 @@ pub(super) fn supplement(
     ids: &[Identifier],
     record: Publication<'_>,
 ) -> rusqlite::Result<bool> {
-    let archived = !paper.is_preprint();
     let incoming = record.preprint_evidence();
     let saved = paper
         .preprints
@@ -262,38 +278,46 @@ pub(super) fn supplement(
                 | extend(&mut saved.arxiv_claims, incoming.arxiv_claims)
                 | extend(&mut saved.published_dois, incoming.published_dois);
         } else {
-            changed |= extend(&mut saved.published_dois, record.published_target(ids));
+            changed |= extend(&mut saved.published_dois, record.published_targets(ids));
         }
         (saved, changed)
     } else {
-        let mut family = incoming.expect("new native family");
-        if !archived {
-            extend(
-                &mut family.direct_identifiers,
-                paper.direct_identifiers.iter().cloned(),
-            );
+        let mut draft = incoming.expect("new preprint record");
+        // A direct hit on an untyped record confirms its stage without
+        // changing its primary identity or losing earlier observations.
+        if ids.iter().any(|id| paper.direct_identifiers.contains(id)) {
+            draft.primary_identity = paper.primary_identity.clone();
+            draft.title = Some(paper.title.clone());
+            draft.bibliography = std::mem::take(&mut paper.bibliography);
+            draft.direct_identifiers = paper.direct_identifiers.clone();
+            extend(&mut draft.direct_identifiers, ids.iter().cloned());
+            db.execute(
+                "DELETE FROM bibliographies WHERE paper_id=?1 AND version=?2",
+                params![paper.paper_id, paper.primary_identity],
+            )?;
         }
-        (paper.preprints.push_mut(family), true)
+        (paper.preprints.push_mut(draft), true)
     };
-    if archived {
-        if saved.title.is_none() {
-            saved.title = record
-                .title
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            changed |= saved.title.is_some();
-        }
-        let before = saved.bibliography.clone();
-        saved.bibliography.merge(
-            saved.title.as_deref().unwrap_or_default(),
-            &saved.family,
-            record,
-        );
-        changed |= saved.bibliography != before;
+    if saved.title.is_none() {
+        saved.title = record
+            .title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        changed |= saved.title.is_some();
     }
+    let before = saved.bibliography.clone();
+    saved.bibliography.merge(
+        saved.title.as_deref().unwrap_or_default(),
+        &saved.primary_identity,
+        record,
+    );
+    changed |= saved.bibliography != before;
     if changed {
         saved.save(db, paper.paper_id)?;
+        if paper.primary_identity == saved.primary_identity {
+            paper.bibliography = saved.bibliography.clone();
+        }
     }
     Ok(changed)
 }

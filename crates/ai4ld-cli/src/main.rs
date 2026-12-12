@@ -1,5 +1,7 @@
 mod note;
+mod provider;
 mod run;
+mod search;
 
 use ai4ld_core as core;
 use clap::{Parser, Subcommand};
@@ -38,6 +40,12 @@ enum Commands {
     /// 访问本机跨项目共享的文献库
     #[command(subcommand)]
     Library(Library),
+    /// 检索文献与管理调查
+    #[command(subcommand)]
+    Search(search::Search),
+    /// 查询和控制独立执行的文献补全
+    #[command(subcommand)]
+    Completion(Completion),
     /// 独立托管本地程序并查询结果
     #[command(subcommand)]
     Run(run::Run),
@@ -47,14 +55,56 @@ enum Commands {
 }
 
 #[derive(Subcommand)]
+enum Completion {
+    /// 请求取消独立补全，最终结局通过 wait 或 status 查询
+    Cancel { completion_id: uuid::Uuid },
+    /// 按提交顺序读取指定 UUID 的补全记录
+    History {
+        paper_id: uuid::Uuid,
+        #[command(flatten)]
+        page: search::Pagination,
+    },
+    /// 读取补全交付状态、目标进度与执行结局
+    Status { completion_id: uuid::Uuid },
+    /// 等待补全结算，中断等待不取消执行
+    Wait { completion_id: uuid::Uuid },
+}
+
+#[derive(Subcommand)]
 enum Library {
+    /// 查证当前缺少可靠覆盖的目标，默认在接管后返回
+    Complete {
+        paper_id: uuid::Uuid,
+        /// 同次等待补全结局
+        #[arg(long)]
+        wait: bool,
+    },
+    /// 强制刷新全部或指定目标，包括已有可靠覆盖的目标
+    Refresh {
+        paper_id: uuid::Uuid,
+        /// 用 Crossref 精查指定 DOI
+        #[arg(long,num_args=1..)]
+        doi: Vec<String>,
+        /// 用 Crossref 反查指定正式 DOI 的预印本
+        #[arg(long,num_args=1..,value_name="DOI")]
+        reverse: Vec<String>,
+        /// 用 OpenAlex 按 DOI 查 Work
+        #[arg(long,num_args=1..,value_name="DOI")]
+        openalex_doi: Vec<String>,
+        /// 精查已关联的 OpenAlex Work
+        #[arg(long,num_args=1..)]
+        work_id: Vec<String>,
+        /// 同次等待补全结局
+        #[arg(long)]
+        wait: bool,
+    },
     /// 列出文献 UUID、题名和主要身份
     List,
-    /// 按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
+    /// 按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
     Show {
         /// 文献 UUID 或直接标识，PMLR 可用完整文章键或出版方文章链接
         key: String,
-        /// 包含摘要及其来源
+        /// 包含当前书目与各条预印本记录的摘要及其来源
         #[arg(long = "abstract")]
         include_abstract: bool,
     },
@@ -123,7 +173,28 @@ enum Worktree {
 }
 
 #[derive(Subcommand)]
+enum Sources {
+    /// 读取期刊和会议的关注来源
+    Show,
+    /// 替换指定的列表，选项后不提供值表示清空该列表
+    Set {
+        /// 期刊的 ISSN 或 eISSN
+        #[arg(long,num_args=0..,required_unless_present="conference")]
+        issn: Option<Vec<String>>,
+        /// 会议的 OpenAlex Source ID
+        #[arg(long,num_args=0..)]
+        conference: Option<Vec<String>>,
+    },
+}
+
+#[derive(Subcommand)]
 enum Config {
+    /// 管理文献检索的关注来源
+    #[command(subcommand)]
+    Sources(Sources),
+    /// 管理全局文献数据提供方的访问配置
+    #[command(subcommand)]
+    Provider(provider::Provider),
     /// 读取当前生效的配置
     Get { key: ConfigKey },
     /// 设置默认科研目录，按需创建目录并返回实际路径
@@ -147,7 +218,21 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         };
     }
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        // clap normally echoes rejected arguments, including misplaced credentials.
+        if error.use_stderr()
+            && std::env::args_os()
+                .skip_while(|arg| arg != "config")
+                .any(|arg| arg == "provider")
+        {
+            clap::Error::raw(
+                error.kind(),
+                "请参阅 ai4ld config provider --help，配置值只能从标准输入读取。\n",
+            )
+            .exit();
+        }
+        error.exit();
+    });
     match cli.command {
         Commands::Library(command) => {
             let directory = match core::resolve_directory(&cli.directory) {
@@ -156,6 +241,30 @@ fn main() -> ExitCode {
             };
             let library = core::library::Library::local();
             match command {
+                Library::Complete { paper_id, wait } => print_value(library.and_then(|_| {
+                    core::run::complete(paper_id, core::library::completion::Mode::Complete, wait)
+                })),
+                Library::Refresh {
+                    paper_id,
+                    doi,
+                    reverse,
+                    openalex_doi,
+                    work_id,
+                    wait,
+                } => print_value(library.and_then(|_| {
+                    core::run::complete(
+                        paper_id,
+                        core::library::completion::Mode::Refresh(
+                            core::library::completion::Refresh {
+                                doi,
+                                reverse,
+                                openalex_doi,
+                                work_id,
+                            },
+                        ),
+                        wait,
+                    )
+                })),
                 Library::List => print_value(library.and_then(|lib| lib.list())),
                 Library::Show {
                     key,
@@ -186,6 +295,25 @@ fn main() -> ExitCode {
                 })),
             }
         }
+        Commands::Completion(command) => {
+            let lib = core::resolve_directory(&cli.directory)
+                .and_then(|_| core::library::Library::local());
+            match command {
+                Completion::History { paper_id, page } => {
+                    print_value(lib.and_then(|lib| lib.completion_history(paper_id, page.into())))
+                }
+                Completion::Cancel { completion_id } => {
+                    print_value(lib.and_then(|_| core::run::cancel_completion(completion_id)))
+                }
+                Completion::Status { completion_id } => {
+                    print_value(lib.and_then(|lib| lib.completion_status(completion_id)))
+                }
+                Completion::Wait { completion_id } => {
+                    print_value(lib.and_then(|_| core::run::wait_completion(completion_id)))
+                }
+            }
+        }
+        Commands::Search(command) => command.execute(&cli.directory),
         Commands::Run(command) => command.execute(&cli.directory),
         Commands::Project(Project::Register {
             dir,
@@ -204,25 +332,30 @@ fn main() -> ExitCode {
             print_result(core::unregister_project(&cli.directory))
         }
         Commands::Config(config) => {
-            let result =
-                core::resolve_directory(&cli.directory).and_then(|directory| match config {
-                    Config::Get {
-                        key: ConfigKey::ResearchDir,
-                    } => core::research_dir().map(|dir| dir.path),
-                    Config::Set {
-                        key: ConfigKey::ResearchDir,
-                        dir,
-                    } => core::set_research_dir(&directory, &dir),
-                });
+            let directory = match core::resolve_directory(&cli.directory) {
+                Ok(path) => path,
+                Err(error) => return print_error(&error),
+            };
+            let result = match config {
+                Config::Sources(Sources::Show) => return print_value(core::sources()),
+                Config::Sources(Sources::Set { issn, conference }) => {
+                    return print_value(core::set_sources(issn, conference));
+                }
+                Config::Provider(command) => return print_value(command.execute()),
+                Config::Get {
+                    key: ConfigKey::ResearchDir,
+                } => core::research_dir().map(|dir| dir.path),
+                Config::Set {
+                    key: ConfigKey::ResearchDir,
+                    dir,
+                } => core::set_research_dir(&directory, &dir),
+            };
             match result {
                 Ok(path) => {
                     println!("{}", path.display());
                     ExitCode::SUCCESS
                 }
-                Err(err) => {
-                    diagnose("error", &err);
-                    failure_status(&err.kind)
-                }
+                Err(err) => print_error(&err),
             }
         }
         Commands::Project(Project::Create { name }) => print_result(
@@ -284,6 +417,10 @@ fn failure_status(kind: &core::ErrorKind) -> ExitCode {
 }
 
 fn diagnose(level: &str, error: &core::Error) {
+    eprintln!("{}", diagnostic(level, error));
+}
+
+fn diagnostic(level: &str, error: &core::Error) -> serde_json::Value {
     use core::ErrorKind::*;
     let code = match error.kind {
         ResearchDirRegistration => "research_dir_registration",
@@ -302,6 +439,13 @@ fn diagnose(level: &str, error: &core::Error) {
         IndexReadFailed => "index_read_failed",
         IndexUpdateFailed => "index_update_failed",
         LibraryStore => "library_store_error",
+        SearchInterrupted => "search_interrupted",
+        SearchFailed => "search_failed",
+        CompletionInterrupted => "completion_interrupted",
+        CompletionNotFound => "completion_not_found",
+        SearchNotFound => "search_not_found",
+        InvalidQuery => "invalid_query",
+        SearchSessionNotFound => "search_session_not_found",
         PaperNotFound => "paper_not_found",
         InvalidNoteBase => "invalid_note_base",
         UnresolvedNoteConflict => "unresolved_note_conflict",
@@ -337,7 +481,13 @@ fn diagnose(level: &str, error: &core::Error) {
     if let Some(id) = &error.run_id {
         diagnostic["run_id"] = id.as_str().into();
     }
-    eprintln!("{diagnostic}");
+    if let Some(id) = &error.completion_id {
+        diagnostic["completion_id"] = id.to_string().into();
+    }
+    if let Some(id) = &error.search_id {
+        diagnostic["search_id"] = id.to_string().into();
+    }
+    diagnostic
 }
 
 #[cfg(test)]

@@ -16,6 +16,26 @@ ai4ld config set research-dir "$HOME/科研 项目/文献"
 
 即使显式选择 `~/Research`，也会保存该选择。显式目录后来失效时，查询仍返回已保存的路径，可以再次设置来重建目录。配置读取、解析或保存失败时报 `config_error`，保留原配置和已建立的目录。
 
+## Provider 访问配置
+
+从任意有效目录运行以下命令。设置对本机当前用户的所有调查和补全生效。正在运行的执行服务为每次新请求读取当前配置，已发出的请求和它的重试沿用原访问条件。
+
+每次建立连接最多等待 10 秒。连接超时按网络故障处理，最多重试两次。连接建立后，读取响应不受这 10 秒限制。各次尝试共用原有的 60 秒执行预算，更早的显式截止时间和取消仍然生效。
+
+```sh
+ai4ld config provider show
+ai4ld config provider set openalex-key < "$HOME/private/openalex-key"
+ai4ld config provider set crossref-mailto < "$HOME/private/crossref-mailto"
+ai4ld config provider clear openalex-key
+```
+
+示例中的输入文件由用户自行保管。也可以从密码管理器通过管道提供一行值，避免把密钥写入命令或 shell 历史。命令拒绝终端直接输入、空值和多行输入。重复设置会替换对应值，清除用 `clear`。成功时返回整组配置的当前状态，例如 `{"openalex_key":true,"crossref_key":false,"crossref_mailto":"researcher@example.org"}`。两个密钥字段仅表示是否已设置，不能证明服务接受密钥。
+
+- [OpenAlex](https://help.openalex.org/api/authentication/) 的 `openalex-key` 通过 Authorization 请求头发送。未设置时可用基础查询，游标的后续页需要密钥。
+- [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication/) 默认使用 Public 池。配置 `crossref-mailto` 后向服务传递联系邮箱，使用 Polite 池。Metadata Plus 用户可设置 `crossref-key`，密钥通过专用请求头发送，优先于邮箱。清除密钥后恢复已配置的邮箱或匿名访问。
+
+访问配置与普通配置分开保存。应用目录下的 `private/` 仅限本人访问（0700），其中的 `providers.json` 仅限本人读写（0600）。文件依靠操作系统权限保护，内容未加密。同一账户下的其他程序也能读取，请勿共享该文件。目录或文件权限过宽、内容无法解析或写入失败时返回 `config_error`。应用保留有效的服务冷却时间，重启执行服务不会提前恢复请求。
+
 ## 从任一工作树定位
 
 假设一个已注册的科研项目有主工作树 `~/Research/概率/main`，以及在其他位置由 Git 创建的关联工作树 `~/proof`。从任一工作树根目录或其中的子目录执行以下命令。
@@ -98,6 +118,174 @@ ai4ld -C "$HOME/proof/计算" project unregister
 
 命令依次移除共享配置中的 `ai4ld.worktreeRoot`、`ai4ld.name` 和索引记录，保留其他配置、文件、暂存状态、分支、工作树及历史。位置配置缺失和笔记冲突不影响解除注册。身份移除后若索引清理失败，命令仍成功并报告 `index_update_failed`，下次列举时可清理失效记录。
 
+## 管理文献调查
+
+在任意有效目录创建 Search Session，无需注册项目。可以用 `--context` 记录简短的研究背景。
+
+```sh
+ai4ld search session create --context '低标注率下的分类风险估计'
+```
+
+创建后返回调查 UUID 和研究背景。省略背景时 `context` 为 `null`。
+
+```json
+{"session_id":"3795fad7-3b1f-44ab-a55e-14d2c1c7c788","context":"低标注率下的分类风险估计"}
+```
+
+调查保存在本机的 `~/Library/Application Support/AI4ld/library.sqlite`。关闭终端、移除工作树或解除项目注册后，仍可以列举调查，再按 UUID 读取。列表按创建顺序从新到旧排列，空列表返回 `[]`。本地读取无需启动执行服务。
+
+```sh
+ai4ld -C "$HOME" search session list
+ai4ld search session show 3795fad7-3b1f-44ab-a55e-14d2c1c7c788
+```
+
+如需整体清理一次调查，运行 `ai4ld search session delete <SESSION_ID>`。成功时返回 `session_id` 和 `"status":"deleted"`，保留其他调查、共享文献、笔记和科研文件。读取或删除不存在的调查时报告 `search_session_not_found` 并退出 1。UUID 格式无效时退出 2。
+
+## 关注来源与 OpenAlex Keyword
+
+```sh
+ai4ld config sources set --issn 0028-0836 1476-4687 --conference S183492911
+ai4ld config sources show
+ai4ld search keyword "$session_id" --provider openalex --scope journal --search 'climate OR biodiversity' --limit 30
+ai4ld search keyword "$session_id" --provider openalex --scope journal --issn 0036-8075 --from 2024-01-01 --to 2024-12-31 --sort publication_date:desc
+ai4ld search keyword "$session_id" --provider openalex --scope conference --source-id S183492911 --keyword-id machine-learning
+ai4ld search keyword "$session_id" --provider openalex --scope preprint --search-exact 'machin* AND learning' --limit 10
+```
+
+`config sources set` 只替换给出的列表。选项后不传值可清空对应列表。应用按输入顺序规范化标识并去重，校验 ISSN / eISSN 校验位和 OpenAlex Source ID 格式。配置不查询来源名录，请使用已核实的标识。名称不能代替标识。实际出版来源保存在书目中，收录和精查不会改变关注来源。
+
+| 范围 | 生效条件 |
+| --- | --- |
+| `journal` | 省略 `--issn` 使用配置，显式传入的列表完全替换默认列表。若列表为空，返回 `empty_scope: true`，不发请求。有范围但线上无结果时，可在已查组中看到 `total: 0`。只接受主位置为指定期刊、ISSN 相符且未标记为提交稿的记录。 |
+| `conference` | 用 `--source-id` 显式选择一个或多个已配置的会议，优先取合格主位置，再按位置顺序取首个合格会议位置，排除提交稿。一次命中最多产生一个候选，其他位置保留为发现线索。 |
+| `preprint` | 单独过滤并复核预印本类型。会议和预印本均不使用期刊列表。 |
+
+三类检索均使用 OpenAlex core 语料，排除附属内容。可省略文本只用过滤条件。按[原生检索规则](https://help.openalex.org/api/searching/)，`--search` 使用词干处理，`--search-exact` 保留词形并支持 `machin*` 和 `wom?n`，通配符前的单词片段至少三个字符。两者互斥，均可使用大写 AND、OR、NOT、括号和引号。日期上下界都含当日。已知标识用 `--keyword-id machine-learning`、`--topic-id T10283`、`--primary-topic-id T10283`，同一字段多值取并集，字段间取交集。
+
+[原生排序](https://help.openalex.org/api/sorting/)可用逗号组合，如 `--sort publication_year:desc,cited_by_count:desc`，显式字段省略方向为升序。支持字段依据 [Works 属性表](https://api.openalex.org/properties/works) 的 sort 能力，`created_date` 和 `updated_date` 需要相应权限。文本检索省略排序时默认按相关度降序，`relevance_score` 需要文本条件。相关度跨页可能重复或遗漏，`relevance_paging_risk` 提醒即使计数相符也无法保证覆盖所有命中。
+
+默认同步，`--background` 可交由服务继续执行。`search show` 分开保存请求 `query` 和提交时的 `effective_scope`，修改配置不会改写历史。按[单字段 OR 上限](https://help.openalex.org/api/filtering/)及编码后请求长度拆分，在来源顺序内逐组读取，组内保留原生顺序。各组 `filter`、`total`、`retrieved` 分别表示原生条件、已知上游总数和原始取得量，未查组 `observed_at` 为 0、`total` 为 null。不同组可重叠，不能相加推算全局总数。
+
+`search keyword --limit N` 限制跨页、跨组取得的原始行数，重复和范围复核未通过的行都占用名额。前组可能用完全部名额，后组完全未查。`limited: true` 表示由此提前停止，结果不保证是全范围排序的前 N 篇。`search results --limit` 只调节显示页长。省略取得量会继续[游标分页](https://help.openalex.org/api/paging/)，续页需要 Key。若遇访问限制、超时、游标无进展、总数变化或取消，可在 `groups[].problems` 查看原因。已保存的页仍可查阅。
+
+## 精查与接续调查
+
+`ai4ld search guide` 在本地列出可用查询、必填参数、范围与限制。以下示例使用同一调查的 UUID。每次 `exact` 都向执行服务提交新的检索，默认同步等待，即使该 DOI 在以前的检索中已经命中。等价的在途请求可以共用一次网络访问。
+
+```sh
+ai4ld search guide
+ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373
+ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373 10.1038/nature14539
+ai4ld search exact "$session_id" --provider openalex --work-id W2146292423 W2741809807
+ai4ld search exact "$session_id" --provider openalex --doi 10.48550/arxiv.1102.1523
+ai4ld search exact "$session_id" --provider openalex --work-id W2146292423 --doi 10.1109/mcse.2011.37
+ai4ld search history "$session_id"
+ai4ld search show "$search_id"
+```
+
+Crossref Exact 将输入中的 DOI 规范化并按首次出现顺序去重。任一 DOI 无效时整条查询在联网前报 `invalid_query`。精查不限制出版来源。执行服务按请求大小和原生过滤能力分组，依次读完各组，核对每条记录本身的 DOI。返回顺序可以与输入顺序不同。
+
+OpenAlex Exact 至少需要一个 Work ID 或 DOI。可同时使用两种标识，先查 Work ID，再查 DOI。Work ID 接受 `W` 加数字或 `https://openalex.org/W…`，忽略大小写。各类标识分别按首次出现顺序规范化并去重，查询不限制出版来源。[列表过滤](https://help.openalex.org/api/filtering/)按原生 OR 数量和编码后的请求长度分组，含过滤分隔符的 DOI 单独查询。续页需要 OpenAlex Key。返回的 Work ID 和顶层 DOI 分别与相应目标核对。
+
+[OpenAlex 的 DOI 过滤](https://help.openalex.org/data/works/dois/)也能匹配其他位置。以 W2146292423 为例，顶层是期刊 DOI，arXiv DOI 只在提交稿位置命中。仅有这种关联时，目标显示 `partial`，`location_matches` 列出 Work ID 与原位置下标，分组记录 `location_only`。同一行命中多个目标时优先展示直接命中的记录。仅有关联或返回有缺口时保留证据，不记完整覆盖。完整直接命中的响应可覆盖该 Work，按 DOI 查得时还覆盖实际核实的 DOI。
+
+用 `search result` 或 `search candidate` 查看 `evidence`。提供方记录号在 `source.record_id`，`discovery.openalex` 保留顶层 DOI、主位置与所选位置下标、各位置的标识、版本及来源。Work ID、Work 级 PMID 和 PMCID 仅作线索。缺少自身 DOI 的会议记录不能凭托管链接确认 PMLR 身份。`discovery.locations` 按原位置下标区分落地页与 PDF，`target` 为空时不能确定链接归属。预印本入口不能用作正式版 PDF。检索不下载材料。字段缺口见 `discovery.gaps`，不完整作者保留在 `partial_authors`。OpenAlex 日期按提供的精度保存，不证明首次公开。
+
+同步命令返回一次检索的概要。用 `search_id` 读取 `show` 中的原始 `query`、各组生效的 `targets`、已知上游总数 `total`、实际取得量 `retrieved` 和限制 `problems`。目标的 `empty` 状态表示已确认无结果。未完成的分页不能证明未命中。时间为 Unix 毫秒。计数按整次检索累计。
+
+| 字段 | 含义 |
+|---|---|
+| `retrieved` | 各组实际取得的原始行数，包含异常行 |
+| `valid` | 通过目标核对并保留书目证据的行数 |
+| `confirmed` | 有可靠身份且未发现归属冲突的行数 |
+| `matched_papers` | 命中已有文献的不同 UUID 数 |
+| `distinct_candidates` | 本次结果涉及的不同候选数 |
+| `new_candidates` | 在这次检索中首次发现的候选数 |
+
+`completed` 包括查无结果。已取得可用结果但仍有局限时返回 `partial`，退出 0 并在 stderr 给出警告。全部失败或收到 Ctrl-C 后取消时，命令退出 1，stdout 为空，诊断提供 `search_id`。执行服务按页提交，取消保留已提交的结果。可在另一目录通过 `history` 和 `show` 核查 `running`、`failed`、`cancelled` 或其他已保存状态。读取失败结局本身可以成功。
+
+检索或补全接管后发生本地存储故障时，若仍能更新执行记录，`execution_problem.local_failure` 给出原因，进度以已提交结果为准。如果连执行记录也无法写入，恢复访问后只能按最后一次提交和执行器是否仍在判断，可能显示 `executor_lost`。
+
+```sh
+ai4ld search results "$search_id" --offset 0 --limit 20
+ai4ld search results "$search_id" --first
+ai4ld search result "$result_id" --abstract
+ai4ld search candidates "$session_id"
+ai4ld search candidate "$candidate_id" --abstract
+```
+
+- `results` 保留当时每次出现的顺序、候选和 Paper 归属。组、页和页内位置从 0 开始。附加 `--first` 只列出本次首次发现的候选所对应的首条结果。异常行可带 `problem`，没有合格证据时不建立候选。
+- `candidates` 按首次发现顺序列出调查的当前候选、决定、书目概要和当前匹配的 Paper。新候选为 `pending`。已有 Paper 可以按原 UUID 吸收合格证据，单纯发现不会创建 Paper。文献删除后历史仍保留当时的 UUID。
+- `result` 查看当次证据，`candidate` 查看当前候选和最近一次命中的证据。二者按需加 `--abstract` 读取摘要。历史、结果和候选列表默认跳过 0 条，返回至多 50 条。`--offset` 和 `--limit` 只控制本次展示，不影响联网取得量。
+
+这些读取均不唤起执行服务。整体删除调查会撤回该调查的在途检索，并清除其历史、关系和候选。其他调查、共享文献和笔记继续保留。
+
+### 逐项筛选候选文献
+
+```sh
+ai4ld search select "$session_id" "$first" "$second"
+ai4ld search exclude "$session_id" "$second"
+ai4ld search pending "$session_id" "$second"
+ai4ld search candidate "$first"
+```
+
+三条筛选命令都接受一个或多个候选 ID，按给定顺序处理。再次发现同一文献会保留这次调查的决定。其他调查独立筛选。排除或恢复待定只改变本调查的决定，已收录文献仍能从检索取得可靠增补。选入不修改项目或科研文件。
+
+可靠的直接身份或已核实的版本关系可归并候选。仅在归并时优先保留 `selected`，其次是 `excluded`、`pending`。之后可以通过任一原 ID 重新决定整篇文献的状态。同批重复操作只执行一次，回执的 `requested_ids` 列出不同的请求 ID，`candidate_id` 表示当前去向。用旧 ID 查看 `candidate` 时，`original_results` 给出该 ID 当时关联的结果 ID，可用 `search result` 复核各次证据。整篇文献的 `decisions` 保留决定时间、请求及当时的候选、结果和 Paper UUID。对选入记录，`paper_exists` 表示当时的文献是否仍在库中。
+
+`match_status` 表示当前匹配情况，取值为 `clues_only`、`unmatched`、`matched` 或 `conflict`。当前匹配的 UUID 见 `paper_id`。删除文献后，历史选入及旧引用仍指向原 UUID。读取和重新发现不会重建文献。再次明确选入时，按当前库中情况复用或新建，旧笔记和旧引用不会迁移。
+
+`select` 在提交每一项时重新核对候选和当前文献库。仅有 OpenAlex Work 线索时，由执行服务按需精查并核对出版位置。内部查证不增加检索历史，也不替代 PMLR 官方核验。新建文献须有可靠直接标识和可用题名。若一项包含多条合格预印本，按首次发现顺序收录，保留各自的书目。
+
+命令成功时返回 JSON 数组，即使部分候选未选入也退出 0。请逐项读取 `outcome`。
+
+- `created`、`reused`、`supplemented`、`promoted` 分别表示新建、复用、增补和晋升，均返回 `paper_id`。
+- `insufficient_evidence` 表示证据不足，`verification_unavailable` 表示无法通过执行服务查证，`verification_failed` 携带具体查证问题。`conflict` 提供冲突原因和各标识当前的归属。`not_found` 表示本调查没有这个候选。失败项保留原决定，不影响其他成功项。
+- `excluded` 和 `pending` 表示排除或恢复待定。调查不存在时整条命令失败，退出 1。
+
+批量筛选遇到本地存储故障时，命令退出 1，stdout 为空。stderr 保留此前的交付警告，错误诊断含 `session_id`。若在逐项处理期间失败，`failed_id` 标明失败的请求 ID，`settled` 列出此前已结算的回执。
+
+首次收录或后续选入、检索带来新增适用目标时，文献变更和补全责任同时保存。选入回执中的 `completion_id` 和 `delivery` 表示本次补全和交付情况，无新增责任时为空。若同批晋升归并前后分别产生了补全责任，后续交付列在同一回执的 `additional_deliveries` 中。接管成功后即可取得文献 UUID，无需等补全结束。交付受阻或无法确认时保留已收录结果并给出警告。检索概要的 `first_delivery_problem` 给出首项交付问题的补全 ID。用 `completion history "$paper_id"` 查看各次结局，必要时用 `library complete "$paper_id"` 接续。单纯重选和其他联网操作不会重放遗留任务。整体删除调查会停止后续筛选和在途查证，已经提交的文献、笔记和补全继续保留。
+
+### 沿 OpenAlex 引用链或相似性继续检索
+
+每次查询指定一个种子。用 `--work-id` 核对返回的 Work ID，或用 `--doi` 核对顶层 DOI。仅命中某个出版位置时不能确认种子。查询不受关注来源限制，支持 `--background`。种子核实、分批取证和重试都属于同一次检索。
+
+```sh
+ai4ld search citation "$session_id" --provider openalex --work-id W2741809807 --direction referenced-works
+ai4ld search citation "$session_id" --provider openalex --work-id W2741809807 --direction cites --limit 101
+ai4ld search citation "$session_id" --provider openalex --doi 10.7717/peerj.4375 --direction raw-references
+ai4ld search related "$session_id" --provider openalex --work-id W2741809807
+ai4ld search relations "$search_id" --offset 0 --limit 20
+```
+
+| 入口或方向 | `basis` | 端点含义 |
+|---|---|---|
+| `referenced-works` | `referenced_works` | 种子引用的 Work。列表达到 5,000 项或与声明数量不符时提示可能截断。 |
+| `cites` | `cites` | 引用种子的 Work。按 [Works 游标](https://help.openalex.org/api/paging/)翻页，续页需要 Key。总数取自该查询的 `meta.count`。 |
+| `raw-references` | `raw_references` | 种子的[原始参考条目](https://help.openalex.org/data/works/references/)。上游一次返回整份列表，逐项保留 `raw_reference_string`、`raw_doi` 与可空的 Work ID，不生成候选。 |
+| `related` | `related_works` | 最多十个[相关 Work](https://help.openalex.org/data/works/attributes/)，仅表示相似性。 |
+
+发起查询时的 `--limit` 限制原始关系数，默认不限。重复、缺少标识和未解析的条目都占用名额。整份返回的数组按原顺序截取后再解析，`limited: true` 表示仍有条目未取。原始条目的 DOI 可能不同于所链接 Work 的 DOI，多条原始记录也可能对应同一 Work。两种出向列表的下标不能直接对齐。
+
+用 `search relations` 分页读取已保存关系，`index` 从 0 起，`direction` 为 `outgoing`、`incoming` 或 `related`。有 `result_id` 时可用 `search result` 核查书目，`problem` 标出未解析原因或证据缺口。`search show` 的组内 `targets` 首项给出已核实的种子 Work ID，后续项记录分批查证的目标。只有关系事实时仍能复读，关系本身不会创建 Paper 或证明版本归属。
+
+### 在后台检索
+
+加上 `--background` 后，执行服务接管检索，命令返回含 `search_id` 的概要。关闭提交终端后仍可从任意有效目录接续。排队、Provider 冷却、重试和结算期间，服务会继续执行。
+
+```sh
+ai4ld search exact "$session_id" --provider crossref --doi 10.1038/nature12373 --background
+ai4ld search status "$search_id"
+ai4ld search wait "$search_id"
+```
+
+`delivery` 表示提交进度。`recorded` 表示查询已保存，`accepted` 表示服务已接管。若丢失回执，命令会核对持久记录。无法确认接管时，提交命令退出 1，诊断保留 `search_id`。可用 `status` 或 `history` 核查 `delivery: unconfirmed` 和 `execution_problem: handoff_failed`。
+
+`state` 表示执行进度或结局。接管后为 `running`。`wait` 等到检索结束，与 `status` 返回相同格式的概要。后台提交和读取均可成功退出，即使执行结局为 `failed` 或 `cancelled`。若执行器失联且没有最终结算，已取得记录时显示 `partial`，否则显示 `failed`。`execution_problem` 为 `executor_lost`，`finished_at_ms` 保留空值。可通过 `show` 和 `results` 查看已提交的页面。
+
+对 `wait` 按 Ctrl-C 只中断本次等待，退出 1 并报告 `search_interrupted`。要取消剩余检索，请运行 `ai4ld search cancel "$search_id"`。`accepted: true` 表示执行器已收到取消请求，最终结局以 `wait` 为准。已结束的检索返回 `accepted: false`。中断同步检索会请求取消本次检索。其他等待者和共享同一请求的其他检索仍可继续。
+
 ## 查询共享文献库
 
 本机所有项目共享同一份文献库，存放在 `~/Library/Application Support/AI4ld/library.sqlite`。研究者可在任意有效目录查询已收录的文献。相对的 `-C` 或 `--directory` 以进程当前目录为基准。查询无需项目索引、工作区笔记或执行服务。
@@ -122,14 +310,16 @@ ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 
 `source_name`、`issn` 和 `source_id` 表示实际出版来源。字段的 `source` 与题名的 `title_source` 记录证据提供方、来源记录号和观测时间（`observed_at`，Unix 毫秒）。引用数 `citation_counts` 按提供方分别保留较新观测，数值可以下降。`coverage` 只记录对具体目标和用途的可靠命中（`matched`）或确认无结果（`empty`）。缺少记录时不能推断查无结果。CLI 查询只读取本地证据。
 
+同一出版来源的多个 ISSN 见 `issns`。`discovery` 按观测保留提供方的原始类型、版本、参考条目、未能完整解析的作者和链接线索。`gaps` 标明不完整的字段。`locations` 中的 `field` 和从 0 开始的 `index` 标识原位置，`target` 和 `version` 标明指向的记录和已知版本。PDF 和落地页链接只表示发现线索，不能证明已取得正文。
+
 `show` 的 `timeline` 根据已保存的事件计算两个日期。没有合格证据的日期为 `null`。
 
 - `publication_date` 是当前版本的书目日期。正式版采用出版或书目来源日期，仅有在线发表日期时采用该日期。晋升后不沿用预印本日期。
-- `first_public` 是正式出版、在线发表和已确认预印本家族首次公开中最早的日期。普通来源日期、收稿、接收、会议举办、后续修订和未来日期均不能证明已公开。是否属于未来按本机当前日期判断。同一家族的后续修订明确早于声称的 v1 时，系统撤销该 v1 对首次公开日期的贡献并重新计算。先后不明时保留该证据。
+- `first_public` 是正式出版、在线发表和各条已确认预印本记录首次公开中最早的日期。普通来源日期、收稿、接收、会议举办、后续修订和未来日期均不能证明已公开。是否属于未来按本机当前日期判断。同一条预印本记录的后续修订明确早于声称的 v1 时，系统撤销该 v1 对首次公开日期的贡献并重新计算。先后不明时保留该证据。
 
 日期保留原精度。能确定先后时取较早者，范围重叠时取更精确者。例如 `{"day":[2026,6,7]}` 优先于 `{"year":2026}`，而 `{"month":[2026,4]}` 早于六月七日。
 
-`timeline.assessments` 逐条给出两个日期的判定。按 `version` 找到当前版本或对应的预印本家族，再用从 0 开始的 `index` 读取该版本的 `bibliography.dates`。其中 `source` 记录来源，`event` 保留原始日期、标签、精度及修订等限定。`selected` 表示采用，`replaced_by_native` 表示同版本原生出版或首次发布证据已替代该聚合日期，`contradicted_by_revision` 表示后续修订推翻了这条 v1 声明。同日的其他独立证据分别判断。
+`timeline.assessments` 逐条给出两个日期的判定。按 `version` 找到当前版本或对应的预印本记录，再用从 0 开始的 `index` 读取该版本的 `bibliography.dates`。其中 `source` 记录来源，`event` 保留原始日期、标签、精度及修订等限定。`selected` 表示采用，`replaced_by_native` 表示同版本原生出版或首次发布证据已替代该聚合日期，`contradicted_by_revision` 表示后续修订推翻了这条 v1 声明。同日的其他独立证据分别判断。
 
 DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTPS 链接。匹配时忽略首尾空白和大小写，保留后缀中的标点。其他可查标识见下表。
 
@@ -141,17 +331,55 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 | Europe PMC | `MED:2991`、`europe_pmc:MED:2991` | 来源和记录号均由英文字母或数字组成。仅来源忽略大小写。来源与其他前缀重名时加 `europe_pmc:` |
 | PMLR | `pmlr-v300-hirose26a`、`https://proceedings.mlr.press/v300/hirose26a.html` | 完整文章键或出版方文章链接，可加 `pmlr:` 前缀。卷号和区分大小写的文章键必须一致 |
 | arXiv | `2301.01001`、`arxiv:math.AG/0101234v2` | 新旧编号、arxiv.org 的 `/abs/` 链接或相应的 DataCite DOI（如 `10.48550/arXiv.2301.01001`） |
-| bioRxiv、medRxiv | `biorxiv:10.1101/123456v2`、`medrxiv:10.64898/2025.12.07.123456` | 平台前缀和原生 DOI，末尾可带修订号。家族自身的 DOI 也可按 DOI 查询 |
+| bioRxiv、medRxiv | `biorxiv:10.1101/123456v2`、`medrxiv:10.64898/2025.12.07.123456` | 平台前缀和原生 DOI，末尾可带修订号。预印本自身的 DOI 也可按 DOI 查询 |
 
-查询带修订号的标识会定位整篇预印本。详情的 `preprints` 分别列出已确认家族的 `family`、直接标识和已观察到的修订（`revisions`）。只有列出的修订有相应记录。先凭 DOI 收录且明确标为预印本的记录，可以在确认原生平台后补入家族及修订。bioRxiv 与 medRxiv 的修订按平台区分。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一家族。普通关联、引用和托管地址不提供直接标识。
+查询带修订号的标识会定位整篇文献。详情的 `preprints` 按收录顺序列出各条预印本记录。每条记录有自己的 `primary_identity`、`direct_identifiers`、`title`、`bibliography` 和已知修订（`revisions`）。预印本自身的 DOI 属于其直接标识，包括 arXiv 的 DataCite DOI。明确标为预印本时，可先凭 DOI 确认身份，平台标识和修订只在取得相应证据后补入。bioRxiv 与 medRxiv 的修订按平台区分。Europe PMC 原生 PPR 版本列表可以把多个记录键指向同一条预印本记录。
 
-预印本自身的 DOI 属于该家族的 `direct_identifiers`，包括 arXiv 的 DataCite DOI。预印本声明的正式版 DOI 见 `published_dois`，正式版声明的预印本见 `bibliography.has_preprints`。仅有声明时，目标标识仍归目标版本。收到另一版本的记录并确认关系后，两个版本的直接标识都能定位同一篇文献。若声明指向互相竞争的出版记录，或两个版本已各有 UUID，文献库会保留原有归属。
+预印本声明的正式版 DOI 见 `published_dois`，正式版声明的预印本见 `bibliography.has_preprints`。声明本身不占用目标标识。多条有可靠直接身份的预印本明确指向同一正式 DOI 且没有冲突时，即可共用 UUID 和笔记，正式记录取得前仍不能用该 DOI 查询。共同发表不能证明预印本互为修订或内容相同。若存在竞争声明、版本冲突或多个已有 UUID，文献库保留原有归属。
+
+仅有预印本时，`list` 和 `show` 采用首次收录的合格记录作为当前书目，题名、作者、摘要、主要身份和出版日期都取自这条记录。其他记录的可靠证据可以改变首次公开日期。取得正式版且版本声明、双方身份与出版类型均核实后，当前书目改用正式版，原 UUID 和笔记保持不变。正式版先收录时适用相同的归属规则。加上 `--abstract` 可查看各版本已有的摘要。
 
 出版方确认的无 DOI 的 PMLR 文章可单独收录。文章链接可用于查询，单凭托管位置无法确认身份。关联 arXiv 时，文献库核对原生会议与年份声明（`preprints[].arxiv_claims`），并要求官方卷中规范化题名和完整有序作者唯一匹配且指向该文章。若已通过其他来源关联 arXiv，后到的 PMLR 文章键也须与该预印本的题名和作者逐项核验。核验通过后，`bibliography.conference_match` 记录双方身份、会议、年份和卷地址。声明矛盾或匹配不唯一时仍可查询已确认的正式记录。
 
-无论哪一版先收录，确认关系后都保留原 UUID 和笔记。`show` 的顶层题名、主要身份和书目采用正式出版记录。预印本的题名和书目分别保存在相应家族的 `title` 和 `bibliography` 中。`--abstract` 同时显示各版本已有的摘要。
-
 题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
+
+## 补全和刷新元数据
+
+凭已有文献的 UUID 提交 API Completion。默认在执行服务接管后返回 `completion_id`，加 `--wait` 可在同次调用中等待结算。补全归属于该 UUID，独立于调查、项目和发起终端。
+
+```sh
+ai4ld library complete "$paper_id"
+ai4ld library refresh "$paper_id" --wait
+ai4ld library refresh "$paper_id" --doi 10.1038/nature12373
+ai4ld library refresh "$paper_id" --reverse 10.3390/su16177745 --wait
+ai4ld library refresh "$paper_id" --openalex-doi 10.7717/peerj.4375
+ai4ld library refresh "$paper_id" --work-id W2741809807
+ai4ld completion history "$paper_id" --limit 20 --offset 0
+ai4ld completion status "$completion_id"
+ai4ld completion wait "$completion_id"
+ai4ld completion cancel "$completion_id"
+```
+
+`complete` 按出版记录补缺。根据自身 DOI 向适用的 Crossref 或 OpenAlex 查证。正式版 `has-preprint` 指向 arXiv DataCite DOI 时，`relations` 保留规范化 DOI，`has_preprints` 保留 arXiv 身份。声明本身不占用该身份，也不会把平台标识提交给 Crossref。该预印本的 DOI 经核实成为直接标识后，可按 DOI 向 OpenAlex 查 Work，自动补全跳过该 DataCite DOI 的 Crossref 精查。仅知道 DOI 或 Work ID 不能证明已查。完整响应直接证实的 Work 可满足对应 Work 精查，见 `attempts[].satisfied`。字段截断时可再按 Work ID 取单条记录。仅通过托管位置关联的 DOI 保留位置线索，不取得该 Work 的完整覆盖，也不沿普通引用、相似文献或托管位置继续查询。
+
+正式版尚未关联预印本时，补全会用 Crossref 的 [relation.type 和 relation.object 过滤](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/)反查正式 DOI。每条结果都须有指向目标 DOI 的 `is-preprint-of`，还要核实预印本自身 DOI、类型和当前归属。正式版的 `has-preprint` 和预印本的 `is-preprint-of` 可触发对所指 DOI 的定向精查。精查与反查各自记录覆盖。已经关联预印本后仍接受新声明，默认不再主动反查。Crossref 的 `relation.object` 实测可区分大小写，`empty` 仅说明以规范化小写 DOI 执行该过滤未命中，不能排除其他写法或未索引的关系。
+
+`refresh` 强制刷新全部适用目标，包括已有预印本时的反查。也可组合下面的选项，每项接受一个或多个当前适用的标识。
+
+| 选项 | 目标 |
+|---|---|
+| `--doi` | Crossref DOI 精查，包括已有明确版本声明指向的 DOI |
+| `--reverse` | Crossref 正式 DOI 反查 |
+| `--openalex-doi` | OpenAlex 按自身 DOI 查 Work |
+| `--work-id` | OpenAlex 按已关联的 Work ID 精查 |
+
+普通读取、修改笔记和重启均不发起补全。每批写入时重新核实原 UUID 和记录归属。指定刷新只强制查询所选目标，执行期间新增的适用目标按补缺规则继续处理。已删除的文献即使以相同 DOI 重新收录，也不会接收原补全的迟到证据。内部查证不会在调查中新增 Search。
+
+`delivery` 记录责任交付。已保存为 `recorded`，已接管为 `accepted`，交付受阻为 `blocked`，接管未确认则为 `unconfirmed`。无法确认接管时，显式提交退出 1，诊断含 `completion_id`。可用 `status` 或按提交顺序排列的 `history` 查看 `delivery_cause`。执行器失联时，`execution_problem` 为 `executor_lost`，保留最后可确认的进度。再次运行 `complete` 可查证剩余缺口。
+
+`state` 记录实际进度或结局。成功读取结局时命令退出 0，即使执行结果为 `partial`、`failed` 或 `cancelled`。`current` 是最后登记的待处理目标，`attempts` 逐项列出已结算的目标、状态和原因。同一目标有多项问题时，首项在 `problem`，其余见 `additional_problems`。无缺口时 `state` 为 `completed` 且 `attempts` 为空。只有可靠命中 `matched` 或确认无结果 `empty` 才能形成相应版本、Provider、标识和用途的覆盖。部分返回、失败和取消不会清除已有覆盖。
+
+Ctrl-C 只结束本次等待。要取消执行，请用 `completion cancel`。`accepted: true` 表示执行器已收到请求，最终结局以 `wait` 或 `status` 为准。
 
 ## 读写共享文献笔记
 
@@ -309,7 +537,7 @@ ai4ld run start --wait -- /bin/sh ./train.sh
 
 ### 执行服务与连接故障
 
-同一用户在同一应用数据目录下提交的 Run 共享执行服务。CLI 按需启动服务，核实服务就绪后再发送请求。所有启动准备、等待与停止请求、程序执行和结果结算结束后，服务空闲约一秒即退出。下一次提交会重新启动服务。
+同一用户在同一应用数据目录下提交的 Run、联网检索和文献补全共享执行服务。CLI 按需启动服务，核实服务就绪后再发送请求。所有启动准备、等待与停止请求、程序执行、联网检索、文献补全和结果结算结束后，服务空闲约一秒即退出。下一次提交会重新启动服务。
 
 macOS 使用当前用户私有目录 `~/.ai4ld/`（0700）中的 `exec.sock`（0600）。双方核对系统提供的对端用户身份和协议版本。提交连接用独立的单字节指令请求取消准备。其余业务消息采用长度前缀和 JSON，每帧最多 4 MiB。服务为正在接收的帧共预留至多 32 MiB，接收超时、超出预算、截断或格式错误时关闭对应连接。CLI 等待服务就绪、服务接收请求各限时 5 秒，程序启动准备与执行用时不受此限。
 

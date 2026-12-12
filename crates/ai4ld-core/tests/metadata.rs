@@ -496,7 +496,7 @@ fn a_preprint_cannot_complete_a_formal_record_with_the_same_claimed_doi() {
 }
 
 #[test]
-fn native_family_evidence_prevents_mixing_a_formal_abstract_into_a_preprint() {
+fn native_platform_evidence_prevents_mixing_a_formal_abstract_into_a_preprint() {
     let app = tempfile::tempdir().unwrap();
     let lib = Library::in_app_dir(app.path());
     let preprint = Publication {

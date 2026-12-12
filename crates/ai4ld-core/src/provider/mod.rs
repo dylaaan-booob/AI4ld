@@ -1,0 +1,317 @@
+//! Shared provider transport for the execution runtime.
+mod access;
+mod cooldown;
+mod flights;
+mod limits;
+
+const BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub use access::{Access, Field, access, update};
+
+use access::Credentials;
+use bytes::Bytes;
+use reqwest::{
+    Client, Url,
+    header::{HeaderMap, HeaderValue},
+};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
+use tokio::time::Instant;
+pub use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Failure {
+    LocalResource,
+    ServiceLimit,
+    NoAccess,
+    BudgetExhausted,
+    Cancelled,
+    Network,
+    InvalidRequest,
+    Http(u16),
+}
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    OpenAlexWork(String),
+    OpenAlexReferences(String),
+    OpenAlexWorks(Vec<(String, String)>),
+    CrossrefDoi(String),
+    CrossrefWorks(Vec<(String, String)>),
+}
+
+#[derive(Clone, Default)]
+pub struct Wait {
+    pub deadline: Option<Instant>,
+    pub cancel: CancellationToken,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    pub body: Bytes,
+}
+
+#[derive(Clone)]
+pub struct Coordinator(Arc<Shared>);
+
+struct Shared {
+    flights: flights::Flights,
+    limits: limits::Limits,
+    slots: tokio::sync::Semaphore,
+    app: PathBuf,
+    client: Client,
+    #[cfg(test)]
+    transport: Option<fixture::Sender>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Reply {
+    response: Response,
+    headers: HeaderMap,
+}
+
+impl Coordinator {
+    /// All users in one runtime share the same client and request state.
+    pub fn local() -> Result<Self, Failure> {
+        static LOCAL: OnceLock<Coordinator> = OnceLock::new();
+        if let Some(local) = LOCAL.get() {
+            return Ok(local.clone());
+        }
+        let shared = Shared::new(crate::storage::app_dir().map_err(|_| Failure::LocalResource)?)?;
+        Ok(LOCAL.get_or_init(|| Self(Arc::new(shared))).clone())
+    }
+
+    pub async fn execute(&self, request: Request, wait: Wait) -> Result<Response, Failure> {
+        if wait.cancel.is_cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        if wait.deadline.is_some_and(|t| t <= Instant::now()) {
+            return Err(Failure::BudgetExhausted);
+        }
+        let _slot = self
+            .0
+            .slots
+            .try_acquire()
+            .map_err(|_| Failure::LocalResource)?;
+        let access = Credentials::read(&self.0.app).map_err(|_| Failure::NoAccess)?;
+        let wire = self.0.request(&request, &access)?;
+        let scope = limits::Scope::new(&request, &access);
+        self.subscribe(&request, wire, scope, wait).await
+    }
+
+    async fn perform<'a>(
+        &'a self,
+        wire: reqwest::Request,
+        scope: &'a limits::Scope,
+        mut permit: limits::Permit<'a>,
+    ) -> Result<Response, Failure> {
+        for attempt in 0..=2 {
+            let outcome = self.0.send(wire.try_clone().unwrap()).await;
+            if let Ok(reply) = &outcome {
+                self.0.limits.observe(scope, reply)?;
+            }
+            drop(permit);
+            let failure = match outcome {
+                Ok(reply) => match reply.response.status {
+                    200 | 404 => return Ok(reply.response),
+                    401 | 403 => return Err(Failure::NoAccess),
+                    429 => Failure::ServiceLimit,
+                    status @ (408 | 500 | 502 | 503 | 504) => Failure::Http(status),
+                    status => return Err(Failure::Http(status)),
+                },
+                Err(Failure::Network) => Failure::Network,
+                Err(other) => return Err(other),
+            };
+            if attempt == 2 {
+                return Err(failure);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500 << attempt)).await;
+            permit = self.0.limits.acquire(scope).await?;
+        }
+        unreachable!()
+    }
+}
+
+impl Shared {
+    fn new(app: PathBuf) -> Result<Self, Failure> {
+        Self::with_client(app, Client::builder())
+    }
+
+    fn with_client(app: PathBuf, builder: reqwest::ClientBuilder) -> Result<Self, Failure> {
+        let client = builder
+            .user_agent(concat!("AI4ld/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            // Leave room for the two network retries and the response body.
+            // The overall deadline stays with each subscriber.
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .retry(reqwest::retry::never())
+            .build()
+            .map_err(|_| Failure::LocalResource)?;
+        Ok(Self {
+            limits: limits::Limits::new(&app)?,
+            app,
+            client,
+            slots: tokio::sync::Semaphore::new(256),
+            flights: flights::Flights::default(),
+            #[cfg(test)]
+            transport: None,
+        })
+    }
+
+    fn request(
+        &self,
+        request: &Request,
+        access: &Credentials,
+    ) -> Result<reqwest::Request, Failure> {
+        let openalex = matches!(
+            request,
+            Request::OpenAlexWork(_) | Request::OpenAlexReferences(_) | Request::OpenAlexWorks(_)
+        );
+        let mut url = Url::parse(if openalex {
+            "https://api.openalex.org/works"
+        } else {
+            "https://api.crossref.org/works"
+        })
+        .unwrap();
+        match request {
+            Request::OpenAlexReferences(id) => {
+                url.path_segments_mut().unwrap().push(id).push("references");
+            }
+            Request::OpenAlexWork(id) | Request::CrossrefDoi(id) => {
+                url.path_segments_mut().unwrap().push(id);
+            }
+            Request::OpenAlexWorks(params) | Request::CrossrefWorks(params) => {
+                for (name, value) in params {
+                    if matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "api_key"
+                            | "api-key"
+                            | "mailto"
+                            | "email"
+                            | "agent"
+                            | "key"
+                            | "authorization"
+                            | "access_token"
+                            | "crossref-api-key"
+                    ) {
+                        return Err(Failure::InvalidRequest);
+                    }
+                    if openalex && name == "cursor" && value != "*" && access.openalex_key.is_none()
+                    {
+                        return Err(Failure::NoAccess);
+                    }
+                }
+                url.query_pairs_mut().extend_pairs(params);
+            }
+        }
+        if !openalex
+            && access.crossref_key.is_none()
+            && let Some(mail) = &access.crossref_mailto
+        {
+            url.query_pairs_mut().append_pair("mailto", mail);
+        }
+        if openalex && url.as_str().len() > openalex::MAX_URL {
+            return Err(Failure::InvalidRequest);
+        }
+        let mut builder = self.client.get(url);
+        let (header, key) = if openalex {
+            ("authorization", &access.openalex_key)
+        } else {
+            ("crossref-api-key", &access.crossref_key)
+        };
+        if let Some(key) = key {
+            let mut value =
+                HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| Failure::NoAccess)?;
+            value.set_sensitive(true);
+            builder = builder.header(header, value);
+        }
+        builder.build().map_err(|_| Failure::InvalidRequest)
+    }
+
+    async fn send(&self, wire: reqwest::Request) -> Result<Reply, Failure> {
+        #[cfg(test)]
+        if let Some(tx) = &self.transport {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            tx.send((wire, reply)).unwrap();
+            return rx.await.unwrap();
+        }
+        let response = self
+            .client
+            .execute(wire)
+            .await
+            .map_err(|_| Failure::Network)?;
+        let headers = response.headers().clone();
+        let status = response.status().as_u16();
+        let body = response.bytes().await.map_err(|_| Failure::Network)?;
+        Ok(Reply {
+            response: Response { status, body },
+            headers,
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod fixture {
+    use super::*;
+    use tokio::sync::{mpsc, oneshot};
+    type Exchange = (reqwest::Request, oneshot::Sender<Result<Reply, Failure>>);
+    pub(super) type Sender = mpsc::UnboundedSender<Exchange>;
+
+    pub(crate) fn controlled(
+        app: &std::path::Path,
+    ) -> (Coordinator, mpsc::UnboundedReceiver<Exchange>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut shared = Shared::new(app.to_owned()).unwrap();
+        shared.transport = Some(tx);
+        (Coordinator(Arc::new(shared)), rx)
+    }
+
+    pub(crate) fn response(status: u16, body: &'static [u8]) -> Reply {
+        Reply {
+            response: Response {
+                status,
+                body: Bytes::from_static(body),
+            },
+            headers: HeaderMap::new(),
+        }
+    }
+}
+pub mod crossref;
+pub mod openalex;
+pub mod pages;
+#[cfg(test)]
+mod tests;
+
+fn stable_url(raw: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    for (key, _) in url.query_pairs() {
+        let key = key.to_ascii_lowercase();
+        if [
+            "token",
+            "key",
+            "signature",
+            "auth",
+            "password",
+            "credential",
+            "expires",
+            "session",
+        ]
+        .iter()
+        .any(|s| key.contains(s))
+        {
+            return None;
+        }
+    }
+    Some(url)
+}

@@ -10,13 +10,15 @@
 Usage: ai4ld [OPTIONS] <COMMAND>
 
 Commands:
-  context   返回当前目录、科研项目、工作树和工作区笔记位置
-  project   管理科研项目
-  worktree  管理当前科研项目的工作树
-  library   访问本机跨项目共享的文献库
-  run       独立托管本地程序并查询结果
-  config    管理用户全局配置
-  help      Print this message or the help of the given subcommand(s)
+  context     返回当前目录、科研项目、工作树和工作区笔记位置
+  project     管理科研项目
+  worktree    管理当前科研项目的工作树
+  library     访问本机跨项目共享的文献库
+  search      检索文献与管理调查
+  completion  查询和控制独立执行的文献补全
+  run         独立托管本地程序并查询结果
+  config      管理用户全局配置
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
@@ -231,8 +233,10 @@ Options:
 Usage: ai4ld library [OPTIONS] <COMMAND>
 
 Commands:
+  complete        查证当前缺少可靠覆盖的目标，默认在接管后返回
+  refresh         强制刷新全部或指定目标，包括已有可靠覆盖的目标
   list            列出文献 UUID、题名和主要身份
-  show            按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
+  show            按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
   note            读取或保存全局共享的文献笔记
   delete-preview  预览永久删除的目标、影响和当前版本，供研究者核对
   delete          仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
@@ -243,6 +247,66 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library complete`
+
+```text
+查证当前缺少可靠覆盖的目标，默认在接管后返回
+
+Usage: ai4ld library complete [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --wait
+          同次等待补全结局
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library refresh`
+
+```text
+强制刷新全部或指定目标，包括已有可靠覆盖的目标
+
+Usage: ai4ld library refresh [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --doi <DOI>...
+          用 Crossref 精查指定 DOI
+
+      --reverse <DOI>...
+          用 Crossref 反查指定正式 DOI 的预印本
+
+      --openalex-doi <DOI>...
+          用 OpenAlex 按 DOI 查 Work
+
+      --work-id <WORK_ID>...
+          精查已关联的 OpenAlex Work
+
+      --wait
+          同次等待补全结局
 
   -h, --help
           Print help
@@ -268,7 +332,7 @@ Options:
 ## `ai4ld library show`
 
 ```text
-按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
+按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
 
 Usage: ai4ld library show [OPTIONS] <KEY>
 
@@ -278,7 +342,7 @@ Arguments:
 
 Options:
       --abstract
-          包含摘要及其来源
+          包含当前书目与各条预印本记录的摘要及其来源
 
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录
@@ -398,6 +462,788 @@ Options:
       --authorized-revision <REVISION>
           研究者授权所依据的 delete-preview 结果中的 revision
 
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search`
+
+```text
+检索文献与管理调查
+
+Usage: ai4ld search [OPTIONS] <COMMAND>
+
+Commands:
+  guide       查看各提供方可用的查询条件、范围和限制
+  session     管理本机跨项目的文献调查
+  keyword     按指定出版范围检索 OpenAlex Works
+  exact       精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
+  citation    查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
+  related     查询 OpenAlex 相关 Works，仅表示相似性
+  relations   按原始顺序读取关系、原始参考条目和未解析端点
+  status      查看本次检索进度或最终结局
+  wait        等待检索结束，中断等待不取消执行
+  cancel      请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
+  history     按发起顺序读取调查中的检索概要
+  show        读取检索条件、分组、原生总数和实际限制
+  results     按原生顺序读取检索结果
+  result      读取一次出现的书目证据
+  select      按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
+  exclude     排除候选，保留共享文献和补全
+  pending     将候选恢复为待定，保留共享文献和补全
+  candidate   查看当前候选、原结果 ID、筛选历史及当前证据
+  candidates  按首次发现顺序读取当前候选
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search guide`
+
+```text
+查看各提供方可用的查询条件、范围和限制
+
+Usage: ai4ld search guide [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search session`
+
+```text
+管理本机跨项目的文献调查
+
+Usage: ai4ld search session [OPTIONS] <COMMAND>
+
+Commands:
+  create  创建文献调查并返回调查 UUID
+  list    按创建时间从新到旧列出文献调查
+  show    按 UUID 读取文献调查
+  delete  整体删除调查，保留共享文献和笔记
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search session create`
+
+```text
+创建文献调查并返回调查 UUID
+
+Usage: ai4ld search session create [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --context <TEXT>
+          简短的研究背景
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search session list`
+
+```text
+按创建时间从新到旧列出文献调查
+
+Usage: ai4ld search session list [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search session show`
+
+```text
+按 UUID 读取文献调查
+
+Usage: ai4ld search session show [OPTIONS] <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search session delete`
+
+```text
+整体删除调查，保留共享文献和笔记
+
+Usage: ai4ld search session delete [OPTIONS] <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search keyword`
+
+```text
+按指定出版范围检索 OpenAlex Works
+
+Usage: ai4ld search keyword [OPTIONS] --provider <PROVIDER> --scope <SCOPE> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: openalex]
+
+      --scope <SCOPE>
+          [possible values: journal, conference, preprint]
+
+      --issn [<ISSN>...]
+          期刊 ISSN 或 eISSN，省略用配置，显式空列表不发请求
+
+      --source-id <SOURCE_ID>...
+          会议范围需显式指定已配置的 OpenAlex Source ID
+
+      --search <SEARCH>
+          Works 原生文本检索，支持大写 AND、OR、NOT
+
+      --search-exact <SEARCH_EXACT>
+          保留词形，支持布尔式和通配符
+
+      --from <YYYY-MM-DD>
+          出版日期下界，含当日
+
+      --to <YYYY-MM-DD>
+          出版日期上界，含当日
+
+      --keyword-id <KEYWORD_ID>...
+
+
+      --topic-id <TOPIC_ID>...
+
+
+      --primary-topic-id <PRIMARY_TOPIC_ID>...
+
+
+      --sort <SORT>
+          OpenAlex 原生排序，多键以逗号分隔
+
+      --limit <LIMIT>
+          跨组原始行数上限，省略则持续翻页
+
+      --background
+          执行服务接管后返回检索身份，默认同步等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search exact`
+
+```text
+精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
+
+Usage: ai4ld search exact [OPTIONS] --provider <PROVIDER> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: crossref, openalex]
+
+      --doi <DOI>...
+
+
+      --work-id <WORK_ID>...
+          仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
+
+      --background
+          执行服务接管后返回检索身份，默认同步等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search citation`
+
+```text
+查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
+
+Usage: ai4ld search citation [OPTIONS] --provider <PROVIDER> --direction <DIRECTION> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: openalex]
+
+      --doi <DOI>
+          种子自身的 DOI
+
+      --work-id <WORK_ID>
+          种子 Work ID 或 OpenAlex Work URL
+
+      --limit <LIMIT>
+          最多取得的原始关系数，默认不限
+
+      --background
+          执行服务接管后返回检索身份，默认同步等待
+
+      --direction <DIRECTION>
+          Possible values:
+          - referenced-works: 种子引用的 Works
+          - cites:            引用种子的 Works
+          - raw-references:   参考条目原文及提供方链接，不生成候选
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `ai4ld search related`
+
+```text
+查询 OpenAlex 相关 Works，仅表示相似性
+
+Usage: ai4ld search related [OPTIONS] --provider <PROVIDER> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: openalex]
+
+      --doi <DOI>
+          种子自身的 DOI
+
+      --work-id <WORK_ID>
+          种子 Work ID 或 OpenAlex Work URL
+
+      --limit <LIMIT>
+          最多取得的原始关系数，默认不限
+
+      --background
+          执行服务接管后返回检索身份，默认同步等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search relations`
+
+```text
+按原始顺序读取关系、原始参考条目和未解析端点
+
+Usage: ai4ld search relations [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search status`
+
+```text
+查看本次检索进度或最终结局
+
+Usage: ai4ld search status [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search wait`
+
+```text
+等待检索结束，中断等待不取消执行
+
+Usage: ai4ld search wait [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search cancel`
+
+```text
+请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
+
+Usage: ai4ld search cancel [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search history`
+
+```text
+按发起顺序读取调查中的检索概要
+
+Usage: ai4ld search history [OPTIONS] <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search show`
+
+```text
+读取检索条件、分组、原生总数和实际限制
+
+Usage: ai4ld search show [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search results`
+
+```text
+按原生顺序读取检索结果
+
+Usage: ai4ld search results [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --first
+          只看本次首次发现的候选
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search result`
+
+```text
+读取一次出现的书目证据
+
+Usage: ai4ld search result [OPTIONS] <RESULT_ID>
+
+Arguments:
+  <RESULT_ID>
+
+
+Options:
+      --abstract
+          包含摘要
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search select`
+
+```text
+按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
+
+Usage: ai4ld search select [OPTIONS] <SESSION_ID> <CANDIDATE_ID>...
+
+Arguments:
+  <SESSION_ID>
+
+
+  <CANDIDATE_ID>...
+          接受归并前的 ID，同一候选只处理一次
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search exclude`
+
+```text
+排除候选，保留共享文献和补全
+
+Usage: ai4ld search exclude [OPTIONS] <SESSION_ID> <CANDIDATE_ID>...
+
+Arguments:
+  <SESSION_ID>
+
+
+  <CANDIDATE_ID>...
+          接受归并前的 ID，同一候选只处理一次
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search pending`
+
+```text
+将候选恢复为待定，保留共享文献和补全
+
+Usage: ai4ld search pending [OPTIONS] <SESSION_ID> <CANDIDATE_ID>...
+
+Arguments:
+  <SESSION_ID>
+
+
+  <CANDIDATE_ID>...
+          接受归并前的 ID，同一候选只处理一次
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search candidate`
+
+```text
+查看当前候选、原结果 ID、筛选历史及当前证据
+
+Usage: ai4ld search candidate [OPTIONS] <CANDIDATE_ID>
+
+Arguments:
+  <CANDIDATE_ID>
+
+
+Options:
+      --abstract
+          包含摘要
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search candidates`
+
+```text
+按首次发现顺序读取当前候选
+
+Usage: ai4ld search candidates [OPTIONS] <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion`
+
+```text
+查询和控制独立执行的文献补全
+
+Usage: ai4ld completion [OPTIONS] <COMMAND>
+
+Commands:
+  cancel   请求取消独立补全，最终结局通过 wait 或 status 查询
+  history  按提交顺序读取指定 UUID 的补全记录
+  status   读取补全交付状态、目标进度与执行结局
+  wait     等待补全结算，中断等待不取消执行
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion cancel`
+
+```text
+请求取消独立补全，最终结局通过 wait 或 status 查询
+
+Usage: ai4ld completion cancel [OPTIONS] <COMPLETION_ID>
+
+Arguments:
+  <COMPLETION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion history`
+
+```text
+按提交顺序读取指定 UUID 的补全记录
+
+Usage: ai4ld completion history [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion status`
+
+```text
+读取补全交付状态、目标进度与执行结局
+
+Usage: ai4ld completion status [OPTIONS] <COMPLETION_ID>
+
+Arguments:
+  <COMPLETION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion wait`
+
+```text
+等待补全结算，中断等待不取消执行
+
+Usage: ai4ld completion wait [OPTIONS] <COMPLETION_ID>
+
+Arguments:
+  <COMPLETION_ID>
+
+
+Options:
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录
 
@@ -677,9 +1523,155 @@ Options:
 Usage: ai4ld config [OPTIONS] <COMMAND>
 
 Commands:
-  get   读取当前生效的配置
-  set   设置默认科研目录，按需创建目录并返回实际路径
+  sources   管理文献检索的关注来源
+  provider  管理全局文献数据提供方的访问配置
+  get       读取当前生效的配置
+  set       设置默认科研目录，按需创建目录并返回实际路径
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config sources`
+
+```text
+管理文献检索的关注来源
+
+Usage: ai4ld config sources [OPTIONS] <COMMAND>
+
+Commands:
+  show  读取期刊和会议的关注来源
+  set   替换指定的列表，选项后不提供值表示清空该列表
   help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config sources show`
+
+```text
+读取期刊和会议的关注来源
+
+Usage: ai4ld config sources show [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config sources set`
+
+```text
+替换指定的列表，选项后不提供值表示清空该列表
+
+Usage: ai4ld config sources set [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --issn [<ISSN>...]
+          期刊的 ISSN 或 eISSN
+
+      --conference [<CONFERENCE>...]
+          会议的 OpenAlex Source ID
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config provider`
+
+```text
+管理全局文献数据提供方的访问配置
+
+Usage: ai4ld config provider [OPTIONS] <COMMAND>
+
+Commands:
+  show   查看全局访问配置。密钥仅显示是否已设置
+  set    从非终端标准输入读取一行新值，更新一项访问配置
+  clear  清除一项访问配置
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config provider show`
+
+```text
+查看全局访问配置。密钥仅显示是否已设置
+
+Usage: ai4ld config provider show [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config provider set`
+
+```text
+从非终端标准输入读取一行新值，更新一项访问配置
+
+Usage: ai4ld config provider set [OPTIONS] <FIELD>
+
+Arguments:
+  <FIELD>
+          [possible values: openalex-key, crossref-key, crossref-mailto]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config provider clear`
+
+```text
+清除一项访问配置
+
+Usage: ai4ld config provider clear [OPTIONS] <FIELD>
+
+Arguments:
+  <FIELD>
+          [possible values: openalex-key, crossref-key, crossref-mailto]
 
 Options:
   -C, --directory <DIR>
