@@ -499,3 +499,31 @@ async fn screening_version_merge_keeps_old_ids_and_decisions_but_applies_new_cho
     assert_eq!(decisions[2].requested_id, b);
     assert_eq!(lib.get("10.1234/a").unwrap().paper_id, paper);
 }
+
+#[tokio::test]
+async fn screening_first_publication_within_an_unselected_candidate_follows_discovery_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let rows=records(&lib,session,query(),br#"{"status":"ok","message-type":"work-list","message":{"items":[
+        {"DOI":"10.1234/b","title":["First"],"type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/final"}]}},
+        {"DOI":"10.1234/a","title":["Second"],"type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/final"}]}}
+    ],"total-results":2}}"#).await;
+    let candidates = lib.candidates(session, Page::default()).unwrap();
+    assert_eq!(candidates.len(), 1);
+    let result = lib
+        .screen(
+            session,
+            Decision::Selected,
+            &[rows[1].candidate_id.unwrap()],
+        )
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(result[0].outcome, Outcome::Created);
+    let paper = lib.get("10.1234/a").unwrap();
+    assert_eq!(paper.preprints.len(), 2);
+    assert_eq!(paper.title, "First");
+    assert_eq!(lib.get("10.1234/b").unwrap().paper_id, paper.paper_id);
+    assert!(lib.lookup("10.1234/final").unwrap().is_none());
+}

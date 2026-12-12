@@ -83,38 +83,14 @@ impl Library {
                     Decision::Pending => Outcome::Pending,
                     Decision::Excluded => Outcome::Excluded,
                     Decision::Selected => {
-                        let evidence: Evidence = tx
-                            .query_row(
-                                "SELECT evidence FROM search_results WHERE result_id=?1",
-                                [result],
-                                |r| decode(r, 0),
-                            )
-                            .map_err(|e| self.problem(e))?;
-                        match evidence
-                            .with_publication(|r| {
-                                library::admit_record(&tx, r, r.identifiers(), None)
-                            })
-                            .map_err(|e| self.problem(e))?
-                        {
-                            Admission::Created(p) => {
-                                receipt.paper_id = Some(p.paper_id);
-                                Outcome::Created
-                            }
-                            Admission::Reused(p) => {
-                                receipt.paper_id = Some(p.paper_id);
-                                Outcome::Reused
-                            }
-                            Admission::Supplemented { paper, .. } => {
-                                receipt.paper_id = Some(paper.paper_id);
-                                Outcome::Supplemented
-                            }
-                            Admission::Promoted { paper, .. } => {
-                                receipt.paper_id = Some(paper.paper_id);
-                                Outcome::Promoted
-                            }
-                            Admission::Conflict(conflict) => Outcome::Conflict(conflict),
-                            Admission::InsufficientEvidence => Outcome::InsufficientEvidence,
+                        let outcome =
+                            admit(&tx, current, &mut receipt).map_err(|e| self.problem(e))?;
+                        if receipt.paper_id.is_none() {
+                            receipt.outcome = outcome;
+                            value.push(receipt);
+                            continue;
                         }
+                        outcome
                     }
                 };
                 if decision != Decision::Selected || receipt.paper_id.is_some() {
@@ -172,7 +148,7 @@ pub(in crate::library) fn merge_owned(db: &Connection, paper: Uuid) -> rusqlite:
     Ok(())
 }
 
-fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid> {
+pub(super) fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid> {
     let mut stmt=db.prepare("SELECT c.candidate_id,c.decision,c.latest_result,r.rowid FROM candidates c
         JOIN search_results r ON r.result_id=c.latest_result WHERE c.candidate_id IN (?1,?2) ORDER BY c.rowid")?;
     let facts = stmt
@@ -200,4 +176,136 @@ fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid> {
         ],
     )?;
     Ok(root)
+}
+
+fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Evidence>> {
+    db.prepare(
+        "SELECT r.evidence FROM candidates c JOIN search_results r USING(candidate_id)
+                WHERE c.current_id=?1 ORDER BY r.rowid",
+    )?
+    .query_map([id], |r| decode(r, 0))?
+    .collect()
+}
+
+// A version declaration identifies its target's role, without claiming its DOI.
+pub(super) fn versions(
+    db: &Connection,
+    session: Uuid,
+    record: &Evidence,
+    ids: &[Identifier],
+) -> rusqlite::Result<Vec<Uuid>> {
+    let Some(kind) = record.publication_type else {
+        return Ok(vec![]);
+    };
+    let draft = kind == library::PublicationType::Preprint;
+    let mut matches = vec![];
+    let mut stmt=db.prepare("SELECT DISTINCT c.current_id FROM candidate_versions v JOIN candidates c USING(candidate_id)
+        WHERE v.session_id=?1 AND v.target=?2 AND v.toward_preprint=?3")?;
+    let mut declared = |key: &Identifier, preprint: bool| -> rusqlite::Result<()> {
+        for id in stmt.query_map(params![session, key, preprint], |r| r.get(0))? {
+            matches.push(id?);
+        }
+        Ok(())
+    };
+    for key in ids {
+        declared(key, draft)?;
+    }
+    let targets = record.with_publication(|r| {
+        if draft {
+            r.published_targets(ids)
+        } else {
+            r.preprint_targets()
+        }
+    });
+    for target in &targets {
+        if draft {
+            declared(target, false)?;
+        }
+    }
+    for target in &targets {
+        if let Some(id)=db.query_row("SELECT current_id FROM candidate_identities JOIN candidates USING(candidate_id,session_id)
+            WHERE session_id=?1 AND identity=?2",params![session,target],|r|r.get(0)).optional()? {
+            let typed=evidence(db,id)?.iter().any(|e|e.publication_type.is_some_and(|k|(k==library::PublicationType::Preprint)!=draft));
+            if typed { matches.push(id); }
+        }
+    }
+    matches.sort_unstable();
+    matches.dedup();
+    Ok(matches)
+}
+
+pub(super) fn index_versions(
+    db: &Connection,
+    session: Uuid,
+    id: Uuid,
+    e: &Evidence,
+) -> rusqlite::Result<()> {
+    if e.publication_type.is_none() {
+        return Ok(());
+    }
+    let draft = e.publication_type == Some(library::PublicationType::Preprint);
+    let targets = e.with_publication(|r| {
+        if draft {
+            r.published_targets(&r.identifiers())
+        } else {
+            r.preprint_targets()
+        }
+    });
+    for key in targets {
+        db.execute(
+            "INSERT OR IGNORE INTO candidate_versions VALUES(?1,?2,?3,?4)",
+            params![session, key, !draft, id],
+        )?;
+    }
+    Ok(())
+}
+
+fn admit(db: &Connection, current: Uuid, receipt: &mut Receipt) -> rusqlite::Result<Outcome> {
+    let records = evidence(db, current)?;
+    let mut target = None;
+    for record in &records {
+        match resolve(db, record)? {
+            RecordMatch::Matched(p) => {
+                target = Some(p.paper_id);
+            }
+            RecordMatch::Conflict(c) => return Ok(Outcome::Conflict(c)),
+            _ => (),
+        }
+    }
+    let mut outcome = Outcome::Reused;
+    let mut remaining = records;
+    // Partial evidence may precede the title or the declaration that binds it.
+    while !remaining.is_empty() {
+        let count = remaining.len();
+        let mut deferred = vec![];
+        for record in remaining {
+            match record
+                .with_publication(|r| library::admit_record(db, r, r.identifiers(), target))?
+            {
+                Admission::Created(p) => {
+                    target = Some(p.paper_id);
+                    outcome = Outcome::Created;
+                }
+                Admission::Reused(_) => (),
+                Admission::Supplemented { .. } => {
+                    if outcome == Outcome::Reused {
+                        outcome = Outcome::Supplemented;
+                    }
+                }
+                Admission::Promoted { .. } => {
+                    if outcome != Outcome::Created {
+                        outcome = Outcome::Promoted;
+                    }
+                }
+                Admission::Conflict(c) => return Ok(Outcome::Conflict(c)),
+                Admission::InsufficientEvidence => deferred.push(record),
+            }
+        }
+        if deferred.len() == count {
+            return Ok(Outcome::InsufficientEvidence);
+        }
+        remaining = deferred;
+    }
+    receipt.paper_id = target;
+    Ok(outcome)
 }

@@ -48,3 +48,11 @@ CREATE TABLE IF NOT EXISTS screening_decisions (
 );
 CREATE INDEX IF NOT EXISTS decision_history ON screening_decisions(candidate_id);
 CREATE INDEX IF NOT EXISTS candidates_by_identity ON candidate_identities(identity);
+CREATE TABLE IF NOT EXISTS candidate_versions (
+    session_id BLOB NOT NULL,
+    target TEXT NOT NULL,
+    toward_preprint INTEGER NOT NULL,
+    candidate_id BLOB NOT NULL REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+    PRIMARY KEY(session_id,target,toward_preprint,candidate_id)
+);
+CREATE INDEX IF NOT EXISTS declarations_by_candidate ON candidate_versions(candidate_id);

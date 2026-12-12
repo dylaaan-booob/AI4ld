@@ -563,6 +563,7 @@ fn save_page(
                 result.result_id,
                 &ids,
                 result.paper_id,
+                result.conflict.is_none().then_some(evidence),
             )?;
             result.candidate_id = Some(candidate);
             result.title = evidence.title.clone();
@@ -603,37 +604,33 @@ fn discover(
     result: Uuid,
     ids: &[Identifier],
     paper_id: Option<Uuid>,
+    record: Option<&Evidence>,
 ) -> rusqlite::Result<(Uuid, bool)> {
+    let mut related = vec![];
     for key in ids {
-        if let Some(id) = db
-            .query_row(
-                "SELECT current_id FROM candidate_identities JOIN candidates USING(candidate_id,session_id) WHERE session_id=?1 AND identity=?2",
-                params![session, key],
-                |r| r.get(0),
-            )
-            .optional()?
-        {
-            db.execute(
-                "UPDATE candidates SET latest_result=?2 WHERE candidate_id=?1",
-                params![id, result],
-            )?;
-            return Ok((id, false));
+        if let Some(id)=db.query_row(
+            "SELECT current_id FROM candidate_identities JOIN candidates USING(candidate_id,session_id) WHERE session_id=?1 AND identity=?2",
+            params![session,key],|r|r.get(0)).optional()? {
+            related.push(id);
         }
     }
-    // Only a current Library owner can connect different publication identities here.
-    let existing = if let Some(paper) = paper_id {
-        db.query_row(
-            "SELECT c.current_id FROM identities i
-             JOIN candidate_identities k ON i.identity=k.identity JOIN candidates c ON k.candidate_id=c.candidate_id
-             WHERE k.session_id=?1 AND i.paper_id=?2 ORDER BY k.rowid LIMIT 1",
-            params![session, paper],
-            |r| r.get(0),
-        )
-        .optional()?
-    } else {
-        None
-    };
-    let id = existing.unwrap_or_else(Uuid::new_v4);
+    if let Some(paper)=paper_id && let Some(id)=db.query_row(
+        "SELECT c.current_id FROM identities i JOIN candidate_identities k ON i.identity=k.identity
+        JOIN candidates c ON k.candidate_id=c.candidate_id WHERE k.session_id=?1 AND i.paper_id=?2 LIMIT 1",
+        params![session,paper],|r|r.get(0)).optional()? {
+        related.push(id);
+    }
+    if let Some(e) = record
+        && !ids.is_empty()
+    {
+        related.extend(screening::versions(db, session, e, ids)?);
+    }
+    related.sort_unstable();
+    related.dedup();
+    let mut id = related.first().copied().unwrap_or_else(Uuid::new_v4);
+    for &other in related.iter().skip(1) {
+        id = screening::merge(db, id, other)?;
+    }
     db.execute(
         "INSERT INTO candidates (candidate_id,current_id,session_id,decision,latest_result)
          VALUES(?1,?1,?2,?3,?4) ON CONFLICT(candidate_id) DO UPDATE SET latest_result=excluded.latest_result",
@@ -641,11 +638,16 @@ fn discover(
     )?;
     for key in ids {
         db.execute(
-            "INSERT INTO candidate_identities (session_id,identity,candidate_id) VALUES (?1,?2,?3)",
+            "INSERT OR IGNORE INTO candidate_identities (session_id,identity,candidate_id) VALUES (?1,?2,?3)",
             params![session, key, id],
         )?;
     }
-    Ok((id, existing.is_none()))
+    if let Some(e) = record
+        && !ids.is_empty()
+    {
+        screening::index_versions(db, session, id, e)?;
+    }
+    Ok((id, related.is_empty()))
 }
 
 fn resolve(db: &Connection, evidence: &Evidence) -> rusqlite::Result<RecordMatch> {
