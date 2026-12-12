@@ -143,3 +143,341 @@ fn query_guide_and_invalid_queries_are_local() {
     assert_eq!(s.json(".", &["search", "history", id]), json!([]));
     assert!(!s.path(".ai4ld").exists());
 }
+
+#[test]
+fn background_receipt_and_reading_a_failed_outcome_succeed_independently() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    fs::write(
+        s.path("Library/Application Support/AI4ld/private"),
+        "inaccessible",
+    )
+    .unwrap();
+    let receipt = s.json(
+        ".",
+        &[
+            "search",
+            "exact",
+            id,
+            "--provider",
+            "crossref",
+            "--doi",
+            "10.1234/a",
+            "--background",
+        ],
+    );
+    let search = receipt["search_id"].as_str().unwrap();
+    assert_eq!(receipt["delivery"], "accepted");
+    let outcome = s.json("Research/study/main", &["search", "wait", search]);
+    assert_eq!(outcome["state"], "failed");
+    assert_eq!(outcome["first_problem"], json!({"transport":"no_access"}));
+    s.wait_for_exit();
+    assert_eq!(s.json(".", &["search", "status", search]), outcome);
+    assert_eq!(s.json(".", &["search", "wait", search]), outcome);
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+    s.failure(".", &["search", "wait", id], "search_not_found");
+}
+
+// Model a prior Retry-After. No request should leave the sandbox before cancellation.
+fn cooling(s: &RunSandbox) -> String {
+    let session = s.json(".", &["search", "session", "create"]);
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(50);
+    fs::write(
+        s.path("Library/Application Support/AI4ld/provider-cooldowns.json"),
+        json!({"crossref-service":deadline}).to_string(),
+    )
+    .unwrap();
+    session["session_id"].as_str().unwrap().to_owned()
+}
+
+fn background(s: &RunSandbox, session: &str) -> String {
+    let receipt = s.json(
+        ".",
+        &[
+            "search",
+            "exact",
+            session,
+            "--provider",
+            "crossref",
+            "--doi",
+            "10.1234/a",
+            "--background",
+        ],
+    );
+    receipt["search_id"].as_str().unwrap().to_owned()
+}
+
+fn child(s: &RunSandbox, args: &[&str]) -> std::process::Child {
+    use std::process::Stdio;
+    s.command(env!("CARGO_BIN_EXE_ai4ld"), ".")
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn interrupted_wait_leaves_the_executor_and_other_waiters_until_explicit_cancel() {
+    let s = RunSandbox::new();
+    // Check the control entry point before submitting work.
+    let session = cooling(&s);
+    s.failure(".", &["search", "cancel", &session], "search_not_found");
+    let id = background(&s, &session);
+    let waiter = child(&s, &["search", "wait", &id]);
+    let interrupted = child(&s, &["search", "wait", &id]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let running = s.json(".", &["search", "status", &id]);
+    s.cli(
+        "Research/study/main",
+        &["run", "start", "--wait", "--", "/usr/bin/true"],
+    );
+    s.command("/bin/kill", ".")
+        .args(["-INT", &interrupted.id().to_string()])
+        .status()
+        .unwrap();
+    let interrupted = interrupted.wait_with_output().unwrap();
+    let after = s.json(".", &["search", "status", &id]);
+    let cancel = s.json("Research/study/main", &["search", "cancel", &id]);
+    let outcome = waiter.wait_with_output().unwrap();
+    assert_eq!(running["state"], "running");
+    assert_eq!(after, running);
+    assert_eq!(interrupted.status.code(), Some(1));
+    assert!(interrupted.stdout.is_empty());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&interrupted.stderr).unwrap();
+    assert_eq!(diagnostic["search_id"], id);
+    assert_eq!(diagnostic["code"], "search_interrupted");
+    assert_eq!(cancel, json!({"search_id":id,"accepted":true}));
+    assert!(outcome.status.success());
+    let done: serde_json::Value = serde_json::from_slice(&outcome.stdout).unwrap();
+    assert_eq!(done["state"], "cancelled");
+    assert_eq!(s.json(".", &["search", "cancel", &id])["accepted"], false);
+}
+
+#[test]
+fn failed_handoff_preserves_the_query_without_claiming_acceptance() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    fs::create_dir(s.path(".ai4ld")).unwrap();
+    fs::set_permissions(s.path(".ai4ld"), fs::Permissions::from_mode(0o755)).unwrap();
+    let err = s.failure(
+        ".",
+        &[
+            "search",
+            "exact",
+            id,
+            "--provider",
+            "crossref",
+            "--doi",
+            "10.1234/a",
+            "--background",
+        ],
+        "runtime_error",
+    );
+    let search = err["search_id"].as_str().unwrap();
+    let detail = s.json(".", &["search", "show", search]);
+    assert_eq!(detail["session_id"], id);
+    assert_eq!(detail["query"]["doi"], json!(["10.1234/a"]));
+    assert_eq!(detail["delivery"], "unconfirmed");
+    assert_eq!(detail["state"], "failed");
+    assert!(detail["groups"].as_array().unwrap().is_empty());
+    assert_eq!(
+        s.json(".", &["search", "wait", search])["execution_problem"],
+        "handoff_failed"
+    );
+}
+
+fn service(s: &RunSandbox) -> std::process::Child {
+    use std::io::Read;
+    let mut runtime = child(s, &["--execution-runtime"]);
+    runtime.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
+    runtime
+}
+
+#[test]
+fn lost_runtime_is_detected_even_when_another_runtime_has_started() {
+    let s = RunSandbox::new();
+    let session = cooling(&s);
+    let mut runtime = service(&s);
+    let search = background(&s, &session);
+    let wait = child(&s, &["search", "wait", &search]);
+    runtime.kill().unwrap();
+    runtime.wait().unwrap();
+    let mut successor = service(&s);
+    let output = wait.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let done: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(done["state"], "failed");
+    assert_eq!(done["delivery"], "accepted");
+    assert_eq!(done["execution_problem"], "executor_lost");
+    assert!(done["finished_at_ms"].is_null());
+    assert_eq!(s.json(".", &["search", "history", &session])[0], done);
+    assert!(successor.wait().unwrap().success());
+    assert_eq!(s.json(".", &["search", "status", &search]), done);
+}
+
+#[test]
+fn interrupting_synchronous_search_withdraws_only_its_own_request() {
+    let s = RunSandbox::new();
+    let session = cooling(&s);
+    let sibling_session = s.json(".", &["search", "session", "create"]);
+    let sibling = background(&s, sibling_session["session_id"].as_str().unwrap());
+    let sync = child(
+        &s,
+        &[
+            "search",
+            "exact",
+            &session,
+            "--provider",
+            "crossref",
+            "--doi",
+            "10.1234/a",
+        ],
+    );
+    run::until(|| s.json(".", &["search", "history", &session])[0]["state"] == "running");
+    assert!(
+        s.command("/bin/kill", ".")
+            .args(["-INT", &sync.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = sync.wait_with_output().unwrap();
+    let status = s.json(".", &["search", "status", &sibling]);
+    s.cli(
+        ".",
+        &[
+            "search",
+            "session",
+            "delete",
+            sibling_session["session_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(status["state"], "running");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    let id = diagnostic["search_id"].as_str().unwrap();
+    assert_eq!(s.json(".", &["search", "wait", id])["state"], "cancelled");
+    s.wait_for_exit();
+    s.failure(".", &["search", "status", &sibling], "search_not_found");
+}
+
+#[test]
+fn lost_background_receipt_is_recovered_from_the_record_even_if_execution_failed() {
+    use std::io::{Read, Write};
+    use std::os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    };
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    fs::write(
+        s.path("Library/Application Support/AI4ld/private"),
+        "inaccessible",
+    )
+    .unwrap();
+    let mut runtime = service(&s);
+    // Forward the real handshake and submission, then drop the reply before
+    // it reaches the CLI. Keep the service socket ready for normal cleanup.
+    let socket = s.path(".ai4ld/exec.sock");
+    let real = s.path(".ai4ld/real.sock");
+    fs::rename(&socket, &real).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let client = child(
+        &s,
+        &[
+            "search",
+            "exact",
+            id,
+            "--provider",
+            "crossref",
+            "--doi",
+            "10.1234/a",
+            "--background",
+        ],
+    );
+    let (mut incoming, _) = listener.accept().unwrap();
+    fs::rename(&real, &socket).unwrap();
+    let mut upstream = UnixStream::connect(&socket).unwrap();
+    let mut version = [0];
+    upstream.read_exact(&mut version).unwrap();
+    let pending = s.json(".", &["search", "history", id]);
+    assert_eq!(pending[0]["delivery"], "recorded");
+    assert_eq!(pending[0]["state"], "recorded");
+    incoming.write_all(&version).unwrap();
+    let mut forward = upstream.try_clone().unwrap();
+    let mut from_client = incoming.try_clone().unwrap();
+    let relay = std::thread::spawn(move || std::io::copy(&mut from_client, &mut forward));
+    upstream.read_exact(&mut [0]).unwrap();
+    run::until(|| s.json(".", &["search", "history", id])[0]["state"] == "failed");
+    incoming.shutdown(std::net::Shutdown::Both).unwrap();
+    relay.join().unwrap().unwrap();
+    let output = client.wait_with_output().unwrap();
+    assert!(runtime.wait().unwrap().success());
+    assert!(output.status.success(), "{output:?}");
+    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["delivery"], "accepted");
+    let history = s.json(".", &["search", "history", id]);
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(receipt["search_id"], pending[0]["search_id"]);
+    assert_eq!(receipt["search_id"], history[0]["search_id"]);
+}
+
+#[test]
+fn background_submission_near_idle_exit_is_delivered_once() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    fs::write(
+        s.path("Library/Application Support/AI4ld/private"),
+        "inaccessible",
+    )
+    .unwrap();
+    for delay in [0, 980, 1000, 1020] {
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        let search = background(&s, id);
+        assert_eq!(s.json(".", &["search", "wait", &search])["state"], "failed");
+    }
+    assert_eq!(
+        s.json(".", &["search", "history", id])
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+#[test]
+#[ignore = "requires public Crossref API access"]
+fn online_background_crossref_can_be_read_in_another_directory() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let receipt = s.json(
+        ".",
+        &[
+            "search",
+            "exact",
+            id,
+            "--provider",
+            "crossref",
+            "--doi",
+            "10.1038/nature12373",
+            "--background",
+        ],
+    );
+    let search = receipt["search_id"].as_str().unwrap();
+    let done = s.json("Research/study/main", &["search", "wait", search]);
+    assert_eq!(done["state"], "completed", "{done}");
+    assert_eq!(done["valid"], 1);
+    assert_eq!(
+        s.json(".", &["search", "results", search])[0]["doi"],
+        "10.1038/nature12373"
+    );
+}

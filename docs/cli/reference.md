@@ -418,7 +418,10 @@ Usage: ai4ld search [OPTIONS] <COMMAND>
 Commands:
   guide       查看各提供方可用的查询条件、范围和限制
   session     管理本机跨项目的文献调查
-  exact       同步精查一个或多个 DOI，不应用关注来源范围
+  exact       精查一个或多个 DOI，不应用关注来源范围
+  status      查看本次检索进度或最终结局
+  wait        等待检索结束，中断等待不取消执行
+  cancel      请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
   history     按发起顺序读取调查中的检索概要
   show        读取检索条件、分组、原生总数和实际限制
   results     按原生顺序读取检索结果
@@ -560,7 +563,7 @@ Options:
 ## `ai4ld search exact`
 
 ```text
-同步精查一个或多个 DOI，不应用关注来源范围
+精查一个或多个 DOI，不应用关注来源范围
 
 Usage: ai4ld search exact [OPTIONS] --provider <PROVIDER> --doi <DOI>... <SESSION_ID>
 
@@ -579,6 +582,72 @@ Options:
 
       --doi <DOI>...
 
+
+      --background
+          执行服务接管后返回检索身份，默认同步等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search status`
+
+```text
+查看本次检索进度或最终结局
+
+Usage: ai4ld search status [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search wait`
+
+```text
+等待检索结束，中断等待不取消执行
+
+Usage: ai4ld search wait [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search cancel`
+
+```text
+请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
+
+Usage: ai4ld search cancel [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
 
   -h, --help
           Print help

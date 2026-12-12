@@ -6,7 +6,7 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::collections::HashMap;
+use std::{collections::HashMap, fs, os::unix::fs::OpenOptionsExt};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -20,9 +20,10 @@ pub enum Query {
     CrossrefExact { doi: Vec<String> },
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
+    Recorded,
     Running,
     Completed,
     Partial,
@@ -30,8 +31,25 @@ pub enum State {
     Cancelled,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    Recorded,
+    Accepted,
+    Unconfirmed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionProblem {
+    HandoffFailed,
+    ExecutorLost,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
+    pub delivery: Delivery,
+    pub execution_problem: Option<ExecutionProblem>,
     pub session_id: Uuid,
     pub search_id: Uuid,
     pub provider: String,
@@ -140,18 +158,32 @@ impl Library {
         client: &Coordinator,
         wait: Wait,
     ) -> Result<Summary> {
-        let exact = query.validate()?;
+        let recording = self.record_search(session_id, search_id, query)?;
+        let execution = self.start_search(search_id)?;
+        drop(recording);
+        execution.execute(client, wait).await
+    }
+
+    pub(crate) fn record_search(
+        &self,
+        session_id: Uuid,
+        search_id: Uuid,
+        query: Query,
+    ) -> Result<tempfile::NamedTempFile> {
+        query.validate()?;
         let mut db = self
             .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
             .ok_or_else(|| self.missing_session(session_id))?;
         db.pragma_update(None, "foreign_keys", true)
             .map_err(|e| self.problem(e))?;
-        let mut summary = Summary {
+        let summary = Summary {
+            delivery: Delivery::Recorded,
+            execution_problem: None,
             session_id,
             search_id,
             provider: "crossref".into(),
             kind: "exact".into(),
-            state: State::Running,
+            state: State::Recorded,
             started_at_ms: now(),
             finished_at_ms: None,
             retrieved: 0,
@@ -180,6 +212,32 @@ impl Library {
         if inserted == 0 {
             return Err(self.missing_session(session_id));
         }
+        let owner = self.claim_search(&summary)?;
+        tx.commit().map_err(|e| self.problem(e))?;
+        Ok(owner)
+    }
+
+    pub(crate) fn start_search(&self, search_id: Uuid) -> Result<Execution<'_>> {
+        let mut db = self
+            .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.missing_search(search_id))?;
+        db.pragma_update(None, "foreign_keys", true)
+            .map_err(|e| self.problem(e))?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        let mut summary = self.read_summary(&tx, search_id)?;
+        if summary.state != State::Recorded {
+            return Err(self.problem("不能重复接管检索"));
+        }
+        let query: Query = tx
+            .query_row(
+                "SELECT query FROM searches WHERE search_id=?1",
+                [search_id],
+                |r| decode(r, 0),
+            )
+            .map_err(|e| self.problem(e))?;
+        let exact = query.validate()?;
         let mut original = HashMap::new();
         for doi in exact.groups().flatten() {
             if let Some(owner) =
@@ -188,85 +246,121 @@ impl Library {
                 original.insert(doi.clone(), owner);
             }
         }
+        summary.delivery = Delivery::Accepted;
+        summary.state = State::Running;
+        let owner = self.claim_search(&summary)?;
+        self.update_summary(&tx, &summary)?;
         tx.commit().map_err(|e| self.problem(e))?;
-        let check = |db: &Connection| {
-            if db
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM searches WHERE search_id=?1)",
-                    [search_id],
-                    |r| r.get::<_, bool>(0),
-                )
-                .map_err(|e| self.problem(e))?
-            {
-                Ok(())
-            } else {
-                Err(self.missing_session(session_id))
-            }
-        };
-        // Also notice a deletion by another process during a long provider wait.
-        // Dropping this subscriber leaves any other Exact consumers attached.
-        let watch_deletion = async {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                if let Err(error) = check(&db) {
-                    break error;
-                }
-            }
-        };
-        let fetch = exact.fetch_progress(client, wait, |page, group| {
-            let tx =
-                rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
-                    .map_err(|e| self.problem(e))?;
-            check(&tx)?;
-            save_page(&tx, &mut summary, page, &original).map_err(|e| self.problem(e))?;
-            save_group(&tx, search_id, page.group, group).map_err(|e| self.problem(e))?;
-            tx.commit().map_err(|e| self.problem(e))
-        });
-        let groups = tokio::select! {
-            error = watch_deletion => return Err(error),
-            fetched = fetch => fetched?,
-        };
-        summary.first_problem = groups.iter().flat_map(|g| &g.problems).next().copied();
-        summary.state = if groups.iter().any(|g| {
-            g.problems.contains(&crossref::Problem::Transport(
-                crate::provider::Failure::Cancelled,
-            ))
-        }) {
-            State::Cancelled
-        } else if summary.first_problem.is_none() {
-            State::Completed
-        } else if summary.valid > 0 || groups.iter().any(|g| g.problems.is_empty()) {
-            State::Partial
+        Ok(Execution {
+            owner,
+            library: self,
+            db,
+            summary,
+            exact,
+            original,
+        })
+    }
+
+    fn update_summary(&self, db: &Connection, summary: &Summary) -> Result<()> {
+        db.execute(
+            "UPDATE searches SET summary=?2 WHERE search_id=?1",
+            params![
+                summary.search_id,
+                encode(summary).map_err(|e| self.problem(e))?
+            ],
+        )
+        .map_err(|e| self.problem(e))?;
+        Ok(())
+    }
+
+    fn search_owner(&self, summary: &Summary) -> std::path::PathBuf {
+        let stage = if summary.state == State::Recorded {
+            "submit"
         } else {
-            State::Failed
+            "execute"
         };
-        summary.retrieved = groups.iter().map(|g| g.retrieved).sum();
-        summary.finished_at_ms = Some(now());
+        self.path
+            .with_file_name(format!("search-{}-{stage}.lock", summary.search_id))
+    }
+
+    fn claim_search(&self, summary: &Summary) -> Result<tempfile::NamedTempFile> {
+        let path = self.search_owner(summary);
+        let file = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| self.problem(e))?;
+        let path = tempfile::TempPath::try_from_path(path).map_err(|e| self.problem(e))?;
+        file.try_lock().map_err(|e| self.problem(e))?;
+        Ok(tempfile::NamedTempFile::from_parts(file, path))
+    }
+
+    // Ownership precedes publication and lasts through the last commit. A dead
+    // executor cannot be replaced for this search, even by a new runtime.
+    fn reconcile_search(&self, summary: &mut Summary) -> Result<bool> {
+        if !matches!(summary.state, State::Recorded | State::Running) {
+            return Ok(false);
+        }
+        let id = summary.search_id;
+        let path = self.search_owner(summary);
+        match fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+        {
+            Ok(file) => match file.try_lock_shared() {
+                Err(fs::TryLockError::WouldBlock) => return Ok(false),
+                Err(fs::TryLockError::Error(e)) => return Err(self.problem(e)),
+                Ok(()) => (),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(self.problem(e)),
+        }
+        // Settlement may have won between reading the first snapshot and checking the lock.
+        let mut db = self
+            .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.missing_search(id))?;
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| self.problem(e))?;
-        check(&tx)?;
-        tx.execute(
-            "UPDATE searches SET summary=?2 WHERE search_id=?1",
-            params![search_id, encode(&summary).map_err(|e| self.problem(e))?],
-        )
-        .map_err(|e| self.problem(e))?;
-        for (position, group) in groups.iter().enumerate() {
-            for empty in group.empty_coverage() {
-                if let super::LookupTarget::Direct(key @ Identifier::Doi(doi)) =
-                    &empty.lookup.target
-                    && let Some(id) = original.get(doi)
-                    && super::owner(&tx, key).map_err(|e| self.problem(e))? == Some(*id)
-                {
-                    let paper = super::read_paper(&tx, *id).map_err(|e| self.problem(e))?;
-                    super::metadata::apply_empty(&tx, paper, &empty)
-                        .map_err(|e| self.problem(e))?;
-                }
-            }
-            save_group(&tx, search_id, position, group).map_err(|e| self.problem(e))?;
+        let previous = summary.state.clone();
+        *summary = self.read_summary(&tx, id)?;
+        if summary.state == previous {
+            summary.state = if summary.retrieved > 0 {
+                State::Partial
+            } else {
+                State::Failed
+            };
+            summary.execution_problem = Some(if previous == State::Recorded {
+                summary.delivery = Delivery::Unconfirmed;
+                ExecutionProblem::HandoffFailed
+            } else {
+                ExecutionProblem::ExecutorLost
+            });
+            self.update_summary(&tx, summary)?;
+            tx.commit().map_err(|e| self.problem(e))?;
+            let _ = fs::remove_file(path);
         }
-        tx.commit().map_err(|e| self.problem(e))?;
-        Ok(summary)
+        Ok(true)
+    }
+
+    fn read_summary(&self, db: &Connection, id: Uuid) -> Result<Summary> {
+        db.query_row(
+            "SELECT summary FROM searches WHERE search_id=?1",
+            [id],
+            |r| decode(r, 0),
+        )
+        .optional()
+        .map_err(|e| self.problem(e))?
+        .ok_or_else(|| self.missing_search(id))
+    }
+
+    pub fn search_status(&self, id: Uuid) -> Result<Summary> {
+        let mut status =
+            self.read_summary(&self.reader()?.ok_or_else(|| self.missing_search(id))?, id)?;
+        self.reconcile_search(&mut status)?;
+        Ok(status)
     }
 
     fn missing_search(&self, id: Uuid) -> Error {
@@ -275,26 +369,32 @@ impl Library {
 
     pub fn search(&self, id: Uuid) -> Result<Search> {
         let db = self.reader()?.ok_or_else(|| self.missing_search(id))?;
-        db.query_row(
-            "SELECT summary,query FROM searches WHERE search_id=?1",
-            [id],
-            |r| {
-                let groups = db
+        let mut result = db
+            .query_row(
+                "SELECT summary,query FROM searches WHERE search_id=?1",
+                [id],
+                |r| {
+                    let groups = db
                     .prepare(
                         "SELECT progress FROM search_groups WHERE search_id=?1 ORDER BY position",
                     )?
                     .query_map([id], |r| decode(r, 0))?
                     .collect::<rusqlite::Result<_>>()?;
-                Ok(Search {
-                    summary: decode(r, 0)?,
-                    query: decode(r, 1)?,
-                    groups,
-                })
-            },
-        )
-        .optional()
-        .map_err(|e| self.problem(e))?
-        .ok_or_else(|| self.missing_search(id))
+                    Ok(Search {
+                        summary: decode(r, 0)?,
+                        query: decode(r, 1)?,
+                        groups,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| self.problem(e))?
+            .ok_or_else(|| self.missing_search(id))?;
+        drop(db);
+        if self.reconcile_search(&mut result.summary)? {
+            return self.search(id);
+        }
+        Ok(result)
     }
 
     pub fn search_result(&self, id: Uuid) -> Result<ResultDetail> {
@@ -340,10 +440,14 @@ impl Library {
 
     pub fn search_history(&self, session: Uuid, page: Page) -> Result<Vec<Summary>> {
         self.session(session)?;
-        self.page(
+        let mut history = self.page(
             "SELECT summary FROM searches WHERE session_id=?1 ORDER BY rowid LIMIT ?2 OFFSET ?3",
             params![session, page.limit, page.offset],
-        )
+        )?;
+        for summary in &mut history {
+            self.reconcile_search(summary)?;
+        }
+        Ok(history)
     }
 
     pub fn candidates(&self, session: Uuid, page: Page) -> Result<Vec<Candidate>> {
@@ -570,5 +674,102 @@ impl Query {
                 search_id: None,
             }),
         }
+    }
+}
+
+pub(crate) struct Execution<'a> {
+    owner: tempfile::NamedTempFile,
+    library: &'a Library,
+    db: Connection,
+    pub(crate) summary: Summary,
+    exact: crossref::Exact,
+    original: HashMap<String, Uuid>,
+}
+
+impl Execution<'_> {
+    pub(crate) async fn execute(self, client: &Coordinator, wait: Wait) -> Result<Summary> {
+        let Self {
+            owner: _owner,
+            library,
+            mut db,
+            mut summary,
+            exact,
+            original,
+        } = self;
+        let (session_id, search_id) = (summary.session_id, summary.search_id);
+        let check = |db: &Connection| {
+            if db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM searches WHERE search_id=?1)",
+                    [search_id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(|e| library.problem(e))?
+            {
+                Ok(())
+            } else {
+                Err(library.missing_session(session_id))
+            }
+        };
+        // Also notice a deletion by another process during a long provider wait.
+        // Dropping this subscriber leaves any other Exact consumers attached.
+        let watch_deletion = async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                if let Err(error) = check(&db) {
+                    break error;
+                }
+            }
+        };
+        let fetch = exact.fetch_progress(client, wait, |page, group| {
+            let tx =
+                rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| library.problem(e))?;
+            check(&tx)?;
+            save_page(&tx, &mut summary, page, &original).map_err(|e| library.problem(e))?;
+            save_group(&tx, search_id, page.group, group).map_err(|e| library.problem(e))?;
+            tx.commit().map_err(|e| library.problem(e))
+        });
+        let groups = tokio::select! {
+            error = watch_deletion => return Err(error),
+            fetched = fetch => fetched?,
+        };
+        summary.first_problem = groups.iter().flat_map(|g| &g.problems).next().copied();
+        summary.state = if groups.iter().any(|g| {
+            g.problems.contains(&crossref::Problem::Transport(
+                crate::provider::Failure::Cancelled,
+            ))
+        }) {
+            State::Cancelled
+        } else if summary.first_problem.is_none() {
+            State::Completed
+        } else if summary.valid > 0 || groups.iter().any(|g| g.problems.is_empty()) {
+            State::Partial
+        } else {
+            State::Failed
+        };
+        summary.retrieved = groups.iter().map(|g| g.retrieved).sum();
+        summary.finished_at_ms = Some(now());
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| library.problem(e))?;
+        check(&tx)?;
+        library.update_summary(&tx, &summary)?;
+        for (position, group) in groups.iter().enumerate() {
+            for empty in group.empty_coverage() {
+                if let super::LookupTarget::Direct(key @ Identifier::Doi(doi)) =
+                    &empty.lookup.target
+                    && let Some(id) = original.get(doi)
+                    && super::owner(&tx, key).map_err(|e| library.problem(e))? == Some(*id)
+                {
+                    let paper = super::read_paper(&tx, *id).map_err(|e| library.problem(e))?;
+                    super::metadata::apply_empty(&tx, paper, &empty)
+                        .map_err(|e| library.problem(e))?;
+                }
+            }
+            save_group(&tx, search_id, position, group).map_err(|e| library.problem(e))?;
+        }
+        tx.commit().map_err(|e| library.problem(e))?;
+        Ok(summary)
     }
 }
