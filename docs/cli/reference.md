@@ -232,7 +232,7 @@ Usage: ai4ld library [OPTIONS] <COMMAND>
 
 Commands:
   list  列出文献 UUID、题名和主要身份
-  show  按 UUID、出版记录标识或预印本家族标识读取书目、身份和版本证据
+  show  按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
   note  读取或保存全局共享的文献笔记
   help  Print this message or the help of the given subcommand(s)
 
@@ -266,7 +266,7 @@ Options:
 ## `ai4ld library show`
 
 ```text
-按 UUID、出版记录标识或预印本家族标识读取书目、身份和版本证据
+按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
 
 Usage: ai4ld library show [OPTIONS] <KEY>
 

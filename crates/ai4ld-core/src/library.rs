@@ -16,6 +16,8 @@ mod preprint;
 pub use preprint::*;
 mod note;
 pub use note::*;
+mod timeline;
+pub use timeline::*;
 
 pub struct Library {
     path: PathBuf,

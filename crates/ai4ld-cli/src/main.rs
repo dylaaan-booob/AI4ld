@@ -50,7 +50,7 @@ enum Commands {
 enum Library {
     /// 列出文献 UUID、题名和主要身份
     List,
-    /// 按 UUID、出版记录标识或预印本家族标识读取书目、身份和版本证据
+    /// 按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
     Show {
         key: String,
         /// 包含摘要及其来源
@@ -60,6 +60,13 @@ enum Library {
     /// 读取或保存全局共享的文献笔记
     #[command(subcommand)]
     Note(note::Note),
+}
+
+#[derive(serde::Serialize)]
+struct PaperDetail {
+    #[serde(flatten)]
+    paper: core::library::Paper,
+    timeline: core::library::Timeline,
 }
 
 #[derive(Subcommand)]
@@ -151,7 +158,10 @@ fn main() -> ExitCode {
                             preprint.bibliography.abstract_text = None;
                         }
                     }
-                    Ok(paper)
+                    Ok(PaperDetail {
+                        timeline: paper.timeline(),
+                        paper,
+                    })
                 })),
                 Library::Note(command) => command.execute(library, &directory),
             }
