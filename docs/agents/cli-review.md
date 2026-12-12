@@ -148,6 +148,16 @@ scripts/review-cli "$sha" --case publication_pair_guide_and_targeted_refresh_are
 
 离线用例核对原生帮助与 guide。受控 Search 和 PMID EFetch 核验后，由真实 CLI 跨目录选入两篇预印本，复查共同 UUID、历史和旧 ID 改判。预置冷却仅检查定向反查的 IPC 与失败结算。在线用例匿名查询 Europe PMC 的 PPR36064、PPR97325 和 MED:31012313，再隔离后续补全，验证 ChemRxiv 两个实测 DOI 对应同一条预印本及正式论文。运行 `cargo test --locked -p ai4ld-core --lib europe_pmc` 核对受控的正反向声明、角色冲突、核验期间所有者变更、反查覆盖及预印本书目。
 
+### Europe PMC 引用验收
+
+```sh
+scripts/review-cli "$sha" --case europe_pmc_citation_guide_validation_and_ipc_cancellation \
+  --case offline_europe_pmc_citation_disputed_candidates_and_late_response_after_deletion \
+  --case online_europe_pmc_citation_checks_both_directions_and_core_records
+```
+
+前两例离线验证帮助及本地校验、预置冷却时的真实 IPC 取消、受控端点查证后的跨目录回读、独立排除和删除调查后的迟到响应。第三例匿名查询 PMID `31452104` 的参考文献与 `MED:31452104` 的施引文献，各取前两行，核对原生顺序与 core 记录。样本可能随上游更新。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc::citations` 检查原生页码和页长、限量截断、乱序取回、重复和缺失端点、跨页 DOI 歧义、选入和未完成查证。
+
 ### Europe PMC Keyword 验收
 
 ```sh

@@ -66,12 +66,15 @@ pub enum Search {
         #[arg(long)]
         background: bool,
     },
-    /// 查询 OpenAlex 或 OpenCitations 引用关系。OpenCitations 仅记录关系，端点可另行精查
-    #[command(group = clap::ArgGroup::new("seed").required(true).args(["doi","work_id","pmid","omid"]))]
+    /// 查询 OpenAlex、OpenCitations 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
+    #[command(group = clap::ArgGroup::new("seed").required(true).args(["doi","work_id","pmid","omid","key"]))]
     Citation {
-        #[arg(long, value_parser=["openalex","opencitations"])]
+        #[arg(long, value_parser=["openalex","opencitations","europe-pmc"])]
         provider: String,
-        /// OpenCitations 种子 PMID
+        /// 仅 Europe PMC，种子来源键如 MED:31452104。查证端点时保留有歧义的候选
+        #[arg(long)]
+        key: Option<String>,
+        /// OpenCitations 或 Europe PMC 种子 PMID
         #[arg(long)]
         pmid: Option<String>,
         /// OpenCitations 种子 OMID，格式为 br/数字
@@ -212,9 +215,9 @@ pub enum Provider {
 
 #[derive(Clone, clap::ValueEnum)]
 pub enum Direction {
-    /// OpenCitations 出向参考文献
+    /// OpenCitations 或 Europe PMC 出向参考文献
     References,
-    /// OpenCitations 入向施引文献
+    /// OpenCitations 或 Europe PMC 入向施引文献
     Citations,
     /// OpenAlex 种子引用的 Works
     ReferencedWorks,
@@ -255,24 +258,40 @@ impl RelationOptions {
         direction: Direction,
         pmid: Option<String>,
         omid: Option<String>,
+        key: Option<String>,
     ) -> Query {
         use clap::CommandFactory;
         let invalid = || -> ! {
             crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,
-            "OpenCitations 支持 references、citations 和 DOI、PMID 或 OMID。OpenAlex 支持 referenced-works、cites、raw-references 和 DOI 或 Work ID").exit()
+            "Europe PMC 支持 references、citations 和来源键或 PMID。OpenCitations 支持 references、citations 和 DOI、PMID 或 OMID。OpenAlex 支持 referenced-works、cites、raw-references 和 DOI 或 Work ID").exit()
         };
         let limit = self.limit;
         match provider {
-            "openalex" if pmid.is_none() && omid.is_none() => Query::OpenAlexCitation {
-                seed: self.openalex_seed(),
-                limit,
-                direction: match direction {
-                    Direction::ReferencedWorks => Citation::ReferencedWorks,
-                    Direction::Cites => Citation::Cites,
-                    Direction::RawReferences => Citation::RawReferences,
+            "europe-pmc" => Query::EuropePmcCitation {
+                seed: match (key, pmid) {
+                    (Some(key), _) => TargetKey::EuropePmc(key),
+                    (_, Some(id)) => TargetKey::Pmid(id),
                     _ => invalid(),
                 },
+                direction: match direction {
+                    Direction::References => opencitations::Direction::References,
+                    Direction::Citations => opencitations::Direction::Citations,
+                    _ => invalid(),
+                },
+                limit,
             },
+            "openalex" if pmid.is_none() && omid.is_none() && key.is_none() => {
+                Query::OpenAlexCitation {
+                    seed: self.openalex_seed(),
+                    limit,
+                    direction: match direction {
+                        Direction::ReferencedWorks => Citation::ReferencedWorks,
+                        Direction::Cites => Citation::Cites,
+                        Direction::RawReferences => Citation::RawReferences,
+                        _ => invalid(),
+                    },
+                }
+            }
             "opencitations" => Query::OpenCitationsCitation {
                 seed: match (&self.doi, pmid, omid) {
                     (Some(doi), _, _) => opencitations::Seed::Doi(doi.clone()),
@@ -561,6 +580,12 @@ impl Search {
                     "execution":"公开 REST，无需凭据，默认同步。core 按来源键核实并记录覆盖。--limit 跨组、跨页按原始行计，含重复、异常和范围外记录",
                     "limitations":"各组独立按 cursorMark 翻页，范围可能重叠，总量不能相加。游标停滞、总量变化及范围外记录见 search show 的 groups[].problems"
                 },{
+                    "provider":"europe_pmc","kind":"citation","one_of":["key","pmid"],
+                    "usage":"search citation <SESSION_ID> --provider europe-pmc (--key <SOURCE:ID> | --pmid <PMID>) --direction <references|citations> [--limit N] [--background]",
+                    "scope":"公开 REST，无需凭据，不限制期刊。PMID 对应 MED。references 查参考文献，citations 查施引文献",
+                    "execution":"默认同步，--limit 按原始关系计数，含重复和未匹配条目。先保存原文，再按合格来源键或缺键时的 DOI 核对 core",
+                    "limitations":"用 search relations 查看原文、问题和 verification_results。仅唯一核实时设置 result_id。争议 DOI 不分配，独立候选可分别筛选，不递归查引用"
+                },{
                     "provider":"europe_pmc","kind":"exact","one_of":["key","doi"],
                     "usage":"search exact <SESSION_ID> --provider europe-pmc (--key <SOURCE:ID>... | --doi <DOI>...) [--background]",
                     "scope":"来源键如 MED:31452104、PMC:PMC123、PPR:PPR97325，来源名转大写，记录号区分大小写。也可按 DOI 精查。不限期刊",
@@ -658,8 +683,8 @@ impl Search {
                     ai4ld_core::run::search(session_id, query, background)
                 }))
             }
-            Self::Citation { options, direction,provider,pmid,omid } => print_result(library.and_then(|_| {
-                let query=options.citation(&provider,direction,pmid,omid);
+            Self::Citation { options, direction,provider,pmid,omid,key } => print_result(library.and_then(|_| {
+                let query=options.citation(&provider,direction,pmid,omid,key);
                 ai4ld_core::run::search(options.session_id,query,options.background)
             })),
             Self::Related {options,..} => print_result(library.and_then(|_| {

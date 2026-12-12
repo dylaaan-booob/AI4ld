@@ -26,6 +26,11 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    EuropePmcCitation {
+        seed: pages::TargetKey,
+        direction: opencitations::Direction,
+        limit: Option<u64>,
+    },
     PubmedKeyword(Box<pubmed::Keyword>),
     EuropePmcDoiExact {
         doi: Vec<String>,
@@ -197,7 +202,16 @@ pub struct Candidate {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct RelationPosition {
+    pub group: usize,
+    pub page: usize,
+    pub index: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SearchResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation: Option<RelationPosition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_id: Option<String>,
     pub result_id: Uuid,
@@ -310,7 +324,11 @@ impl Library {
             started_at_ms: now(),
             finished_at_ms: None,
             retrieved: 0,
-            included: matches!(&query, Query::RxivInterval(_)).then_some(0),
+            included: matches!(
+                &query,
+                Query::RxivInterval(_) | Query::EuropePmcCitation { .. }
+            )
+            .then_some(0),
             relations: 0,
             unresolved_relations: 0,
             valid: 0,
@@ -742,6 +760,11 @@ fn save_page(
         );
     for (index, (row, link)) in rows.enumerate() {
         let mut result = SearchResult {
+            relation: link.as_ref().map(|r| RelationPosition {
+                group: r.group,
+                page: r.page,
+                index: r.index,
+            }),
             work_id: row.work_id.clone(),
             result_id: Uuid::new_v4(),
             search_id: summary.search_id,
@@ -757,7 +780,14 @@ fn save_page(
             problem: row.problem,
         };
         if let Some(relation) = link {
-            relation.result_id = Some(result.result_id);
+            if let pages::RelationEvidence::EuropePmc(citation) = &mut relation.native {
+                citation.verification_results.push(result.result_id);
+                if relation.problem.is_none() {
+                    relation.result_id = Some(result.result_id);
+                }
+            } else {
+                relation.result_id = Some(result.result_id);
+            }
         } else {
             summary.retrieved += 1;
             if let Some(included) = &mut summary.included {
@@ -812,7 +842,7 @@ fn save_page(
                 "INSERT OR REPLACE INTO search_relations
                   (search_id,source_group,source_page,position,resolved,detail) VALUES (?1,?2,?3,?4,?5,?6)",
                 params![summary.search_id, relation.group as i64, relation.page as i64, relation.index as i64,
-                        row.is_some_and(|r| r.evidence.is_some()), encode(relation)?],
+                        relation.result_id.is_some() && row.is_some_and(|r| r.evidence.is_some()), encode(relation)?],
             )?;
         }
         (summary.relations, summary.unresolved_relations) = db.query_row(
@@ -820,6 +850,9 @@ fn save_page(
             [summary.search_id], |r| Ok((r.get::<_,i64>(0)? as u64, r.get::<_,i64>(1)? as u64))
         )?;
         summary.retrieved = summary.relations;
+        if let Some(n) = &mut summary.included {
+            *n = summary.relations;
+        }
     }
     update_counts(db, summary)?;
     Ok(before)
@@ -992,6 +1025,17 @@ fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
     };
     let result: SearchResult = decode(row, 5)?;
     let problems = match result.problem {
+        Some(problem)
+            if let Some(position) = &result.relation
+                && unresolved_doi(&evidence, result.problem) =>
+        {
+            let fact: pages::Relation = db.query_row(
+                "SELECT detail FROM search_relations WHERE search_id=?1 AND source_group=?2 AND source_page=?3 AND position=?4",
+                params![result.search_id,position.group as i64,position.page as i64,position.index as i64],
+                |r|decode(r,0)
+            )?;
+            vec![fact.problem.unwrap_or(problem)]
+        }
         Some(problem) if unresolved_doi(&evidence, result.problem) => {
             let group: pages::Group = db.query_row(
                 "SELECT progress FROM search_groups WHERE search_id=?1 AND position=?2",
@@ -1037,6 +1081,7 @@ fn save_group(
 }
 
 pub(crate) enum Plan {
+    EuropePmcRelations(europe_pmc::Relations),
     EuropePmc(europe_pmc::Exact),
     Keyword(openalex::KeywordPlan),
     EuropePmcKeyword(europe_pmc::KeywordPlan),
@@ -1068,7 +1113,9 @@ impl Plan {
             | Self::EuropePmcKeyword(_) => Box::new(std::iter::empty()),
             Self::Crossref(q) => Box::new(q.groups().flatten().cloned().map(Identifier::Doi)),
             Self::OpenAlex(q) => Box::new(q.dois().cloned().map(Identifier::Doi)),
-            Self::Relations(_) | Self::OpenCitations(_) => Box::new(std::iter::empty()),
+            Self::Relations(_) | Self::OpenCitations(_) | Self::EuropePmcRelations(_) => {
+                Box::new(std::iter::empty())
+            }
         }
     }
 }
@@ -1081,7 +1128,9 @@ impl Query {
             | Self::ArxivKeyword(_)
             | Self::EuropePmcKeyword(_)
             | Self::PubmedKeyword(_) => "keyword",
-            Self::OpenAlexCitation { .. } | Self::OpenCitationsCitation { .. } => "citation",
+            Self::OpenAlexCitation { .. }
+            | Self::OpenCitationsCitation { .. }
+            | Self::EuropePmcCitation { .. } => "citation",
             Self::OpenAlexRelated { .. } => "related",
             _ => "exact",
         }
@@ -1092,10 +1141,11 @@ impl Query {
             Self::RxivInterval(q) => q.server.name(),
             Self::RxivExact { server, .. } => server.name(),
             Self::ArxivExact { .. } | Self::ArxivKeyword(_) => "arxiv",
-            Self::PubmedExact { .. } | Self::PubmedKeyword(_) => "pubmed",
             Self::EuropePmcKeyword(_)
+            | Self::EuropePmcCitation { .. }
             | Self::EuropePmcDoiExact { .. }
             | Self::EuropePmcExact { .. } => "europe_pmc",
+            Self::PubmedExact { .. } | Self::PubmedKeyword(_) => "pubmed",
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
             Self::OpenCitationsCitation { .. } => "opencitations",
@@ -1117,6 +1167,11 @@ impl Query {
             Self::RxivInterval(q) => return q.checked().map(Plan::RxivInterval),
             Self::RxivExact { server, doi } => rxiv::Exact::new(*server, doi).map(Plan::Rxiv),
             Self::ArxivExact { id } => arxiv::Exact::new(id).map(Plan::Arxiv),
+            Self::EuropePmcCitation {
+                seed,
+                direction,
+                limit,
+            } => europe_pmc::Relations::new(seed, *direction, *limit).map(Plan::EuropePmcRelations),
             Self::EuropePmcDoiExact { doi } => europe_pmc::Exact::by_doi(doi).map(Plan::EuropePmc),
             Self::PubmedExact { pmid, doi } => pubmed::Exact::new(pmid, doi).map(Plan::Pubmed),
             Self::EuropePmcExact { key } => europe_pmc::Exact::new(key).map(Plan::EuropePmc),
@@ -1141,7 +1196,9 @@ impl Query {
         }
         .map_err(|_| Error {
             kind: ErrorKind::InvalidQuery,
-            message: if matches!(self, Self::OpenCitationsCitation { .. }) {
+            message: if matches!(self, Self::EuropePmcCitation { .. }) {
+                "请提供有效的 Europe PMC 来源键或 PMID，限量必须为正数".into()
+            } else if matches!(self, Self::OpenCitationsCitation { .. }) {
                 "请提供有效的 DOI、PMID 或 br/数字 格式的 OMID，限量必须为正数".into()
             } else if matches!(
                 self,
@@ -1306,6 +1363,7 @@ impl Execution<'_> {
                 Plan::Pmlr(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::Crossref(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::OpenAlex(q) => q.fetch_progress(client, wait, emit).await,
+                Plan::EuropePmcRelations(q) => q.fetch(client, wait, &mut commit).await,
                 Plan::OpenCitations(q) => q.fetch(client, wait, &mut commit).await,
                 Plan::Relations(q) => q.fetch(client, wait, &mut commit).await,
             }
