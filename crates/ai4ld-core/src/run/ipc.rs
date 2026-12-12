@@ -34,7 +34,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 8;
+const VERSION: u8 = 9;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 const MAX_FRAME: usize = 4 * 1024 * 1024;
@@ -191,6 +191,7 @@ enum Request {
     Start(Box<Submission>),
     Search { search_id: Uuid, background: bool },
     CancelSearch(Uuid),
+    Verify { session: Uuid, id: Uuid },
     Completion(Uuid),
     CancelCompletion(Uuid),
     Wait(RunId),
@@ -236,7 +237,10 @@ pub(super) async fn stop(id: RunId, force: bool) -> io::Result<Result<Report<boo
 async fn request_socket(request: Request) -> io::Result<UnixStream> {
     let start_service = matches!(
         request,
-        Request::Start(_) | Request::Search { .. } | Request::Completion(_)
+        Request::Start(_)
+            | Request::Search { .. }
+            | Request::Completion(_)
+            | Request::Verify { .. }
     );
     let mut socket = timeout(HANDSHAKE, connect(&socket_path()?, start_service)).await??;
     timeout(HANDSHAKE, send(&mut socket, &request)).await??;
@@ -302,6 +306,25 @@ async fn handle(
                 }
             };
             searches.lock().await.remove(&search_id);
+            return timeout(HANDSHAKE, send(&mut socket, &reply?)).await?;
+        }
+        Request::Verify { session, id } => {
+            let wait = Wait::default();
+            let cancel = wait.cancel.clone();
+            let mut task = tokio::task::spawn_blocking(move || {
+                let lib = Library::local()?;
+                let Ok(client) = Coordinator::local() else {
+                    return Ok(Some(crate::provider::pages::Problem::Transport(
+                        crate::provider::Failure::LocalResource,
+                    )));
+                };
+                tokio::runtime::Handle::current()
+                    .block_on(lib.verify_candidate(session, id, &client, wait))
+            });
+            let reply = tokio::select! {
+                done=&mut task=>done,
+                _=socket.read_u8()=>{cancel.cancel();task.await}
+            };
             return timeout(HANDSHAKE, send(&mut socket, &reply?)).await?;
         }
         Request::Completion(id) => {
@@ -718,4 +741,14 @@ pub async fn cancel_completion(id: Uuid) -> Result<CompletionCancellation> {
         completion_id: id,
         accepted,
     })
+}
+
+pub(crate) async fn verify(
+    session: Uuid,
+    id: Uuid,
+) -> io::Result<Option<crate::provider::pages::Problem>> {
+    let mut socket = request_socket(Request::Verify { session, id }).await?;
+    receive::<Result<_>>(&mut socket)
+        .await?
+        .map_err(|e| io::Error::other(e.message))
 }

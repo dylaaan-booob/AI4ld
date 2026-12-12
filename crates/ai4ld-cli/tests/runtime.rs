@@ -190,9 +190,9 @@ fn invalid_clients_are_disconnected_without_interrupting_an_active_run() {
     let receipt = s.json(ROOT, &["run", "start", "--", "/bin/bash", "-c", script]);
     for payload in [
         &[255][..],
-        &[8, 0, 0],
-        &[8, 0, 64, 0, 1],
-        &[8, 0, 0, 0, 1, b'{'],
+        &[9, 0, 0],
+        &[9, 0, 64, 0, 1],
+        &[9, 0, 0, 0, 1, b'{'],
     ] {
         let mut client = UnixStream::connect(s.path(SOCKET)).unwrap();
         client
@@ -200,7 +200,7 @@ fn invalid_clients_are_disconnected_without_interrupting_an_active_run() {
             .unwrap();
         let mut version = [0];
         client.read_exact(&mut version).unwrap();
-        assert_eq!(version, [8]);
+        assert_eq!(version, [9]);
         client.write_all(payload).unwrap();
         if payload.len() == 3 {
             client.shutdown(std::net::Shutdown::Write).unwrap();

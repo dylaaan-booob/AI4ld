@@ -17,6 +17,8 @@ pub enum Outcome {
     Promoted,
     Conflict(IdentityConflict),
     InsufficientEvidence,
+    VerificationUnavailable,
+    VerificationFailed(pages::Problem),
 }
 
 #[derive(Debug, Serialize)]
@@ -58,6 +60,18 @@ impl Library {
             if !seen.insert(id) {
                 continue;
             }
+            let verification=if decision==Decision::Selected && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM candidates c WHERE c.session_id=?1 AND c.candidate_id=?2
+                  AND NOT EXISTS(SELECT 1 FROM candidates related JOIN candidate_identities k USING(candidate_id)
+                     WHERE related.current_id=c.current_id))",
+                [session,id],|r|r.get::<_,bool>(0)).map_err(|e|self.problem(e))? {
+                if Self::local().is_ok_and(|local| local.path==self.path) {
+                    match crate::run::verify(session,id).await {
+                        Ok(problem)=>problem.map(Outcome::VerificationFailed),
+                        Err(_)=>Some(Outcome::VerificationUnavailable),
+                    }
+                }else{Some(Outcome::VerificationUnavailable)}
+            }else{None};
             let tx = db
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| self.problem(e))?;
@@ -96,7 +110,11 @@ impl Library {
                             pending = self.record_increment(&tx, before.as_ref(), &after)?;
                         }
                         if receipt.paper_id.is_none() {
-                            receipt.outcome = outcome;
+                            receipt.outcome = if outcome == Outcome::InsufficientEvidence {
+                                verification.unwrap_or(outcome)
+                            } else {
+                                outcome
+                            };
                             value.push(receipt);
                             continue;
                         }

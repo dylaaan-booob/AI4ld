@@ -17,6 +17,7 @@ use std::{
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 pub use files::{Association, Current, FilePlan, ManagedCopy, Phase, attach};
+pub(crate) use ipc::verify;
 pub use ipc::{
     SERVICE_MODE, cancel_completion, cancel_search, complete, deliver_completion, search, serve,
     wait_completion, wait_search,

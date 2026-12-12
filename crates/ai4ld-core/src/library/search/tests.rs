@@ -1043,3 +1043,25 @@ async fn screening_deletion_withdraws_a_waiting_verification() {
     assert!(lib.list().unwrap().is_empty());
     assert!(lib.candidate(id).is_err());
 }
+
+#[tokio::test]
+async fn screening_failed_verification_is_an_item_problem_and_leaves_the_decision_intact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let clue = records(&lib, s, work_query(), CLUE).await[0]
+        .candidate_id
+        .unwrap();
+    let known = records(&lib, s, query(), BATCH).await[0]
+        .candidate_id
+        .unwrap();
+    lib.screen(s, Decision::Excluded, &[clue]).await.unwrap();
+    let result = lib
+        .screen(s, Decision::Selected, &[clue, known])
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(result[0].outcome, Outcome::VerificationUnavailable);
+    assert_eq!(lib.candidate(clue).unwrap().decision, Decision::Excluded);
+    assert_eq!(result[1].outcome, Outcome::Created);
+}
