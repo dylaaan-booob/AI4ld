@@ -598,6 +598,9 @@ async fn pubmed_elink_accepts_empty_only_for_the_requested_seed_and_relation() {
         empty.replace("</LinkSet>", "<ERROR>failed</ERROR></LinkSet>"),
         empty.replace("</LinkSet>", "<Warning>failed</Warning></LinkSet>"),
         empty.replace("</LinkSet>", "</LinkSet><LinkSet/>"),
+        empty.replace("LinkSetDb", "LinkSetDbHistory"),
+        empty.replace("<Id>35361970</Id>", "<Id>35361970<Id>9</Id></Id>"),
+        empty.replace("</LinkSetDb>", "<Id>9</Id></LinkSetDb>"),
     ] {
         let (history, _) = run(references(), &[&invalid]).await;
         assert_eq!(history.summary.state, State::Failed, "{invalid}");
@@ -707,4 +710,200 @@ async fn pubmed_elink_commits_raw_citations_then_restores_each_efetch_occurrence
         assert_eq!(facts[i].result_id, Some(row.result_id));
     }
     assert!(lib.lookup("pmid:3").unwrap().is_none());
+    let other = Uuid::new_v4();
+    let related = Query::OpenAlexRelated {
+        seed: pages::TargetKey::WorkId("W1".into()),
+        limit: None,
+    };
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, other, related, &client, Wait::default()),
+        async {
+            let (req, tx) = wire.recv().await.unwrap();
+            assert_eq!(req.url().host_str(), Some("api.openalex.org"));
+            tx.send(Ok(response(
+                200,
+                br#"{"id":"https://openalex.org/W1","related_works":[]}"#,
+            )))
+            .unwrap();
+        }
+    );
+    assert_eq!(done.unwrap().state, State::Completed);
+    assert!(
+        lib.search_relations(other, Page::default())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        lib.search_relations(search, Page::default()).unwrap().len(),
+        4
+    );
+    assert_eq!(lib.candidates(session, Page::default()).unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_elink_similar_skips_self_but_keeps_positions_and_missing_endpoints() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let search = Uuid::new_v4();
+    let query = Query::PubmedRelated {
+        pmid: "35361970".into(),
+        limit: Some(2),
+    };
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, search, query, &client, Wait::default()),
+        async {
+            let (req, tx) = wire.recv().await.unwrap();
+            assert!(
+                req.url()
+                    .query_pairs()
+                    .any(|(k, v)| k == "linkname" && v == "pubmed_pubmed")
+            );
+            let at = tokio::time::Instant::now();
+            let body = elink(
+                "pubmed_pubmed",
+                "<Link><Id>35361970</Id></Link><Link/><Link><Id>123</Id></Link><Link><Id>9</Id></Link>",
+            );
+            tx.send(Ok(response(200, body.as_bytes()))).unwrap();
+            let (req, tx) = wire.recv().await.unwrap();
+            assert!(at.elapsed() >= std::time::Duration::from_millis(333));
+            assert!(
+                req.url()
+                    .query_pairs()
+                    .any(|(k, v)| k == "id" && v == "123")
+            );
+            tx.send(Ok(response(200, XML.as_bytes()))).unwrap();
+        }
+    );
+    let done = done.unwrap();
+    assert_eq!(done.kind, "related");
+    assert_eq!(
+        (
+            done.retrieved,
+            done.included,
+            done.relations,
+            done.unresolved_relations,
+            done.valid
+        ),
+        (3, Some(2), 2, 1, 1)
+    );
+    let facts = lib.search_relations(search, Page::default()).unwrap();
+    assert_eq!(facts[0].problem, Some(pages::Problem::MissingEndpoint));
+    assert_eq!((facts[0].index, facts[1].index), (1, 2));
+    assert_eq!(facts[1].direction, "similar");
+    let row = lib
+        .search_results(search, false, Page::default())
+        .unwrap()
+        .remove(0);
+    assert_eq!(row.relation.unwrap().index, 2);
+    lib.screen(session, Decision::Selected, &[row.candidate_id.unwrap()])
+        .await
+        .unwrap();
+    assert!(lib.lookup("pmid:35361970").unwrap().is_none());
+    assert!(
+        lib.get("pmid:123")
+            .unwrap()
+            .bibliography
+            .coverage
+            .iter()
+            .all(|c| c.source.record_id == "123")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_elink_marks_native_window_even_with_a_smaller_explicit_limit() {
+    let similar = Query::PubmedRelated {
+        pmid: "35361970".into(),
+        limit: Some(1),
+    };
+    let references = Query::PubmedCitation {
+        pmid: "35361970".into(),
+        direction: opencitations::Direction::References,
+        limit: Some(1),
+    };
+    let mut ranked = vec![35361970];
+    ranked.extend(1..500);
+    for (query, body, received) in [
+        (similar, links("pubmed_pubmed", &ranked), 499),
+        (
+            references,
+            links("pubmed_pubmed_refs", &(1..=5000).collect::<Vec<_>>()),
+            5000,
+        ),
+    ] {
+        let (history, rows) = run(query, &[&body, &articles(1..=1)]).await;
+        assert_eq!(history.groups[0].total, None);
+        assert_eq!(
+            history.groups[0].problems,
+            [pages::Problem::PossiblyTruncated]
+        );
+        assert!(history.summary.limited);
+        assert_eq!(
+            (history.summary.retrieved, history.summary.included),
+            (received, Some(1))
+        );
+        assert_eq!(rows[0].source.record_id, "1");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_elink_cancellation_preserves_facts_and_the_first_verified_batch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let search = Uuid::new_v4();
+    let wait = Wait::default();
+    let query = Query::PubmedCitation {
+        pmid: "35361970".into(),
+        direction: opencitations::Direction::References,
+        limit: Some(201),
+    };
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, search, query, &client, wait.clone()),
+        async {
+            for body in [
+                links("pubmed_pubmed_refs", &(1..=210).collect::<Vec<_>>()),
+                articles(1..=100),
+            ] {
+                let (_, tx) = wire.recv().await.unwrap();
+                tx.send(Ok(response(200, body.as_bytes()))).unwrap();
+            }
+            let (_, _pending) = wire.recv().await.unwrap();
+            let before = lib.search(search).unwrap().summary;
+            assert_eq!(
+                (before.retrieved, before.relations, before.valid),
+                (210, 201, 100)
+            );
+            wait.cancel.cancel();
+        }
+    );
+    let done = done.unwrap();
+    assert_eq!(done.state, State::Cancelled);
+    assert_eq!(
+        (done.relations, done.unresolved_relations, done.valid),
+        (201, 101, 100)
+    );
+    let facts = lib
+        .search_relations(
+            search,
+            Page {
+                offset: 99,
+                limit: 102,
+            },
+        )
+        .unwrap();
+    assert_eq!(facts[0].direction, "outgoing");
+    assert!(facts[0].result_id.is_some());
+    assert_eq!(
+        facts[1].problem,
+        Some(pages::Problem::Transport(
+            crate::provider::Failure::Cancelled
+        ))
+    );
+    assert_eq!(
+        facts.last().unwrap().problem,
+        Some(pages::Problem::UnresolvedWork)
+    );
 }

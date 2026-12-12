@@ -920,3 +920,29 @@ pub fn publication_sample(app: &std::path::Path, session: uuid::Uuid) {
             assert_eq!(done.unwrap(), None);
         });
 }
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn pubmed_elink_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    before_fetch: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    let query = crate::library::search::Query::PubmedCitation {
+        pmid: "35361970".into(),
+        direction: opencitations::Direction::References,
+        limit: None,
+    };
+    let links = br#"<eLinkResult><LinkSet><DbFrom>pubmed</DbFrom><IdList><Id>35361970</Id></IdList>
+        <LinkSetDb><DbTo>pubmed</DbTo><LinkName>pubmed_pubmed_refs</LinkName>
+        <Link><Id>123</Id></Link><Link><Id>999</Id></Link><Link><Id>123</Id></Link>
+        </LinkSetDb></LinkSet></eLinkResult>"#;
+    delayed_sequence(
+        app,
+        session,
+        query,
+        &[links],
+        include_bytes!("samples/pubmed.xml"),
+        before_fetch,
+    )
+}

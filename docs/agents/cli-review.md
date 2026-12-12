@@ -67,6 +67,17 @@ scripts/review-cli "$sha" --case pubmed_keyword_guide_validation_and_empty_scope
 
 前两例离线核对原生参数、空范围、受控 History 批次写入后跨目录回读生效条件和缺失项、选入与 PMID 复用。预置冷却只验证真实 IPC 后台失败结算和补全交付。最后一例匿名向 NCBI 查询 2024 年 Nature（0028-0836）的 `cancer[ti]`，按 History 复核前两项，避免与其他 E-utilities 联网测试并发。运行 `cargo test --locked -p ai4ld-core --lib pubmed_keyword` 验证受控重叠分段、总量与父样本变化、单日超窗、响应异常、限量和取消。
 
+### PubMed 引用与相似性验收
+
+```sh
+scripts/review-cli "$sha" --case pubmed_elink_guide_validation_and_ipc_cancellation \
+  --case offline_pubmed_elink_mixed_history_selection_and_late_efetch \
+  --case online_pubmed_elink_references --case online_pubmed_elink_citations \
+  --case online_pubmed_elink_similar
+```
+
+前两例离线核对参数和真实 IPC 取消。受控 ELink 与 EFetch 写入后，真实 CLI 跨目录查看关系、结果、候选，选入并复查 UUID，删除调查后拒绝迟到响应。预置冷却仅验证补全交付和失败结算。后三例匿名串行查询 PMID `35361970`，各取前两条非自指关系，逐条核对 EFetch。避免与其他 NCBI 联网测试并发。运行 `cargo test --locked -p ai4ld-core --lib pubmed_elink` 核对受控的种子、方向、重复、乱序、部分缺失、窗口风险、共享节奏和批次取消。
+
 ### PubMed 精查验收
 
 ```sh

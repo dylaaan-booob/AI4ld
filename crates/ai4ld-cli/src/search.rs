@@ -66,15 +66,15 @@ pub enum Search {
         #[arg(long)]
         background: bool,
     },
-    /// 查询 OpenAlex、OpenCitations 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
+    /// 查询 OpenAlex、OpenCitations、PubMed 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
     #[command(group = clap::ArgGroup::new("seed").required(true).args(["doi","work_id","pmid","omid","key"]))]
     Citation {
-        #[arg(long, value_parser=["openalex","opencitations","europe-pmc"])]
+        #[arg(long, value_parser=["openalex","opencitations","pubmed","europe-pmc"])]
         provider: String,
         /// 仅 Europe PMC，种子来源键如 MED:31452104。查证端点时保留有歧义的候选
         #[arg(long)]
         key: Option<String>,
-        /// OpenCitations 或 Europe PMC 种子 PMID
+        /// OpenCitations、PubMed 或 Europe PMC 种子 PMID
         #[arg(long)]
         pmid: Option<String>,
         /// OpenCitations 种子 OMID，格式为 br/数字
@@ -85,11 +85,14 @@ pub enum Search {
         #[arg(long, value_enum)]
         direction: Direction,
     },
-    /// 查询 OpenAlex 相关 Works，仅表示相似性
-    #[command(group = clap::ArgGroup::new("seed").required(true).args(["doi","work_id"]))]
+    /// 查询 OpenAlex 相关 Works 或 PubMed 相似文献。仅表示相似性
+    #[command(group = clap::ArgGroup::new("seed").required(true).args(["doi","work_id","pmid"]))]
     Related {
-        #[arg(long, value_parser=["openalex"])]
+        #[arg(long, value_parser=["openalex","pubmed"])]
         provider: String,
+        /// 仅 PubMed，按 ELink 推荐顺序剔除自指，再按限量截取并分批核实 PMID
+        #[arg(long)]
+        pmid: Option<String>,
         #[command(flatten)]
         options: RelationOptions,
     },
@@ -215,9 +218,9 @@ pub enum Provider {
 
 #[derive(Clone, clap::ValueEnum)]
 pub enum Direction {
-    /// OpenCitations 或 Europe PMC 出向参考文献
+    /// OpenCitations、PubMed 或 Europe PMC 出向参考文献
     References,
-    /// OpenCitations 或 Europe PMC 入向施引文献
+    /// OpenCitations、PubMed 或 Europe PMC 入向施引文献
     Citations,
     /// OpenAlex 种子引用的 Works
     ReferencedWorks,
@@ -230,7 +233,7 @@ pub enum Direction {
 #[derive(clap::Args)]
 pub struct RelationOptions {
     session_id: Uuid,
-    /// 种子自身的 DOI
+    /// OpenAlex 或 OpenCitations 种子自身的 DOI
     #[arg(long)]
     doi: Option<String>,
     /// 仅 OpenAlex，种子 Work ID 或 Work URL
@@ -263,21 +266,27 @@ impl RelationOptions {
         use clap::CommandFactory;
         let invalid = || -> ! {
             crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,
-            "Europe PMC 支持 references、citations 和来源键或 PMID。OpenCitations 支持 references、citations 和 DOI、PMID 或 OMID。OpenAlex 支持 referenced-works、cites、raw-references 和 DOI 或 Work ID").exit()
+            "PubMed 支持 references、citations 和单个 PMID。Europe PMC 支持 references、citations 和来源键或 PMID。OpenCitations 支持 references、citations 和 DOI、PMID 或 OMID。OpenAlex 支持 referenced-works、cites、raw-references 和 DOI 或 Work ID").exit()
         };
         let limit = self.limit;
+        let citation_direction = || match direction {
+            Direction::References => opencitations::Direction::References,
+            Direction::Citations => opencitations::Direction::Citations,
+            _ => invalid(),
+        };
         match provider {
+            "pubmed" => Query::PubmedCitation {
+                pmid: pmid.unwrap_or_else(|| invalid()),
+                direction: citation_direction(),
+                limit,
+            },
             "europe-pmc" => Query::EuropePmcCitation {
                 seed: match (key, pmid) {
                     (Some(key), _) => TargetKey::EuropePmc(key),
                     (_, Some(id)) => TargetKey::Pmid(id),
                     _ => invalid(),
                 },
-                direction: match direction {
-                    Direction::References => opencitations::Direction::References,
-                    Direction::Citations => opencitations::Direction::Citations,
-                    _ => invalid(),
-                },
+                direction: citation_direction(),
                 limit,
             },
             "openalex" if pmid.is_none() && omid.is_none() && key.is_none() => {
@@ -299,11 +308,7 @@ impl RelationOptions {
                     (_, _, Some(id)) => opencitations::Seed::Omid(id),
                     _ => invalid(),
                 },
-                direction: match direction {
-                    Direction::References => opencitations::Direction::References,
-                    Direction::Citations => opencitations::Direction::Citations,
-                    _ => invalid(),
-                },
+                direction: citation_direction(),
                 limit,
             },
             _ => invalid(),
@@ -547,6 +552,18 @@ impl Search {
                     "execution":"公开 Atom，无需凭据。默认同步。每组至多 10 项，同一编号不同目标分组，单连接且请求间隔至少三秒",
                     "limitations":"修订不符不能确认命中或查无结果。选入后按需补查最新版。原始证据见 search result，当前书目见 library show"
                 },{
+                    "provider":"pubmed","kind":"citation","required":["pmid","direction"],
+                    "usage":"search citation <SESSION_ID> --provider pubmed --pmid <PMID> --direction <references|citations> [--limit N] [--background]",
+                    "scope":"一个 PMID，不限期刊。references 查参考文献，citations 查施引文献",
+                    "execution":"匿名或从标准输入 config provider set ncbi-key。默认同步，剔除自指后按 ELink 顺序限量，重复和未解析关系都占名额。先保存关系，再分批 EFetch",
+                    "limitations":"只涵盖 NCBI 提供的关联。search relations 查看原始位置和缺失 PMID，search show 查看限量和可能截断"
+                },{
+                    "provider":"pubmed","kind":"related","required":["pmid"],
+                    "usage":"search related <SESSION_ID> --provider pubmed --pmid <PMID> [--limit N] [--background]",
+                    "scope":"一个 PMID，不限期刊。仅表示相似性，不证明引用或版本关系，不触发自动补全",
+                    "execution":"匿名或从标准输入 config provider set ncbi-key。默认同步，剔除自指后按 ELink 推荐顺序限量，重复和未解析关系都占名额。先保存关系，再分批 EFetch",
+                    "limitations":"推荐列表可能截断。search relations 查看各次出现，search results 查看已核实文献"
+                },{
                     "provider":"pubmed","kind":"keyword","required":["search"],
                     "usage":"search keyword <SESSION_ID> --provider pubmed --search EXPR [--scope journal] [--issn [ISSN...]] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N] [--background]",
                     "scope":"仅期刊。省略 --issn 使用提交时配置的 ISSN 和 eISSN，显式列表全部替换，空范围不联网",
@@ -667,8 +684,15 @@ impl Search {
                 let query=options.citation(&provider,direction,pmid,omid,key);
                 ai4ld_core::run::search(options.session_id,query,options.background)
             })),
-            Self::Related {options,..} => print_result(library.and_then(|_| {
-                ai4ld_core::run::search(options.session_id, Query::OpenAlexRelated {seed:options.openalex_seed(),limit:options.limit}, options.background)
+            Self::Related {options,provider,pmid} => print_result(library.and_then(|_| {
+                use clap::CommandFactory;
+                let limit=options.limit;
+                let query=match (provider.as_str(),pmid) {
+                    ("pubmed",Some(pmid))=>Query::PubmedRelated{pmid,limit},
+                    ("openalex",None)=>Query::OpenAlexRelated{seed:options.openalex_seed(),limit},
+                    _=>crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,"PubMed 需要单个 PMID，OpenAlex 需要 DOI 或 Work ID").exit(),
+                };
+                ai4ld_core::run::search(options.session_id, query, options.background)
             })),
             Self::Relations {search_id,page} => print_value(library.and_then(|lib|lib.search_relations(search_id,page.into()))),
             Self::Status { search_id } => {

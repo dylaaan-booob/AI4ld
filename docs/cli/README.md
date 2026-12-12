@@ -336,6 +336,24 @@ ai4ld search candidate "$first"
 
 首次收录或后续选入、检索带来新增适用目标时，文献变更和补全责任同时保存。选入回执中的 `completion_id` 和 `delivery` 表示本次补全和交付情况，无新增责任时为空。若同批晋升归并前后分别产生了补全责任，后续交付列在同一回执的 `additional_deliveries` 中。接管成功后即可取得文献 UUID，无需等补全结束。交付受阻或无法确认时保留已收录结果并给出警告。检索概要的 `first_delivery_problem` 给出首项交付问题的补全 ID。用 `completion history "$paper_id"` 查看各次结局，必要时用 `library complete "$paper_id"` 接续。单纯重选和其他联网操作不会重放遗留任务。整体删除调查会停止后续筛选和在途查证，已经提交的文献、笔记和补全继续保留。
 
+### 用 PubMed 追踪引用与相似文献
+
+```sh
+ai4ld search citation "$session_id" --provider pubmed --pmid 35361970 --direction references --limit 2
+ai4ld search citation "$session_id" --provider pubmed --pmid 35361970 --direction citations --limit 2
+ai4ld search related "$session_id" --provider pubmed --pmid 35361970 --limit 2
+ai4ld search relations "$search_id"
+ai4ld search results "$search_id"
+```
+
+每次指定一个 PMID，不限期刊。默认同步，可用 `--background`。匿名访问或从标准输入运行 `config provider set ncbi-key`，带 Key 时使用表单 POST。ELink 与 EFetch 共用 Entrez 的访问节奏和冷却。
+
+`references` 查种子引用的文献（`pubmed_pubmed_refs`），`citations` 查引用种子的文献（`pubmed_pubmed_citedin`）。`related` 沿用 `pubmed_pubmed` 的推荐顺序。相似性不证明引用或版本关系。这些关系本身不创建 Paper，也不触发补全。
+
+`retrieved` 是 ELink 剔除自指后返回的关系数。默认纳入整份列表。`--limit` 按原始顺序截取，重复、缺少 PMID 和查证失败的条目都占名额。`limited` 表示显式截取，`included` 和 `relations` 记录实际纳入数。`groups[].total` 仅描述本次可见列表。参考文献和相似文献达到 [NCBI 公布的关联上限](https://www.ncbi.nlm.nih.gov/entrez/query/static/entrezlinks.html)（分别为 5000 和 500，含自指），或施引文献达到 5000 条风险阈值时，报告 `possibly_truncated` 并将总量留空。
+
+先保存关系，再按每批至多 100 条关系去重请求 EFetch。用 `search relations` 查看原始位置 `index`、种子 `seed`、端点 `pmid` 和问题。自指会使位置不连续。核实的书目按出现顺序进入 `search results`，每次出现通过 `result_id` 和 `relation` 对应原始关系。有效文献行数 `valid` 可多于候选数。缺失项保留在关系中，后续可按 PMID 主动精查。
+
 ### 用 Europe PMC 查证引用端点
 
 ```sh

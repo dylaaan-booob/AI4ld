@@ -4,6 +4,7 @@ use roxmltree::Node;
 
 pub(crate) struct Relations {
     seed: String,
+    window: usize,
     direction: &'static str,
     limit: Option<u64>,
     name: &'static str,
@@ -12,18 +13,20 @@ pub(crate) struct Relations {
 impl Relations {
     pub(crate) fn new(
         raw: &str,
-        direction: Direction,
+        direction: Option<Direction>,
         limit: Option<u64>,
     ) -> Result<Self, Failure> {
         let Some(Identifier::Pmid(seed)) = pmid(raw).filter(|_| limit != Some(0)) else {
             return Err(Failure::InvalidRequest);
         };
-        let (name, direction) = match direction {
-            Direction::References => ("pubmed_pubmed_refs", "outgoing"),
-            Direction::Citations => ("pubmed_pubmed_citedin", "incoming"),
+        let (name, direction, window) = match direction {
+            Some(Direction::References) => ("pubmed_pubmed_refs", "outgoing", 5000),
+            None => ("pubmed_pubmed", "similar", 500),
+            Some(Direction::Citations) => ("pubmed_pubmed_citedin", "incoming", 5000),
         };
         Ok(Self {
             seed,
+            window,
             name,
             direction,
             limit,
@@ -60,15 +63,25 @@ impl Relations {
             }
             Ok(links) => links,
         };
+        // The native link window includes the seed in ranked recommendations.
+        let at_window = links.len() >= self.window;
+        let links: Vec<_> = links
+            .into_iter()
+            .enumerate()
+            .filter(|(_, id)| id.as_deref() != Some(&self.seed))
+            .collect();
         let count = links.len() as u64;
-        group.total = Some(count);
+        if at_window {
+            group.problems.push(Problem::PossiblyTruncated);
+        } else {
+            group.total = Some(count);
+        }
         group.retrieved = count;
         let take = self.limit.unwrap_or(count);
         group.limited = take < count;
         let mut facts: Vec<_> = links
             .into_iter()
             .take(take as usize)
-            .enumerate()
             .map(|(index, id)| {
                 let problem = if id.is_some() {
                     Problem::UnresolvedWork
@@ -139,6 +152,12 @@ impl Relations {
                 })
                 .collect();
             emit(&page, &group, &mut resolved)?;
+            if group
+                .problems
+                .contains(&Problem::Transport(Failure::Cancelled))
+            {
+                break;
+            }
         }
         Ok(vec![group])
     }
@@ -152,11 +171,23 @@ impl Relations {
             return Err(Problem::UnexpectedSeed);
         }
         let mut links = vec![];
-        for db in set.children().filter(|n| n.has_tag_name("LinkSetDb")) {
+        for db in set.children().filter(Node::is_element) {
+            if db.has_tag_name("DbFrom") || db.has_tag_name("IdList") {
+                continue;
+            }
+            if !db.has_tag_name("LinkSetDb") {
+                return Err(Problem::InvalidResponse);
+            }
             if field(db, "DbTo") != Some("pubmed") || field(db, "LinkName") != Some(self.name) {
                 return Err(Problem::InvalidResponse);
             }
-            for node in db.children().filter(|n| n.has_tag_name("Link")) {
+            for node in db.children().filter(Node::is_element) {
+                if node.has_tag_name("DbTo") || node.has_tag_name("LinkName") {
+                    continue;
+                }
+                if !node.has_tag_name("Link") {
+                    return Err(Problem::InvalidResponse);
+                }
                 links.push(
                     field(node, "Id")
                         .filter(|id| {
@@ -177,7 +208,11 @@ fn one<'a>(parent: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
     nodes.next().is_none().then_some(node)
 }
 fn field<'a>(parent: Node<'a, 'a>, name: &str) -> Option<&'a str> {
-    one(parent, name)?.text().map(str::trim)
+    let field = one(parent, name)?;
+    if field.children().any(|n| n.is_element()) {
+        return None;
+    }
+    field.text().map(str::trim)
 }
 
 fn target(r: &Relation) -> Option<&String> {

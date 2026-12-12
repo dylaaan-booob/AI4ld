@@ -26,6 +26,10 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    PubmedRelated {
+        pmid: String,
+        limit: Option<u64>,
+    },
     PubmedCitation {
         pmid: String,
         direction: opencitations::Direction,
@@ -326,7 +330,10 @@ impl Library {
             retrieved: 0,
             included: matches!(
                 &query,
-                Query::RxivInterval(_) | Query::EuropePmcCitation { .. }
+                Query::RxivInterval(_)
+                    | Query::EuropePmcCitation { .. }
+                    | Query::PubmedCitation { .. }
+                    | Query::PubmedRelated { .. }
             )
             .then_some(0),
             relations: 0,
@@ -849,9 +856,10 @@ fn save_page(
             "SELECT count(*),count(*) FILTER (WHERE NOT resolved) FROM search_relations WHERE search_id=?1",
             [summary.search_id], |r| Ok((r.get::<_,i64>(0)? as u64, r.get::<_,i64>(1)? as u64))
         )?;
-        summary.retrieved = summary.relations;
         if let Some(n) = &mut summary.included {
             *n = summary.relations;
+        } else {
+            summary.retrieved = summary.relations;
         }
     }
     update_counts(db, summary)?;
@@ -1129,7 +1137,7 @@ impl Query {
             | Self::PubmedCitation { .. }
             | Self::EuropePmcCitation { .. } => "citation",
             Self::OpenAlexKeyword(_) | Self::ArxivKeyword(_) | Self::PubmedKeyword(_) => "keyword",
-            Self::OpenAlexRelated { .. } => "related",
+            Self::OpenAlexRelated { .. } | Self::PubmedRelated { .. } => "related",
             _ => "exact",
         }
     }
@@ -1142,9 +1150,10 @@ impl Query {
             Self::EuropePmcCitation { .. }
             | Self::EuropePmcDoiExact { .. }
             | Self::EuropePmcExact { .. } => "europe_pmc",
-            Self::PubmedCitation { .. } | Self::PubmedExact { .. } | Self::PubmedKeyword(_) => {
-                "pubmed"
-            }
+            Self::PubmedRelated { .. }
+            | Self::PubmedCitation { .. }
+            | Self::PubmedExact { .. }
+            | Self::PubmedKeyword(_) => "pubmed",
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
             Self::OpenCitationsCitation { .. } => "opencitations",
@@ -1175,7 +1184,10 @@ impl Query {
                 pmid,
                 direction,
                 limit,
-            } => pubmed::Relations::new(pmid, *direction, *limit).map(Plan::PubmedRelations),
+            } => pubmed::Relations::new(pmid, Some(*direction), *limit).map(Plan::PubmedRelations),
+            Self::PubmedRelated { pmid, limit } => {
+                pubmed::Relations::new(pmid, None, *limit).map(Plan::PubmedRelations)
+            }
             Self::PubmedExact { pmid, doi } => pubmed::Exact::new(pmid, doi).map(Plan::Pubmed),
             Self::EuropePmcExact { key } => europe_pmc::Exact::new(key).map(Plan::EuropePmc),
             Self::PmlrExact { article } => pmlr::Exact::new(article).map(Plan::Pmlr),
@@ -1203,7 +1215,10 @@ impl Query {
                 "请提供有效的 Europe PMC 来源键或 PMID，限量必须为正数".into()
             } else if matches!(self, Self::OpenCitationsCitation { .. }) {
                 "请提供有效的 DOI、PMID 或 br/数字 格式的 OMID，限量必须为正数".into()
-            } else if matches!(self, Self::PubmedCitation { .. }) {
+            } else if matches!(
+                self,
+                Self::PubmedCitation { .. } | Self::PubmedRelated { .. }
+            ) {
                 "请提供一个有效 PMID，限量必须为正数".into()
             } else if matches!(
                 self,
@@ -1347,6 +1362,9 @@ impl Execution<'_> {
             check(&tx)?;
             if !relations.is_empty() || summary.included.is_some() {
                 summary.limited |= group.limited;
+            }
+            if !relations.is_empty() && summary.included.is_some() {
+                summary.retrieved = group.retrieved;
             }
             let before = save_page(&tx, summary, page, &original, relations, revisions.as_mut())
                 .map_err(|e| library.problem(e))?;

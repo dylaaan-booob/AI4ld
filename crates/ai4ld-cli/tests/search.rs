@@ -2751,3 +2751,244 @@ fn online_europe_pmc_citation_checks_both_directions_and_core_records() {
     }
     assert_eq!(s.json(".", &["library", "list"]), json!([]));
 }
+
+#[test]
+fn pubmed_elink_guide_validation_and_ipc_cancellation() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let session = session["session_id"].as_str().unwrap();
+    let guide = s.json(".", &["search", "guide"]);
+    for kind in ["citation", "related"] {
+        let help = s.cli(".", &["search", kind, "--help"]);
+        let help = String::from_utf8(help.stdout).unwrap();
+        assert!(help.contains("PubMed") && help.contains("--pmid"));
+        assert!(
+            guide
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|q| q["provider"] == "pubmed"
+                    && q["kind"] == kind
+                    && q["usage"].as_str().unwrap().contains("--pmid"))
+        );
+    }
+    let base = [
+        "search",
+        "citation",
+        session,
+        "--provider",
+        "pubmed",
+        "--direction",
+        "references",
+    ];
+    for flag in ["--key", "--doi", "--work-id", "--omid"] {
+        s.expect_exit(".", &[&base[..], &[flag, "1"]].concat(), 2);
+    }
+    s.expect_exit(
+        ".",
+        &[&base[..5], &["--direction", "cites", "--pmid", "1"]].concat(),
+        2,
+    );
+    for (provider, flag) in [
+        ("pubmed", "--doi"),
+        ("pubmed", "--work-id"),
+        ("openalex", "--pmid"),
+    ] {
+        s.expect_exit(
+            ".",
+            &[
+                "search",
+                "related",
+                session,
+                "--provider",
+                provider,
+                flag,
+                "1",
+            ],
+            2,
+        );
+    }
+    s.failure(
+        ".",
+        &[&base[..], &["--pmid", "0"]].concat(),
+        "invalid_query",
+    );
+    let similar = [
+        "search",
+        "related",
+        session,
+        "--provider",
+        "pubmed",
+        "--pmid",
+    ];
+    s.failure(".", &[&similar[..], &["PMC1"]].concat(), "invalid_query");
+    assert_eq!(s.json(".", &["search", "history", session]), json!([]));
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(50);
+    fs::write(
+        s.path("Library/Application Support/AI4ld/provider-cooldowns.json"),
+        json!({"ncbi-service":deadline}).to_string(),
+    )
+    .unwrap();
+    let job = s.json(
+        ".",
+        &[&similar[..], &["pmid:35361970", "--background"]].concat(),
+    );
+    let id = job["search_id"].as_str().unwrap();
+    assert_eq!(
+        s.json("Research/study/main", &["search", "cancel", id])["accepted"],
+        true
+    );
+    assert_eq!(s.json(".", &["search", "wait", id])["state"], "cancelled");
+    assert_eq!(
+        s.json(".", &["search", "show", id])["query"]["pmid"],
+        "pmid:35361970"
+    );
+}
+
+#[test]
+fn offline_pubmed_elink_mixed_history_selection_and_late_efetch() {
+    use ai4ld_core::provider::{opencitations_sample, pubmed_elink_sample};
+    let s = RunSandbox::new();
+    let project = "Research/study/main";
+    let app = s.path("Library/Application Support/AI4ld");
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let uid = session.parse().unwrap();
+    let oc = opencitations_sample(&app, uid, || {})
+        .unwrap()
+        .search_id
+        .to_string();
+    let other = s.json(".", &["search", "relations", &oc]);
+    let saved = pubmed_elink_sample(&app, uid, || {}).unwrap();
+    let id = saved.search_id.to_string();
+    let history = s.json(project, &["search", "show", &id]);
+    assert_eq!(history["query"]["direction"], "references");
+    assert_eq!(history["relations"], 3);
+    assert_eq!(history["valid"], 2);
+    assert_eq!(history["distinct_candidates"], 1);
+    let facts = s.json(project, &["search", "relations", &id]);
+    assert_eq!(facts[1]["pmid"], "999");
+    assert_eq!(facts[1]["problem"], "missing_pmid");
+    let rows = s.json(".", &["search", "results", &id]);
+    assert_eq!(rows[1]["relation"]["index"], 2);
+    assert_eq!(rows[1]["result_id"], facts[2]["result_id"]);
+    assert_eq!(rows[0]["candidate_id"], rows[1]["candidate_id"]);
+    assert_eq!(s.json(".", &["library", "list"]), json!([]));
+    assert_eq!(other, s.json(project, &["search", "relations", &oc]));
+    let late = pubmed_elink_sample(&app, uid, || {
+        let h = s.json(project, &["search", "history", session]);
+        assert_eq!(h.as_array().unwrap().len(), 3);
+        assert_eq!(h[2]["unresolved_relations"], 3);
+        s.json(project, &["search", "session", "delete", session]);
+    });
+    assert_eq!(
+        late.unwrap_err().kind,
+        ai4ld_core::ErrorKind::SearchSessionNotFound
+    );
+    s.failure(".", &["search", "relations", &id], "search_not_found");
+    let created = s.json(project, &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let id = pubmed_elink_sample(&app, session.parse().unwrap(), || {})
+        .unwrap()
+        .search_id
+        .to_string();
+    let candidates = s.json(".", &["search", "candidates", session]);
+    assert_eq!(candidates.as_array().unwrap().len(), 1);
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+    fs::write(app.join("provider-cooldowns.json"),json!({"ncbi-service":deadline,"openalex-service":deadline,"crossref-service":deadline,"europe-pmc-service":deadline}).to_string()).unwrap();
+    let candidate = candidates[0]["candidate_id"].as_str().unwrap();
+    let selected = s.json(project, &["search", "select", session, candidate]);
+    let done = s.json(
+        ".",
+        &[
+            "completion",
+            "wait",
+            selected[0]["completion_id"].as_str().unwrap(),
+        ],
+    );
+    assert!(
+        done["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["target"]["provider"] != "pubmed")
+    );
+    s.wait_for_exit();
+    assert_eq!(
+        s.json(".", &["library", "show", "pmid:123"])["paper_id"],
+        selected[0]["paper_id"]
+    );
+    assert_eq!(
+        s.json(project, &["search", "relations", &id])[1]["problem"],
+        "missing_pmid"
+    );
+}
+
+fn online_elink(seed: &str, direction: Option<&str>, name: &str, expected: &str) {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let session = session["session_id"].as_str().unwrap();
+    let kind = if direction.is_some() {
+        "citation"
+    } else {
+        "related"
+    };
+    let mut args = vec![
+        "search",
+        kind,
+        session,
+        "--provider",
+        "pubmed",
+        "--pmid",
+        seed,
+        "--limit",
+        "2",
+    ];
+    if let Some(direction) = direction {
+        args.extend(["--direction", direction]);
+    }
+    let summary = s.json(".", &args);
+    let id = summary["search_id"].as_str().unwrap();
+    let facts = s.json("Research/study/main", &["search", "relations", id]);
+    assert_eq!(facts.as_array().unwrap().len(), 2, "{summary}");
+    let rows = s.json(".", &["search", "results", id]);
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{summary}");
+    for (i, fact) in facts.as_array().unwrap().iter().enumerate() {
+        assert_eq!(fact["seed"], seed);
+        assert_ne!(fact["pmid"], seed);
+        assert_eq!(fact["basis"], name);
+        assert_eq!(fact["direction"], expected);
+        assert_eq!(fact["result_id"], rows[i]["result_id"]);
+        let row = s.json(
+            ".",
+            &["search", "result", fact["result_id"].as_str().unwrap()],
+        );
+        assert_eq!(row["evidence"]["source"]["record_id"], fact["pmid"]);
+    }
+    assert_eq!(s.json(".", &["library", "list"]), json!([]));
+}
+#[test]
+#[ignore = "requires public NCBI E-utilities access"]
+fn online_pubmed_elink_references() {
+    online_elink(
+        "35361970",
+        Some("references"),
+        "pubmed_pubmed_refs",
+        "outgoing",
+    );
+}
+#[test]
+#[ignore = "requires public NCBI E-utilities access"]
+fn online_pubmed_elink_citations() {
+    online_elink(
+        "35361970",
+        Some("citations"),
+        "pubmed_pubmed_citedin",
+        "incoming",
+    );
+}
+#[test]
+#[ignore = "requires public NCBI E-utilities access"]
+fn online_pubmed_elink_similar() {
+    online_elink("35361970", None, "pubmed_pubmed", "similar");
+}
