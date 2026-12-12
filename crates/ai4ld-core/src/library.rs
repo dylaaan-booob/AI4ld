@@ -657,9 +657,9 @@ fn resolve(
         let mut incoming = db.prepare(
             "SELECT source,paper_id FROM revision_links WHERE target=?1 AND paper_id IS NOT NULL",
         )?;
-        for key in &ids {
+        for key in ids.iter().chain(&targets) {
             for row in incoming.query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))? {
-                revision_role_conflict |= draft.is_none();
+                revision_role_conflict |= draft.is_none() || targets.contains(key);
                 owners.push(row?);
             }
         }

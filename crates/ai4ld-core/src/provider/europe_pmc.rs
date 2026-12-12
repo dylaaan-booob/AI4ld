@@ -760,3 +760,17 @@ fn number(row: &Value) -> Option<u32> {
     }
     .filter(|n| *n > 0)
 }
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn revision_sample(app: &std::path::Path, session: uuid::Uuid, later: bool) -> uuid::Uuid {
+    let item = super::crossref::revisions::ppr(later);
+    let query = crate::library::search::Query::EuropePmcExact {
+        key: vec![format!("PPR:{}", item["id"].as_str().unwrap())],
+    };
+    let body = serde_json::json!({"hitCount":1,"resultList":{"result":[item]}});
+    let summary =
+        super::delayed_sample(app, session, query, body.to_string().as_bytes(), || {}).unwrap();
+    assert_eq!(summary.confirmed, 1);
+    summary.search_id
+}

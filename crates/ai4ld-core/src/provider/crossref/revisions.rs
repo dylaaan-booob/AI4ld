@@ -15,3 +15,19 @@ pub(crate) fn late() -> Value {
         "relation":{"has-version":[{"id-type":"doi","id":EARLY,"asserted-by":"object"}],
         "is-preprint-of":[{"id-type":"doi","id":"10.1021/acsinfecdis.9b00099","asserted-by":"subject"}]}})
 }
+
+// Europe PMC core PPR members have individual keys, with a DOI only on the current record.
+pub(crate) fn ppr(later: bool) -> Value {
+    let (id, number, doi, posted) = if later {
+        ("PPR97325", 3, LATE, "2019-03-28")
+    } else {
+        ("PPR36064", 1, EARLY, "2018-02-19")
+    };
+    json!({"source":"PPR","id":id,"versionNumber":number,"doi":doi,"title":id,
+    "firstPublicationDate":posted,
+    "versionList":{"version":[
+        {"id":"PPR36064","source":"PPR","versionNumber":1,"firstPublishDate":"2018-02-19"},
+        {"id":"PPR97290","source":"PPR","versionNumber":2,"firstPublishDate":"2019-03-11"},
+        {"id":"PPR97325","source":"PPR","versionNumber":3,"firstPublishDate":"2019-03-28"}
+    ]}})
+}

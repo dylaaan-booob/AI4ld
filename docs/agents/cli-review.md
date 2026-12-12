@@ -128,6 +128,15 @@ scripts/review-cli "$sha" --case offline_crossref_revision_preserves_note_across
 
 离线例以受控 Crossref 响应驱动 Search，跨目录和调查通过真实 CLI 检查选入、笔记、旧结果和 UUID。在线例匿名按 `10.26434/chemrxiv.5901226.v3`、`10.26434/chemrxiv.5901226.v1` 先后精查，核对 `has-version`、`asserted_by`、单一候选、书目和日期。两例均隔离选入后的联网补全，只核对交付和失败结算。执行 `cargo test --locked -p ai4ld-core --lib crossref_revisions` 可另核对两种方向与顺序、同批、历史候选、冲突和删除重收录。
 
+### Crossref、PPR 与正式版验收
+
+```sh
+scripts/review-cli "$sha" --case offline_crossref_and_ppr_reuse_each_revision_across_processes \
+  --case online_crossref_and_ppr_chemrxiv_then_article
+```
+
+离线例用受控 Search 按两种来源顺序写入两个调查，真实 CLI 跨目录选入及回读，检查原生键、两条 DOI、三个修订号、首发日期、书目和四次查证的覆盖。在线例在同一调查依次匿名精查 Crossref 的 `10.26434/chemrxiv.5901226.v3`、`10.26434/chemrxiv.5901226.v1` 和 Europe PMC 的 PPR36064、PPR97325、MED:31012313，核对共同候选、选入后的正式版和修订依据。两例均限制选入后的联网补全，只验证交付和失败结算。另用 `cargo test --locked -p ai4ld-core --lib crossref_revisions` 检验晋升前后取得修订声明、独立预印本、竞争编号及角色、日期更正和历史笔记。
+
 ### arXiv 与 PMLR 会议关系验收
 
 ```sh

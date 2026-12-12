@@ -491,10 +491,7 @@ impl Preprint {
         if !old.version.is_empty() && !new.version.is_empty() {
             return (old.record == new.record
                 || (is_ppr(&old.record) && is_ppr(&new.record))
-                || matches!(
-                    (&old.record, &new.record),
-                    (Identifier::Doi(_), Identifier::Doi(_))
-                ))
+                || (old.doi.is_some() && new.doi.is_some()))
                 && (old.version.len(), &old.version) < (new.version.len(), &new.version);
         }
         let (Some(prior), Some(next)) = (&old.doi, &new.doi) else {
@@ -503,31 +500,40 @@ impl Preprint {
         if prior == next || new.version == "v1" {
             return false;
         }
-        let posted = |e: &super::PublicationEvent| {
-            e.kind == super::EventKind::Posted && e.native && e.date.valid()
+        let posted = |source: &super::Observation,
+                      e: &super::PublicationEvent,
+                      revision: &Revision| {
+            if e.kind != super::EventKind::Posted || !e.native || !e.date.valid() {
+                return false;
+            }
+            match source.provider.as_str() {
+                "crossref" => revision.doi.as_ref() == Some(&source.record_id),
+                "europe_pmc" => {
+                    matches!(&revision.record,Identifier::EuropePmc(key) if key==&source.record_id)
+                        && (e.label == "firstPublicationDate"
+                            || e.revision
+                                .is_some_and(|n| revision.version == format!("v{n}")))
+                }
+                _ => false,
+            }
         };
-        let dates = |key: &str| {
+        let dates = |revision: &Revision| {
             self.bibliography
                 .dates
                 .iter()
-                .filter(|f| {
-                    f.source.provider == "crossref" && f.source.record_id == key && posted(&f.event)
-                })
+                .filter(|f| posted(&f.source, &f.event, revision))
                 .map(|f| f.event.date)
                 .collect::<Vec<_>>()
         };
-        let previous = dates(prior);
-        let mut incoming = dates(next);
-        if record
-            .source
-            .is_some_and(|s| s.provider == "crossref" && &s.record_id == next)
-        {
+        let previous = dates(old);
+        let mut incoming = dates(new);
+        if let Some(source) = record.source {
             incoming.extend(
                 record
                     .metadata
                     .dates
                     .iter()
-                    .filter(|e| posted(e))
+                    .filter(|e| posted(source, e, new))
                     .map(|e| e.date),
             );
         }
@@ -861,9 +867,15 @@ pub(super) fn supplement(
     // book. A higher number in a link or a version list is history only.
     let revision = match record.preprint {
         Some(NativePreprint::EuropePmc { .. }) => {
-            let revision = saved.revisions.iter_mut().find(|v|
-                matches!(&v.record, Identifier::EuropePmc(k) if Some(k.as_str())==record.europe_pmc));
-            if let Some(v) = revision {
+            // If another DOI was known first, anchor its book before
+            // comparing the incoming revision, regardless of arrival order.
+            let prior = saved.doi_revision(record);
+            let key = record.europe_pmc.and_then(normalize_europe_pmc);
+            let native = saved
+                .revisions
+                .iter_mut()
+                .find(|v| Some(&v.record) == key.as_ref());
+            if let Some(v) = native {
                 if v.doi.is_none()
                     && let Some(Identifier::Doi(doi)) = record.doi.and_then(normalize_doi)
                 {
@@ -872,9 +884,16 @@ pub(super) fn supplement(
                     saved
                         .revisions
                         .retain(|r| !matches!(&r.record, Identifier::Doi(key) if key == &doi));
-                    if saved.bibliography_revision.as_ref().is_some_and(|current| {
-                        current.record == revision.record || current.doi == revision.doi
-                    }) {
+                    if saved.bibliography_revision.as_ref().map_or_else(
+                        || {
+                            saved
+                                .bibliography
+                                .title_source
+                                .as_ref()
+                                .is_some_and(|s| s.provider == "crossref" && s.record_id == doi)
+                        },
+                        |current| current.record == revision.record || current.doi == revision.doi,
+                    ) {
                         saved.bibliography_revision = Some(revision.clone());
                     }
                     changed = true;
@@ -883,7 +902,7 @@ pub(super) fn supplement(
                     Some(v.clone())
                 }
             } else {
-                None
+                prior
             }
         }
         Some(NativePreprint::Arxiv(id)) => arxiv_id(id).and_then(|(id, v)| {
