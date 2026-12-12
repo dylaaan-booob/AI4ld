@@ -61,6 +61,7 @@ pub enum Request {
     PmlrArticle(String),
     PmlrVolume(String),
     OpenCitations(opencitations::Direction, String),
+    OpenAlexTerms(concept::Lookup),
     OpenAlexSources(Vec<(String, String)>),
     OpenAlexSource(String),
     OpenAlexWork(String),
@@ -352,7 +353,8 @@ impl Shared {
         }
         let openalex = matches!(
             request,
-            Request::OpenAlexSources(_)
+            Request::OpenAlexTerms(_)
+                | Request::OpenAlexSources(_)
                 | Request::OpenAlexSource(_)
                 | Request::OpenAlexWork(_)
                 | Request::OpenAlexReferences(_)
@@ -386,6 +388,7 @@ impl Shared {
                 unreachable!()
             }
             Request::Pubmed(_) | Request::OpenCitations(..) => unreachable!(),
+            Request::OpenAlexTerms(lookup) => url = openalex::vocabulary::url(lookup),
             Request::OpenAlexReferences(id) => {
                 url.path_segments_mut().unwrap().push(id).push("references");
             }
@@ -498,6 +501,7 @@ mod samples;
 pub use samples::*;
 
 pub mod arxiv;
+pub mod concept;
 pub mod crossref;
 pub mod europe_pmc;
 pub mod openalex;
@@ -618,3 +622,6 @@ pub(super) fn invalid(message: &str) -> crate::Error {
         completion_id: None,
     }
 }
+
+#[cfg(test)]
+mod concept_tests;

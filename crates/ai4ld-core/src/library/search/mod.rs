@@ -4,8 +4,8 @@ use super::{Evidence, Identifier, IdentityConflict, Library, RecordMatch};
 use crate::{
     Error, ErrorKind, Result,
     provider::{
-        Coordinator, Wait, arxiv, crossref, europe_pmc, openalex, opencitations, pages, pmlr,
-        pubmed, rxiv,
+        Coordinator, Wait, arxiv, concept, crossref, europe_pmc, openalex, opencitations, pages,
+        pmlr, pubmed, rxiv,
     },
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -28,6 +28,7 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    Concept(concept::Lookup),
     SourceLookup(SourceLookup),
     PubmedRelated {
         pmid: String,
@@ -140,6 +141,8 @@ pub struct Summary {
     pub aggregate: Option<openalex::Aggregate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_lookup: Option<SourceReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concept: Option<concept::Report>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty_scope: bool,
     pub delivery: Delivery,
@@ -360,6 +363,7 @@ impl Library {
                 _ => None,
             },
             source_lookup: None,
+            concept: None,
             delivery: Delivery::Recorded,
             execution_problem: None,
             session_id,
@@ -1169,6 +1173,7 @@ fn save_group(
 }
 
 pub(crate) enum Plan {
+    Concept(concept::Lookup),
     SourceLookup(SourceLookup),
     EuropePmcRelations(europe_pmc::Relations),
     EuropePmc(europe_pmc::Exact),
@@ -1197,7 +1202,8 @@ impl Plan {
             Self::Pubmed(q) => Box::new(q.identities()),
             Self::EuropePmc(q) => Box::new(q.identities()),
             Self::Pmlr(q) => Box::new(q.identities()),
-            Self::SourceLookup(_)
+            Self::Concept(_)
+            | Self::SourceLookup(_)
             | Self::RxivInterval(_)
             | Self::PubmedRelations(_)
             | Self::PubmedKeyword(_)
@@ -1217,6 +1223,7 @@ impl Plan {
 impl Query {
     fn kind(&self) -> &'static str {
         match self {
+            Self::Concept(_) => "concept",
             Self::SourceLookup(_) => "source_lookup",
             Self::OpenAlexCount(_) => "count",
             Self::RxivInterval(_) => "interval",
@@ -1235,6 +1242,7 @@ impl Query {
 
     fn provider(&self) -> &'static str {
         match self {
+            Self::Concept(q) => q.vocabulary.provider(),
             Self::RxivInterval(q) => q.server.name(),
             Self::RxivExact { server, .. } => server.name(),
             Self::ArxivExact { .. } | Self::ArxivKeyword(_) => "arxiv",
@@ -1260,6 +1268,7 @@ impl Query {
 
     fn validate(&self, scope: Option<&openalex::Scope>) -> Result<Plan> {
         match self {
+            Self::Concept(q) => return q.checked().map(Plan::Concept),
             Self::SourceLookup(q) => return q.checked().map(Plan::SourceLookup),
             Self::OpenAlexCount(q) => {
                 if q.limit.is_some() || q.sort.is_some() {
@@ -1365,6 +1374,11 @@ impl Execution<'_> {
             Plan::Count(q) => {
                 library
                     .execute_count(&mut db, &mut summary, q, client, wait)
+                    .await
+            }
+            Plan::Concept(q) => {
+                library
+                    .execute_concept_search(&mut db, &mut summary, q, client, wait)
                     .await
             }
             Plan::SourceLookup(q) => {
@@ -1490,7 +1504,9 @@ impl Execution<'_> {
         let fetch = async {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
-                Plan::SourceLookup(_) | Plan::Count(_) => unreachable!("non-bibliographic result"),
+                Plan::Count(_) | Plan::Concept(_) | Plan::SourceLookup(_) => {
+                    unreachable!("non-bibliographic result")
+                }
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::EuropePmcKeyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::ArxivKeyword(q) => q.fetch_progress(client, wait, emit).await,

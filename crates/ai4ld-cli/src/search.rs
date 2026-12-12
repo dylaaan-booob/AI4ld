@@ -18,6 +18,27 @@ pub enum Search {
     /// 管理本机跨项目的文献调查
     #[command(subcommand)]
     Session(Session),
+    /// 在词表中发现词项或核实详情。用 search terms 读取，另发 search keyword 检索文献
+    #[command(group=clap::ArgGroup::new("target").required(true).args(["prefix","id"]))]
+    Concept {
+        session_id: Uuid,
+        #[arg(long, value_parser=["openalex"])]
+        provider: String,
+        #[arg(long, value_parser=["keyword","topic"])]
+        vocabulary: String,
+        /// 查询自动补全建议
+        #[arg(long)]
+        prefix: Option<String>,
+        /// 词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181
+        #[arg(long)]
+        id: Option<String>,
+        /// 仅限前缀查询，按原生顺序截取前 N 项，默认保留全部返回的建议
+        #[arg(long,conflicts_with="id",value_parser=clap::value_parser!(u32).range(1..))]
+        limit: Option<u32>,
+        /// 执行服务接管后返回 search_id，默认同步等待
+        #[arg(long)]
+        background: bool,
+    },
     /// 按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
     Keyword(Box<KeywordArgs>),
     /// 按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
@@ -126,6 +147,12 @@ pub enum Search {
     Show { search_id: Uuid },
     /// 读取来源查找保存的出版来源及依据，包含已知竞争身份
     Sources {
+        search_id: Uuid,
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// 按原生顺序读取一次词汇检索的词项和可用详情
+    Terms {
         search_id: Uuid,
         #[command(flatten)]
         page: Pagination,
@@ -697,6 +724,18 @@ impl Search {
                     "limitations":"无 DOI 也可选入。OpenAlex 会议候选缺直接身份时按需核验文章。存在明确 arXiv 线索或调查、文献库内有匹配的题名、完整有序作者和会议年份声明时，select 可查卷。须由同一次修订与完整官方卷唯一匹配。conference.status 为 unresolved 时可独立收录，日后可能发生 UUID 冲突。地址、书目或 DOI 矛盾及未核实的 404 均不能确认覆盖"
 
                 }]);
+                for (vocabulary,scope) in [
+                    ("keyword","Keyword 标识如 machine-learning、keywords/machine-learning 或 https://openalex.org/keywords/machine-learning。另发 search keyword --keyword-id 过滤 Works"),
+                    ("topic","Topic 标识如 T10181 或 https://openalex.org/T10181。另发 search keyword --topic-id 或 --primary-topic-id 过滤 Works"),
+                ] {
+                    guide.as_array_mut().unwrap().push(serde_json::json!({
+                        "provider":"openalex","kind":"concept","vocabulary":vocabulary,"one_of":["prefix","id"],
+                        "usage":format!("search concept <SESSION_ID> --provider openalex --vocabulary {vocabulary} (--prefix TEXT [--limit N] | --id ID) [--background]"),
+                        "scope":scope,
+                        "execution":"默认同步，可匿名或配置 OpenAlex Key。search terms 按原生顺序读取，不创建候选",
+                        "limitations":"前缀只取自动补全建议，--limit 可再截取原始行。用 search show 查看上游总数、截断和问题，按标识另查详情"
+                    }));
+                }
                 for provider in ["biorxiv","medrxiv"]{
                     guide.as_array_mut().unwrap().extend([
                         serde_json::json!({
@@ -726,6 +765,19 @@ impl Search {
                 ai4ld_core::run::search(id,Query::OpenAlexCount(args.keyword()),background)
             })),
             Self::Counts {search_id,page} => print_value(library.and_then(|lib|lib.search_counts(search_id,page.into()))),
+            Self::Concept { session_id,provider,vocabulary,prefix,id,limit,background } => print_result(library.and_then(|_|{
+                use ai4ld_core::provider::concept::{Lookup, Target, Vocabulary};
+                let vocabulary = match (provider.as_str(), vocabulary.as_str()) {
+                    ("openalex","keyword") => Vocabulary::Keyword,
+                    ("openalex","topic") => Vocabulary::Topic,
+                    _ => unreachable!(),
+                };
+                let target=match id {
+                    Some(id)=>Target::Id(id),
+                    None=>Target::Prefix(prefix.unwrap()),
+                };
+                ai4ld_core::run::search(session_id, Query::Concept(Lookup {vocabulary, target,limit}),background)
+            })),
             Self::Keyword(args) => print_result(library.and_then(|_| args.execute())),
             Self::Exact {
                 session_id,
@@ -814,6 +866,7 @@ impl Search {
                 print_value(library.and_then(|lib| lib.search_history(session_id, page.into())))
             }
             Self::Show { search_id } => print_value(library.and_then(|lib| lib.search(search_id))),
+            Self::Terms {search_id,page} => print_value(library.and_then(|lib|lib.search_terms(search_id,page.into()))),
             Self::Sources {search_id,page} => print_value(library.and_then(|lib|lib.search_sources(search_id,page.into()))),
             Self::Results {
                 search_id,

@@ -381,16 +381,21 @@ fn keyword_id(raw: &str) -> Option<String> {
     let slug = raw
         .strip_prefix("https://openalex.org/keywords/")
         .unwrap_or(raw);
+    keyword_slug(slug)
+}
+
+pub(super) fn keyword_slug(slug: &str) -> Option<String> {
     (slug.starts_with(char::is_alphanumeric)
         && slug.chars().all(|c| c.is_alphanumeric() || c == '-'))
     .then(|| slug.to_string())
 }
 
 fn topic_id(raw: &str) -> Option<String> {
-    let id = raw
-        .strip_prefix("https://openalex.org/")
-        .unwrap_or(raw)
-        .to_ascii_uppercase();
+    topic_number(raw.strip_prefix("https://openalex.org/").unwrap_or(raw))
+}
+
+pub(super) fn topic_number(raw: &str) -> Option<String> {
+    let id = raw.to_ascii_uppercase();
     let n = id.strip_prefix('T')?;
     (!n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())).then_some(id)
 }
