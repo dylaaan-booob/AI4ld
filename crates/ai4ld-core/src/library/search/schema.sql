@@ -66,3 +66,12 @@ CREATE TABLE IF NOT EXISTS candidate_verifications (
     result_id BLOB PRIMARY KEY NOT NULL REFERENCES search_results(result_id) ON DELETE CASCADE,
     evidence TEXT NOT NULL
 );
+-- Confirmed version declarations that joined records in this investigation.
+-- They outlive Library membership, but never the Candidate.
+CREATE TABLE IF NOT EXISTS candidate_bindings (
+    candidate_id BLOB NOT NULL REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    target TEXT NOT NULL,
+    toward_preprint INTEGER NOT NULL,
+    PRIMARY KEY(candidate_id,source,target)
+);

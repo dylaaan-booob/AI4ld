@@ -1325,3 +1325,53 @@ async fn verifying_an_older_clue_keeps_the_latest_occurrence_after_merge() {
         Some("Later article")
     );
 }
+
+#[tokio::test]
+async fn screening_reselect_after_deletion() {
+    use crate::library::{Metadata, Publication, PublicationType};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let rows = records(&lib,s,query(),br#"{"status":"ok","message-type":"work-list","message":{"items":[{"DOI":"10.1234/a","title":["Draft"],"type":"posted-content","subtype":"preprint"},{"DOI":"10.1234/b","title":["Final"],"type":"journal-article"}],"total-results":2}}"#).await;
+    let a = rows[0].candidate_id.unwrap();
+    let b = rows[1].candidate_id.unwrap();
+    let id = lib.screen(s, Decision::Selected, &[b]).await.unwrap().value[0]
+        .paper_id
+        .unwrap();
+    lib.admit(Publication {
+        title: Some("Draft"),
+        doi: Some("10.1234/a"),
+        published_dois: &["10.1234/b"],
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Preprint),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        lib.candidate(a).unwrap().candidate_id,
+        lib.candidate(b).unwrap().candidate_id
+    );
+    lib.save_note(id, &lib.read_note(id).unwrap(), "Old note")
+        .unwrap();
+    lib.delete(id, lib.delete_preview(id).unwrap().revision)
+        .unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let result = lib.screen(s, Decision::Selected, &[b]).await.unwrap().value;
+    assert_eq!(result[0].outcome, Outcome::Created);
+    let new = result[0].paper_id.unwrap();
+    assert_ne!(id, new);
+    assert_eq!(lib.get("10.1234/a").unwrap().paper_id, new);
+    assert_eq!(lib.get("10.1234/b").unwrap().paper_id, new);
+    assert!(lib.read_note(new).unwrap().markdown.is_empty());
+    assert!(!lib.decision_history(a).unwrap()[0].paper_exists);
+    assert!(
+        lib.search_result(rows[0].result_id)
+            .unwrap()
+            .evidence
+            .unwrap()
+            .published_dois
+            .is_empty()
+    );
+}

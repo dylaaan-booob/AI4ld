@@ -258,7 +258,28 @@ pub(in crate::library) fn merge_owned(db: &Connection, paper: Uuid) -> rusqlite:
         for &other in &ids[1..] {
             root = merge(db, root, other)?;
         }
+        retain_bindings(db, paper, root)?;
     }
+    Ok(())
+}
+
+pub(super) fn retain_bindings(db: &Connection, paper: Uuid, root: Uuid) -> rusqlite::Result<()> {
+    db.execute(
+        "WITH known AS (
+            SELECT k.identity FROM candidates c JOIN candidate_identities k USING(candidate_id)
+            JOIN identities i ON i.identity=k.identity AND i.paper_id=?1
+            WHERE c.current_id=?2
+        )
+        INSERT OR IGNORE INTO candidate_bindings
+        SELECT ?2,source,target,toward_preprint FROM version_targets v
+        WHERE paper_id=?1 AND source IN known AND
+          (target IN known OR (toward_preprint=0 AND EXISTS (
+             SELECT 1 FROM version_targets sibling
+             WHERE sibling.paper_id=?1 AND sibling.toward_preprint=0
+               AND sibling.target=v.target AND sibling.source<>v.source AND sibling.source IN known
+          )))",
+        params![paper, root],
+    )?;
     Ok(())
 }
 
@@ -297,14 +318,51 @@ pub(super) fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid>
 }
 
 pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Evidence>> {
-    db.prepare(
-        "SELECT coalesce(v.evidence,r.evidence) FROM candidates c
+    let mut records = db
+        .prepare(
+            "SELECT coalesce(v.evidence,r.evidence) FROM candidates c
          JOIN search_results r USING(candidate_id)
          LEFT JOIN candidate_verifications v USING(result_id)
                 WHERE c.current_id=?1 ORDER BY r.rowid",
-    )?
-    .query_map([id], |r| decode(r, 0))?
-    .collect()
+        )?
+        .query_map([id], |r| decode(r, 0))?
+        .collect::<rusqlite::Result<Vec<Evidence>>>()?;
+    // Use only the verified link for matching and admission. The original
+    // SearchResult and the latest provider observation remain unchanged.
+    let mut stmt = db.prepare(
+        "SELECT source,target,toward_preprint FROM candidate_bindings
+         JOIN candidates USING(candidate_id) WHERE current_id=?1",
+    )?;
+    let mut links = stmt.query([id])?;
+    while let Some(link) = links.next()? {
+        let source: Identifier = link.get(0)?;
+        let target: Identifier = link.get(1)?;
+        let reverse: bool = link.get(2)?;
+        for record in &mut records {
+            let ids = record.with_publication(|r| r.identifiers());
+            if ids.contains(if reverse { &target } else { &source }) {
+                record
+                    .publication_type
+                    .get_or_insert(library::PublicationType::Preprint);
+            }
+            if ids.contains(&source) {
+                let key = match &target {
+                    Identifier::Doi(doi) => doi.clone(),
+                    Identifier::Arxiv(id) => format!("arxiv:{id}"),
+                    _ => continue,
+                };
+                let claims = if reverse {
+                    &mut record.has_preprints
+                } else {
+                    &mut record.published_dois
+                };
+                if !claims.contains(&key) {
+                    claims.push(key);
+                }
+            }
+        }
+    }
+    Ok(records)
 }
 
 // A version declaration identifies its target's role, without claiming its DOI.

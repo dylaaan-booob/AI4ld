@@ -761,6 +761,11 @@ fn discover(
     {
         screening::index_versions(db, session, id, e)?;
     }
+    if let Some(paper) = paper_id
+        && conflict.is_none()
+    {
+        screening::retain_bindings(db, paper, id)?;
+    }
     Ok((id, related.is_empty(), conflict))
 }
 
