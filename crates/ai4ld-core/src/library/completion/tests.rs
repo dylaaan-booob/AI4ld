@@ -1084,7 +1084,7 @@ async fn pubmed_missing_journal_abstract_discovers_pmid_then_fetches_only_the_mi
     };
     let mode = || {
         Mode::Refresh(Refresh {
-            pubmed_doi: vec!["10.1234/example".into()],
+            pubmed_doi: vec!["10.1234/example".into()].into(),
             ..Default::default()
         })
     };
@@ -1112,7 +1112,7 @@ async fn pubmed_missing_journal_abstract_discovers_pmid_then_fetches_only_the_mi
         &lib,
         p.paper_id,
         Mode::Refresh(Refresh {
-            pubmed_summary: vec!["123".into()],
+            pubmed_summary: vec!["123".into()].into(),
             ..Default::default()
         }),
         &[(200, PUBMED_SUMMARY)],
@@ -1194,7 +1194,7 @@ async fn pubmed_only_a_confirmed_zero_for_the_requested_aid_closes_the_gap() {
     };
     let mode = || {
         Mode::Refresh(Refresh {
-            pubmed_doi: vec![query.into()],
+            pubmed_doi: vec![query.into()].into(),
             ..Default::default()
         })
     };

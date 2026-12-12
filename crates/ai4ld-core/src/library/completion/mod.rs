@@ -45,12 +45,12 @@ pub enum Mode {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Refresh {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pubmed_doi: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pubmed_summary: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pubmed_pmid: Vec<String>,
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub pubmed_doi: Box<[String]>,
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub pubmed_summary: Box<[String]>,
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub pubmed_pmid: Box<[String]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub europe_pmc: Vec<String>,
     pub doi: Vec<String>,
