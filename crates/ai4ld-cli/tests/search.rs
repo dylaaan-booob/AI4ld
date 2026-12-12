@@ -1782,3 +1782,95 @@ fn online_europe_pmc_med_core() {
     assert_eq!(result["evidence"]["discovery"]["pmid"], "31452104");
     assert_eq!(result["evidence"]["source"]["record_id"], "MED:31452104");
 }
+
+#[test]
+fn offline_europe_pmc_doi_keeps_disputed_records_after_select() {
+    let s = RunSandbox::new();
+    let project = "Research/study/main";
+    let app = s.path("Library/Application Support/AI4ld");
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    ai4ld_core::provider::europe_pmc_disputed_sample(&app, session.parse().unwrap());
+    let history = s.json(project, &["search", "history", session]);
+    let id = history[0]["search_id"].as_str().unwrap();
+    let summary = s.json(".", &["search", "show", id]);
+    assert_eq!(summary["state"], "partial");
+    assert_eq!(summary["groups"][0]["targets"][0]["status"], "partial");
+    assert_eq!(summary["groups"][0]["targets"][0]["doi"], "10.1234/x");
+    assert_eq!(summary["groups"][0]["problems"][0], "ambiguous_doi");
+    let before = s.json(".", &["search", "results", id]);
+    let candidates = s.json(project, &["search", "candidates", session]);
+    assert_eq!(candidates.as_array().unwrap().len(), 2);
+    fs::write(app.join("private"), "blocked").unwrap();
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+    fs::write(
+        app.join("provider-cooldowns.json"),
+        json!({"europe-pmc-service":deadline}).to_string(),
+    )
+    .unwrap();
+    let mut papers = vec![];
+    for (index, key) in ["PPR:PPR9", "MED:12"].into_iter().enumerate() {
+        let candidate = &candidates[index];
+        assert_eq!(candidate["problems"][0], "ambiguous_doi");
+        assert!(candidate["doi"].is_null());
+        let cid = candidate["candidate_id"].as_str().unwrap();
+        let receipt = s.json(".", &["search", "select", session, cid]);
+        let paper = s.json(project, &["library", "show", key]);
+        assert_eq!(receipt[0]["paper_id"], paper["paper_id"]);
+        assert!(
+            paper["direct_identifiers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|id| id["doi"].is_null())
+        );
+        let current = s.json(".", &["search", "candidate", cid]);
+        assert_eq!(current["decision"], "selected");
+        papers.push(paper["paper_id"].as_str().unwrap().to_owned());
+    }
+    assert_ne!(papers[0], papers[1]);
+    assert_eq!(before, s.json(project, &["search", "results", id]));
+    let detail = s.json(
+        project,
+        &["search", "result", before[0]["result_id"].as_str().unwrap()],
+    );
+    assert_eq!(
+        detail["evidence"]["discovery"]["europe_pmc"]["raw_doi"],
+        "10.1234/X"
+    );
+    assert!(detail["evidence"]["doi"].is_null());
+}
+
+#[test]
+#[ignore = "requires public Europe PMC REST access"]
+fn online_europe_pmc_doi_verifies_ppr() {
+    let s = RunSandbox::new();
+    let created = s.json(".", &["search", "session", "create"]);
+    let session = created["session_id"].as_str().unwrap();
+    let doi = "10.26434/chemrxiv.5901226.v3";
+    let summary = s.json(
+        ".",
+        &[
+            "search",
+            "exact",
+            session,
+            "--provider",
+            "europe-pmc",
+            "--doi",
+            doi,
+        ],
+    );
+    let id = summary["search_id"].as_str().unwrap();
+    let history = s.json("Research/study/main", &["search", "show", id]);
+    assert_eq!(
+        history["groups"][0]["targets"][0]["status"], "matched",
+        "{history}"
+    );
+    let rows = s.json(".", &["search", "results", id]);
+    let detail = s.json(
+        ".",
+        &["search", "result", rows[0]["result_id"].as_str().unwrap()],
+    );
+    assert_eq!(detail["evidence"]["source"]["record_id"], "PPR:PPR97325");
+    assert_eq!(detail["evidence"]["doi"], doi);
+}

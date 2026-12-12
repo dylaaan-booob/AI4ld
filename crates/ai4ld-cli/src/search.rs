@@ -29,7 +29,7 @@ pub enum Search {
         /// 仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a
         #[arg(long,num_args=1..,conflicts_with_all=["doi","work_id"])]
         article: Vec<String>,
-        /// Crossref 或 OpenAlex 的 DOI
+        /// Crossref、OpenAlex 或 Europe PMC 的 DOI。Europe PMC 逐项核对所有页，争议 DOI 不分配
         #[arg(long,required_unless_present_any=["work_id","article","id","key"],num_args=1..)]
         doi: Vec<String>,
         /// 仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
@@ -467,11 +467,11 @@ impl Search {
                     "execution":"公开 Atom，无需凭据。默认同步。每组至多 10 项，同一编号不同目标分组，单连接且请求间隔至少三秒",
                     "limitations":"修订不符不能确认命中或查无结果。选入后按需补查最新版。原始证据见 search result，当前书目见 library show"
                 },{
-                    "provider":"europe_pmc","kind":"exact","required":["key"],
-                    "usage":"search exact <SESSION_ID> --provider europe-pmc --key <SOURCE:ID>... [--background]",
-                    "scope":"按来源键精查，如 MED:31452104、PMC:PMC123、PPR:PPR97325。来源名转大写，记录号区分大小写，不限制期刊",
-                    "execution":"公开 REST，无需凭据。默认同步，去重后按首次出现顺序逐项取 core，按来源和记录号核实",
-                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 的关联编号不作为直接身份，仅以原生版本列表确认兄弟键。异常响应不记空覆盖，可用 library refresh --europe-pmc 定向刷新"
+                    "provider":"europe_pmc","kind":"exact","one_of":["key","doi"],
+                    "usage":"search exact <SESSION_ID> --provider europe-pmc (--key <SOURCE:ID>... | --doi <DOI>...) [--background]",
+                    "scope":"来源键如 MED:31452104、PMC:PMC123、PPR:PPR97325，来源名转大写，记录号区分大小写。也可按 DOI 精查。不限期刊",
+                    "execution":"公开 REST，无需凭据。默认同步，按首次出现顺序去重后逐项取 core，DOI 按游标核对全部命中",
+                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 关联编号不作为直接身份。DOI 有争议或取证未完成时保留可确认的原生记录，不分配 DOI 或记空覆盖。用 search show 查看逐项目标和问题"
                 },{
                     "provider":"pmlr","kind":"exact","required":["article"],
                     "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",
@@ -488,9 +488,10 @@ impl Search {
             } => {
                 let query = match provider {
                     Provider::EuropePmc if !key.is_empty()=>Query::EuropePmcExact{key},
+                    Provider::EuropePmc if !doi.is_empty() && work_id.is_empty()=>Query::EuropePmcDoiExact{doi},
                     Provider::EuropePmc => {
                         use clap::CommandFactory;
-                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "Europe PMC 仅支持 --key").exit()
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "Europe PMC 仅支持 --key 或 --doi").exit()
                     }
                     _ if !key.is_empty()=>{
                         use clap::CommandFactory;

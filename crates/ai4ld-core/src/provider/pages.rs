@@ -105,6 +105,8 @@ pub enum Problem {
     MissingEndpoint,
     MissingOci,
     UnexpectedDoi,
+    AmbiguousDoi,
+    UnconfirmedDoi,
     MissingDoi,
     UnexpectedWork,
     MissingWork,

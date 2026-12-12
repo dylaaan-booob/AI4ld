@@ -96,3 +96,13 @@ scripts/review-cli "$sha" --case europe_pmc_exact_guide_and_invalid_keys_are_loc
 ```
 
 前两例离线。第二例用受控 Europe PMC core 和 Crossref 记录写入两个调查，真实 CLI 跨目录选入、重启回读和复用 UUID。预置配置读取失败和服务冷却，仅验证补全交付和定向刷新失败结算。第三例通过公开 REST 查询 `MED:31452104`，回读来源键及 PMID。服务超时或拒绝访问时记录原样本和失败原因。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc` 验证受控身份冲突、PPR 兄弟键、日期更正及跨来源补全。
+
+### Europe PMC DOI 归属验收
+
+```sh
+scripts/review-cli "$sha" --case europe_pmc_exact_guide_and_invalid_keys_are_local \
+  --case offline_europe_pmc_doi_keeps_disputed_records_after_select \
+  --case online_europe_pmc_doi_verifies_ppr
+```
+
+前两例离线。受控 REST 响应为同一 DOI 返回 PPR 和 MED，跨目录通过真实 CLI 回读问题、分别选入、核对原始声明和 Library。后续联网补全受阻，未验证其在线成功。第三例匿名查询 `10.26434/chemrxiv.5901226.v3`，核对 `PPR:PPR97325` 和自身 DOI。另用 `cargo test --locked -p ai4ld-core --lib europe_pmc_doi` 验证跨页两种顺序、已有所有者、取消、总量变化、游标、重复与来源错配。

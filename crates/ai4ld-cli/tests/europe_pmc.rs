@@ -15,7 +15,9 @@ fn europe_pmc_exact_guide_and_invalid_keys_are_local() {
             .iter()
             .any(|q| q["provider"] == "europe_pmc"
                 && q["kind"] == "exact"
-                && q["usage"].as_str().unwrap().contains("--key"))
+                && q["usage"].as_str().unwrap().contains("--key")
+                && q["usage"].as_str().unwrap().contains("--doi")
+                && q["one_of"] == json!(["key", "doi"]))
     );
     for (cmd, sub) in [("search", "exact"), ("library", "refresh")] {
         let help = s.cli(".", &[cmd, sub, "--help"]);
@@ -42,7 +44,7 @@ fn europe_pmc_exact_guide_and_invalid_keys_are_local() {
         );
     }
     for (provider, arg) in [
-        ("europe-pmc", "--doi"),
+        ("europe-pmc", "--work-id"),
         ("openalex", "--key"),
         ("arxiv", "--key"),
     ] {
@@ -59,6 +61,19 @@ fn europe_pmc_exact_guide_and_invalid_keys_are_local() {
             ],
             2,
         );
+    }
+    let base = [
+        "search",
+        "exact",
+        session,
+        "--provider",
+        "europe-pmc",
+        "--doi",
+        "10.1234/X",
+    ];
+    s.failure(".", &[&base[..], &["invalid"]].concat(), "invalid_query");
+    for option in ["--work-id", "--key"] {
+        s.expect_exit(".", &[&base[..], &[option, "MED:12"]].concat(), 2);
     }
     assert_eq!(s.json(".", &["search", "history", session]), json!([]));
 }

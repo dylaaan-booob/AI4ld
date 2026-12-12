@@ -747,7 +747,7 @@ Options:
           仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a
 
       --doi <DOI>...
-          Crossref 或 OpenAlex 的 DOI
+          Crossref、OpenAlex 或 Europe PMC 的 DOI。Europe PMC 逐项核对所有页，争议 DOI 不分配
 
       --work-id <WORK_ID>...
           仅 OpenAlex，接受 W 编号或 OpenAlex Work URL

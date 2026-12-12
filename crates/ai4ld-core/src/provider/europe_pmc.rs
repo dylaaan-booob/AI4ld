@@ -1,13 +1,16 @@
 //! Europe PMC REST /search, resultType=core.
 use super::{
     Coordinator, Failure, Request, Wait,
-    pages::{Group, Page, Problem, Row, Target, TargetKey},
+    pages::{DoiSpellings, Group, Page, Problem, Row, Target, TargetKey},
 };
 use crate::library::*;
 use serde_json::Value;
 use std::{collections::HashSet, time::SystemTime};
 
-pub(crate) struct Exact(Vec<String>);
+pub(crate) struct Exact {
+    targets: Vec<Identifier>,
+    spellings: DoiSpellings,
+}
 pub(super) fn lookup(key: &str, status: LookupStatus) -> Lookup {
     Lookup {
         target: LookupTarget::Direct(Identifier::EuropePmc(key.into())),
@@ -27,16 +30,36 @@ impl Exact {
                 return Err(Failure::InvalidRequest);
             }
             if seen.insert(key.clone()) {
-                keys.push(key)
+                keys.push(Identifier::EuropePmc(key))
             }
         }
         if keys.is_empty() {
             return Err(Failure::InvalidRequest);
         }
-        Ok(Self(keys))
+        Ok(Self {
+            targets: keys,
+            spellings: DoiSpellings::default(),
+        })
+    }
+    pub(crate) fn by_doi(input: &[String]) -> Result<Self, Failure> {
+        let mut targets = vec![];
+        let mut seen = HashSet::new();
+        for raw in input {
+            let doi = normalize_doi(raw).ok_or(Failure::InvalidRequest)?;
+            if seen.insert(doi.clone()) {
+                targets.push(doi);
+            }
+        }
+        if targets.is_empty() {
+            return Err(Failure::InvalidRequest);
+        }
+        Ok(Self {
+            targets,
+            spellings: DoiSpellings::new(input),
+        })
     }
     pub(crate) fn identities(&self) -> impl Iterator<Item = Identifier> + '_ {
-        self.0.iter().cloned().map(Identifier::EuropePmc)
+        self.targets.iter().cloned()
     }
     pub(crate) async fn fetch_progress(
         &self,
@@ -45,85 +68,197 @@ impl Exact {
         mut emit: impl FnMut(&Page, &Group) -> crate::Result<()>,
     ) -> crate::Result<Vec<Group>> {
         let mut groups = vec![];
-        for (group, key) in self.0.iter().enumerate() {
-            let result = client
-                .execute(Request::EuropePmcExact(key.clone()), wait.clone())
-                .await;
-            let observed_at = SystemTime::UNIX_EPOCH
-                .elapsed()
-                .unwrap_or_default()
-                .as_millis() as u64;
-            let mut retrieved = 0;
-            let mut total = None;
-            let result = result.map_err(Problem::Transport).and_then(|r| {
-                if r.status != 200 {
-                    return Err(Problem::Transport(Failure::Http(r.status)));
+        for (group, target) in self.targets.iter().enumerate() {
+            let (key, target_key, query) = match target {
+                Identifier::EuropePmc(key) => {
+                    let (source, id) = key.split_once(':').unwrap();
+                    (
+                        key,
+                        TargetKey::EuropePmc(key.clone()),
+                        format!("(SRC:{source} AND EXT_ID:{id})"),
+                    )
                 }
-                let json: Value =
-                    serde_json::from_slice(&r.body).map_err(|_| Problem::InvalidResponse)?;
-                if ["error", "errors", "errorMessage"]
-                    .iter()
-                    .any(|k| !json[k].is_null())
-                {
-                    return Err(Problem::InvalidResponse);
+                Identifier::Doi(doi) => {
+                    let escaped = doi.replace('\\', "\\\\").replace('"', "\\\"");
+                    (
+                        doi,
+                        TargetKey::Doi(doi.clone()),
+                        format!("DOI:\"{escaped}\""),
+                    )
                 }
-                let rows = json["resultList"]["result"]
-                    .as_array()
-                    .ok_or(Problem::InvalidResponse)?;
-                retrieved = rows.len() as u64;
-                total = json["hitCount"].as_u64();
-                match (total, rows.as_slice()) {
-                    (Some(0), []) => Ok(None),
-                    (Some(1), [row]) => map(row, key, observed_at)
-                        .map(Some)
-                        .ok_or(Problem::InvalidResponse),
-                    _ => Err(Problem::InvalidResponse),
-                }
-            });
-            let status = match result {
-                Ok(None) => LookupStatus::Empty,
-                Ok(Some(_)) => LookupStatus::Matched,
-                Err(Problem::Transport(Failure::Cancelled)) => LookupStatus::Cancelled,
-                Err(_) => LookupStatus::Failed,
+                _ => unreachable!(),
             };
-            let progress = Group {
+            let mut progress = Group {
                 provider: "europe_pmc".into(),
-                problems: result.as_ref().err().copied().into_iter().collect(),
+                problems: vec![],
                 limited: false,
                 relevance_paging_risk: false,
                 filter: None,
-                observed_at,
-                retrieved,
-                total,
+                observed_at: 0,
+                retrieved: 0,
+                total: None,
                 targets: vec![Target {
-                    key: TargetKey::EuropePmc(key.clone()),
-                    status,
+                    key: target_key,
+                    status: LookupStatus::Failed,
                     location_matches: vec![],
                 }],
             };
-            if let Ok(Some(evidence)) = result {
-                emit(
-                    &Page {
-                        group,
-                        index: 0,
-                        total: total.unwrap_or_default(),
-                        targets: vec![key.clone()],
-                        observed_at,
-                        rows: vec![Row {
-                            work_id: None,
-                            problem: progress.problems.first().copied(),
-                            doi: evidence.doi.clone(),
-                            evidence: Some(evidence),
-                        }],
-                    },
-                    &progress,
-                )?;
+            let mut cursor = "*".to_owned();
+            let mut cursors = HashSet::from([cursor.clone()]);
+            let mut natives = HashSet::new();
+            for index in 0.. {
+                let result = client
+                    .execute(
+                        Request::EuropePmcExact {
+                            query: query.clone(),
+                            cursor,
+                        },
+                        wait.clone(),
+                    )
+                    .await;
+                let observed_at = SystemTime::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                progress.observed_at = observed_at;
+                let json = match result.map_err(Problem::Transport).and_then(core_response) {
+                    Ok(json) => json,
+                    Err(problem) => {
+                        if problem == Problem::Transport(Failure::Cancelled) {
+                            progress.targets[0].status = LookupStatus::Cancelled
+                        }
+                        progress.problems.push(problem);
+                        break;
+                    }
+                };
+                let rows = json["resultList"]["result"].as_array().unwrap();
+                let total = json["hitCount"].as_u64().unwrap();
+                progress.retrieved += rows.len() as u64;
+                if progress.total.is_some_and(|old| old != total) {
+                    progress.total = None;
+                    progress.problems.push(Problem::TotalChanged);
+                    break;
+                }
+                progress.total = Some(total);
+                if total == 0 && rows.is_empty() {
+                    progress.targets[0].status = LookupStatus::Empty;
+                    break;
+                }
+                if rows.is_empty() {
+                    progress.problems.push(Problem::NoProgress);
+                    break;
+                }
+                if progress.retrieved > total {
+                    progress.problems.push(Problem::TotalExceeded);
+                    break;
+                }
+                if matches!(target, Identifier::EuropePmc(_)) && total != 1 {
+                    progress.problems.push(Problem::InvalidResponse);
+                    break;
+                }
+                let mut page = Page {
+                    group,
+                    index,
+                    total,
+                    targets: vec![key.clone()],
+                    observed_at,
+                    rows: vec![],
+                };
+                for row in rows {
+                    let Some(mut evidence) =
+                        record_key(row).and_then(|k| map(row, &k, observed_at))
+                    else {
+                        progress.problems.push(Problem::InvalidResponse);
+                        continue;
+                    };
+                    let mut problem = None;
+                    if let Identifier::Doi(doi) = target {
+                        let Some(reported) = record_doi(row) else {
+                            progress.problems.push(Problem::MissingDoi);
+                            continue;
+                        };
+                        if &reported != doi {
+                            progress.problems.push(Problem::UnexpectedDoi);
+                            continue;
+                        }
+                        if total == 1 && evidence.doi.as_ref() == Some(doi) {
+                            evidence.lookups.push(Lookup {
+                                target: LookupTarget::Direct(target.clone()),
+                                purpose: "exact".into(),
+                                status: LookupStatus::Matched,
+                            });
+                        } else {
+                            // Keep the native record available while a later page may
+                            // still return a competing publication. A disputed DOI
+                            // cannot link to its owner via a declaration either.
+                            evidence.doi = None;
+                            evidence.published_dois.retain(|d| d != doi);
+                            evidence.has_preprints.retain(|d| d != doi);
+                            problem = Some(if !natives.insert(evidence.source.record_id.clone()) {
+                                progress.problems.push(Problem::Duplicate);
+                                Problem::Duplicate
+                            } else if natives.len() > 1 || total == 1 {
+                                if !progress.problems.contains(&Problem::AmbiguousDoi) {
+                                    progress.problems.push(Problem::AmbiguousDoi);
+                                }
+                                Problem::AmbiguousDoi
+                            } else {
+                                Problem::UnconfirmedDoi
+                            });
+                        }
+                    } else if &evidence.source.record_id != key {
+                        progress.problems.push(Problem::InvalidResponse);
+                        continue;
+                    }
+                    page.rows.push(self.spellings.attach(Row {
+                        work_id: None,
+                        problem,
+                        doi: evidence.doi.clone(),
+                        evidence: Some(evidence),
+                    }));
+                }
+                if !page.rows.is_empty() {
+                    progress.targets[0].status = if total == 1 && progress.problems.is_empty() {
+                        LookupStatus::Matched
+                    } else {
+                        LookupStatus::Partial
+                    };
+                    emit(&page, &progress)?;
+                }
+                if progress.retrieved == total {
+                    break;
+                }
+                let Some(next) =
+                    text(&json, "nextCursorMark").filter(|s| cursors.insert(s.clone()))
+                else {
+                    progress.problems.push(Problem::NoProgress);
+                    break;
+                };
+                cursor = next;
             }
             groups.push(progress);
         }
         Ok(groups)
     }
 }
+
+fn core_response(response: super::Response) -> Result<Value, Problem> {
+    if response.status != 200 {
+        return Err(Problem::Transport(Failure::Http(response.status)));
+    }
+    let json: Value =
+        serde_json::from_slice(&response.body).map_err(|_| Problem::InvalidResponse)?;
+    if ["error", "errors", "errorMessage"]
+        .iter()
+        .any(|k| !json[k].is_null())
+        || !json["resultList"]["result"].is_array()
+        || !json["hitCount"].is_u64()
+    {
+        return Err(Problem::InvalidResponse);
+    }
+    Ok(json)
+}
+
 fn text(row: &Value, key: &str) -> Option<String> {
     Some(row[key].as_str()?.trim())
         .filter(|v| !v.is_empty())
