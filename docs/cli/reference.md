@@ -472,6 +472,7 @@ Usage: ai4ld search [OPTIONS] <COMMAND>
 Commands:
   guide       查看各提供方可用的查询条件、范围和限制
   session     管理本机跨项目的文献调查
+  keyword     按指定出版范围检索 OpenAlex Works
   exact       精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
   citation    查询 OpenAlex 出向参考文献、入向施引文献或原始参考条目
   related     查询 OpenAlex 相关 Works，仅表示相似性
@@ -612,6 +613,69 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search keyword`
+
+```text
+按指定出版范围检索 OpenAlex Works
+
+Usage: ai4ld search keyword [OPTIONS] --provider <PROVIDER> --scope <SCOPE> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: openalex]
+
+      --scope <SCOPE>
+          [possible values: journal, conference, preprint]
+
+      --issn [<ISSN>...]
+          期刊 ISSN 或 eISSN，省略用配置，显式空列表不发请求
+
+      --source-id <SOURCE_ID>...
+          会议范围需显式指定已配置的 OpenAlex Source ID
+
+      --search <SEARCH>
+          Works 原生文本检索，支持大写 AND、OR、NOT
+
+      --search-exact <SEARCH_EXACT>
+          保留词形，支持布尔式和通配符
+
+      --from <YYYY-MM-DD>
+          出版日期下界，含当日
+
+      --to <YYYY-MM-DD>
+          出版日期上界，含当日
+
+      --keyword-id <KEYWORD_ID>...
+
+
+      --topic-id <TOPIC_ID>...
+
+
+      --primary-topic-id <PRIMARY_TOPIC_ID>...
+
+
+      --sort <SORT>
+          OpenAlex 原生排序，多键以逗号分隔
+
+      --limit <LIMIT>
+          跨组原始行数上限，省略则持续翻页
+
+      --background
+          执行服务接管后返回检索身份，默认同步等待
 
   -h, --help
           Print help
@@ -1375,6 +1439,7 @@ Options:
 Usage: ai4ld config [OPTIONS] <COMMAND>
 
 Commands:
+  sources   管理文献检索的关注来源
   provider  管理全局文献数据提供方的访问配置
   get       读取当前生效的配置
   set       设置默认科研目录，按需创建目录并返回实际路径
@@ -1385,6 +1450,68 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config sources`
+
+```text
+管理文献检索的关注来源
+
+Usage: ai4ld config sources [OPTIONS] <COMMAND>
+
+Commands:
+  show  读取期刊和会议的关注来源
+  set   替换指定的列表，选项后不提供值表示清空该列表
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config sources show`
+
+```text
+读取期刊和会议的关注来源
+
+Usage: ai4ld config sources show [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config sources set`
+
+```text
+替换指定的列表，选项后不提供值表示清空该列表
+
+Usage: ai4ld config sources set [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --issn [<ISSN>...]
+          期刊的 ISSN 或 eISSN
+
+      --conference [<CONFERENCE>...]
+          会议的 OpenAlex Source ID
 
   -h, --help
           Print help

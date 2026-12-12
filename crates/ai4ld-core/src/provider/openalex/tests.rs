@@ -507,3 +507,5 @@ async fn a_top_doi_query_cannot_write_into_a_different_primary_publication() {
         .remove(0);
     assert_eq!(candidate.doi.as_deref(), Some("10.1234/top"));
 }
+
+mod keyword_cases;

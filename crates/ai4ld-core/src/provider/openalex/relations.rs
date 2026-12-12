@@ -359,6 +359,8 @@ fn empty_group(problem: Option<Problem>) -> Group {
         total: None,
         retrieved: 0,
         limited: false,
+        filter: None,
+        relevance_paging_risk: false,
         targets: vec![],
     }
 }
