@@ -5,12 +5,23 @@
 ## Issue 操作
 
 - 创建 Issue 用 `gh issue create --title "..." --body-file <文件>`。
-- 获取工单用 `gh issue view <编号> --json number,title,body,labels,comments`。列出待办用 `gh issue list --state open`，按需加 `--label`。
+- 列出待办用 `gh issue list --state open`，按需加 `--label`。获取工单用 `gh issue view <编号> --json number,title,body,labels,comments`。
+- 分开读取当前工单和父规格，再按问题查阅[相关 ADR](domain.md)。长 diff 先看 `--stat`，再按文件查看。输出被截断时先补读缺失部分。
 - 使用 GitHub 原生子 Issue 表达父子关系。创建时用 `gh issue create --parent <父编号> ...`，已有工单用 `gh issue edit <父编号> --add-sub-issue <子编号>`。
 - 使用 GitHub 原生 Issue 依赖记录阻塞。创建时用 `gh issue create --blocked-by <阻塞项编号> ...`，已有工单用 `gh issue edit <工单编号> --add-blocked-by <阻塞项编号>`。
 - 用 `gh issue view <编号> --json blockedBy` 读取 GitHub 原生依赖，建立初始任务图。执行 `implement-spec` 期间，主 Agent 跟踪已合入集成分支的工单，每次合入后重新判断哪些工单可以开始。本次实施中的前置工单合入集成分支后即解除相应阻塞，无需提前关闭 Issue。本次实施范围外的阻塞项仍以 GitHub 上的关闭状态为准。
 - 添加评论用 `gh issue comment <编号> --body-file <文件>`。更新标签用 `gh issue edit <编号> --add-label <标签>` 或 `--remove-label <标签>`。
 - 工程实施通过合并 Pull Request 结单。PR 以仓库默认分支为目标，在正文中为对应规格和每张工单分别写明 `Closes #<编号>`。实施期间保持这些 Issue 开放，由 GitHub 在 PR 合并后自动关闭。无需代码交付的 Issue 可先评论说明结果，再用 `gh issue close <编号>` 手动关闭。
+
+## 同步集成分支
+
+在工单分支上先提交已验证的修改，再合入最新集成分支。用 `&&` 连接合并和依赖合并结果的检查。例如，`integration` 为本次集成分支名时，执行
+
+```sh
+git merge --no-edit "$integration" && cargo test --workspace --locked
+```
+
+合并失败时停止后续验证。处理冲突时先合并源码和测试，若涉及 CLI 语法或参考文档，从合并后的 clap 定义[重新生成命令参考](../cli/reference.md)。完成合并后，用 `git merge-base --is-ancestor "$integration" HEAD` 确认包含集成分支最新提交，验证通过后再交给合并代理。
 
 ## Pull requests as a triage surface
 

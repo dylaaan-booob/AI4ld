@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-使用 GitHub Issues 跟踪需求、规格和工单。详见 [Issue tracker](docs/agents/issue-tracker.md)。
+读取工单、合入集成分支和通过 PR 结单见 [Issue tracker](docs/agents/issue-tracker.md)。审查时实跑 CLI 见[隔离验证](docs/agents/cli-review.md)。
 
 ### Triage labels
 
