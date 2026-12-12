@@ -168,3 +168,19 @@ ai4ld run result 43dc2c03-29da-451e-a066-e2cba8b7ac48
 macOS 使用当前用户私有目录 `~/.ai4ld/`（0700）中的 `exec.sock`（0600）。双方核对系统提供的对端用户身份和协议版本。控制消息采用长度前缀和 JSON，每帧最多 4 MiB。服务为正在接收的帧共预留至多 32 MiB，接收超时、超出预算、截断或格式错误时关闭对应连接。CLI 等待服务就绪、服务接收请求各限时 5 秒，程序启动准备与执行用时不受此限。
 
 目录或端点权限不符、套接字路径过长、版本不兼容或连接失败时，CLI 报告 `runtime_error`。请保留诊断中的 Run ID 并先查证记录。服务只清理经核实已失效的自身端点。版本不兼容时，等待原服务的工作完成并空闲退出后再提交，避免手动移除套接字。
+
+### 关联运行文件
+
+在提交时用 `--before` 和 `--after` 分别声明要在程序启动前、主进程退出后采集的普通文件。两项都可以重复指定，支持工作树内外的路径。相对路径以提交时的执行目录为基准。下面的命令在程序覆盖 `data` 前后各采集一次，另声明一份可能尚未生成的报告。
+
+```sh
+ai4ld -C "$HOME/proof/计算" run start --before data --after data --after report.csv -- /bin/sh ./train.sh
+ai4ld -C "$HOME/资料" run attach "$id" '评估结果.csv'
+ai4ld run result "$id" --verify
+```
+
+将 `id` 设为回执中的 Run ID。`run attach` 从本次调用的工作目录解析路径，补充一条独立记录。文件关联只记录采集时观察到的事实，无法据此确认程序实际使用了哪些内容。
+
+- `run result` 的 `file_plan` 保留提交声明，`files` 列出实际采集尝试。启动失败时不会执行退出后采集。主进程正常、非零或因信号退出时都会尝试采集，结算不等待派生进程关闭输出流。
+- 每条记录包含采集阶段 `phase`（`before`、`after` 或 `supplement`）、原文件的绝对路径 `path`、实际采集时间 `observed_at_ms`（Unix 毫秒）、字节数 `size` 和可取得的 `sha256`。失败原因保存在 `error`，未取得的事实为 `null`。采集或校验失败产生 `run_file_failed` 警告，程序退出结果不变。后续查询也会报告采集失败。
+- 对大文件可在 `run start` 或 `run attach` 使用 `--defer-hash` 跳过本次内容读取。查询时 `current.readable` 表示当前能否打开原路径的普通文件。加上 `--verify` 才计算当前的 `current.sha256` 并给出校验时间 `current.verified_at_ms`。两次哈希都可用时，`current.matches` 表示是否相同，否则为 `null`。本次校验不补写历史哈希。需要保存新的观察结果时使用 `run attach`。
