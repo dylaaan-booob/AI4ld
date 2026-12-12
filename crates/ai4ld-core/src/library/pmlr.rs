@@ -113,7 +113,7 @@ impl PmlrProceedings<'_> {
         }
         Some(ConferenceMatch {
             article: Identifier::Pmlr(key),
-            arxiv: preprint::arxiv(self.arxiv)?.family,
+            arxiv: preprint::arxiv(self.arxiv)?.primary_identity,
             volume_url: url,
             conference: self.conference.to_owned(),
             year: self.year,
@@ -180,21 +180,23 @@ pub(super) fn verify(
     };
     let saved = read_paper(db, id)?;
     if record
-        .preprint_target()
-        .is_some_and(|target| target != proof.arxiv)
+        .preprint_targets()
+        .iter()
+        .any(|target| *target != proof.arxiv)
         || saved
             .bibliography
             .has_preprints
             .iter()
             .any(|fact| fact.value != proof.arxiv)
         || saved.preprints.iter().any(|draft| {
-            matches!(draft.family, Identifier::Arxiv(_)) && draft.family != proof.arxiv
+            matches!(draft.primary_identity, Identifier::Arxiv(_))
+                && draft.primary_identity != proof.arxiv
         })
     {
         return Ok(None);
     }
     let (conference, claims, title, book) = if formal {
-        let Some(draft) = saved.family_of(&proof.arxiv) else {
+        let Some(draft) = saved.preprint_of(&proof.arxiv) else {
             return Ok(None);
         };
         if !draft.published_dois.is_empty() {
@@ -216,16 +218,16 @@ pub(super) fn verify(
         )
     } else {
         if !matches!(record.preprint, Some(super::NativePreprint::Arxiv(_)))
-            || !record
-                .preprint_evidence()
-                .is_some_and(|draft| draft.family == proof.arxiv && draft.published_dois.is_empty())
+            || !record.preprint_evidence().is_some_and(|draft| {
+                draft.primary_identity == proof.arxiv && draft.published_dois.is_empty()
+            })
         {
             return Ok(None);
         }
         let mut claims = record.arxiv_claims.to_vec();
         if let Some(id) = owner(db, &proof.arxiv)? {
             let existing = read_paper(db, id)?;
-            if let Some(draft) = existing.family_of(&proof.arxiv) {
+            if let Some(draft) = existing.preprint_of(&proof.arxiv) {
                 if !draft.published_dois.is_empty() {
                     return Ok(None);
                 }

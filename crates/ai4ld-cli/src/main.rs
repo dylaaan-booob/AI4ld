@@ -1,6 +1,7 @@
 mod note;
 mod provider;
 mod run;
+mod search;
 
 use ai4ld_core as core;
 use clap::{Parser, Subcommand};
@@ -39,6 +40,9 @@ enum Commands {
     /// 访问本机跨项目共享的文献库
     #[command(subcommand)]
     Library(Library),
+    /// 检索文献与管理调查
+    #[command(subcommand)]
+    Search(search::Search),
     /// 独立托管本地程序并查询结果
     #[command(subcommand)]
     Run(run::Run),
@@ -51,11 +55,11 @@ enum Commands {
 enum Library {
     /// 列出文献 UUID、题名和主要身份
     List,
-    /// 按 UUID、出版记录标识或预印本家族标识读取书目、身份、版本证据及出版时间线
+    /// 按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
     Show {
         /// 文献 UUID 或直接标识，PMLR 可用完整文章键或出版方文章链接
         key: String,
-        /// 包含摘要及其来源
+        /// 包含当前书目与各条预印本记录的摘要及其来源
         #[arg(long = "abstract")]
         include_abstract: bool,
     },
@@ -204,6 +208,7 @@ fn main() -> ExitCode {
                 })),
             }
         }
+        Commands::Search(command) => command.execute(&cli.directory),
         Commands::Run(command) => command.execute(&cli.directory),
         Commands::Project(Project::Register {
             dir,
@@ -321,6 +326,7 @@ fn diagnose(level: &str, error: &core::Error) {
         IndexReadFailed => "index_read_failed",
         IndexUpdateFailed => "index_update_failed",
         LibraryStore => "library_store_error",
+        SearchSessionNotFound => "search_session_not_found",
         PaperNotFound => "paper_not_found",
         InvalidNoteBase => "invalid_note_base",
         UnresolvedNoteConflict => "unresolved_note_conflict",

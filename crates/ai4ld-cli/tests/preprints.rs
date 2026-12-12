@@ -12,7 +12,7 @@ fn show_resolves_native_and_datacite_keys_and_distinguishes_version_claims() {
             title: Some("Preprint"),
             preprint: Some(NativePreprint::Arxiv("https://arxiv.org/abs/2301.01001v2")),
             doi: Some("10.48550/arXiv.2301.01001"),
-            published_doi: Some("10.1234/Published"),
+            published_dois: &["10.1234/Published"],
             ..Default::default()
         })
         .unwrap()
@@ -27,7 +27,7 @@ fn show_resolves_native_and_datacite_keys_and_distinguishes_version_claims() {
         json!([{"arxiv":"2301.01001"},{"doi":"10.48550/arxiv.2301.01001"}])
     );
     assert_eq!(
-        detail["preprints"][0]["family"],
+        detail["preprints"][0]["primary_identity"],
         json!({"arxiv":"2301.01001"})
     );
     assert_eq!(
@@ -66,7 +66,7 @@ fn both_versions_reopen_the_same_formal_bibliography_and_keep_abstracts_opt_in()
         .admit(Publication {
             title: Some("预印本标题"),
             preprint: Some(NativePreprint::Arxiv("2301.01001v2")),
-            published_doi: Some("10.1234/Paper"),
+            published_dois: &["10.1234/Paper"],
             metadata: Metadata {
                 abstract_text: Some("初稿摘要"),
                 publication_type: Some(PublicationType::Preprint),
@@ -107,4 +107,71 @@ fn both_versions_reopen_the_same_formal_bibliography_and_keep_abstracts_opt_in()
         full["preprints"][0]["bibliography"]["abstract_text"]["value"],
         "初稿摘要"
     );
+}
+
+#[test]
+fn co_published_preprints_share_a_note_before_promotion_but_preserve_the_first_book() {
+    use ai4ld_core::library::{Metadata, PublicationType};
+    let a = Publication {
+        title: Some("First draft"),
+        doi: Some("10.1101/123456"),
+        published_dois: &["10.1234/Published"],
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Preprint),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let b = Publication {
+        title: Some("Second draft"),
+        authors: &["B"],
+        preprint: Some(NativePreprint::Arxiv("2401.01001v2")),
+        doi: Some("10.48550/arXiv.2401.01001"),
+        published_dois: &["https://doi.org/10.1234/published"],
+        metadata: Metadata {
+            abstract_text: Some("Only B"),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    for [first, next] in [[a, b], [b, a]] {
+        let s = Sandbox::new();
+        let lib = Library::in_app_dir(&s.path("Library/Application Support/AI4ld"));
+        let Admission::Created(original) = lib.admit(first).unwrap() else {
+            panic!()
+        };
+        let id = original.paper_id;
+        lib.save_note(id, &lib.read_note(id).unwrap(), "共同笔记")
+            .unwrap();
+        lib.admit(next).unwrap();
+        let books = s.json(".", &["library", "list"]);
+        assert_eq!(books.as_array().unwrap().len(), 1);
+        assert_eq!(books[0]["paper_id"], id.to_string());
+        assert_eq!(books[0]["title"], first.title.unwrap());
+        let show = s.json(".", &["library", "show", next.doi.unwrap()]);
+        assert_eq!(show, s.json(".", &["library", "show", first.doi.unwrap()]));
+        assert_eq!(show["primary_identity"], json!(original.primary_identity));
+        assert!(!show.to_string().contains("Only B"));
+        let full = s.json(".", &["library", "show", &id.to_string(), "--abstract"]);
+        assert_eq!(full["bibliography"], json!(original.bibliography));
+        assert_eq!(full["preprints"][0]["title"], first.title.unwrap());
+        assert_eq!(full["preprints"][1]["title"], next.title.unwrap());
+        let index = usize::from(first.doi == a.doi);
+        assert_eq!(
+            full["preprints"][index]["bibliography"]["abstract_text"]["value"],
+            "Only B"
+        );
+        assert_eq!(full["preprints"][index]["revisions"][0]["version"], "v2");
+        assert_eq!(full["preprints"][1 - index]["revisions"], json!([]));
+        s.failure(
+            ".",
+            &["library", "show", "10.1234/Published"],
+            "paper_not_found",
+        );
+        assert_eq!(
+            s.cli(".", &["library", "note", "read", &id.to_string()])
+                .stdout,
+            "共同笔记".as_bytes()
+        );
+    }
 }

@@ -118,7 +118,7 @@ fn neither_discovery_clues_nor_generic_reverse_links_prove_a_pmlr_relationship()
         let dir = tempfile::tempdir().unwrap();
         let library = Library::in_app_dir(dir.path());
         let formal = Publication {
-            has_preprint: Some("arxiv:2604.07191"),
+            has_preprints: &["arxiv:2604.07191"],
             source_id: Some("S4306419146"),
             ..article(&source)
         };
@@ -408,7 +408,7 @@ fn failed_cross_checks_leave_the_publisher_record_independently_usable() {
             },
         ),
         (
-            "wrong family",
+            "wrong record",
             draft,
             PmlrProceedings {
                 arxiv: "2604.07192",
@@ -418,7 +418,7 @@ fn failed_cross_checks_leave_the_publisher_record_independently_usable() {
         (
             "competing published DOI",
             Publication {
-                published_doi: Some("10.1234/other"),
+                published_dois: &["10.1234/other"],
                 ..draft
             },
             volume,
@@ -541,7 +541,7 @@ fn an_alias_cannot_supply_a_reverse_link_around_the_proceedings_check() {
     };
     let link = Publication {
         wos: formal.wos,
-        has_preprint: Some("2604.07191"),
+        has_preprints: &["2604.07191"],
         ..Default::default()
     };
     assert!(matches!(
@@ -567,7 +567,7 @@ fn a_saved_generic_reverse_target_is_insufficient_even_if_the_publisher_is_ident
     let link = Publication {
         title: Some(TITLE),
         wos: Some("WOS:101"),
-        has_preprint: Some("2604.07191"),
+        has_preprints: &["2604.07191"],
         ..Default::default()
     };
     let Admission::Created(original) = library.admit(link).unwrap() else {
@@ -590,7 +590,7 @@ fn a_saved_generic_reverse_target_is_insufficient_even_if_the_publisher_is_ident
 }
 
 #[test]
-fn a_second_native_family_cannot_reuse_the_same_pmlr_match() {
+fn a_second_native_record_cannot_reuse_the_same_pmlr_match() {
     let source = publisher();
     let dir = tempfile::tempdir().unwrap();
     let library = Library::in_app_dir(dir.path());
@@ -624,7 +624,7 @@ fn a_second_native_family_cannot_reuse_the_same_pmlr_match() {
 fn a_different_named_preprint_blocks_the_cross_check_in_either_order() {
     let source = publisher();
     let formal = Publication {
-        has_preprint: Some("arxiv:2604.07192"),
+        has_preprints: &["arxiv:2604.07192"],
         ..article(&source)
     };
     let claims = [ArxivClaim::Comment("AISTATS 2026".into())];
@@ -656,10 +656,14 @@ fn adding_a_pmlr_key_to_an_article_already_linked_to_arxiv_requires_proof() {
         let dir = tempfile::tempdir().unwrap();
         let library = Library::in_app_dir(dir.path());
         let generic = Publication {
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Conference),
+                ..Default::default()
+            },
             title: Some(TITLE),
             authors: AUTHORS,
             wos: Some("WOS:101"),
-            has_preprint: Some("2604.07191"),
+            has_preprints: &["2604.07191"],
             ..Default::default()
         };
         let claims = [ArxivClaim::Comment("AISTATS 2026".into())];
@@ -718,10 +722,14 @@ fn a_late_pmlr_key_must_match_the_archived_arxiv_byline() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::in_app_dir(dir.path());
     let generic = Publication {
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Conference),
+            ..Default::default()
+        },
         title: Some(TITLE),
         authors: AUTHORS,
         wos: Some("WOS:101"),
-        has_preprint: Some("2604.07191"),
+        has_preprints: &["2604.07191"],
         ..Default::default()
     };
     library.admit(generic).unwrap();
