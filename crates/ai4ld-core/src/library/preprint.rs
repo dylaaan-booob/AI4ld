@@ -134,7 +134,8 @@ impl Publication<'_> {
 
     pub(super) fn revision_number(self) -> Option<String> {
         let source = self.source?;
-        (source.provider == "crossref"
+        ((source.provider == "crossref"
+            || matches!(self.preprint, Some(NativePreprint::EuropePmc { .. })))
             && self.metadata.publication_type == Some(super::PublicationType::Preprint))
         .then(|| version(self.metadata.discovery?.version.as_deref()?))?
     }
@@ -313,27 +314,108 @@ impl Preprint {
                     .any(|(_, target)| ids.contains(&target)))
     }
 
-    pub(super) fn conflicting_number(&self, record: Publication<'_>) -> bool {
-        let (Some(doi), Some(number)) = (record.doi, record.revision_number()) else {
-            return false;
+    pub(super) fn matches(&self, ids: &[Identifier], record: Publication<'_>) -> bool {
+        self.direct_identifiers.iter().any(|k| ids.contains(k)) || self.linked_revision(ids, record)
+    }
+
+    // A later declaration can identify two of the drafts already sharing a
+    // publication. Keep the first draft's identity and its position in the Paper.
+    fn absorb(&mut self, mut other: Preprint, record: Publication<'_>) {
+        let other_doi = other.direct_identifiers.iter().find_map(|id| match id {
+            Identifier::Doi(key) => Some(key.clone()),
+            _ => None,
+        });
+        extend(&mut self.direct_identifiers, other.direct_identifiers);
+        extend(&mut self.revisions, other.revisions);
+        extend(&mut self.published_dois, other.published_dois);
+        extend(&mut self.published_ids, other.published_ids);
+        extend(&mut self.arxiv_claims, other.arxiv_claims);
+        let prior = &mut self.bibliography;
+        let book = &mut other.bibliography;
+        extend(&mut prior.discovery, std::mem::take(&mut book.discovery));
+        extend(&mut prior.relations, std::mem::take(&mut book.relations));
+        extend(
+            &mut prior.doi_spellings,
+            std::mem::take(&mut book.doi_spellings),
+        );
+        for mut date in std::mem::take(&mut book.dates) {
+            date.version = self.primary_identity.clone();
+            prior.dates.push(date);
+        }
+        for coverage in std::mem::take(&mut book.coverage) {
+            prior.retain_coverage(coverage);
+        }
+        for (provider, count) in std::mem::take(&mut book.citation_counts) {
+            if prior
+                .citation_counts
+                .get(&provider)
+                .is_none_or(|old| old.source.observed_at < count.source.observed_at)
+            {
+                prior.citation_counts.insert(provider, count);
+            }
+        }
+        self.doi_revision(record);
+        let current = other.bibliography_revision.or_else(|| {
+            let doi = other_doi?;
+            self.revisions
+                .iter()
+                .find(|v| v.doi.as_ref() == Some(&doi))
+                .cloned()
+        });
+        if let Some(revision) = current
+            && other.title.is_some()
+            && self
+                .bibliography_revision
+                .as_ref()
+                .is_none_or(|old| self.newer(old, &revision, record))
+        {
+            self.title = other.title;
+            self.bibliography_revision = Some(revision);
+            self.replace_book(*other.bibliography);
+        }
+    }
+
+    fn replace_book(&mut self, book: super::Bibliography) {
+        let prior = std::mem::take(&mut *self.bibliography);
+        *self.bibliography = super::Bibliography {
+            discovery: prior.discovery,
+            dates: prior.dates,
+            coverage: prior.coverage,
+            relations: prior.relations,
+            doi_spellings: prior.doi_spellings,
+            citation_counts: prior.citation_counts,
+            ..book
         };
-        let multiple = self
-            .direct_identifiers
+    }
+
+    pub(super) fn competing_ppr_keys(&self, other: &Self) -> bool {
+        self.revisions
             .iter()
-            .any(|k| matches!(k, Identifier::Doi(d) if d != doi));
-        multiple
-            && self.bibliography.discovery.iter().any(|fact| {
-                let Some(source) = &fact.source else {
-                    return false;
-                };
-                source.provider == "crossref"
-                    && fact
-                        .value
-                        .version
-                        .as_deref()
-                        .and_then(version)
-                        .is_some_and(|n| (n == number) != (source.record_id == doi))
+            .filter(|v| is_ppr(&v.record))
+            .any(|v| {
+                other.revisions.iter().any(|w| {
+                    is_ppr(&w.record) && (v.record == w.record) != (v.version == w.version)
+                })
             })
+    }
+
+    fn numbered_dois(&self) -> impl Iterator<Item = (&str, String)> {
+        let native = self.revisions.iter().filter_map(|r| {
+            if r.version.is_empty() {
+                return None;
+            }
+            Some((r.doi.as_deref()?, r.version.clone()))
+        });
+        native.chain(self.bibliography.discovery.iter().filter_map(|fact| {
+            let source = fact.source.as_ref()?;
+            if source.provider != "crossref" {
+                return None;
+            }
+            Some((
+                source.record_id.as_str(),
+                version(fact.value.version.as_deref()?)?,
+            ))
+        }))
     }
 
     // A single DOI can describe an entire preprint (e.g. bioRxiv).
@@ -464,12 +546,8 @@ impl Preprint {
         claim: &Identifier,
         record: Publication<'_>,
     ) -> bool {
-        // A later non-native lookup need not repeat the native version
-        // list for DOI aliases already attested on two different revisions.
-        if record.preprint.is_none()
-            && let (Identifier::Doi(old), Identifier::Doi(new)) = (prior, claim)
-        {
-            return self.revisions.iter().any(|a| {
+        if let (Identifier::Doi(old), Identifier::Doi(new)) = (prior, claim)
+            && self.revisions.iter().any(|a| {
                 a.doi.as_ref() == Some(old)
                     && self.revisions.iter().any(|b| {
                         b.doi.as_ref() == Some(new)
@@ -478,7 +556,9 @@ impl Preprint {
                                 || b.version.is_empty()
                                 || a.version != b.version)
                     })
-            });
+            })
+        {
+            return true;
         }
         let (
             Identifier::Doi(old),
@@ -585,6 +665,111 @@ impl Preprint {
     }
 }
 
+// Only compare numbers within a proven revision group, never across
+// independent preprints sharing a publication.
+pub(super) fn conflicting_revisions(
+    saved: &[&Preprint],
+    incoming: Option<&Preprint>,
+    record: Publication<'_>,
+) -> bool {
+    if saved.len() > 1 {
+        let Some(new) = incoming else {
+            return true;
+        };
+        let linked = saved
+            .iter()
+            .any(|p| p.linked_revision(&new.direct_identifiers, record));
+        // Native lists must identify each previous draft by a numbered
+        // accession or the current revision's own DOI. resolve() also checks
+        // every distinct DOI against its owner's accession.
+        if !linked
+            && (!is_ppr(&new.primary_identity)
+                || !new
+                    .revisions
+                    .iter()
+                    .any(|v| v.record == new.primary_identity)
+                || saved.iter().any(|p| {
+                    !new.revisions
+                        .iter()
+                        .any(|v| p.direct_identifiers.contains(&v.record))
+                        && !new.direct_identifiers.iter().any(|id| {
+                            matches!(id, Identifier::Doi(_)) && p.direct_identifiers.contains(id)
+                        })
+                }))
+        {
+            return true;
+        }
+    }
+    for (index, old) in saved.iter().enumerate() {
+        if saved[..index].iter().any(|other| {
+            old.competing_ppr_keys(other)
+                || old.direct_identifiers.iter().any(|a| {
+                    !matches!(a, Identifier::Doi(_))
+                        && other
+                            .direct_identifiers
+                            .iter()
+                            .any(|b| super::incompatible(a, b))
+                })
+        }) {
+            return true;
+        }
+    }
+    if let Some(new) = incoming
+        && (new.competing_ppr_keys(new) || saved.iter().any(|old| old.competing_ppr_keys(new)))
+    {
+        return true;
+    }
+    let known = record
+        .europe_pmc
+        .and_then(normalize_europe_pmc)
+        .filter(is_ppr)
+        .and_then(|key| {
+            saved
+                .iter()
+                .flat_map(|p| &p.revisions)
+                .find(|r| r.record == key)
+        });
+    let doi = record.doi.and_then(normalize_doi);
+    if let Some(Identifier::Doi(key)) = &doi
+        && known
+            .and_then(|v| v.doi.as_ref())
+            .is_some_and(|old| old != key)
+    {
+        return true;
+    }
+    // One DOI can cover an entire preprint, e.g. bioRxiv.
+    let mut dois = saved
+        .iter()
+        .flat_map(|p| &p.direct_identifiers)
+        .chain(&doi)
+        .filter(|k| matches!(k, Identifier::Doi(_)));
+    let Some(first) = dois.next() else {
+        return false;
+    };
+    if !dois.any(|k| k != first) {
+        return false;
+    }
+    let number = record
+        .revision_number()
+        .or_else(|| known.map(|v| v.version.clone()));
+    let claim = match (&doi, number) {
+        (Some(Identifier::Doi(key)), Some(n)) => Some((key.as_str(), n)),
+        _ => None,
+    };
+    let mut numbers = std::collections::HashMap::new();
+    let mut releases = std::collections::HashMap::new();
+    saved
+        .iter()
+        .flat_map(|p| p.numbered_dois())
+        .chain(claim)
+        .any(|(doi, n)| {
+            numbers
+                .insert(doi, n.clone())
+                .is_some_and(|prior| prior != n)
+                || releases.insert(n, doi).is_some_and(|prior| prior != doi)
+        })
+}
+
 pub(super) fn read(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Preprint>> {
     db.prepare("SELECT evidence FROM preprints WHERE paper_id=?1 ORDER BY rowid")?
         .query_map([id], |row| {
@@ -611,11 +796,25 @@ pub(super) fn supplement(
         .and_then(|r| r.revisions.first())
         .filter(|r| matches!(r.record, Identifier::Biorxiv(_) | Identifier::Medrxiv(_)))
         .cloned();
-    let saved = paper.preprints.iter_mut().find(|p| {
-        p.direct_identifiers.iter().any(|id| ids.contains(id)) || p.linked_revision(ids, record)
-    });
-    let (saved, mut changed) = if let Some(saved) = saved {
-        let mut changed = extend(&mut saved.direct_identifiers, ids.iter().cloned());
+    let first = paper.preprints.iter().position(|p| p.matches(ids, record));
+    let (saved, mut changed) = if let Some(first) = first {
+        let mut changed = false;
+        let mut index = first + 1;
+        while index < paper.preprints.len() {
+            if paper.preprints[index].matches(ids, record) {
+                let other = paper.preprints.remove(index);
+                db.execute(
+                    "DELETE FROM preprints WHERE paper_id=?1 AND primary_identity=?2",
+                    params![paper.paper_id, other.primary_identity],
+                )?;
+                paper.preprints[first].absorb(other, record);
+                changed = true;
+            } else {
+                index += 1;
+            }
+        }
+        let saved = &mut paper.preprints[first];
+        changed |= extend(&mut saved.direct_identifiers, ids.iter().cloned());
         if let Some(incoming) = incoming {
             for revision in incoming.revisions {
                 if !saved
@@ -664,21 +863,27 @@ pub(super) fn supplement(
         Some(NativePreprint::EuropePmc { .. }) => {
             let revision = saved.revisions.iter_mut().find(|v|
                 matches!(&v.record, Identifier::EuropePmc(k) if Some(k.as_str())==record.europe_pmc));
-            if let Some(v) = revision.as_deref()
-                && v.doi.is_none()
-                && let Some(Identifier::Doi(doi)) = record.doi.and_then(normalize_doi)
-            {
-                if let Some(current) = &mut saved.bibliography_revision
-                    && current.record == v.record
+            if let Some(v) = revision {
+                if v.doi.is_none()
+                    && let Some(Identifier::Doi(doi)) = record.doi.and_then(normalize_doi)
                 {
-                    current.doi = Some(doi.clone());
+                    v.doi = Some(doi.clone());
+                    let revision = v.clone();
+                    saved
+                        .revisions
+                        .retain(|r| !matches!(&r.record, Identifier::Doi(key) if key == &doi));
+                    if saved.bibliography_revision.as_ref().is_some_and(|current| {
+                        current.record == revision.record || current.doi == revision.doi
+                    }) {
+                        saved.bibliography_revision = Some(revision.clone());
+                    }
+                    changed = true;
+                    Some(revision)
+                } else {
+                    Some(v.clone())
                 }
-                let v = revision.unwrap();
-                v.doi = Some(doi);
-                changed = true;
-                Some(v.clone())
             } else {
-                revision.cloned()
+                None
             }
         }
         Some(NativePreprint::Arxiv(id)) => arxiv_id(id).and_then(|(id, v)| {
@@ -702,16 +907,7 @@ pub(super) fn supplement(
     {
         saved.bibliography_revision = revision.clone();
         saved.title = None;
-        let prior = std::mem::take(&mut *saved.bibliography);
-        *saved.bibliography = super::Bibliography {
-            discovery: prior.discovery,
-            dates: prior.dates,
-            coverage: prior.coverage,
-            relations: prior.relations,
-            doi_spellings: prior.doi_spellings,
-            citation_counts: prior.citation_counts,
-            ..Default::default()
-        };
+        saved.replace_book(Default::default());
         changed = true;
     }
     let current = saved.bibliography_revision.is_none()

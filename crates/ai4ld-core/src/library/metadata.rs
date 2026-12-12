@@ -299,7 +299,7 @@ impl Bibliography {
         }
     }
 
-    fn retain_coverage(&mut self, completed: Coverage) -> bool {
+    pub(super) fn retain_coverage(&mut self, completed: Coverage) -> bool {
         let old = self.coverage.iter_mut().find(|c| {
             c.source.provider == completed.source.provider
                 && c.lookup.target == completed.lookup.target

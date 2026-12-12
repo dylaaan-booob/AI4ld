@@ -485,3 +485,306 @@ async fn later_posting_cannot_override_an_explicit_first_revision_number() {
     let p = lib.get(LATE).unwrap();
     assert_eq!(p.title, "Early");
 }
+
+const PPR1: &str = "PPR:PPR36064";
+const PPR3: &str = "PPR:PPR97325";
+
+fn ppr(later: bool) -> Value {
+    let (id, number, doi, posted) = if later {
+        ("PPR97325", 3, LATE, "2019-03-28")
+    } else {
+        ("PPR36064", 1, EARLY, "2018-02-19")
+    };
+    json!({"source":"PPR","id":id,"versionNumber":number,"doi":doi,"title":id,
+    "firstPublicationDate":posted,
+    "versionList":{"version":[
+        {"id":"PPR36064","source":"PPR","versionNumber":1,"firstPublishDate":"2018-02-19"},
+        {"id":"PPR97290","source":"PPR","versionNumber":2,"firstPublishDate":"2019-03-11"},
+        {"id":"PPR97325","source":"PPR","versionNumber":3,"firstPublishDate":"2019-03-28"}
+    ]}})
+}
+
+async fn native(lib: &Library, session: Uuid, row: Value) -> SearchResult {
+    let key = format!("PPR:{}", row["id"].as_str().unwrap());
+    let reply = json!({"hitCount":1,"resultList":{"result":[row]}});
+    let search = super::europe_pmc::search(lib, session, &[&key], &[reply]).await;
+    lib.search_results(search.summary.search_id, false, Page::default())
+        .unwrap()
+        .remove(0)
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_members_replace_doi_placeholders_only_for_their_own_revisions() {
+    for ppr_first in [false, true] {
+        for later_first in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = Library::in_app_dir(tmp.path());
+            let session = || lib.create_session(None).unwrap().session_id;
+            let mut owner = None;
+            for native_source in [ppr_first, !ppr_first] {
+                for later in [later_first, !later_first] {
+                    let s = session();
+                    let row = if native_source {
+                        native(&lib, s, ppr(later)).await
+                    } else {
+                        search(&lib, s, &[if later { late() } else { early() }])
+                            .await
+                            .remove(0)
+                    };
+                    assert!(row.conflict.is_none(), "{:?}", row.conflict);
+                    assert_eq!(row.paper_id, owner);
+                    if owner.is_none() {
+                        owner = select(&lib, s, row.candidate_id.unwrap()).await.paper_id;
+                    }
+                }
+            }
+            let p = lib.get(PPR1).unwrap();
+            assert_eq!(p.paper_id, owner.unwrap());
+            assert_eq!(p, lib.get(PPR3).unwrap());
+            assert_eq!(p, lib.get(EARLY).unwrap());
+            assert_eq!(p, lib.get(LATE).unwrap());
+            assert_eq!(p.preprints.len(), 1);
+            let draft = &p.preprints[0];
+            assert_eq!(draft.revisions.len(), 3, "{:?}", draft.revisions);
+            for (key, number, doi) in [
+                (PPR1, "v1", Some(EARLY)),
+                ("PPR:PPR97290", "v2", None),
+                (PPR3, "v3", Some(LATE)),
+            ] {
+                let revision = draft
+                    .revisions
+                    .iter()
+                    .find(|r| r.record == Identifier::EuropePmc(key.into()))
+                    .unwrap();
+                assert_eq!(revision.version, number);
+                assert_eq!(revision.doi.as_deref(), doi);
+                if key == PPR3 {
+                    assert_eq!(draft.bibliography_revision.as_ref(), Some(revision));
+                }
+            }
+            assert_eq!(p.title, if ppr_first { "PPR97325" } else { "Later" });
+            assert!(p.bibliography.abstract_text.is_none());
+            assert_eq!(p.timeline().first_public, Some(EventDate::Day(2018, 2, 19)));
+            assert_eq!(p.bibliography.coverage.len(), 4);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn conflicting_numbers_and_keys_cannot_bind_partial_aliases_in_either_order() {
+    for ppr_first in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let session = || lib.create_session(None).unwrap().session_id;
+        let mut newer = late();
+        newer["version"] = json!(1);
+        let mut id = None;
+        for native_source in [ppr_first, !ppr_first] {
+            let s = session();
+            let row = if native_source {
+                native(&lib, s, ppr(false)).await
+            } else {
+                search(&lib, s, std::slice::from_ref(&newer))
+                    .await
+                    .remove(0)
+            };
+            if id.is_none() {
+                id = select(&lib, s, row.candidate_id.unwrap()).await.paper_id;
+            } else {
+                assert_eq!(
+                    row.conflict.map(|c| c.reason),
+                    Some(ConflictReason::IncompatibleVersion)
+                );
+                assert!(matches!(
+                    select(&lib, s, row.candidate_id.unwrap()).await.outcome,
+                    Outcome::Conflict(_)
+                ));
+            }
+        }
+        assert!(
+            lib.lookup(if ppr_first { LATE } else { EARLY })
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(lib.lookup(PPR1).unwrap().is_some(), ppr_first);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn established_native_correspondence_refuses_swapped_or_competing_members() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = || lib.create_session(None).unwrap().session_id;
+    let s = session();
+    let rows = search(&lib, s, &[late(), early()]).await;
+    select(&lib, s, rows[0].candidate_id.unwrap()).await;
+    native(&lib, session(), ppr(true)).await;
+    let paper = lib.get(LATE).unwrap();
+    for (id, doi) in [("PPR97325", EARLY), ("PPR36064", LATE), ("PPR99999", EARLY)] {
+        let mut row = ppr(false);
+        row["id"] = json!(id);
+        row["doi"] = json!(doi);
+        if id == "PPR97325" {
+            row["versionNumber"] = json!(3);
+        }
+        let result = native(&lib, session(), row).await;
+        assert!(result.conflict.is_some(), "{id} {doi}");
+        assert_eq!(lib.get(LATE).unwrap(), paper);
+    }
+}
+
+const ARTICLE: &str = "10.1021/acsinfecdis.9b00099";
+const OTHER: &str = "10.1234/another";
+
+fn published(mut work: Value) -> Value {
+    work["relation"] = json!({"is-preprint-of":[{"id-type":"doi","id":ARTICLE}]});
+    work
+}
+
+#[tokio::test]
+async fn later_revision_evidence_collapses_only_the_related_drafts_before_or_after_promotion() {
+    for formal_first in [true, false] {
+        for early_first in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = Library::in_app_dir(tmp.path());
+            let session = || lib.create_session(None).unwrap().session_id;
+            let s = session();
+            let article = json!({"DOI":ARTICLE,"type":"journal-article","title":["Article"],
+                "published":{"date-parts":[[2019,7]]}});
+            let other = published(
+                json!({"DOI":OTHER,"title":["Independent"],"type":"posted-content","subtype":"preprint"}),
+            );
+            let mut works = [published(early()), published(late())];
+            if !early_first {
+                works.reverse();
+            }
+            let mut works = Vec::from(works);
+            works.push(other);
+            if formal_first {
+                works.insert(0, article.clone());
+            }
+            let rows = search(&lib, s, &works).await;
+            let candidate = rows[0].candidate_id.unwrap();
+            let id = select(&lib, s, candidate).await.paper_id.unwrap();
+            lib.save_note(id, &lib.read_note(id).unwrap(), "Keep")
+                .unwrap();
+            let original = lib.get(EARLY).unwrap();
+            assert_eq!(original.preprints.len(), 3);
+            let result = search(&lib, session(), &[late()]).await.remove(0);
+            assert!(result.conflict.is_none(), "{:?}", result.conflict);
+            let updated = lib.get(EARLY).unwrap();
+            assert_eq!(updated.preprints.len(), 2);
+            assert_eq!(updated.preprints[1], original.preprints[2]);
+            assert_eq!(updated.preprints[0].title.as_deref(), Some("Later"));
+            assert_eq!(updated.preprints[0].revisions.len(), 2);
+            assert_eq!(updated.preprints[0].bibliography.coverage.len(), 2);
+            assert!(updated.preprints[0].bibliography.abstract_text.is_none());
+            assert_eq!(
+                updated.title,
+                if formal_first { "Article" } else { "Later" }
+            );
+            if !formal_first {
+                assert_eq!(
+                    search(&lib, session(), &[article]).await[0].paper_id,
+                    Some(id)
+                );
+            }
+            let paper = lib.get(ARTICLE).unwrap();
+            assert_eq!(paper.title, "Article");
+            assert_eq!(
+                paper.timeline().publication_date,
+                Some(EventDate::Month(2019, 7))
+            );
+            assert_eq!(paper.paper_id, id);
+            for key in [EARLY, LATE, OTHER] {
+                assert_eq!(lib.get(key).unwrap(), paper);
+            }
+            assert_eq!(lib.read_note(id).unwrap().markdown, "Keep");
+            assert_eq!(
+                lib.decision_history(candidate).unwrap()[0].paper_id,
+                Some(id)
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_declaration_rechecks_existing_revision_numbers_before_collapse() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = || lib.create_session(None).unwrap().session_id;
+    let s = session();
+    let mut a = published(early());
+    let mut b = published(late());
+    a["version"] = json!("1");
+    b["version"] = json!("v1");
+    let first = search(&lib, s, &[a, b]).await;
+    select(&lib, s, first[0].candidate_id.unwrap()).await;
+    let before = lib.get(EARLY).unwrap();
+    assert_eq!(before.preprints.len(), 2);
+    let row = search(&lib, session(), &[late()]).await.remove(0);
+    assert_eq!(
+        row.conflict.map(|c| c.reason),
+        Some(ConflictReason::IncompatibleVersion)
+    );
+    assert_eq!(lib.get(LATE).unwrap(), before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_version_list_can_identify_releases_of_two_published_drafts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = || lib.create_session(None).unwrap().session_id;
+    let s = session();
+    let first = search(&lib, s, &[published(early()), published(late())]).await;
+    let id = select(&lib, s, first[0].candidate_id.unwrap())
+        .await
+        .paper_id;
+    let mut one = ppr(false);
+    one["versionList"] = Value::Null;
+    assert_eq!(native(&lib, session(), one).await.paper_id, id);
+    assert_eq!(lib.get(EARLY).unwrap().preprints.len(), 2);
+    let row = native(&lib, session(), ppr(true)).await;
+    assert!(row.conflict.is_none(), "{:?}", row.conflict);
+    let p = lib.get(PPR3).unwrap();
+    assert_eq!(p.preprints.len(), 1);
+    assert_eq!(p.preprints[0].revisions.len(), 3);
+    assert_eq!(
+        p.preprints[0]
+            .bibliography_revision
+            .as_ref()
+            .unwrap()
+            .record,
+        Identifier::EuropePmc(PPR3.into())
+    );
+    assert_eq!(p.bibliography.coverage.len(), 4);
+    assert!(p.bibliography.abstract_text.is_none());
+}
+
+#[tokio::test]
+async fn two_declarations_to_an_unbound_revision_need_that_revisions_own_evidence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = || lib.create_session(None).unwrap().session_id;
+    let s = session();
+    let middle = "10.26434/chemrxiv.5901226.v2";
+    let mut second = late();
+    second["DOI"] = json!(middle);
+    second["URL"] = json!(format!("https://doi.org/{middle}"));
+    second["title"] = json!(["Middle"]);
+    second["posted"]["date-parts"] = json!([[2019, 3, 11]]);
+    let first = search(&lib, s, &[late()]).await;
+    let id = select(&lib, s, first[0].candidate_id.unwrap())
+        .await
+        .paper_id;
+    assert_eq!(search(&lib, session(), &[second]).await[0].paper_id, id);
+    assert_eq!(lib.get(middle).unwrap().preprints.len(), 2);
+    assert!(lib.lookup(EARLY).unwrap().is_none());
+    let result = search(&lib, session(), &[early()]).await.remove(0);
+    assert!(result.conflict.is_none(), "{:?}", result.conflict);
+    let p = lib.get(EARLY).unwrap();
+    assert_eq!(p.preprints.len(), 1);
+    assert_eq!(p.preprints[0].revisions.len(), 3);
+    assert_eq!(p.title, "Later");
+    assert_eq!(p.bibliography.coverage.len(), 3);
+}
