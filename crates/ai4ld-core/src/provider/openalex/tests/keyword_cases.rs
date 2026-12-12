@@ -1607,3 +1607,42 @@ async fn journal_linking_number_alone_neither_matches_nor_enters_the_library_num
         .is_empty()
     );
 }
+
+#[tokio::test]
+async fn competing_journals_for_one_primary_location_cannot_supply_a_current_imprint() {
+    let mut row = article(1);
+    for (path, id) in [
+        ("/primary_location", "S7407053284"),
+        ("/locations/0", "S7407061930"),
+    ] {
+        row.pointer_mut(path).unwrap()["source"] =
+            json!({"id":id,"type":"journal","display_name":"ZGD","issn":["2698-6752"]});
+    }
+    let page = json!({"meta":{"count":1},"results":[row]});
+    for q in [
+        json!({"kind":"openalex_keyword","scope":"journal","issn":["2698-6752"]}),
+        serde_json::to_value(query(&["W1"], &[])).unwrap(),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let (result, _) = run(&lib, q, vec![page.clone()], false).await;
+        let session = result.summary.session_id;
+        let candidate = lib.candidates(session, Default::default()).unwrap()[0].candidate_id;
+        lib.screen(
+            session,
+            crate::library::search::Decision::Selected,
+            &[candidate],
+        )
+        .await
+        .unwrap();
+        lib.delete_session(session).unwrap();
+        let b = lib.get("10.1234/a").unwrap().bibliography;
+        let attribution = b.source_attribution.unwrap();
+        assert_eq!(attribution.candidate_ids, ["S7407053284", "S7407061930"]);
+        assert!(attribution.source_id.is_none());
+        assert!(b.source_id.is_none() && b.source_name.is_none());
+        assert!(b.volume.is_none() && b.issue.is_none() && b.pages.is_none());
+        assert_eq!(b.publication_sources.len(), 2);
+        assert_eq!(lib.list_by_source("unresolved").unwrap().len(), 1);
+    }
+}

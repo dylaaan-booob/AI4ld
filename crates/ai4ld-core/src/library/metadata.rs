@@ -296,15 +296,22 @@ impl Bibliography {
     }
 
     fn competing_sources(&self) -> bool {
-        self.source_id.as_ref().is_some_and(|old| {
-            self.publication_sources
-                .iter()
-                .filter_map(|fact| fact.value.source_id.as_ref())
-                .any(|id| *id != old.value)
-        })
+        let mut ids = self
+            .publication_sources
+            .iter()
+            .filter_map(|fact| fact.value.source_id.as_ref());
+        let first = self
+            .source_id
+            .as_ref()
+            .map(|old| &old.value)
+            .or_else(|| ids.next());
+        first.is_some_and(|old| ids.any(|id| id != old))
     }
 
     fn compatible_venue(&self, record: Publication<'_>) -> bool {
+        if self.source_id.is_none() && self.competing_sources() {
+            return false;
+        }
         let mut shared_id = false;
         if let Some(old) = &self.source_id {
             if let Some(new) = text(record.source_id) {
@@ -477,6 +484,9 @@ impl Bibliography {
             observe(&mut self.publication_sources, &venue, source);
         }
         if let Some(discovery) = meta.discovery {
+            for venue in &discovery.competing_locations {
+                observe(&mut self.publication_sources, venue, source);
+            }
             if let Some(position) = discovery.verified_location.as_ref() {
                 observe(
                     &mut self.publication_sources,

@@ -209,6 +209,9 @@ pub struct RxivEntry {
 pub struct Discovery {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issn_roles: Vec<super::SourceNumber>,
+    /// Different sources asserted for one primary publication position.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub competing_locations: Vec<super::PublicationSource>,
     /// The OpenAlex conference position confirmed by this publisher response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_location: Option<Box<super::Fact<super::PublicationSource>>>,

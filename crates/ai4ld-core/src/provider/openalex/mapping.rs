@@ -234,6 +234,47 @@ pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<u
                 _ => false,
             }
     };
+    // A shared location identifier does not resolve contradictory copies
+    // of its source. Preserve both observations without attaching the Work's
+    // imprint to either of them.
+    let conflict = venue
+        && selected == primary
+        && matches!((&fallback.source_id,&pos.source_id), (Some(a),Some(b)) if a != b);
+    if conflict {
+        discovery.gaps.push("primary_location_source".into());
+        for (location, position, index) in [(primary_value, &fallback, None), (raw, pos, selected)]
+        {
+            discovery.competing_locations.push(PublicationSource {
+                kind: match position.source_type.as_deref() {
+                    Some("journal") => SourceKind::Journal,
+                    Some("conference") => SourceKind::Conference,
+                    Some("repository") if publication_type == Some(PublicationType::Preprint) => {
+                        SourceKind::PreprintPlatform
+                    }
+                    _ => SourceKind::Other,
+                },
+                name: position.source_name.clone(),
+                source_id: position.source_id.clone(),
+                issns: issn_roles(location),
+                version: position.version.clone(),
+                volume: None,
+                issue: None,
+                pages: None,
+                article_number: None,
+                location: Some(SourceLocation {
+                    index,
+                    primary: true,
+                    id: position.id.clone(),
+                    source_type: position.source_type.clone(),
+                    landing_page_url: location["landing_page_url"]
+                        .as_str()
+                        .and_then(crate::provider::stable_url)
+                        .map(Into::into),
+                }),
+            });
+        }
+    }
+    let venue = venue && !conflict;
     let b = if owner && venue {
         &item["biblio"]
     } else {
@@ -364,7 +405,7 @@ pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<u
             .into_iter()
             .collect(),
     };
-    if owner {
+    if owner && !conflict {
         link_preprints(item, &mut record);
     }
     record
