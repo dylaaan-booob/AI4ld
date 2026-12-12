@@ -78,10 +78,7 @@ fn delayed_sequence(
 }
 
 pub fn conference_sample(app: &std::path::Path, session: uuid::Uuid, verify: bool) {
-    use crate::library::{
-        Library,
-        search::{Page, Query},
-    };
+    use crate::library::search::Query;
     search_sample(
         app,
         session,
@@ -99,34 +96,12 @@ pub fn conference_sample(app: &std::path::Path, session: uuid::Uuid, verify: boo
         include_bytes!("article.html"),
     );
     if verify {
-        let lib = Library::in_app_dir(app);
-        let id = lib.candidates(session, Page::default()).unwrap()[0].candidate_id;
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let (client, mut wire) = fixture::controlled(app);
-                let (done, ()) = tokio::join!(
-                    lib.verify_candidate(session, id, &client, Wait::default()),
-                    async {
-                        let (request, reply) = wire.recv().await.unwrap();
-                        assert_eq!(request.url().path(), "/v300/");
-                        reply
-                            .send(Ok(fixture::response(200, include_bytes!("volume.html"))))
-                            .unwrap();
-                    }
-                );
-                assert_eq!(done.unwrap(), None);
-            });
+        verify_first(app, session, "/v300/", include_bytes!("volume.html"));
     }
 }
 
 pub fn publication_sample(app: &std::path::Path, session: uuid::Uuid) {
-    use crate::library::{
-        Library,
-        search::{Page, Query},
-    };
+    use crate::library::search::Query;
     for (id, link) in [
         (
             "PPR1",
@@ -149,6 +124,16 @@ pub fn publication_sample(app: &std::path::Path, session: uuid::Uuid) {
                 .as_bytes(),
         );
     }
+    verify_first(
+        app,
+        session,
+        "/entrez/eutils/efetch.fcgi",
+        include_bytes!("pubmed.xml"),
+    );
+}
+
+fn verify_first(app: &std::path::Path, session: uuid::Uuid, path: &str, body: &[u8]) {
+    use crate::library::{Library, search::Page};
     let lib = Library::in_app_dir(app);
     let id = lib.candidates(session, Page::default()).unwrap()[0].candidate_id;
     tokio::runtime::Builder::new_current_thread()
@@ -161,10 +146,8 @@ pub fn publication_sample(app: &std::path::Path, session: uuid::Uuid) {
                 lib.verify_candidate(session, id, &client, Wait::default()),
                 async {
                     let (request, reply) = wire.recv().await.unwrap();
-                    assert_eq!(request.url().path(), "/entrez/eutils/efetch.fcgi");
-                    reply
-                        .send(Ok(fixture::response(200, include_bytes!("pubmed.xml"))))
-                        .unwrap();
+                    assert_eq!(request.url().path(), path);
+                    reply.send(Ok(fixture::response(200, body))).unwrap();
                 }
             );
             assert_eq!(done.unwrap(), None);

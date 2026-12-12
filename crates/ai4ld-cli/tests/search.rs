@@ -202,13 +202,29 @@ fn block_services(s: &RunSandbox) {
 }
 
 fn assert_cooled_completion(done: &serde_json::Value) {
+    assert_blocked_completion(done, &[]);
+}
+
+// Credentialed services see the deliberately unreadable private directory
+// before checking cooldowns. Public services still reach the cooldown.
+fn assert_private_blocked_completion(done: &serde_json::Value) {
+    assert_blocked_completion(done, &["openalex", "crossref", "pubmed"]);
+}
+
+fn assert_blocked_completion(done: &serde_json::Value, no_access: &[&str]) {
     assert_eq!(done["state"], "failed");
     let attempts = done["attempts"].as_array().unwrap();
     assert!(!attempts.is_empty());
     for attempt in attempts {
+        let provider = attempt["target"]["provider"].as_str().unwrap();
+        let reason = if no_access.contains(&provider) {
+            "no_access"
+        } else {
+            "service_limit"
+        };
         assert_eq!(
             attempt["problem"],
-            json!({"provider":{"transport":"service_limit"}}),
+            json!({"provider":{"transport":reason}}),
             "{}",
             attempt["target"]
         );
@@ -574,16 +590,8 @@ fn check_concurrent_selection(s: &RunSandbox, session: &str, doi: &str) {
             created["completion_id"].as_str().unwrap(),
         ],
     );
-    assert_eq!(task["state"], "failed");
+    assert_private_blocked_completion(&task);
     let attempts = task["attempts"].as_array().unwrap();
-    for attempt in attempts {
-        assert_eq!(
-            attempt["problem"],
-            json!({"provider":{"transport":"no_access"}}),
-            "{}",
-            attempt["target"]
-        );
-    }
     assert!(
         attempts
             .iter()
@@ -923,10 +931,9 @@ fn offline_europe_pmc_select_reopen_and_crossref_reuse() {
     );
     let id = receipt[0]["paper_id"].as_str().unwrap();
     let completion = receipt[0]["completion_id"].as_str().unwrap();
-    assert_eq!(
-        s.json(project, &["completion", "wait", completion])["state"],
-        "failed"
-    );
+    assert_eq!(receipt[0]["delivery"], "accepted");
+    let done = s.json(project, &["completion", "wait", completion]);
+    assert_private_blocked_completion(&done);
     s.wait_for_exit();
     for key in ["MED:12", "pmid:12", "10.1234/example"] {
         assert_eq!(s.json(project, &["library", "show", key])["paper_id"], id);
@@ -978,10 +985,9 @@ fn offline_publication_pair_select_pending_and_reverse_refresh() {
     assert_eq!(receipt[0]["requested_ids"], json!([a, b]));
     let id = receipt[0]["paper_id"].as_str().unwrap();
     let completion = receipt[0]["completion_id"].as_str().unwrap();
-    assert_eq!(
-        s.json(project, &["completion", "wait", completion])["state"],
-        "failed"
-    );
+    assert_eq!(receipt[0]["delivery"], "accepted");
+    let done = s.json(project, &["completion", "wait", completion]);
+    assert_private_blocked_completion(&done);
     s.wait_for_exit();
     for key in ["PPR:PPR1", "PPR:PPR2", "pmid:123", "10.1234/example"] {
         let p = s.json(project, &["library", "show", key]);

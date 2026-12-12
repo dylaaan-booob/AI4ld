@@ -62,7 +62,8 @@ fn offline_rxiv_interval_exact_and_promotion_keep_the_note_and_revision_history(
             selected[0]["completion_id"].as_str().unwrap(),
         ],
     );
-    assert_eq!(done["state"], "failed");
+    assert_eq!(selected[0]["delivery"], "accepted");
+    assert_cooled_completion(&done);
     assert!(
         done["attempts"]
             .as_array()
