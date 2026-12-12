@@ -2053,3 +2053,18 @@ async fn disjoint_preprint_of_statements_on_one_record_need_confirmation_before_
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_ppr_peer_alone_cannot_prove_a_med_record_is_formal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    search(&lib, s, &["PPR:PPR1"], &[draft("PPR1", json!([]))]).await;
+    let paper = select(&lib, s).await;
+    let med = core(json!({"source":"MED","id":"123","title":"Unknown role",
+        "versionList":{"version":[{"source":"PPR","id":"PPR1"}]}}));
+    search(&lib, s, &["MED:123"], &[med]).await;
+    assert!(lib.lookup("pmid:123").unwrap().is_none());
+    assert_eq!(lib.get("PPR:PPR1").unwrap().paper_id, paper);
+    assert_eq!(lib.candidates(s, Page::default()).unwrap().len(), 2);
+}

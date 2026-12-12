@@ -501,6 +501,15 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
         }
         native.comments.push(link);
     }
+    // A PPR peer cannot by itself turn this MED/PMC record into a journal article.
+    let formal = !preprint
+        && (source_name.is_some()
+            || !issns.is_empty()
+            || !has_preprints.is_empty()
+            || native
+                .publication_types
+                .iter()
+                .any(|kind| kind.eq_ignore_ascii_case("journal article")));
     let mut dates = vec![];
     for v in items(&row["versionList"]["version"]) {
         let Some(peer) = record_key(v) else {
@@ -510,12 +519,12 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
         let peer_doi = record_doi(v);
         let version = number(v);
         let peer_ppr = peer.starts_with("PPR:");
-        let role = match (ppr, preprint, peer_ppr) {
-            (true, _, true) => VersionRole::Revision,
-            (_, false, true) => VersionRole::Preprint,
+        let role = match (ppr, peer_ppr) {
+            (true, true) => VersionRole::Revision,
+            (false, true) if formal => VersionRole::Preprint,
             // MED and PMC also index preprints. A version-list entry only
             // supplements an explicit Preprint of declaration for that key.
-            (true, _, false) if medical_key(&peer).is_some_and(|key| relations.contains(&key)) => {
+            (true, false) if medical_key(&peer).is_some_and(|key| relations.contains(&key)) => {
                 VersionRole::Published
             }
             _ => VersionRole::Related,
@@ -640,8 +649,7 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
     let publication_type = if preprint {
         Some(PublicationType::Preprint)
     } else {
-        (source_name.is_some() || !issns.is_empty() || !has_preprints.is_empty())
-            .then_some(PublicationType::Journal)
+        formal.then_some(PublicationType::Journal)
     };
     let mut lookups = vec![lookup(key, LookupStatus::Matched)];
     if src == "MED"
