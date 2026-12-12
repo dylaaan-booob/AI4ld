@@ -9,6 +9,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod note;
+pub use note::*;
+
 pub struct Library {
     path: PathBuf,
 }
@@ -98,11 +101,15 @@ impl Library {
     }
 
     fn reader(&self) -> Result<Option<Connection>> {
+        self.open_existing(OpenFlags::SQLITE_OPEN_READ_ONLY)
+    }
+
+    fn open_existing(&self, flags: OpenFlags) -> Result<Option<Connection>> {
         if matches!(self.path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
         {
             return Ok(None);
         }
-        Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        Connection::open_with_flags(&self.path, flags)
             .map(Some)
             .map_err(|e| self.problem(e))
     }
@@ -143,7 +150,8 @@ impl Library {
             "CREATE TABLE IF NOT EXISTS papers (
             paper_id BLOB PRIMARY KEY NOT NULL,
             title TEXT NOT NULL,
-            doi TEXT UNIQUE NOT NULL
+            doi TEXT UNIQUE NOT NULL,
+            note TEXT NOT NULL DEFAULT ''
         )",
             [],
         )

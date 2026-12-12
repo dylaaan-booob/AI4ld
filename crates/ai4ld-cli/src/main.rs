@@ -1,3 +1,4 @@
+mod note;
 mod run;
 
 use ai4ld_core as core;
@@ -51,6 +52,9 @@ enum Library {
     List,
     /// 按文献 UUID 或 DOI 精确读取书目和直接标识
     Show { key: String },
+    /// 读取或保存全局共享的文献笔记
+    #[command(subcommand)]
+    Note(note::Note),
 }
 
 #[derive(Subcommand)]
@@ -124,11 +128,15 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Commands::Library(command) => {
-            let library = core::resolve_directory(&cli.directory)
-                .and_then(|_| core::library::Library::local());
+            let directory = match core::resolve_directory(&cli.directory) {
+                Ok(path) => path,
+                Err(error) => return print_error(&error),
+            };
+            let library = core::library::Library::local();
             match command {
                 Library::List => print_value(library.and_then(|lib| lib.list())),
                 Library::Show { key } => print_value(library.and_then(|lib| lib.get(&key))),
+                Library::Note(command) => command.execute(library, &directory),
             }
         }
         Commands::Run(command) => command.execute(&cli.directory),
@@ -212,11 +220,13 @@ fn print_result<T: serde::Serialize>(result: core::Result<core::Report<T>>) -> E
             println!("{}", serde_json::to_string(&value).unwrap());
             ExitCode::SUCCESS
         }
-        Err(err) => {
-            diagnose("error", &err);
-            failure_status(&err.kind)
-        }
+        Err(err) => print_error(&err),
     }
+}
+
+fn print_error(error: &core::Error) -> ExitCode {
+    diagnose("error", error);
+    failure_status(&error.kind)
 }
 
 fn failure_status(kind: &core::ErrorKind) -> ExitCode {
@@ -246,6 +256,7 @@ fn diagnose(level: &str, error: &core::Error) {
         IndexUpdateFailed => "index_update_failed",
         LibraryStore => "library_store_error",
         PaperNotFound => "paper_not_found",
+        InvalidNoteBase => "invalid_note_base",
         WorkspaceNoteCommitFailed => "workspace_note_commit_failed",
         WorkspaceNoteIgnored => "workspace_note_ignored",
         WorkspaceNoteConflict => "workspace_note_conflict",
