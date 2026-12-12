@@ -614,7 +614,7 @@ fn admit(
         [current],
         |r| r.get(0),
     )?;
-    if let Some(c) = revisions::conflict(db, session, &records, &[])? {
+    if let Some(c) = revisions::conflict(db, session, &records, None)? {
         return Ok(Outcome::Conflict(c));
     }
     if let Some(c) = publication::verified(db, current, &mut records, receipt)? {

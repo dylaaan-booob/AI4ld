@@ -455,6 +455,13 @@ impl Library {
             ],
         )
         .map_err(|e| self.problem(e))?;
+        if summary.provider == "crossref" && summary.state != State::Running {
+            db.execute(
+                "DELETE FROM withdrawn_revisions WHERE search_id=?1",
+                [summary.search_id],
+            )
+            .map_err(|e| self.problem(e))?;
+        }
         Ok(())
     }
 
@@ -767,7 +774,7 @@ fn classify(
 }
 
 mod interval;
-mod revisions;
+pub(super) mod revisions;
 
 // Check the union of declarations against the live owners before any
 // revision can add an alias. Actual writes always use individual observations.
@@ -858,7 +865,7 @@ fn save_page(
                         db,
                         summary.session_id,
                         std::slice::from_ref(evidence),
-                        &page.rows,
+                        Some((summary.search_id, &page.rows)),
                     )?
                 } else {
                     None
@@ -1071,7 +1078,7 @@ fn unresolved_doi(evidence: &Evidence, problem: Option<pages::Problem>) -> bool 
 fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
     let evidence: Evidence = decode(row, 4)?;
     let records = screening::evidence(db, row.get(1)?)?;
-    let resolved = match revisions::conflict(db, row.get(0)?, &records, &[])? {
+    let resolved = match revisions::conflict(db, row.get(0)?, &records, None)? {
         Some(c) => RecordMatch::Conflict(c),
         None => screening::resolve_set(db, &records)?,
     };

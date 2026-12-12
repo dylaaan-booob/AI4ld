@@ -3,7 +3,23 @@
 //! candidates independent, so recheck adjacent evidence on read and Select.
 use super::*;
 use crate::library;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+
+// A reverse link may arrive without any prior clue. Record just the removed
+// keys for running searches instead of snapshotting every Paper on each request.
+pub(in crate::library) fn withdraw(db: &Connection, id: Uuid) -> rusqlite::Result<()> {
+    let mut stmt = db.prepare("SELECT identity FROM identities WHERE paper_id=?1")?;
+    for key in stmt.query_map([id], |r| r.get::<_, Identifier>(0))? {
+        if let Identifier::Doi(doi) = key? {
+            db.execute("INSERT OR IGNORE INTO withdrawn_revisions
+                SELECT search_id,?1 FROM searches
+                WHERE json_extract(summary,'$.state')='running' AND json_extract(summary,'$.provider')='crossref'",
+                [Sha256::digest(doi).as_slice()])?;
+        }
+    }
+    Ok(())
+}
 
 fn endpoints(e: &Evidence) -> Vec<Identifier> {
     if e.source.provider != "crossref" || e.relations.is_empty() {
@@ -148,8 +164,9 @@ pub(super) fn conflict(
     db: &Connection,
     session: Uuid,
     records: &[Evidence],
-    page: &[pages::Row],
+    response: Option<(Uuid, &[pages::Row])>,
 ) -> rusqlite::Result<Option<IdentityConflict>> {
+    let page = response.map_or(&[][..], |(_, page)| page);
     let mut checked = HashSet::new();
     let mut related = records.to_vec();
     let mut offset = 0;
@@ -159,6 +176,23 @@ pub(super) fn conflict(
         offset += 1;
         if e.publication_type.is_none() {
             continue;
+        }
+        if let Some((search, _)) = response {
+            for key in endpoints(e) {
+                if let Identifier::Doi(doi) = &key
+                    && db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM withdrawn_revisions
+                         WHERE search_id=?1 AND doi_hash=?2)",
+                        params![search, Sha256::digest(doi).as_slice()],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                {
+                    return Ok(Some(IdentityConflict {
+                        reason: library::ConflictReason::TargetMismatch,
+                        owners: vec![(key.clone(), library::owner(db, &key)?)],
+                    }));
+                }
+            }
         }
         let mut candidates = peers(db, session, e)?;
         // A declaration reserves no identity, but an unobserved DOI cannot

@@ -4,6 +4,15 @@ CREATE TABLE IF NOT EXISTS searches (
     summary TEXT NOT NULL,
     query TEXT NOT NULL
 );
+-- Crossref can reveal the other DOI only after the request returns.
+-- Retain a deletion guard only for requests already in flight.
+CREATE INDEX IF NOT EXISTS active_crossref ON searches(search_id)
+    WHERE json_extract(summary,'$.state')='running' AND json_extract(summary,'$.provider')='crossref';
+CREATE TABLE IF NOT EXISTS withdrawn_revisions (
+    search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    doi_hash BLOB NOT NULL,
+    PRIMARY KEY(search_id,doi_hash)
+);
 CREATE TABLE IF NOT EXISTS search_groups (
     search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
     position INTEGER NOT NULL,
