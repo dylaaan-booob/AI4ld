@@ -10,6 +10,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod note;
+pub use note::*;
+
 pub struct Library {
     path: PathBuf,
 }
@@ -155,11 +158,15 @@ impl Library {
     }
 
     fn reader(&self) -> Result<Option<Connection>> {
+        self.open_existing(OpenFlags::SQLITE_OPEN_READ_ONLY)
+    }
+
+    fn open_existing(&self, flags: OpenFlags) -> Result<Option<Connection>> {
         if matches!(self.path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
         {
             return Ok(None);
         }
-        Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        Connection::open_with_flags(&self.path, flags)
             .map(Some)
             .map_err(|e| self.problem(e))
     }
@@ -185,11 +192,17 @@ impl Library {
     pub fn admit(&self, record: Publication<'_>) -> Result<Admission> {
         let ids = record.identifiers();
         let title = record.title.map(str::trim).filter(|t| !t.is_empty());
-        if ids.is_empty() || (title.is_none() && self.reader()?.is_none()) {
+        if ids.is_empty() {
             return Ok(Admission::InsufficientEvidence);
         }
-        fs::create_dir_all(self.path.parent().unwrap()).map_err(|e| self.problem(e))?;
-        let mut db = Connection::open(&self.path).map_err(|e| self.problem(e))?;
+        let mut db = if title.is_some() {
+            fs::create_dir_all(self.path.parent().unwrap()).map_err(|e| self.problem(e))?;
+            Connection::open(&self.path).map_err(|e| self.problem(e))?
+        } else if let Some(db) = self.open_existing(OpenFlags::SQLITE_OPEN_READ_WRITE)? {
+            db
+        } else {
+            return Ok(Admission::InsufficientEvidence);
+        };
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| self.problem(e))?;
@@ -197,7 +210,8 @@ impl Library {
             "CREATE TABLE IF NOT EXISTS papers (
                 paper_id BLOB PRIMARY KEY NOT NULL,
                 title TEXT NOT NULL,
-                primary_identity TEXT NOT NULL
+                primary_identity TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS identities (
                 identity TEXT PRIMARY KEY NOT NULL,

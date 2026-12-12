@@ -233,6 +233,7 @@ Usage: ai4ld library [OPTIONS] <COMMAND>
 Commands:
   list  列出文献 UUID、题名和主要身份
   show  按 UUID、DOI、PMID、PMCID、WoS 或 Europe PMC 记录键精确读取书目和直接标识
+  note  读取或保存全局共享的文献笔记
   help  Print this message or the help of the given subcommand(s)
 
 Options:
@@ -278,6 +279,79 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library note`
+
+```text
+读取或保存全局共享的文献笔记
+
+Usage: ai4ld library note [OPTIONS] <COMMAND>
+
+Commands:
+  read  输出文献笔记的 Markdown 原文
+  save  按编辑基准保存文献笔记
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library note read`
+
+```text
+输出文献笔记的 Markdown 原文
+
+Usage: ai4ld library note read [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+      --base
+          改为输出包含文献 UUID 和准确原文的 JSON 编辑基准
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library note save`
+
+```text
+按编辑基准保存文献笔记
+
+Usage: ai4ld library note save [OPTIONS] --base <FILE> --proposed <FILE> <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+      --base <FILE>
+          read --base 取得的 JSON 文件
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --proposed <FILE>
+          编辑后的完整 UTF-8 Markdown 文件
 
   -h, --help
           Print help

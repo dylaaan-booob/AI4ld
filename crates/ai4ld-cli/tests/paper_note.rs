@@ -1,0 +1,197 @@
+mod common;
+
+use ai4ld_core::library::{Admission, Library, Publication};
+use common::Sandbox;
+use serde_json::json;
+use std::fs;
+
+const APP: &str = "Library/Application Support/AI4ld";
+
+fn admit(s: &Sandbox, doi: &str) -> String {
+    let Admission::Created(paper) = Library::in_app_dir(&s.path(APP))
+        .admit(Publication {
+            title: Some("边界条件"),
+            doi: Some(doi),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!("expected new paper");
+    };
+    paper.paper_id.to_string()
+}
+
+#[test]
+fn raw_empty_markdown_is_distinct_from_missing_and_unreadable_papers() {
+    let s = Sandbox::new();
+    let missing = "1873c893-4908-4672-b295-fa128164d51b";
+    s.failure(
+        ".",
+        &["library", "note", "read", missing],
+        "paper_not_found",
+    );
+    let id = admit(&s, "10.1234/abc");
+    let read = ["library", "note", "read", &id];
+    let note = s.cli(".", &read);
+    assert!(note.stdout.is_empty() && note.stderr.is_empty());
+    assert_eq!(
+        s.json(".", &["library", "note", "read", &id, "--base"]),
+        json!({"paper_id": id, "markdown": ""})
+    );
+    s.failure(
+        ".",
+        &["-C", "absent", "library", "note", "read", &id],
+        "invalid_directory",
+    );
+    fs::write(s.path(APP).join("library.sqlite"), "broken").unwrap();
+    s.failure(".", &read, "library_store_error");
+}
+
+#[test]
+fn redirected_notes_and_bases_keep_the_exact_bytes_across_calls() {
+    let s = Sandbox::new();
+    let id = admit(&s, "10.1234/abc");
+    fs::create_dir(s.path("编辑")).unwrap();
+    let file = s.path("编辑/原文");
+    let save = [
+        "-C",
+        "编辑",
+        "library",
+        "note",
+        "save",
+        &id,
+        "--base",
+        "基准",
+        "--proposed",
+        "提案",
+    ];
+    let mut previous = "";
+    for text in ["首段\n\n末段", "首段\n\n末段\n", "中文\r\n\n", ""] {
+        let base = s.json(".", &["library", "note", "read", &id, "--base"]);
+        assert_eq!(base, json!({"paper_id": id, "markdown": previous}));
+        fs::write(s.path("编辑/基准"), base.to_string()).unwrap();
+        fs::write(s.path("编辑/提案"), text).unwrap();
+        assert_eq!(s.json(".", &save)["status"], "saved");
+        let result = s
+            .command(env!("CARGO_BIN_EXE_ai4ld"), ".")
+            .args(["library", "note", "read", &id])
+            .stdout(fs::File::create(&file).unwrap())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success() && result.stderr.is_empty(),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(&file).unwrap(), text.as_bytes());
+        previous = text;
+    }
+    fs::write(
+        s.path("编辑/基准"),
+        s.cli(".", &["library", "note", "read", &id, "--base"])
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(s.json(".", &save)["status"], "unchanged");
+}
+
+#[test]
+fn an_unusable_base_reports_how_to_reread_the_target_and_never_writes() {
+    let s = Sandbox::new();
+    let id = admit(&s, "10.1234/abc");
+    let other = admit(&s, "10.1234/other");
+    let save = [
+        "library",
+        "note",
+        "save",
+        &id,
+        "--base",
+        "base.json",
+        "--proposed",
+        "draft.md",
+    ];
+    s.expect_exit(".", &save[..6], 2);
+    fs::write(s.path("draft.md"), "提案").unwrap();
+    let reread = format!("ai4ld library note read {id} --base");
+    for text in [
+        json!({"paper_id":id}).to_string(),
+        "invalid".to_owned(),
+        s.json(".", &["library", "note", "read", &other, "--base"])
+            .to_string(),
+    ] {
+        fs::write(s.path("base.json"), text).unwrap();
+        let err = s.failure(".", &save, "invalid_note_base");
+        assert!(err["message"].as_str().unwrap().contains(&reread), "{err}");
+        assert!(!err["cause"].as_str().unwrap().is_empty());
+    }
+    let base = s.json(".", &["library", "note", "read", &id, "--base"]);
+    assert_eq!(base["markdown"], "");
+    fs::write(s.path("base.json"), base.to_string()).unwrap();
+    fs::write(s.path("draft.md"), [0xff]).unwrap();
+    let err = s.failure(".", &save, "io_error");
+    assert_eq!(err["path"], json!(s.path("draft.md")));
+    assert_eq!(
+        s.json(".", &["library", "note", "read", &id, "--base"]),
+        base
+    );
+}
+
+#[test]
+fn independent_projects_and_old_commits_refer_to_the_same_live_note() {
+    let s = Sandbox::new();
+    let id = admit(&s, "10.1234/abc");
+    let a = "A";
+    let b = "B";
+    for dir in [a, b] {
+        fs::create_dir(s.path(dir)).unwrap();
+        let project = s.json(".", &["project", "register", dir, "--name", "同名项目"]);
+        assert_eq!(project["project"]["name"], "同名项目");
+    }
+    let reference = format!("原始论证\n文献 {id}\n");
+    fs::write(s.path("A/WORKSPACE.md"), &reference).unwrap();
+    s.git(a, &["add", "WORKSPACE.md"]);
+    s.git(a, &["commit", "-m", "保存文献引用"]);
+    let revision = s.git(a, &["rev-parse", "HEAD"]);
+    let read = ["library", "note", "read", &id, "--base"];
+    let save = [
+        "library",
+        "note",
+        "save",
+        &id,
+        "--base",
+        "../base.json",
+        "--proposed",
+        "../draft.md",
+    ];
+    for (dir, old, new) in [(a, "", "第一次阅读"), (b, "第一次阅读", "复核后\n")] {
+        let base = s.json(dir, &read);
+        assert_eq!(base["markdown"], old);
+        fs::write(s.path("base.json"), base.to_string()).unwrap();
+        fs::write(s.path("draft.md"), new).unwrap();
+        assert_eq!(s.json(dir, &save)["status"], "saved");
+    }
+    assert_eq!(s.git(a, &["rev-parse", "HEAD"]), revision);
+    assert_eq!(s.git(a, &["status", "--porcelain"]), "");
+    assert_eq!(fs::read(s.path("B/WORKSPACE.md")).unwrap(), b"");
+    fs::write(s.path("A/WORKSPACE.md"), "移除引用\n").unwrap();
+    s.git(a, &["commit", "-am", "移除引用"]);
+    s.git(a, &["worktree", "add", "--detach", "../old", &revision]);
+    let historical = fs::read_to_string(s.path("old/WORKSPACE.md")).unwrap();
+    assert_eq!(historical, reference);
+    let old_id = historical.split_whitespace().last().unwrap();
+    assert_eq!(
+        s.cli("old", &["library", "note", "read", old_id]).stdout,
+        "复核后\n".as_bytes()
+    );
+    assert_eq!(
+        fs::read_to_string(s.path("A/WORKSPACE.md")).unwrap(),
+        "移除引用\n"
+    );
+    s.git(a, &["worktree", "remove", "../old"]);
+    for dir in [a, b] {
+        s.json(dir, &["project", "unregister"]);
+    }
+    assert_eq!(
+        s.json(".", &read),
+        json!({"paper_id":id,"markdown":"复核后\n"})
+    );
+}

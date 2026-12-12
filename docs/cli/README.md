@@ -127,6 +127,28 @@ DOI 接受裸值、`doi:` 前缀及 `doi.org` 或 `dx.doi.org` 的 HTTP 和 HTTP
 
 题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
 
+## 读写共享文献笔记
+
+每篇文献在文献库中有一份当前 Markdown 笔记。项目里的 `WORKSPACE.md` 随 Git 历史变化，从旧提交找到的文献 UUID 仍指向当前笔记。移除引用、移除工作树或解除项目注册都不会删除笔记。
+
+```sh
+id=c0452074-63ab-4204-b9c2-555d4bd7b8aa
+ai4ld library note read "$id" > note.md
+```
+
+原文输出保留所有换行。新收录的文献笔记为空，读取成功时输出零字节。编辑时只需一次 `read --base`，保留返回的 JSON 文件作为基准。它的 `paper_id` 是目标 UUID，`markdown` 是本次读取的完整原文。以下示例用 Python 将基准中的原文另存为草稿，保留末尾换行。
+
+```sh
+ai4ld library note read "$id" --base > base.json
+python3 -c 'import json,sys; sys.stdout.buffer.write(json.load(sys.stdin)["markdown"].encode())' < base.json > draft.md
+# 编辑 draft.md，保持 base.json 原样
+ai4ld library note save "$id" --base base.json --proposed draft.md
+```
+
+`save` 以本次工作目录解析两个文件的相对路径，提案应包含完整的 UTF-8 Markdown。返回 JSON 的 `status` 为 `saved` 表示已保存，`unchanged` 表示无需变更。当前正文已偏离基准时返回 `needs_review`，未保存。此时 `current` 包含新的基准和当前原文，`proposed` 保留提案。复核后使用新基准再次提交。三种结果均退出 0。
+
+基准无法读取、格式错误或属于另一篇文献时，命令退出 1，报告 `invalid_note_base` 和重新读取方式。目标已不存在时报告 `paper_not_found`，不会重新创建。
+
 ## 结果和诊断
 
 成功时退出码为 0，默认 stderr 为空。业务诊断只写入 stderr，每行一个 JSON 对象，含 `level`、`code` 和 `message`，可附 `path` 和 `cause`。警告 `worktree_unavailable`、`project_unavailable` 和 `index_update_failed` 不影响退出码及成功结果。失败时 stdout 为空。

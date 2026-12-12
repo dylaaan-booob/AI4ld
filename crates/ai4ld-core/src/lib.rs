@@ -43,6 +43,7 @@ pub enum ErrorKind {
     IndexUpdateFailed,
     LibraryStore,
     PaperNotFound,
+    InvalidNoteBase,
     InvalidBranchName,
     BranchAlreadyExists,
     InvalidStartPoint,
