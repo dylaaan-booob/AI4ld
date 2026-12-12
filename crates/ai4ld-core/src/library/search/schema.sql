@@ -36,3 +36,9 @@ CREATE TABLE IF NOT EXISTS search_results (
 );
 CREATE INDEX IF NOT EXISTS search_order ON search_results(search_id);
 CREATE INDEX IF NOT EXISTS candidate_occurrences ON search_results(candidate_id);
+CREATE TABLE IF NOT EXISTS search_relations (
+    search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    detail TEXT NOT NULL,
+    PRIMARY KEY(search_id,position)
+);

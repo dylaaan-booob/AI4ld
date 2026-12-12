@@ -71,6 +71,8 @@ pub enum Problem {
     MissingDoi,
     UnexpectedWork,
     MissingWork,
+    UnresolvedWork,
+    PossiblyTruncated,
     OutOfScope,
 }
 

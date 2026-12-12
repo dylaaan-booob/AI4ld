@@ -566,3 +566,118 @@ fn openalex_exact_preserves_requested_and_normalized_targets_by_namespace() {
         1
     );
 }
+
+#[test]
+fn relation_queries_validate_one_seed_and_share_lifecycle_and_local_history() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    fs::write(
+        s.path("Library/Application Support/AI4ld/private"),
+        "unavailable",
+    )
+    .unwrap();
+    s.expect_exit(".", &["search", "related", id, "--work-id", "W1"], 2);
+    s.expect_exit(
+        ".",
+        &[
+            "search",
+            "related",
+            id,
+            "--provider",
+            "openalex",
+            "--work-id",
+            "W1",
+            "--doi",
+            "10.1234/x",
+        ],
+        2,
+    );
+    s.expect_exit(
+        ".",
+        &[
+            "search",
+            "citation",
+            id,
+            "--provider",
+            "openalex",
+            "--direction",
+            "cites",
+        ],
+        2,
+    );
+    s.failure(
+        ".",
+        &[
+            "search",
+            "related",
+            id,
+            "--provider",
+            "openalex",
+            "--work-id",
+            "S1",
+        ],
+        "invalid_query",
+    );
+    let failed = s.failure(
+        ".",
+        &[
+            "search",
+            "citation",
+            id,
+            "--provider",
+            "openalex",
+            "--direction",
+            "raw-references",
+            "--doi",
+            "10.1234/a",
+        ],
+        "search_failed",
+    );
+    let search = failed["search_id"].as_str().unwrap();
+    let receipt = s.json(
+        ".",
+        &[
+            "search",
+            "related",
+            id,
+            "--provider",
+            "openalex",
+            "--work-id",
+            "W1",
+            "--background",
+            "--limit",
+            "2",
+        ],
+    );
+    let related = receipt["search_id"].as_str().unwrap();
+    assert_eq!(s.json(".", &["search", "wait", related])["state"], "failed");
+    s.wait_for_exit();
+    let detail = s.json("Research/study/main", &["search", "show", search]);
+    assert_eq!(detail["query"]["seed"]["doi"], "10.1234/a");
+    assert_eq!(detail["query"]["direction"], "raw_references");
+    assert_eq!(
+        s.json(".", &["search", "show", related])["query"]["limit"],
+        2
+    );
+    assert_eq!(s.json(".", &["search", "relations", search]), json!([]));
+    assert_eq!(
+        s.json(".", &["search", "history", id])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let guide = s.json(".", &["search", "guide"]);
+    for kind in ["citation", "related"] {
+        assert!(
+            guide
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["provider"] == "openalex" && g["kind"] == kind)
+        );
+    }
+    s.json(".", &["search", "session", "delete", id]);
+    s.failure(".", &["search", "relations", search], "search_not_found");
+}

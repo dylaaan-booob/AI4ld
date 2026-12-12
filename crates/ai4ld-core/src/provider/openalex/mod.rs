@@ -362,3 +362,7 @@ fn verify(item: &Value, group: &mut Group, seen: &mut HashSet<String>) -> Row {
     row.evidence = Some(evidence);
     row
 }
+
+mod relations;
+pub(crate) use relations::Relations;
+pub use relations::{Citation, Relation};
