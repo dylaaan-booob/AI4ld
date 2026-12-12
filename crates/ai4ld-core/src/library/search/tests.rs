@@ -1294,3 +1294,34 @@ async fn secondary_location_doi_is_partial_without_empty_coverage() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn verifying_an_older_clue_keeps_the_latest_occurrence_after_merge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let clue = records(&lib, session, work_query(), CLUE).await.remove(0);
+    let newer = records(&lib, session, Query::CrossrefExact {doi: vec!["10.1234/a".into()]},
+        br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/a","title":["Later article"],"type":"journal-article"}}"#).await.remove(0);
+    let id = clue.candidate_id.unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, ()) = tokio::join!(
+        lib.verify_candidate(session, id, &client, Wait::default()),
+        async {
+            wire.recv()
+                .await
+                .unwrap()
+                .1
+                .send(Ok(response(200, WORK)))
+                .unwrap();
+        }
+    );
+    assert_eq!(done.unwrap(), None);
+    let current = lib.candidate(newer.candidate_id.unwrap()).unwrap();
+    assert_eq!(current.candidate_id, id);
+    assert_eq!(current.latest_result, newer.result_id);
+    assert_eq!(
+        lib.candidate_evidence(id).unwrap().title.as_deref(),
+        Some("Later article")
+    );
+}

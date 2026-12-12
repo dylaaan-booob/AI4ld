@@ -741,11 +741,15 @@ fn discover(
     for &other in related.iter().skip(1) {
         id = screening::merge(db, id, other)?;
     }
-    db.execute(
+    // Verification enriches an existing occurrence. A merge already chose
+    // the latest occurrence across both candidates.
+    if verified.is_none() {
+        db.execute(
         "INSERT INTO candidates (candidate_id,current_id,session_id,decision,latest_result)
          VALUES(?1,?1,?2,?3,?4) ON CONFLICT(candidate_id) DO UPDATE SET latest_result=excluded.latest_result",
         params![id,session,encode(&Decision::Pending)?,result],
     )?;
+    }
     for key in ids {
         db.execute(
             "INSERT OR IGNORE INTO candidate_identities (session_id,identity,candidate_id) VALUES (?1,?2,?3)",
