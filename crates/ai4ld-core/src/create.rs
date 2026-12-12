@@ -134,13 +134,17 @@ pub(crate) fn describe_head(root: &Path, message: &mut String) {
     }
 }
 
-fn note_failure(root: &Path, path: &Path, step: &str, err: Error) -> Error {
-    let mut message = format!("已创建空笔记，{step}失败。");
+pub(crate) fn describe_note(root: &Path, message: &mut String) {
     match WorkspaceNote::inspect(root) {
         Ok(note) if note.exists => message.push_str("笔记文件存在。"),
         Ok(_) => message.push_str("笔记文件缺失。"),
         Err(err) => message.push_str(&err.message),
     }
+}
+
+fn note_failure(root: &Path, path: &Path, step: &str, err: Error) -> Error {
+    let mut message = format!("已创建空笔记，{step}失败。");
+    describe_note(root, &mut message);
     describe_head(root, &mut message);
     if let Ok(entries) = git::text(root, &["ls-files", "--cached", "--", "WORKSPACE.md"]) {
         message.push_str(if entries.is_empty() {

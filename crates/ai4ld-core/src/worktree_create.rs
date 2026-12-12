@@ -1,6 +1,6 @@
 use crate::{
-    Context, Error, ErrorKind, Report, Repository, Result, WorkspaceNote, context, git,
-    resolve_directory, validate_directory_name,
+    Context, Error, ErrorKind, Report, Repository, Result, context, git, resolve_directory,
+    validate_directory_name,
 };
 use std::{
     fs,
@@ -112,11 +112,7 @@ pub fn create_worktree(
         {
             err.message.push_str("目标工作树存在。");
             crate::create::describe_head(&target, &mut err.message);
-            match WorkspaceNote::inspect(&target) {
-                Ok(note) if note.exists => err.message.push_str("笔记文件存在。"),
-                Ok(_) => err.message.push_str("笔记文件缺失。"),
-                Err(note_error) => err.message.push_str(&note_error.message),
-            }
+            crate::create::describe_note(&target, &mut err.message);
         } else if target.is_dir() {
             err.message.push_str("目标目录存在，未确认工作树。");
         }
