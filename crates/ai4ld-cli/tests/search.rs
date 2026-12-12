@@ -481,3 +481,88 @@ fn online_background_crossref_can_be_read_in_another_directory() {
         "10.1038/nature12373"
     );
 }
+
+#[test]
+fn openalex_exact_preserves_requested_and_normalized_targets_by_namespace() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    fs::write(
+        s.path("Library/Application Support/AI4ld/private"),
+        "unavailable",
+    )
+    .unwrap();
+    let failed = s.failure(
+        ".",
+        &[
+            "search",
+            "exact",
+            id,
+            "--provider",
+            "openalex",
+            "--work-id",
+            "https://openalex.org/W123",
+            "w123",
+            "W456",
+            "--doi",
+            "doi:10.1234/A",
+            "10.1234/a",
+        ],
+        "search_failed",
+    );
+    let detail = s.json(
+        ".",
+        &["search", "show", failed["search_id"].as_str().unwrap()],
+    );
+    assert_eq!(detail["provider"], "openalex");
+    assert_eq!(detail["query"]["work_id"][1], "w123");
+    assert_eq!(
+        detail["groups"][0]["targets"],
+        json!([{"work_id":"W123","status":"failed"},{"work_id":"W456","status":"failed"}])
+    );
+    assert_eq!(
+        detail["groups"][1]["targets"],
+        json!([{"doi":"10.1234/a","status":"failed"}])
+    );
+    let guide = s.json(".", &["search", "guide"]);
+    assert!(
+        guide
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["provider"] == "openalex" && g["kind"] == "exact")
+    );
+    s.failure(
+        ".",
+        &[
+            "search",
+            "exact",
+            id,
+            "--provider",
+            "openalex",
+            "--work-id",
+            "S123",
+        ],
+        "invalid_query",
+    );
+    s.expect_exit(
+        ".",
+        &[
+            "search",
+            "exact",
+            id,
+            "--provider",
+            "crossref",
+            "--work-id",
+            "W123",
+        ],
+        2,
+    );
+    assert_eq!(
+        s.json(".", &["search", "history", id])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

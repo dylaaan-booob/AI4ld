@@ -12,13 +12,16 @@ pub enum Search {
     /// 管理本机跨项目的文献调查
     #[command(subcommand)]
     Session(Session),
-    /// 精查一个或多个 DOI，不应用关注来源范围
+    /// 精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
     Exact {
         session_id: Uuid,
         #[arg(long, value_enum)]
         provider: Provider,
-        #[arg(long,required=true,num_args=1..)]
+        #[arg(long,required_unless_present="work_id",num_args=1..)]
         doi: Vec<String>,
+        /// 仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
+        #[arg(long,num_args=1..)]
+        work_id: Vec<String>,
         /// 执行服务接管后返回检索身份，默认同步等待
         #[arg(long)]
         background: bool,
@@ -84,6 +87,8 @@ pub enum Session {
 #[derive(Clone, clap::ValueEnum)]
 pub enum Provider {
     Crossref,
+    #[value(name = "openalex")]
+    OpenAlex,
 }
 
 #[derive(clap::Args)]
@@ -116,16 +121,30 @@ impl Search {
                     "scope":"一个或多个 DOI，按规范化标识去重，不限制出版来源",
                     "execution":"默认同步联网，--background 在接管后返回 search_id。按组保留原生顺序，不限制取得量",
                     "limitations":"仅核实返回记录自身的 DOI，逐目标状态及未完成原因见 search show"
+                },{
+                    "provider":"openalex","kind":"exact","any_of":["work_id","doi"],
+                    "usage":"search exact <SESSION_ID> --provider openalex [--work-id <WORK_ID>...] [--doi <DOI>...] [--background]",
+                    "scope":"至少一个 Work ID 或 DOI，先查 Work ID 再查 DOI，各自按首次出现顺序去重，不限制出版来源",
+                    "execution":"默认同步联网，--background 在接管后返回 search_id。按组保留原生顺序，不限制取得量",
+                    "limitations":"位置关联保留发现证据，不能证明直接命中。用 search show 查看目标状态"
                 }])
             })),
             Self::Exact {
                 session_id,
-                provider: Provider::Crossref,
-                doi,
-                background,
-            } => print_result(library.and_then(|_| {
-                ai4ld_core::run::search(session_id, Query::CrossrefExact { doi }, background)
-            })),
+                provider, work_id, doi, background,
+            } => {
+                let query = match provider {
+                    Provider::Crossref if !work_id.is_empty() => {
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "Crossref 仅支持 --doi").exit()
+                    }
+                    Provider::Crossref=>Query::CrossrefExact {doi},
+                    Provider::OpenAlex=>Query::OpenAlexExact{work_id,doi},
+                };
+                print_result(library.and_then(|_| {
+                    ai4ld_core::run::search(session_id, query, background)
+                }))
+            }
             Self::Status { search_id } => {
                 print_value(library.and_then(|lib| lib.search_status(search_id)))
             }

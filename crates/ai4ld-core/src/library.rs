@@ -831,14 +831,14 @@ pub(crate) fn normalize_doi(input: &str) -> Option<Identifier> {
     Some(Identifier::Doi(DOI.captures(&value)?[1].to_owned()))
 }
 
-fn normalize_pmid(input: &str) -> Option<Identifier> {
+pub(crate) fn normalize_pmid(input: &str) -> Option<Identifier> {
     static PMID: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:(?i-u:https?://(?:pubmed\.ncbi\.nlm\.nih\.gov/|(?:www\.)?ncbi\.nlm\.nih\.gov/pubmed/)))?([0-9]+)/*$").unwrap()
     });
     Some(Identifier::Pmid(PMID.captures(input.trim())?[1].to_owned()))
 }
 
-fn normalize_pmcid(input: &str) -> Option<Identifier> {
+pub(crate) fn normalize_pmcid(input: &str) -> Option<Identifier> {
     static PMC: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?i-u)(https?://(?:(?:www\.)?ncbi\.nlm\.nih\.gov/pmc/articles/|pmc\.ncbi\.nlm\.nih\.gov/articles/))?(PMC)?([0-9]+)/*$").unwrap()
     });

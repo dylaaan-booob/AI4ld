@@ -203,6 +203,9 @@ impl Shared {
         {
             url.query_pairs_mut().append_pair("mailto", mail);
         }
+        if openalex && url.as_str().len() > openalex::MAX_URL {
+            return Err(Failure::InvalidRequest);
+        }
         let mut builder = self.client.get(url);
         let (header, key) = if openalex {
             ("authorization", &access.openalex_key)
@@ -267,5 +270,37 @@ pub(crate) mod fixture {
     }
 }
 pub mod crossref;
+pub mod openalex;
+pub mod pages;
 #[cfg(test)]
 mod tests;
+
+fn stable_url(raw: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    for (key, _) in url.query_pairs() {
+        let key = key.to_ascii_lowercase();
+        if [
+            "token",
+            "key",
+            "signature",
+            "auth",
+            "password",
+            "credential",
+            "expires",
+            "session",
+        ]
+        .iter()
+        .any(|s| key.contains(s))
+        {
+            return None;
+        }
+    }
+    Some(url)
+}

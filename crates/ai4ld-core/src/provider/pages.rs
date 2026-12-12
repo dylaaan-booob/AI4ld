@@ -1,0 +1,99 @@
+use super::Failure;
+use crate::library::{Evidence, Identifier, LookupStatus, Observation};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetKey {
+    Doi(String),
+    WorkId(String),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Page {
+    pub group: usize,
+    pub index: usize,
+    pub total: u64,
+    pub targets: Vec<String>,
+    pub observed_at: u64,
+    pub rows: Vec<Row>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Row {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_id: Option<String>,
+    pub problem: Option<Problem>,
+    pub doi: Option<String>,
+    pub evidence: Option<Evidence>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Group {
+    pub provider: String,
+    pub problems: Vec<Problem>,
+    pub observed_at: u64,
+    pub total: Option<u64>,
+    pub retrieved: u64,
+    pub targets: Vec<Target>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Target {
+    #[serde(flatten)]
+    pub key: TargetKey,
+    pub status: LookupStatus,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub location_matches: Vec<LocationMatch>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LocationMatch {
+    pub work_id: String,
+    pub index: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Problem {
+    Transport(Failure),
+    InvalidResponse,
+    TotalChanged,
+    TotalExceeded,
+    NoProgress,
+    Duplicate,
+    LocationOnly,
+    TimedOut,
+    IncompleteWork,
+    UnexpectedDoi,
+    MissingDoi,
+    UnexpectedWork,
+    MissingWork,
+}
+
+impl Group {
+    /// Proofs of absence have a query target but no returned publication.
+    pub fn empty_coverage(&self) -> impl Iterator<Item = crate::library::Coverage> + '_ {
+        use crate::library::{Coverage, Lookup, LookupTarget};
+        self.targets
+            .iter()
+            .filter(|t| t.status == LookupStatus::Empty)
+            .filter_map(|t| {
+                let TargetKey::Doi(doi) = &t.key else {
+                    return None;
+                };
+                Some(Coverage {
+                    source: Observation {
+                        provider: self.provider.clone(),
+                        record_id: doi.clone(),
+                        observed_at: self.observed_at,
+                    },
+                    lookup: Lookup {
+                        target: LookupTarget::Direct(Identifier::Doi(doi.clone())),
+                        purpose: "exact".into(),
+                        status: t.status,
+                    },
+                })
+            })
+    }
+}

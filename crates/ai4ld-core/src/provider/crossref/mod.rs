@@ -1,7 +1,7 @@
 //! Crossref exact DOI queries.
 use super::{Coordinator, Failure, Request, Wait};
-use crate::library::{Evidence, Identifier, LookupStatus, Observation, normalize_doi};
-use serde::{Deserialize, Serialize};
+use crate::library::{Identifier, LookupStatus, Observation, normalize_doi};
+
 use serde_json::Value;
 use std::{collections::HashSet, time::SystemTime};
 
@@ -9,37 +9,7 @@ mod mapping;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Page {
-    pub group: usize,
-    pub index: usize,
-    pub total: u64,
-    pub targets: Vec<String>,
-    pub observed_at: u64,
-    pub rows: Vec<Row>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Row {
-    pub problem: Option<Problem>,
-    pub doi: Option<String>,
-    pub evidence: Option<Evidence>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Group {
-    pub problems: Vec<Problem>,
-    pub observed_at: u64,
-    pub total: Option<u64>,
-    pub retrieved: u64,
-    pub targets: Vec<Target>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Target {
-    pub doi: String,
-    pub status: LookupStatus,
-}
+pub use super::pages::*;
 
 pub struct Exact(Vec<String>);
 
@@ -113,6 +83,7 @@ impl Exact {
         let mut groups = vec![];
         for (group, targets) in self.groups().enumerate() {
             let mut result = Group {
+                provider: "crossref".into(),
                 problems: vec![],
                 observed_at: 0,
                 total: None,
@@ -120,8 +91,9 @@ impl Exact {
                 targets: targets
                     .iter()
                     .map(|doi| Target {
-                        doi: doi.clone(),
+                        key: TargetKey::Doi(doi.clone()),
                         status: LookupStatus::Partial,
+                        location_matches: vec![],
                     })
                     .collect(),
             };
@@ -224,19 +196,6 @@ impl Exact {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Problem {
-    Transport(Failure),
-    InvalidResponse,
-    TotalChanged,
-    TotalExceeded,
-    NoProgress,
-    Duplicate,
-    UnexpectedDoi,
-    MissingDoi,
-}
-
 fn parse(
     response: super::Response,
     single: bool,
@@ -276,7 +235,11 @@ impl Group {
         let mut evidence = None;
         let problem = match identity.as_ref() {
             None => Some(Problem::MissingDoi),
-            Some(key) => match self.targets.iter_mut().find(|t| &t.doi == key) {
+            Some(key) => match self
+                .targets
+                .iter_mut()
+                .find(|t| matches!(&t.key,TargetKey::Doi(doi) if key==doi))
+            {
                 None => Some(Problem::UnexpectedDoi),
                 Some(t) if t.status == LookupStatus::Matched => Some(Problem::Duplicate),
                 Some(t) => {
@@ -297,31 +260,10 @@ impl Group {
             self.problems.push(p);
         }
         Row {
+            work_id: None,
             doi: identity,
             evidence,
             problem,
         }
-    }
-}
-
-impl Group {
-    /// Proofs of absence have a query target but no returned publication.
-    pub fn empty_coverage(&self) -> impl Iterator<Item = crate::library::Coverage> + '_ {
-        use crate::library::{Coverage, Lookup, LookupTarget};
-        self.targets
-            .iter()
-            .filter(|t| t.status == LookupStatus::Empty)
-            .map(|t| Coverage {
-                source: Observation {
-                    provider: "crossref".into(),
-                    record_id: t.doi.clone(),
-                    observed_at: self.observed_at,
-                },
-                lookup: Lookup {
-                    target: LookupTarget::Direct(Identifier::Doi(t.doi.clone())),
-                    purpose: "exact".into(),
-                    status: t.status,
-                },
-            })
     }
 }

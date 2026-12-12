@@ -472,7 +472,7 @@ Usage: ai4ld search [OPTIONS] <COMMAND>
 Commands:
   guide       查看各提供方可用的查询条件、范围和限制
   session     管理本机跨项目的文献调查
-  exact       精查一个或多个 DOI，不应用关注来源范围
+  exact       精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
   status      查看本次检索进度或最终结局
   wait        等待检索结束，中断等待不取消执行
   cancel      请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
@@ -617,9 +617,9 @@ Options:
 ## `ai4ld search exact`
 
 ```text
-精查一个或多个 DOI，不应用关注来源范围
+精查一个或多个 DOI 或 OpenAlex Work ID，不应用关注来源范围
 
-Usage: ai4ld search exact [OPTIONS] --provider <PROVIDER> --doi <DOI>... <SESSION_ID>
+Usage: ai4ld search exact [OPTIONS] --provider <PROVIDER> <SESSION_ID>
 
 Arguments:
   <SESSION_ID>
@@ -632,10 +632,13 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: crossref]
+          [possible values: crossref, openalex]
 
       --doi <DOI>...
 
+
+      --work-id <WORK_ID>...
+          仅 OpenAlex，接受 W 编号或 OpenAlex Work URL
 
       --background
           执行服务接管后返回检索身份，默认同步等待

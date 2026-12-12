@@ -112,6 +112,8 @@ pub(super) fn work(item: &Value, source: Observation) -> Evidence {
     }
     Evidence {
         discovery,
+        source_id: None,
+        keywords: vec![],
         published_dois: claims("is-preprint-of"),
         has_preprints: claims("has-preprint"),
         relations,
@@ -258,7 +260,7 @@ fn discovery(item: &Value, doi: &str) -> Discovery {
         result.gaps.push("link".into());
     }
     let mut save = |field: &str, index, kind, url: &Value, version: Option<&str>| {
-        if let Some(url) = text(url).and_then(stable_url) {
+        if let Some(url) = text(url).and_then(crate::provider::stable_url) {
             let target = match url.host_str() {
                 Some("doi.org" | "dx.doi.org") => {
                     super::doi(url.path().trim_start_matches('/')).map(Identifier::Doi)
@@ -308,34 +310,4 @@ fn discovery(item: &Value, doi: &str) -> Discovery {
         save("URL", 0, LinkKind::Landing, url, None);
     }
     result
-}
-
-fn stable_url(raw: &str) -> Option<reqwest::Url> {
-    let url = reqwest::Url::parse(raw).ok()?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-    {
-        return None;
-    }
-    for (key, _) in url.query_pairs() {
-        let key = key.to_ascii_lowercase();
-        if [
-            "token",
-            "key",
-            "signature",
-            "auth",
-            "password",
-            "credential",
-            "expires",
-            "session",
-        ]
-        .iter()
-        .any(|s| key.contains(s))
-        {
-            return None;
-        }
-    }
-    Some(url)
 }

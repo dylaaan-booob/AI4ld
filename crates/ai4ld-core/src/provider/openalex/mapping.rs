@@ -1,0 +1,289 @@
+use crate::library::*;
+use serde_json::Value;
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn array(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+
+fn abstract_text(value: &Value) -> Option<String> {
+    let mut words = Vec::new();
+    for (word, positions) in value.as_object()? {
+        for pos in positions.as_array()? {
+            words.push((pos.as_u64()?, word.as_str()));
+        }
+    }
+    words.sort_unstable_by_key(|w| w.0);
+    if words.is_empty()
+        || words
+            .iter()
+            .enumerate()
+            .any(|(i, (pos, word))| *pos != i as u64 || word.trim().is_empty())
+    {
+        return None;
+    }
+    Some(
+        words
+            .into_iter()
+            .map(|(_, word)| word)
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+fn date(item: &Value) -> Option<PublicationEvent> {
+    let raw = item["publication_date"].as_str()?;
+    let mut parts = raw.split('-');
+    let year = parts.next()?.parse().ok()?;
+    let month = parts.next()?.parse().ok()?;
+    let day = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !EventDate::Day(year, month, day).valid() {
+        return None;
+    }
+    let date = match item["publication_date_precision"].as_str()? {
+        "day" => EventDate::Day(year, month, day),
+        "month" => EventDate::Month(year, month),
+        "year" => EventDate::Year(year),
+        _ => return None,
+    };
+    Some(PublicationEvent {
+        kind: EventKind::SourceDate,
+        date,
+        label: "publication_date".into(),
+        raw: raw.into(),
+        native: false,
+        revision: None,
+        first_version: false,
+    })
+}
+
+fn position(value: &Value) -> PublicationPosition {
+    let mut claims = vec![];
+    for d in [
+        value["doi"].as_str().and_then(super::doi),
+        value["id"]
+            .as_str()
+            .and_then(|id| id.strip_prefix("doi:"))
+            .and_then(super::doi),
+        value["landing_page_url"].as_str().and_then(super::doi),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !claims.contains(&d) {
+            claims.push(d)
+        }
+    }
+    let doi = if claims.len() == 1 {
+        claims.pop()
+    } else {
+        None
+    };
+    let source = &value["source"];
+    let mut issns = vec![];
+    for s in array(&source["issn"]).chain([&source["issn_l"]]) {
+        if let Some(issn) = s.as_str().and_then(normalize_issn)
+            && !issns.contains(&issn)
+        {
+            issns.push(issn)
+        }
+    }
+    PublicationPosition {
+        id: text(&value["id"]),
+        doi,
+        conflicting_dois: claims,
+        version: text(&value["version"]),
+        source_id: source["id"]
+            .as_str()
+            .map(|s| s.strip_prefix("https://openalex.org/").unwrap_or(s))
+            .map(str::to_owned),
+        source_name: text(&source["display_name"]),
+        source_type: text(&source["type"]),
+        issns,
+    }
+}
+
+fn locations(item: &Value, positions: &[PublicationPosition], discovery: &mut Discovery) {
+    for (index, (value, pos)) in array(&item["locations"]).zip(positions).enumerate() {
+        if !pos.conflicting_dois.is_empty()
+            || (!value["doi"].is_null() && value["doi"].as_str().and_then(super::doi).is_none())
+        {
+            discovery.gaps.push("location_doi".into());
+        }
+        for (field, kind) in [
+            ("landing_page_url", LinkKind::Landing),
+            ("pdf_url", LinkKind::Pdf),
+        ] {
+            if value[field].is_null() {
+                continue;
+            }
+            let Some(url) = value[field].as_str().and_then(crate::provider::stable_url) else {
+                discovery.gaps.push(field.into());
+                continue;
+            };
+            let target = match url.host_str() {
+                Some("doi.org" | "dx.doi.org") => super::doi(url.path().trim_start_matches('/')),
+                _ if pos.version.as_deref() == Some("submittedVersion")
+                    && pos.doi == item["doi"].as_str().and_then(super::doi)
+                    && item["type"] != "preprint" =>
+                {
+                    None
+                }
+                _ => pos.doi.clone(),
+            };
+            discovery.locations.push(Location {
+                target: target.map(Identifier::Doi),
+                field: field.into(),
+                index,
+                kind,
+                url: url.into(),
+                version: pos.version.clone(),
+            });
+        }
+    }
+}
+
+pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<usize>) -> Evidence {
+    let mut discovery = Discovery {
+        raw_type: text(&item["type"]),
+        ..Default::default()
+    };
+    let top_doi = item["doi"].as_str().and_then(super::doi);
+    let positions: Vec<_> = array(&item["locations"]).map(position).collect();
+    let primary_value = &item["primary_location"];
+    let primary = array(&item["locations"]).position(|l| {
+        l == primary_value || (l["id"].is_string() && l["id"] == primary_value["id"])
+    });
+    let selected = selection.or(primary);
+    let fallback = position(primary_value);
+    let pos = selected.and_then(|i| positions.get(i)).unwrap_or(&fallback);
+    let publication_type = match pos.source_type.as_deref() {
+        _ if pos
+            .doi
+            .as_deref()
+            .is_some_and(|s| s.starts_with("10.48550/arxiv."))
+            || item["type"] == "preprint" =>
+        {
+            Some(PublicationType::Preprint)
+        }
+        Some("journal") => Some(PublicationType::Journal),
+        Some("conference") => Some(PublicationType::Conference),
+        _ => None,
+    };
+    // A different location may own the Work's preferred DOI. It cannot
+    // identify a DOI-less proceedings entry or another selected version.
+    let doi = if selected.is_none() && !primary_value.is_object() {
+        top_doi.clone()
+    } else {
+        pos.doi.clone()
+    };
+    let owner = selected == primary && doi == top_doi;
+    if !item["doi"].is_null() && top_doi.is_none() {
+        discovery.gaps.push("doi".into())
+    }
+    if !owner {
+        discovery.gaps.push("work_association".into());
+    }
+    let ids = &item["ids"];
+    let b = if owner { &item["biblio"] } else { &Value::Null };
+    discovery.version = pos.version.clone();
+    locations(item, &positions, &mut discovery);
+    let source_id = pos.source_id.clone();
+    let source_name = pos.source_name.clone();
+    let issns = pos.issns.clone();
+    discovery.openalex = Some(WorkAssociation {
+        top_doi,
+        pmid: match ids["pmid"].as_str().and_then(normalize_pmid) {
+            Some(Identifier::Pmid(id)) => Some(id),
+            _ => None,
+        },
+        pmcid: match ids["pmcid"].as_str().and_then(normalize_pmcid) {
+            Some(Identifier::Pmcid(id)) => Some(id),
+            _ => None,
+        },
+        primary,
+        selected,
+        positions,
+        locations_count: item["locations_count"].as_u64(),
+    });
+    let authors: Vec<_> = array(&item["authorships"])
+        .map(|v| text(&v["author"]["display_name"]).or_else(|| text(&v["raw_author_name"])))
+        .collect();
+    if !item["authorships"].is_array()
+        || item["is_authors_truncated"] == true
+        || item["authors_count"]
+            .as_u64()
+            .is_some_and(|n| n != authors.len() as u64)
+        || authors.iter().any(Option::is_none)
+    {
+        discovery.gaps.push("authorships".into());
+        discovery.partial_authors = authors.clone();
+    }
+    if !primary_value.is_object() || primary.is_none() {
+        discovery.gaps.push("primary_location".into());
+    }
+    if !item["locations"].is_array()
+        || array(&item["locations"]).any(|l| !l.is_object())
+        || item["locations_count"].as_u64() != item["locations"].as_array().map(|l| l.len() as u64)
+    {
+        discovery.gaps.push("locations".into());
+    }
+    if text(&item["title"]).is_none() {
+        discovery.gaps.push("title".into())
+    }
+    let abstract_text = abstract_text(&item["abstract_inverted_index"]);
+    if abstract_text.is_none() && !item["abstract_inverted_index"].is_null() {
+        discovery.gaps.push("abstract_inverted_index".into())
+    }
+    let date = owner.then(|| date(item)).flatten();
+    if owner && date.is_none() && !item["publication_date"].is_null() {
+        discovery.gaps.push("publication_date_precision".into())
+    }
+    let complete = discovery.gaps.is_empty() && owner;
+    let pages = text(&b["first_page"]).map(|first| match text(&b["last_page"]) {
+        Some(last) if first != last => format!("{first}-{last}"),
+        _ => first,
+    });
+    Evidence {
+        source: Observation {
+            provider: "openalex".into(),
+            record_id: id.into(),
+            observed_at,
+        },
+        title: text(&item["title"]),
+        doi,
+        publication_type,
+        authors,
+        abstract_text,
+        source_name,
+        source_id,
+        issns,
+        keywords: array(&item["keywords"])
+            .filter_map(|k| text(&k["display_name"]))
+            .collect(),
+        volume: text(&b["volume"]),
+        issue: text(&b["issue"]),
+        pages,
+        article_number: None,
+        discovery,
+        dates: date.into_iter().collect(),
+        relations: vec![],
+        published_dois: vec![],
+        has_preprints: vec![],
+        citation_count: item["cited_by_count"].as_u64(),
+        lookups: complete
+            .then(|| Lookup {
+                target: LookupTarget::OpenAlex(id.into()),
+                purpose: "exact".into(),
+                status: LookupStatus::Matched,
+            })
+            .into_iter()
+            .collect(),
+    }
+}

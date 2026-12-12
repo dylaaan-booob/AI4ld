@@ -9,6 +9,8 @@ pub struct Evidence {
     pub source: Observation,
     pub doi: Option<String>,
     pub title: Option<String>,
+    pub source_id: Option<String>,
+    pub keywords: Vec<String>,
     pub authors: Vec<Option<String>>,
     pub publication_type: Option<PublicationType>,
     pub abstract_text: Option<String>,
@@ -40,7 +42,13 @@ impl Evidence {
             source: Some(&self.source),
             doi: self.doi.as_deref(),
             title: self.title.as_deref(),
-            authors: &authors,
+            source_id: self.source_id.as_deref(),
+            openalex_work: (self.source.provider == "openalex").then_some(&self.source.record_id),
+            authors: if self.discovery.partial_authors.is_empty() {
+                &authors
+            } else {
+                &[]
+            },
             has_preprints: &self
                 .has_preprints
                 .iter()
@@ -57,6 +65,7 @@ impl Evidence {
                 abstract_text: self.abstract_text.as_deref(),
                 source_name: self.source_name.as_deref(),
                 issns: &issns,
+                keywords: &self.keywords.iter().map(String::as_str).collect::<Vec<_>>(),
                 volume: self.volume.as_deref(),
                 issue: self.issue.as_deref(),
                 pages: self.pages.as_deref(),
@@ -118,6 +127,8 @@ pub struct Reference {
 /// Ordered evidence from a single source record. Gaps identify partial fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub openalex: Option<WorkAssociation>,
     pub raw_type: Option<String>,
     pub subtype: Option<String>,
     pub version: Option<String>,
@@ -125,4 +136,30 @@ pub struct Discovery {
     pub references: Vec<Reference>,
     pub locations: Vec<Location>,
     pub gaps: Vec<String>,
+}
+
+/// Indices refer to the upstream locations array, including gaps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkAssociation {
+    pub top_doi: Option<String>,
+    /// The Work can retain these from another version, including a preprint.
+    pub pmid: Option<String>,
+    pub pmcid: Option<String>,
+    pub primary: Option<usize>,
+    pub selected: Option<usize>,
+    pub positions: Vec<PublicationPosition>,
+    pub locations_count: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicationPosition {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicting_dois: Vec<String>,
+    pub id: Option<String>,
+    pub doi: Option<String>,
+    pub version: Option<String>,
+    pub source_id: Option<String>,
+    pub source_name: Option<String>,
+    pub source_type: Option<String>,
+    pub issns: Vec<String>,
 }
