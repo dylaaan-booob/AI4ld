@@ -60,14 +60,19 @@ fn on_disk(root: &Path, name: &Path) -> Result<Option<fs::Metadata>> {
 
 fn entries(root: &Path, write: bool) -> Result<Vec<u8>> {
     let listing = command(root)
-        .args(["ls-files", "--cached", "--deduplicate", "-z"])
+        .args(["ls-files", "--cached", "--stage", "-z"])
         .output()
         .map_err(|e| Error::io(root, e))?;
     if !listing.status.success() {
         return Err(git::failure(root, &listing));
     }
     let mut files = Vec::new();
-    for path in listing.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+    for entry in listing.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let mut parts = entry.splitn(2, |b| *b == b'\t');
+        let gitlink = parts.next().unwrap().starts_with(b"160000 ");
+        let path = parts
+            .next()
+            .ok_or_else(|| Error::new(ErrorKind::Git, "无法解析 Git 索引", root))?;
         let name = Path::new(OsStr::from_bytes(path));
         let Some(meta) = on_disk(root, name)? else {
             continue;
@@ -80,6 +85,8 @@ fn entries(root: &Path, write: bool) -> Result<Vec<u8>> {
             } else {
                 "100644"
             }
+        } else if gitlink && meta.is_dir() {
+            "160000"
         } else if meta.is_dir() {
             continue;
         } else {
@@ -91,6 +98,8 @@ fn entries(root: &Path, write: bool) -> Result<Vec<u8>> {
         };
         files.push((name, mode));
     }
+    // An unmerged path can have several index stages but only one disk version.
+    files.dedup();
     // Use the raw ls-tree -rz format, also accepted by update-index. Hash
     // regular files in batches, bypassing clean filters and line conversion.
     let hash = || {
@@ -105,7 +114,7 @@ fn entries(root: &Path, write: bool) -> Result<Vec<u8>> {
     for batch in files.chunks(64) {
         let mut regular = batch
             .iter()
-            .filter(|(_, mode)| *mode != "120000")
+            .filter(|(_, mode)| mode.starts_with("100"))
             .map(|(name, _)| name)
             .peekable();
         let hashes = if regular.peek().is_some() {
@@ -116,7 +125,22 @@ fn entries(root: &Path, write: bool) -> Result<Vec<u8>> {
         let mut hashes = hashes.lines();
         for &(name, mode) in batch {
             let link;
-            let oid = if mode == "120000" {
+            let (kind, oid) = if mode == "160000" {
+                // Do not let Git discover the enclosing repository for an
+                // uninitialized submodule. Only the checked out commit belongs here.
+                let path = root.join(name);
+                link = text(
+                    &path,
+                    command(&path).args([
+                        "--git-dir=.git",
+                        "rev-parse",
+                        "--verify",
+                        "HEAD^{commit}",
+                    ]),
+                )
+                .map_err(|_| Error::new(ErrorKind::Git, "无法确认子模块检出的提交", &path))?;
+                ("commit", link.as_str())
+            } else if mode == "120000" {
                 let path = root.join(name);
                 let target = fs::read_link(&path).map_err(|e| Error::io(&path, e))?;
                 link = text(
@@ -125,13 +149,16 @@ fn entries(root: &Path, write: bool) -> Result<Vec<u8>> {
                         .arg("--stdin")
                         .stdin(input(root, target.as_os_str().as_bytes())?),
                 )?;
-                &link
+                ("blob", link.as_str())
             } else {
-                hashes
-                    .next()
-                    .ok_or_else(|| Error::new(ErrorKind::Git, "Git 未返回文件哈希", root))?
+                (
+                    "blob",
+                    hashes
+                        .next()
+                        .ok_or_else(|| Error::new(ErrorKind::Git, "Git 未返回文件哈希", root))?,
+                )
             };
-            info.extend_from_slice(format!("{mode} blob {oid}\t").as_bytes());
+            info.extend_from_slice(format!("{mode} {kind} {oid}\t").as_bytes());
             info.extend_from_slice(name.as_os_str().as_bytes());
             info.push(0);
         }
@@ -162,15 +189,23 @@ fn repository(common: &Path) -> Command {
     cmd
 }
 
+// Read the target tree and its contents, without walking commit history or
+// other refs. rev-list alone only checks whether blobs exist. Discard the
+// stream and disable compression, delta search and reuse of packed data.
 fn available(common: &Path, oid: &str) -> bool {
+    let Ok(tree) = input(common, format!("{oid}^{{tree}}\n").as_bytes()) else {
+        return false;
+    };
     repository(common)
         .args([
-            "rev-list",
-            "--objects",
-            "--no-object-names",
-            "--missing=error",
-            &format!("{oid}^{{tree}}"),
+            "pack-objects",
+            "--revs",
+            "--stdout",
+            "--window=0",
+            "--compression=0",
+            "--no-reuse-object",
         ])
+        .stdin(tree)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -243,6 +278,13 @@ impl RunResult {
             _ => tree,
         };
         ws.head_matches_disk = ws.worktree.head.as_ref().map(|head| head == &oid);
+        if !available(&ws.git_common_dir, &oid) {
+            return Err(Error::new(
+                ErrorKind::RunSnapshot,
+                "无法从原仓库读取启动前版本",
+                &ws.git_common_dir,
+            ));
+        }
         self.snapshot =
             Some(protect(&ws.git_common_dir, &self.status.run_id, oid).map_err(snapshot_error)?);
         Ok(())

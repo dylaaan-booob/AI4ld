@@ -367,3 +367,72 @@ fn failed_launch_preserves_a_published_snapshot_and_an_occupied_ref_blocks_launc
     assert_eq!(s.git(MAIN, &["show-ref"]), refs);
     assert!(s.json(".", &["run", "result", id])["snapshot"].is_null());
 }
+
+#[test]
+fn gitlink_tracks_the_checked_out_commit_without_copying_submodule_files() {
+    let s = RunSandbox::new();
+    s.git(".", &["init", "lib"]);
+    s.git("lib", &["commit", "--allow-empty", "-m", "base"]);
+    s.git(
+        MAIN,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            s.path("lib").to_str().unwrap(),
+            "lib",
+        ],
+    );
+    s.git(MAIN, &["commit", "-m", "submodule"]);
+    let clean = snapshot(&s, MAIN, "true");
+    assert_eq!(
+        clean["snapshot"]["oid"],
+        s.git(MAIN, &["rev-parse", "HEAD"])
+    );
+    let sub = "Research/study/main/lib";
+    s.git(sub, &["commit", "--allow-empty", "-m", "next"]);
+    let current = s.git(sub, &["rev-parse", "HEAD"]);
+    let changed = snapshot(&s, MAIN, "true");
+    let oid = changed["snapshot"]["oid"].as_str().unwrap();
+    assert_eq!(
+        s.git(MAIN, &["ls-tree", oid, "lib"]),
+        format!("160000 commit {current}\tlib")
+    );
+    s.git(MAIN, &["submodule", "deinit", "--force", "lib"]);
+    s.failure(
+        MAIN,
+        &["run", "start", "--snapshot", "--", "/usr/bin/touch", "ran"],
+        "run_snapshot_failed",
+    );
+    assert!(!s.path(MAIN).join("ran").exists());
+}
+
+#[test]
+fn unreadable_blob_invalidates_the_snapshot_and_blocks_new_protection() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = RunSandbox::new();
+    fs::write(s.path(MAIN).join("data"), "input").unwrap();
+    s.git(MAIN, &["add", "data"]);
+    s.git(MAIN, &["commit", "-m", "input"]);
+    let protected = snapshot(&s, MAIN, "true");
+    let id = protected["run_id"].as_str().unwrap();
+    let oid = s.git(MAIN, &["rev-parse", "HEAD:data"]);
+    let blob = s
+        .path(MAIN)
+        .join(".git/objects")
+        .join(&oid[..2])
+        .join(&oid[2..]);
+    fs::set_permissions(&blob, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(blob, "bad").unwrap();
+    let result = s.json(".", &["run", "result", id]);
+    assert_eq!(result["head_available"], false);
+    assert_eq!(result["snapshot"]["available"], false);
+    s.failure(".", &["run", "snapshot", id], "run_snapshot_failed");
+    s.failure(
+        MAIN,
+        &["run", "start", "--snapshot", "--", "/usr/bin/touch", "ran"],
+        "run_snapshot_failed",
+    );
+    assert!(!s.path(MAIN).join("ran").exists());
+}
