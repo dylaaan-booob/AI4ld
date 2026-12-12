@@ -83,7 +83,7 @@ pub struct Search {
     pub groups: Vec<pages::Group>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
     Pending,
@@ -477,7 +477,7 @@ impl Library {
         self.session(session)?;
         let db = self.reader()?.ok_or_else(|| self.problem(session))?;
         db.prepare(&format!(
-            "{CANDIDATE} WHERE c.session_id=?1 ORDER BY c.rowid LIMIT ?2 OFFSET ?3"
+            "{CANDIDATE} WHERE c.session_id=?1 AND c.current_id=c.candidate_id ORDER BY c.rowid LIMIT ?2 OFFSET ?3"
         ))
         .and_then(|mut stmt| {
             stmt.query_map(params![session, page.limit, page.offset], |r| {
@@ -490,7 +490,7 @@ impl Library {
 
     pub fn candidate(&self, id: Uuid) -> Result<Candidate> {
         let db = self.reader()?.ok_or_else(|| self.missing_search(id))?;
-        db.query_row(&format!("{CANDIDATE} WHERE c.candidate_id=?1"), [id], |r| {
+        db.query_row(&format!("{CANDIDATE} WHERE c.candidate_id=(SELECT current_id FROM candidates WHERE candidate_id=?1)"), [id], |r| {
             current(&db, r)
         })
         .optional()
@@ -607,7 +607,7 @@ fn discover(
     for key in ids {
         if let Some(id) = db
             .query_row(
-                "SELECT candidate_id FROM candidate_identities WHERE session_id=?1 AND identity=?2",
+                "SELECT current_id FROM candidate_identities JOIN candidates USING(candidate_id,session_id) WHERE session_id=?1 AND identity=?2",
                 params![session, key],
                 |r| r.get(0),
             )
@@ -623,8 +623,8 @@ fn discover(
     // Only a current Library owner can connect different publication identities here.
     let existing = if let Some(paper) = paper_id {
         db.query_row(
-            "SELECT k.candidate_id FROM identities i
-             JOIN candidate_identities k ON i.identity=k.identity
+            "SELECT c.current_id FROM identities i
+             JOIN candidate_identities k ON i.identity=k.identity JOIN candidates c ON k.candidate_id=c.candidate_id
              WHERE k.session_id=?1 AND i.paper_id=?2 ORDER BY k.rowid LIMIT 1",
             params![session, paper],
             |r| r.get(0),
@@ -635,8 +635,8 @@ fn discover(
     };
     let id = existing.unwrap_or_else(Uuid::new_v4);
     db.execute(
-        "INSERT INTO candidates (candidate_id,session_id,decision,latest_result)
-         VALUES(?1,?2,?3,?4) ON CONFLICT(candidate_id) DO UPDATE SET latest_result=excluded.latest_result",
+        "INSERT INTO candidates (candidate_id,current_id,session_id,decision,latest_result)
+         VALUES(?1,?1,?2,?3,?4) ON CONFLICT(candidate_id) DO UPDATE SET latest_result=excluded.latest_result",
         params![id,session,encode(&Decision::Pending)?,result],
     )?;
     for key in ids {

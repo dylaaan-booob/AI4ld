@@ -14,9 +14,11 @@ CREATE INDEX IF NOT EXISTS session_searches ON searches(session_id);
 CREATE TABLE IF NOT EXISTS candidates (
     candidate_id BLOB PRIMARY KEY NOT NULL,
     session_id BLOB NOT NULL REFERENCES search_sessions(session_id) ON DELETE CASCADE,
+    current_id BLOB NOT NULL,
     decision TEXT NOT NULL,
     latest_result BLOB NOT NULL
 );
+CREATE INDEX IF NOT EXISTS current_candidates ON candidates(current_id);
 CREATE INDEX IF NOT EXISTS session_candidates ON candidates(session_id);
 CREATE TABLE IF NOT EXISTS candidate_identities (
     session_id BLOB NOT NULL,
@@ -45,3 +47,4 @@ CREATE TABLE IF NOT EXISTS screening_decisions (
     paper_id BLOB
 );
 CREATE INDEX IF NOT EXISTS decision_history ON screening_decisions(candidate_id);
+CREATE INDEX IF NOT EXISTS candidates_by_identity ON candidate_identities(identity);

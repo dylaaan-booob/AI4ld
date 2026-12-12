@@ -458,7 +458,7 @@ fn add_identifiers(db: &Connection, id: Uuid, ids: &[Identifier]) -> rusqlite::R
     for key in ids {
         stmt.execute(params![key, id])?;
     }
-    Ok(())
+    search::merge_owned(db, id)
 }
 
 fn lookup(db: &Connection, key: &str) -> rusqlite::Result<Option<Paper>> {

@@ -455,3 +455,47 @@ async fn screening_mixed_admissions_keep_decisions_and_deleted_uuids_separate() 
         None
     );
 }
+
+#[tokio::test]
+async fn screening_version_merge_keeps_old_ids_and_decisions_but_applies_new_choices_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let rows = records(&lib,session,query(),br#"{"status":"ok","message-type":"work-list","message":{"items":[{"DOI":"10.1234/a","title":["Draft"],"type":"posted-content","subtype":"preprint"},{"DOI":"10.1234/b","title":["Final"],"type":"journal-article"}],"total-results":2}}"#).await;
+    let a = rows[0].candidate_id.unwrap();
+    let b = rows[1].candidate_id.unwrap();
+    lib.screen(session, Decision::Excluded, &[a]).await.unwrap();
+    let selected = lib
+        .screen(session, Decision::Selected, &[b])
+        .await
+        .unwrap()
+        .value;
+    let paper = selected[0].paper_id.unwrap();
+    records(&lib,session,Query::CrossrefExact{doi:vec!["10.1234/a".into()]},br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/a","title":["Draft"],"type":"posted-content","subtype":"preprint","relation":{"is-preprint-of":[{"id-type":"doi","id":"10.1234/b"}]}}}"#).await;
+    assert_eq!(lib.candidates(session, Page::default()).unwrap().len(), 1);
+    assert_eq!(lib.candidate(b).unwrap().candidate_id, a);
+    assert_eq!(lib.candidate(a).unwrap().decision, Decision::Selected);
+    assert_eq!(lib.candidate(b).unwrap().paper_id, Some(paper));
+    assert_eq!(
+        lib.search_result(rows[1].result_id)
+            .unwrap()
+            .result
+            .candidate_id,
+        Some(b)
+    );
+    let batch = lib
+        .screen(session, Decision::Excluded, &[b, a, b])
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].requested_ids, [b, a]);
+    assert_eq!(batch[0].candidate_id, Some(a));
+    assert_eq!(lib.candidate(b).unwrap().decision, Decision::Excluded);
+    let decisions = lib.decision_history(b).unwrap();
+    assert_eq!(decisions.len(), 3);
+    assert_eq!(decisions[0].candidate_id, a);
+    assert_eq!(decisions[1].paper_id, Some(paper));
+    assert_eq!(decisions[2].requested_id, b);
+    assert_eq!(lib.get("10.1234/a").unwrap().paper_id, paper);
+}
