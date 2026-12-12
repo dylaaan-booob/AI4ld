@@ -36,6 +36,9 @@ cd "$tmp"
 unset AI4LD_UPDATE_REFERENCE
 export TMPDIR="$PWD/samples" CARGO_TARGET_DIR="$PWD/target"
 cd ./src
+offline_tests() {
+    "$repo/scripts/test-offline" -p ai4ld-cli --no-fail-fast "$@"
+}
 cli_tests() {
     cargo test --locked -p ai4ld-cli --no-fail-fast "$@"
 }
@@ -48,22 +51,25 @@ while [ "$#" -gt 0 ]; do
     shift
     echo "Review group $mode" >&2
     case "$mode" in
-        --offline) cli_tests || failed=1 ;;
+        --offline) offline_tests || failed=1 ;;
         --online) cli_tests -- --ignored --test-threads=1 online_ || failed=1 ;;
-        --stress) cli_tests --test run_id -- --ignored --exact repeated_concurrent_submissions || failed=1 ;;
+        --stress) offline_tests --test run_id -- --ignored --exact repeated_concurrent_submissions || failed=1 ;;
         --case)
             [ "$#" -gt 0 ] || usage
             if [ ! -f "$tmp/cases" ]; then
-                cli_tests -- --list > "$tmp/cases.tmp"
+                offline_tests -- --list > "$tmp/cases.tmp"
                 mv "$tmp/cases.tmp" "$tmp/cases"
             fi
             if ! grep -Fqx -- "$1: test" "$tmp/cases"; then
                 echo "Unknown CLI test $1" >&2
                 exit 2
             fi
-            cli_tests -- --include-ignored --exact "$1" || failed=1
+            case "${1##*::}" in
+                online_*) cli_tests -- --include-ignored --exact "$1" || failed=1 ;;
+                *) offline_tests -- --include-ignored --exact "$1" || failed=1 ;;
+            esac
             shift ;;
-        --probe) cli_tests --test review_probe -- --nocapture || failed=1 ;;
+        --probe) offline_tests --test review_probe -- --nocapture || failed=1 ;;
         *) usage ;;
     esac
 done

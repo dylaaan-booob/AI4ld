@@ -1,7 +1,7 @@
 mod common;
 #[path = "common/network.rs"]
 mod network;
-use network::{child, cool_crossref, service};
+use network::{child, hold_for_cancel, service};
 #[path = "common/run.rs"]
 mod run;
 
@@ -85,7 +85,7 @@ fn only_bound_dois_can_be_refreshed_and_waited_for() {
 
 fn cooling(s: &RunSandbox) -> String {
     let paper = seed(s);
-    cool_crossref(s);
+    hold_for_cancel(s);
     paper
 }
 

@@ -10,6 +10,8 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(test)]
+mod connection_tests;
 mod session;
 pub use session::SearchSession;
 mod deletion;
