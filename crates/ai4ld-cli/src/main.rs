@@ -1,9 +1,11 @@
+mod run;
+
 use ai4ld_core as core;
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
-#[command(name = "ai4ld", version, about = "定位科研工作空间")]
+#[command(name = "ai4ld", version, about = "管理科研工作空间与本地程序")]
 struct Cli {
     /// 本次调用的工作目录，默认为进程当前目录
     #[arg(
@@ -28,6 +30,9 @@ enum Commands {
     /// 管理当前科研项目的工作树
     #[command(subcommand)]
     Worktree(Worktree),
+    /// 独立托管本地程序并查询结果
+    #[command(subcommand)]
+    Run(run::Run),
     /// 管理用户全局配置
     #[command(subcommand)]
     Config(Config),
@@ -95,8 +100,15 @@ enum ConfigKey {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(core::run::SERVICE_MODE.as_ref()) {
+        return match core::run::serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let cli = Cli::parse();
     match cli.command {
+        Commands::Run(command) => command.execute(&cli.directory),
         Commands::Project(Project::Register {
             dir,
             name,
@@ -211,6 +223,10 @@ fn diagnose(level: &str, error: &core::Error) {
         NestedRepository => "nested_repository",
         ProjectUnavailable => "project_unavailable",
         ProjectNotRegistered => "project_not_registered",
+        RunNotFound => "run_not_found",
+        RunStore => "run_store_error",
+        Runtime => "runtime_error",
+        ProgramStart => "program_start_failed",
         Git => "git_error",
         Io => "io_error",
     };
@@ -220,6 +236,9 @@ fn diagnose(level: &str, error: &core::Error) {
     }
     if let Some(cause) = &error.cause {
         diagnostic["cause"] = cause.as_str().into();
+    }
+    if let Some(id) = &error.run_id {
+        diagnostic["run_id"] = id.as_str().into();
     }
     eprintln!("{diagnostic}");
 }

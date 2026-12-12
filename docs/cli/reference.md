@@ -5,7 +5,7 @@
 ## `ai4ld`
 
 ```text
-定位科研工作空间
+管理科研工作空间与本地程序
 
 Usage: ai4ld [OPTIONS] <COMMAND>
 
@@ -13,6 +13,7 @@ Commands:
   context   返回当前目录、科研项目、工作树和工作区笔记位置
   project   管理科研项目
   worktree  管理当前科研项目的工作树
+  run       独立托管本地程序并查询结果
   config    管理用户全局配置
   help      Print this message or the help of the given subcommand(s)
 
@@ -210,6 +211,92 @@ Options:
 列出可用工作树并标记当前工作树
 
 Usage: ai4ld worktree list [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld run`
+
+```text
+独立托管本地程序并查询结果
+
+Usage: ai4ld run [OPTIONS] <COMMAND>
+
+Commands:
+  start   在注册工作树中启动程序，确认启动后返回 Run ID
+  status  按 Run ID 查询启动、运行和退出状态
+  result  按 Run ID 读取运行结果与启动时的工作空间信息
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld run start`
+
+```text
+在注册工作树中启动程序，确认启动后返回 Run ID
+
+Usage: ai4ld run start [OPTIONS] -- <COMMAND>...
+
+Arguments:
+  <COMMAND>...
+          PROGRAM [ARG…]，程序路径和原样参数。参数与输出会保存，标准输入为 EOF
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld run status`
+
+```text
+按 Run ID 查询启动、运行和退出状态
+
+Usage: ai4ld run status [OPTIONS] <RUN_ID>
+
+Arguments:
+  <RUN_ID>
+          提交时返回的运行标识
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld run result`
+
+```text
+按 Run ID 读取运行结果与启动时的工作空间信息
+
+Usage: ai4ld run result [OPTIONS] <RUN_ID>
+
+Arguments:
+  <RUN_ID>
+          提交时返回的运行标识
 
 Options:
   -C, --directory <DIR>

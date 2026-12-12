@@ -1,0 +1,136 @@
+use super::{Receipt, RunResult, State, Status, Submission, now_ms, store};
+use crate::{Error, ErrorKind, Report, Repository, Result, Worktree, git, resolve_directory};
+use std::{os::unix::process::ExitStatusExt, process::Stdio};
+use tokio::process::{Child, Command};
+
+pub(super) struct Running {
+    child: Child,
+    record: RunResult,
+}
+
+fn prepare(request: &Submission) -> Result<Report<RunResult>> {
+    let directory = resolve_directory(&request.directory)?;
+    let repo = Repository::discover(&directory)?;
+    let project = repo.project()?;
+    let worktree = Worktree::read(repo.root)?;
+    // Disable rename pairing so every NUL-separated entry has a status prefix.
+    let changes = git::run(
+        &worktree.path,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=normal",
+            "--no-renames",
+        ],
+    )?;
+    if !changes.status.success() {
+        return Err(git::failure(&worktree.path, &changes));
+    }
+    let logs = store::root()?.join(request.run_id.to_string());
+    let record = RunResult {
+        stdout: logs.join("stdout"),
+        stderr: logs.join("stderr"),
+        has_uncommitted_changes: !changes.stdout.is_empty(),
+        has_untracked_files: changes
+            .stdout
+            .split(|b| *b == 0)
+            .any(|entry| entry.starts_with(b"?? ")),
+        status: Status {
+            run_id: request.run_id.to_string(),
+            state: State::Preparing,
+            created_at_ms: now_ms(),
+            started_at_ms: None,
+            exited_at_ms: None,
+            exit_code: None,
+            signal: None,
+            error: None,
+        },
+        program: directory.join(&request.program),
+        args: request.args.clone(),
+        project,
+        directory,
+        worktree,
+        git_common_dir: repo.common.clone(),
+    };
+    store::insert(&record)?;
+    Ok(Report::discovered(record, &repo.common, vec![]))
+}
+
+pub(super) fn launch(request: Submission) -> (Result<Report<Receipt>>, Option<Running>) {
+    let Report {
+        value: mut record,
+        mut warnings,
+    } = match git::CALLER_ENV.sync_scope(request.environment.clone(), || prepare(&request)) {
+        Ok(record) => record,
+        Err(err) => return (Err(err), None),
+    };
+    let child = match spawn(&record, request.environment) {
+        Ok(child) => child,
+        Err(error) => {
+            record.status.state = State::StartFailed;
+            record.status.error = Some(error);
+            let saved = store::save(&record);
+            let mut error = record.status.error.unwrap();
+            if let Err(problem) = saved {
+                error.message.push_str(&format!(
+                    "，无法保存失败原因（{}）",
+                    problem.cause.unwrap_or(problem.message)
+                ));
+            }
+            return (Err(error), None);
+        }
+    };
+    record.status.state = State::Running;
+    record.status.started_at_ms = Some(now_ms());
+    if let Err(mut err) = store::save(&record) {
+        err.message = "程序已启动，但未能更新运行记录".into();
+        err.run_id = Some(record.status.run_id.clone());
+        warnings.push(err);
+    }
+    let reply = Ok(Report {
+        value: Receipt {
+            run_id: request.run_id.to_string(),
+        },
+        warnings,
+    });
+    (reply, Some(Running { child, record }))
+}
+
+fn spawn(
+    record: &RunResult,
+    environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+) -> Result<Child> {
+    let (stdout, stderr) = store::create_logs(record)?;
+    Command::new(&record.program)
+        .args(&record.args)
+        .current_dir(&record.directory)
+        .env_clear()
+        .envs(environment)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .spawn()
+        .map_err(|e| {
+            Error::new(
+                ErrorKind::ProgramStart,
+                "已记录本次尝试，程序未能启动",
+                &record.program,
+            )
+            .because(e)
+        })
+}
+
+impl Running {
+    pub(super) async fn settle(mut self) {
+        if let Ok(exit) = self.child.wait().await {
+            self.record.status.exited_at_ms = Some(now_ms());
+            self.record.status.exit_code = exit.code();
+            self.record.status.signal = exit.signal();
+            self.record.status.state = State::Finished;
+            let _ = tokio::task::spawn_blocking(move || store::save(&self.record)).await;
+        }
+    }
+}

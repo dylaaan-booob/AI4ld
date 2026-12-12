@@ -32,8 +32,17 @@ pub fn in_repository(directory: &Path) -> Result<bool> {
     Ok(false)
 }
 
+// Runtime preparation runs on a blocking worker. Scope Git configuration to the
+// caller without mutating the service's process environment or other requests.
+tokio::task_local! {
+    pub(crate) static CALLER_ENV: Vec<(std::ffi::OsString, std::ffi::OsString)>;
+}
+
 fn command(cwd: &Path) -> Command {
     let mut command = Command::new("git");
+    let _ = CALLER_ENV.try_with(|vars| {
+        command.env_clear().envs(vars.iter().map(|(k, v)| (k, v)));
+    });
     command
         .current_dir(cwd)
         .env_remove("GIT_DIR")

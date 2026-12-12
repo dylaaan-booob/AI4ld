@@ -5,13 +5,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 pub struct Project {
     pub name: String,
     pub main_worktree: PathBuf,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 pub struct Worktree {
     pub path: PathBuf,
     pub branch: Option<String>,

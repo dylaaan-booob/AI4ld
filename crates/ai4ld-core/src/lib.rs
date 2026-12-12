@@ -3,6 +3,7 @@ mod create;
 mod git;
 mod index;
 mod register;
+pub mod run;
 mod storage;
 mod workspace;
 mod worktree_create;
@@ -16,15 +17,18 @@ pub use worktree_create::*;
 
 use std::path::{Path, PathBuf};
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Error {
     pub kind: ErrorKind,
     pub message: String,
     pub path: Option<PathBuf>,
     pub cause: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
     Config,
     ResearchDirInRepository,
@@ -50,6 +54,10 @@ pub enum ErrorKind {
     NestedRepository,
     ProjectNotRegistered,
     ProjectUnavailable,
+    RunNotFound,
+    RunStore,
+    Runtime,
+    ProgramStart,
     Git,
     Io,
 }
@@ -61,6 +69,7 @@ impl Error {
             message: message.into(),
             path: Some(path.to_owned()),
             cause: None,
+            run_id: None,
         }
     }
 
@@ -76,6 +85,7 @@ impl Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Report<T> {
     pub value: T,
     pub warnings: Vec<Error>,

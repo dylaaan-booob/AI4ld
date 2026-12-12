@@ -139,3 +139,24 @@ ai4ld -C "$HOME/Documents" project register Thesis --name '概率 研究' --work
 首次注册只在目标工作树根目录补建缺失的空 `WORKSPACE.md`，保留已有笔记和进行中的删除，不暂存、不提交。Git 忽略规则不影响注册。笔记准备完成后依次写入位置和项目名称，笔记或配置初始化失败时会报告已完成的步骤，保留已建立的仓库和文件。重复注册沿用已有配置，不补建笔记，仍会报告笔记路径冲突。
 
 完整复制含本地配置的仓库会保留注册身份，原仓库与副本可以分别收录。普通 `git clone` 不带此身份，需要在克隆目录显式注册。
+
+## 托管本地程序
+
+在已注册工作树的根目录或子目录中指定程序路径。以 `--` 分开 AI4ld 选项和程序参数。下面的程序在实际执行目录中运行，启动后可离开发起终端。
+
+```sh
+ai4ld -C "$HOME/proof/计算" run start -- /bin/sh ./train.sh '样本 1'
+```
+
+CLI 在发送前生成 UUID，程序成功启动后返回类似 `{"run_id":"43dc2c03-29da-451e-a066-e2cba8b7ac48"}` 的回执。从任意有效目录使用该标识查询。
+
+```sh
+ai4ld run status 43dc2c03-29da-451e-a066-e2cba8b7ac48
+ai4ld run result 43dc2c03-29da-451e-a066-e2cba8b7ac48
+```
+
+- `status` 返回 `state`（`preparing`、`start_failed`、`running` 或 `finished`），以及已知的记录、启动和退出时间（Unix 毫秒）、程序退出码 `exit_code` 或信号编号 `signal`。成功查询时 CLI 退出 0，即使程序自身以非零状态退出。尚未观察到的结果为 `null`。
+- `result` 还返回实际的 `directory`、`project`、`worktree` 和 `git_common_dir`。启动前记录分支、完整 HEAD、是否有未提交修改 `has_uncommitted_changes` 和是否有未忽略的未跟踪文件 `has_untracked_files`。存在此类文件时两项均为真。该记录不能还原文件内容。缺失或冲突的工作区笔记不阻止启动，收录项目失败仅警告。
+- 提交使用调用方环境和普通用户权限。标准输入为 EOF，程序在独立进程组中运行。需要解释 Shell 语法时显式运行 Shell。实际程序、参数和两路输出会保存，请通过环境、凭据存储或合适的文件传递凭据。AI4ld 不把整份环境写入运行记录。
+- Run Store 位于 `~/Library/Application Support/AI4ld/runs/`。SQLite 保存运行记录，`stdout`、`stderr` 分别指向两路日志文件。主进程退出后即可结算。仍持有文件描述符的派生进程可能继续写入日志。
+- 提交失败时 stdout 为空，stderr 诊断附可用的 `run_id`。未形成记录时查询报告 `run_not_found`。程序启动失败报告 `program_start_failed`，可查看已保存的尝试及失败原因。若通信中断，先按已有 ID 查询，避免重复执行。历史查询直接读取 Run Store，服务空闲退出后仍可用。
