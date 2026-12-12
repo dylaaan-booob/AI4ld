@@ -217,7 +217,10 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
                         .map(|f| (&p.primary_identity, &p.bibliography, &f.value)),
                 )
             {
-                if !p.direct_identifiers.contains(doi) && !declarations.contains(doi) {
+                if matches!(doi, Identifier::Doi(_))
+                    && !p.direct_identifiers.contains(doi)
+                    && !declarations.contains(doi)
+                {
                     add(
                         version,
                         bib,

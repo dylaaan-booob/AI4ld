@@ -754,3 +754,24 @@ async fn selected_refresh_follows_new_targets_but_leaves_unrelated_old_gaps_alon
     assert_eq!(next.attempts.len(), 1);
     assert_eq!(next.attempts[0].target.provider, "openalex");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_native_preprint_identity_is_not_a_crossref_doi_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let article=br#"{"status":"ok","message-type":"work","message":{"DOI":"10.1234/a","type":"journal-article","title":["A"],"relation":{"has-preprint":[{"id-type":"doi","id":"10.48550/arXiv.2301.01001"}]}}}"#;
+    let (done, _) = probe(
+        &lib,
+        paper,
+        Mode::Complete,
+        &[(200, article), (200, REVERSE_EMPTY), (200, OA_EMPTY)],
+    )
+    .await;
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(
+        lib.get("10.1234/a").unwrap().bibliography.has_preprints[0].value,
+        Identifier::Arxiv("2301.01001".into())
+    );
+    assert!(lib.lookup("2301.01001").unwrap().is_none());
+}
