@@ -96,3 +96,21 @@ CREATE TABLE IF NOT EXISTS conference_checks (
     result_id BLOB PRIMARY KEY NOT NULL REFERENCES search_results(result_id) ON DELETE CASCADE,
     evidence TEXT NOT NULL
 );
+
+-- A normalized title only selects potential DOI/PMID pairs for native verification.
+CREATE TABLE IF NOT EXISTS publication_clues (
+    paper_id BLOB REFERENCES papers(paper_id) ON DELETE CASCADE,
+    candidate_id BLOB REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    source TEXT NOT NULL,
+    target TEXT NOT NULL,
+    CHECK ((paper_id IS NULL) <> (candidate_id IS NULL)),
+    UNIQUE(paper_id,title,source,target),
+    UNIQUE(candidate_id,title,source,target)
+);
+CREATE INDEX IF NOT EXISTS publication_titles ON publication_clues(title);
+CREATE INDEX IF NOT EXISTS publication_sources ON publication_clues(source);
+CREATE TABLE IF NOT EXISTS publication_checks (
+    result_id BLOB PRIMARY KEY NOT NULL REFERENCES search_results(result_id) ON DELETE CASCADE,
+    evidence TEXT NOT NULL
+);

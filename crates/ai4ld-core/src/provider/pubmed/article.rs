@@ -122,6 +122,9 @@ fn article(node: Node, at: u64) -> Option<Evidence> {
             };
             preprint |= kind.eq_ignore_ascii_case("PreprintOf");
             if let Some(Identifier::Pmid(target)) = field(link, "PMID").as_deref().and_then(pmid) {
+                if kind.eq_ignore_ascii_case("PreprintIn") {
+                    e.has_preprints.push(format!("pmid:{target}"));
+                }
                 e.relations.push(crate::library::Relation {
                     kind: kind.into(),
                     namespace: "pmid".into(),

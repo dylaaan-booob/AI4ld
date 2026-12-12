@@ -103,6 +103,9 @@ enum Library {
         /// 用 Europe PMC 来源键（如 MED:31452104）刷新 core
         #[arg(long,num_args=1..,value_name="KEY")]
         europe_pmc: Vec<String>,
+        /// 用 Europe PMC 按已确认的正式 PMID 反查预印本
+        #[arg(long,num_args=1..,value_name="PMID")]
+        europe_pmc_reverse: Vec<String>,
         /// 用 PMLR 文章键或规范文章 URL 刷新已确认的正式出版记录
         #[arg(long,num_args=1..,value_name="ARTICLE")]
         pmlr: Vec<String>,
@@ -274,6 +277,7 @@ fn main() -> ExitCode {
                     pubmed_pmid,
                     pubmed_summary,
                     europe_pmc,
+                    europe_pmc_reverse,
                     pmlr,
                     arxiv,
                     work_id,
@@ -289,7 +293,10 @@ fn main() -> ExitCode {
                                 pubmed_doi: pubmed_doi.into(),
                                 pubmed_pmid: pubmed_pmid.into(),
                                 pubmed_summary: pubmed_summary.into(),
-                                europe_pmc,
+                                europe: Box::new(core::library::completion::EuropePmcRefresh {
+                                    europe_pmc,
+                                    europe_pmc_reverse,
+                                }),
                                 pmlr,
                                 arxiv,
                                 work_id,

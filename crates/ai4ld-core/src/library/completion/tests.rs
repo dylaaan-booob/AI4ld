@@ -1092,7 +1092,12 @@ async fn pubmed_missing_journal_abstract_discovers_pmid_then_fetches_only_the_mi
         &lib,
         p.paper_id,
         mode(),
-        &[(200, PUBMED_IDS), (200, PUBMED_SUMMARY), (200, PUBMED_XML)],
+        &[
+            (200, PUBMED_IDS),
+            (200, PUBMED_SUMMARY),
+            (200, PUBMED_XML),
+            (200, NO_MED),
+        ],
     )
     .await;
     assert_eq!(done.state, State::Completed);
@@ -1101,13 +1106,14 @@ async fn pubmed_missing_journal_abstract_discovers_pmid_then_fetches_only_the_mi
             .query_pairs()
             .any(|(k, v)| k == "term" && v == "\"10.1234/example\"[aid]")
     );
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 4);
+    assert_eq!(done.attempts[2].target.purpose, "reverse");
     assert_eq!(done.attempts[0].target.purpose, "confirm_doi");
     assert_eq!(done.attempts[0].satisfied[0].purpose, "summary");
     assert_eq!(done.attempts[1].target.purpose, "efetch");
     let paper = lib.get("pmid:123").unwrap();
     assert_eq!(paper.paper_id, p.paper_id);
-    assert_eq!(paper.bibliography.coverage.len(), 3);
+    assert_eq!(paper.bibliography.coverage.len(), 4);
     let (done, requests) = probe(
         &lib,
         p.paper_id,
@@ -1154,9 +1160,14 @@ async fn pubmed_checks_work_pmid_against_own_doi_even_with_abstract_and_keeps_co
             openalex_doi: vec!["10.1234/example".into()],
             ..Default::default()
         });
-        let (done, requests) =
-            probe(&lib, p.paper_id, mode, &[(200, WORK_WITH_ID), (200, body)]).await;
-        assert_eq!(requests.len(), 2);
+        let (done, requests) = probe(
+            &lib,
+            p.paper_id,
+            mode,
+            &[(200, WORK_WITH_ID), (200, body), (200, NO_MED)],
+        )
+        .await;
+        assert_eq!(requests.len(), if ok { 3 } else { 2 });
         assert!(requests[1].path().ends_with("/efetch.fcgi"));
         assert_eq!(
             done.state,
@@ -1304,7 +1315,10 @@ async fn europe_pmc_incremental_sibling_core_has_separate_coverage_and_targeted_
         &lib,
         p.paper_id,
         Mode::Refresh(Refresh {
-            europe_pmc: vec!["ppr:PPR1".into()],
+            europe: Box::new(EuropePmcRefresh {
+                europe_pmc: vec!["ppr:PPR1".into()],
+                ..Default::default()
+            }),
             ..Default::default()
         }),
         &[(200, first)],
@@ -1392,4 +1406,117 @@ async fn europe_pmc_late_core_cannot_move_to_a_recreated_paper() {
         Some(Problem::TargetLost)
     ));
     assert_eq!(new, lib.get("PPR:PPR1").unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn europe_pmc_reverse_pmid_owns_relation_coverage_and_fetches_only_declared_ppr_books() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let Admission::Created(p) = lib
+        .admit(Publication {
+            pmid: Some("123"),
+            title: Some("Article"),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Journal),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mode = || {
+        Mode::Refresh(Refresh {
+            europe: Box::new(EuropePmcRefresh {
+                europe_pmc_reverse: vec!["123".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    };
+    let article=br#"{"hitCount":1,"resultList":{"result":[{"source":"MED","id":"123","journalTitle":"Journal","commentCorrectionList":{"commentCorrection":[{"type":"Preprint in","source":"PPR","id":"PPR1","note":"CrossRef Pre-print loader"}]}}]}}"#;
+    let draft=br#"{"hitCount":1,"resultList":{"result":[{"source":"PPR","id":"PPR1","title":"First draft","versionNumber":1}]}}"#;
+    let (done, requests) = probe(&lib, p.paper_id, mode(), &[(200, article), (200, draft)]).await;
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[0]
+            .query_pairs()
+            .any(|(k, v)| k == "query" && v == "(SRC:MED AND EXT_ID:123)")
+    );
+    assert!(
+        requests[1]
+            .query_pairs()
+            .any(|(k, v)| k == "query" && v == "(SRC:PPR AND EXT_ID:PPR1)")
+    );
+    let updated = lib.get("PPR:PPR1").unwrap();
+    assert_eq!(updated.title, "Article");
+    assert_eq!(updated.preprints[0].title.as_deref(), Some("First draft"));
+    assert!(
+        updated
+            .bibliography
+            .coverage
+            .iter()
+            .any(|c| c.lookup.purpose == "reverse"
+                && c.lookup.target == LookupTarget::Direct(Identifier::Pmid("123".into())))
+    );
+    assert_eq!(updated.preprints[0].bibliography.coverage.len(), 1);
+    assert_eq!(
+        updated.preprints[0].bibliography.coverage[0].lookup.purpose,
+        "core"
+    );
+    let (done, requests) = probe(&lib, p.paper_id, mode(), &[(200, article)]).await;
+    assert_eq!(done.state, State::Completed);
+    assert_eq!(requests.len(), 1);
+}
+
+const NO_MED: &[u8] = br#"{"hitCount":0,"resultList":{"result":[]}}"#;
+#[tokio::test(start_paused = true)]
+async fn europe_pmc_reverse_distinguishes_empty_missing_fields_and_transport_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let Admission::Created(p) = lib
+        .admit(Publication {
+            pmid: Some("123"),
+            title: Some("Article"),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Journal),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mode = || {
+        Mode::Refresh(Refresh {
+            europe: Box::new(EuropePmcRefresh {
+                europe_pmc_reverse: vec!["123".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    };
+    let incomplete=br#"{"hitCount":1,"resultList":{"result":[{"source":"MED","id":"123","journalTitle":"Journal"}]}}"#;
+    for (reply, expected) in [
+        ((200, incomplete.as_slice()), LookupStatus::Partial),
+        ((200, NO_MED), LookupStatus::Empty),
+        ((403, b"".as_slice()), LookupStatus::Failed),
+    ] {
+        let (done, _) = probe(&lib, p.paper_id, mode(), &[reply]).await;
+        assert_eq!(done.attempts[0].status, expected);
+        let paper = lib.get("pmid:123").unwrap();
+        let cov = &paper.bibliography.coverage;
+        assert!(
+            cov.iter()
+                .any(|c| c.lookup.purpose == "core" && c.lookup.status == LookupStatus::Matched)
+        );
+        assert_eq!(
+            cov.iter()
+                .any(|c| c.lookup.purpose == "reverse" && c.lookup.status == LookupStatus::Empty),
+            expected != LookupStatus::Partial
+        );
+    }
 }

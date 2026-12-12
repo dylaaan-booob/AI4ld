@@ -13,8 +13,10 @@ use std::{collections::HashMap, fs, os::unix::fs::OpenOptionsExt};
 use uuid::Uuid;
 
 mod conference;
+pub(super) mod publication;
 mod screening;
 pub use conference::ConferenceOutcome;
+pub use publication::PublicationOutcome;
 #[cfg(test)]
 mod tests;
 pub use screening::*;

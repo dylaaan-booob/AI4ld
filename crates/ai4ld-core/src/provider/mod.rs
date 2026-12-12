@@ -643,3 +643,57 @@ pub fn europe_pmc_sample(app: &std::path::Path, session: uuid::Uuid) {
     };
     search_sample(app,session,query,br#"{"hitCount":1,"resultList":{"result":[{"source":"MED","id":"12","pmid":"12","doi":"10.1234/Example","title":"Example","journalTitle":"Journal"}]}}"#)
 }
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn publication_sample(app: &std::path::Path, session: uuid::Uuid) {
+    use crate::library::{
+        Library,
+        search::{Page, Query},
+    };
+    for (id, link) in [
+        (
+            "PPR1",
+            serde_json::json!({"type":"Preprint of","doi":"10.1234/Example"}),
+        ),
+        (
+            "PPR2",
+            serde_json::json!({"type":"Preprint of","source":"MED","id":"123"}),
+        ),
+    ] {
+        let row = serde_json::json!({"source":"PPR","id":id,"title":"Testing markers","commentCorrectionList":{"commentCorrection":[link]}});
+        search_sample(
+            app,
+            session,
+            Query::EuropePmcExact {
+                key: vec![format!("PPR:{id}")],
+            },
+            serde_json::json!({"hitCount":1,"resultList":{"result":[row]}})
+                .to_string()
+                .as_bytes(),
+        );
+    }
+    let lib = Library::in_app_dir(app);
+    let id = lib.candidates(session, Page::default()).unwrap()[0].candidate_id;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (client, mut wire) = fixture::controlled(app);
+            let (done, ()) = tokio::join!(
+                lib.verify_candidate(session, id, &client, Wait::default()),
+                async {
+                    let (request, reply) = wire.recv().await.unwrap();
+                    assert_eq!(request.url().path(), "/entrez/eutils/efetch.fcgi");
+                    reply
+                        .send(Ok(fixture::response(
+                            200,
+                            include_bytes!("samples/pubmed.xml"),
+                        )))
+                        .unwrap();
+                }
+            );
+            assert_eq!(done.unwrap(), None);
+        });
+}

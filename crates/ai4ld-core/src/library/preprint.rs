@@ -33,12 +33,17 @@ pub struct Preprint {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arxiv_claims: Vec<super::ArxivClaim>,
     pub published_dois: Vec<Identifier>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub published_ids: Vec<Identifier>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revision {
     pub record: Identifier,
     pub version: String,
+    /// Observed on the PPR record itself, never inferred from another DOI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doi: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -63,6 +68,7 @@ fn europe_pmc(key: &str, versions: &[PprVersion<'_>]) -> Option<Preprint> {
         }
         if let Some(number) = version.number.filter(|n| *n > 0) {
             let revision = Revision {
+                doi: None,
                 record,
                 version: format!("v{number}"),
             };
@@ -117,7 +123,10 @@ impl Publication<'_> {
             }
         }
         extend(&mut evidence.direct_identifiers, self.other_identifiers());
-        evidence.published_dois = self.published_targets(&evidence.direct_identifiers);
+        (evidence.published_dois, evidence.published_ids) = self
+            .published_targets(&evidence.direct_identifiers)
+            .into_iter()
+            .partition(|id| matches!(id, Identifier::Doi(_)));
         Some(evidence)
     }
 
@@ -130,6 +139,18 @@ impl Publication<'_> {
         {
             if datacite(&doi).is_none() && !ids.contains(&doi) && !targets.contains(&doi) {
                 targets.push(doi);
+            }
+        }
+        for link in self.metadata.relations {
+            if link.kind.eq_ignore_ascii_case("PreprintOf")
+                && let Some(id) = match link.namespace.as_str() {
+                    "pmid" => super::normalize_pmid(&link.target),
+                    "pmcid" => super::normalize_pmcid(&link.target),
+                    _ => None,
+                }
+                && !targets.contains(&id)
+            {
+                targets.push(id);
             }
         }
         targets
@@ -227,6 +248,55 @@ pub(super) fn rxiv(
 }
 
 impl Preprint {
+    /// A second DOI needs two different, numbered PPR members of this
+    /// native family. Each accession must attest its own DOI.
+    pub(super) fn distinct_revision(
+        &self,
+        prior: &Identifier,
+        claim: &Identifier,
+        record: Publication<'_>,
+    ) -> bool {
+        let (
+            Identifier::Doi(old),
+            Identifier::Doi(_),
+            Some(NativePreprint::EuropePmc { versions }),
+            Some(key),
+        ) = (prior, claim, record.preprint, record.europe_pmc)
+        else {
+            return false;
+        };
+        let Some(current) = normalize_europe_pmc(key).filter(is_ppr) else {
+            return false;
+        };
+        let Some(n) = self
+            .revisions
+            .iter()
+            .find(|v| v.record == current)
+            .map(|v| v.version.clone())
+            .or_else(|| {
+                versions
+                    .iter()
+                    .find(|v| v.key == key)?
+                    .number
+                    .filter(|n| *n > 0)
+                    .map(|n| format!("v{n}"))
+            })
+        else {
+            return false;
+        };
+        self.revisions
+            .iter()
+            .filter(|v| v.doi.as_ref() == Some(old))
+            .any(|v| {
+                v.record != current
+                    && v.version != n
+                    && (self.direct_identifiers.contains(&current)
+                        || versions.iter().any(|other| {
+                            normalize_europe_pmc(other.key).as_ref() == Some(&v.record)
+                        }))
+            })
+    }
+
     fn new(primary_identity: Identifier, version: Option<String>) -> Self {
         Self {
             title: None,
@@ -235,19 +305,40 @@ impl Preprint {
             bibliography_revision: None,
             revisions: version
                 .map(|version| Revision {
+                    doi: None,
                     record: primary_identity.clone(),
                     version,
                 })
                 .into_iter()
                 .collect(),
             published_dois: vec![],
+            published_ids: vec![],
             arxiv_claims: vec![],
             primary_identity,
         }
     }
 
+    pub(super) fn declarations(&self) -> impl Iterator<Item = &Identifier> {
+        self.published_dois.iter().chain(&self.published_ids)
+    }
+
     pub(super) fn save(&self, db: &Connection, id: Uuid) -> rusqlite::Result<()> {
-        for target in &self.published_dois {
+        for target in self.declarations() {
+            if self.published_dois.is_empty()
+                || !self
+                    .published_ids
+                    .iter()
+                    .any(|id| matches!(id, Identifier::Pmid(_)))
+            {
+                super::search::publication::clue(
+                    db,
+                    Some(id),
+                    None,
+                    self.title.as_deref(),
+                    &self.primary_identity,
+                    target,
+                )?;
+            }
             db.execute("INSERT OR IGNORE INTO version_targets(target,paper_id,source,toward_preprint) VALUES (?1,?2,?3,0)", params![target,id,self.primary_identity])?;
         }
         let evidence = serde_json::to_string(self)
@@ -289,11 +380,28 @@ pub(super) fn supplement(
     let (saved, mut changed) = if let Some(saved) = saved {
         let mut changed = extend(&mut saved.direct_identifiers, ids.iter().cloned());
         if let Some(incoming) = incoming {
-            changed |= extend(&mut saved.revisions, incoming.revisions)
-                | extend(&mut saved.arxiv_claims, incoming.arxiv_claims)
-                | extend(&mut saved.published_dois, incoming.published_dois);
+            for revision in incoming.revisions {
+                if !saved
+                    .revisions
+                    .iter()
+                    .any(|v| v.record == revision.record && v.version == revision.version)
+                {
+                    saved.revisions.push(revision);
+                    changed = true;
+                }
+            }
+            changed |= extend(&mut saved.arxiv_claims, incoming.arxiv_claims)
+                | extend(&mut saved.published_dois, incoming.published_dois)
+                | extend(&mut saved.published_ids, incoming.published_ids);
         } else {
-            changed |= extend(&mut saved.published_dois, record.published_targets(ids));
+            for target in record.published_targets(ids) {
+                let claims = if matches!(target, Identifier::Doi(_)) {
+                    &mut saved.published_dois
+                } else {
+                    &mut saved.published_ids
+                };
+                changed |= extend(claims, [target]);
+            }
         }
         (saved, changed)
     } else {
@@ -316,11 +424,29 @@ pub(super) fn supplement(
     // Only a native record with bibliographic content can advance the
     // book. A higher number in a link or a version list is history only.
     let revision = match record.preprint {
-        Some(NativePreprint::EuropePmc { .. }) => saved.revisions.iter().find(|v|
-            matches!(&v.record, Identifier::EuropePmc(k) if Some(k.as_str())==record.europe_pmc)
-        ).cloned(),
+        Some(NativePreprint::EuropePmc { .. }) => {
+            let revision = saved.revisions.iter_mut().find(|v|
+                matches!(&v.record, Identifier::EuropePmc(k) if Some(k.as_str())==record.europe_pmc));
+            if let Some(v) = revision.as_deref()
+                && v.doi.is_none()
+                && let Some(Identifier::Doi(doi)) = record.doi.and_then(normalize_doi)
+            {
+                if let Some(current) = &mut saved.bibliography_revision
+                    && current.record == v.record
+                {
+                    current.doi = Some(doi.clone());
+                }
+                let v = revision.unwrap();
+                v.doi = Some(doi);
+                changed = true;
+                Some(v.clone())
+            } else {
+                revision.cloned()
+            }
+        }
         Some(NativePreprint::Arxiv(id)) => arxiv_id(id).and_then(|(id, v)| {
             Some(Revision {
+                doi: None,
                 record: Identifier::Arxiv(id.to_owned()),
                 version: format!("v{}", v?),
             })

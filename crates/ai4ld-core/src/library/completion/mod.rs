@@ -33,6 +33,7 @@ pub enum Problem {
     TargetLost,
     Conflict(super::IdentityConflict),
     InsufficientEvidence,
+    MissingRelationFields,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -51,8 +52,8 @@ pub struct Refresh {
     pub pubmed_summary: Box<[String]>,
     #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
     pub pubmed_pmid: Box<[String]>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub europe_pmc: Vec<String>,
+    #[serde(flatten)]
+    pub europe: Box<EuropePmcRefresh>,
     pub doi: Vec<String>,
     pub openalex_doi: Vec<String>,
     pub reverse: Vec<String>,
@@ -61,6 +62,14 @@ pub struct Refresh {
     pub pmlr: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arxiv: Vec<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct EuropePmcRefresh {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub europe_pmc: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub europe_pmc_reverse: Vec<String>,
 }
 
 impl Refresh {
@@ -121,7 +130,14 @@ impl Refresh {
                 Some(LookupTarget::Direct(key.identity())),
             )
         }))
-        .chain(self.europe_pmc.iter().map(|raw| {
+        .chain(self.europe.europe_pmc_reverse.iter().map(|raw| {
+            (
+                "europe_pmc",
+                "reverse".into(),
+                pubmed::pmid(raw).map(LookupTarget::Direct),
+            )
+        }))
+        .chain(self.europe.europe_pmc.iter().map(|raw| {
             (
                 "europe_pmc",
                 "core".into(),
@@ -361,6 +377,16 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
                     LookupTarget::Direct(key.clone()),
                 );
             }
+            if version == &p.primary_identity && !p.is_preprint() && bib.publication_type.is_some()
+            {
+                add(
+                    version,
+                    bib,
+                    "europe_pmc",
+                    "reverse",
+                    LookupTarget::Direct(key.clone()),
+                );
+            }
         }
         if pmid.is_none()
             && ids
@@ -466,6 +492,15 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
         }
     }
     for link in &p.bibliography.has_preprints {
+        if super::preprint::is_ppr(&link.value) && !p.direct_identifiers.contains(&link.value) {
+            add(
+                &p.primary_identity,
+                &p.bibliography,
+                "europe_pmc",
+                "core",
+                LookupTarget::Direct(link.value.clone()),
+            );
+        }
         if matches!(link.value, Identifier::Arxiv(_)) && !p.direct_identifiers.contains(&link.value)
         {
             add(
@@ -869,6 +904,12 @@ impl Library {
                         .fetch_progress(client, wait.clone(), |page, _| collect(page))
                         .await?
                 }
+                LookupTarget::Direct(Identifier::Pmid(key)) => {
+                    europe_pmc::Exact::new(&[format!("MED:{key}")])
+                        .map_err(|_| self.problem("无效 Europe PMC PMID"))?
+                        .fetch_progress(client, wait.clone(), |page, _| collect(page))
+                        .await?
+                }
                 LookupTarget::Direct(Identifier::EuropePmc(key)) => {
                     europe_pmc::Exact::new(std::slice::from_ref(key))
                         .map_err(|_| self.problem("无效 Europe PMC 来源键"))?
@@ -957,6 +998,11 @@ impl Library {
                     if let LookupTarget::Direct(
                         key @ (Identifier::EuropePmc(_) | Identifier::Pmid(_)),
                     ) = &attempt.target.key
+                        && !paper
+                            .bibliography
+                            .has_preprints
+                            .iter()
+                            .any(|link| &link.value == key && super::preprint::is_ppr(key))
                         && (!paper.direct_identifiers.contains(key)
                             || current.version != attempt.target.version)
                         && !record.with_publication(|r| {
@@ -1000,9 +1046,24 @@ impl Library {
                         | super::Admission::Created(updated)
                         | super::Admission::Supplemented { paper: updated, .. }
                         | super::Admission::Promoted { paper: updated, .. } => {
+                            if attempt.target.provider == "europe_pmc"
+                                && attempt.target.purpose == "reverse"
+                            {
+                                if let Some(link) =
+                                    record.lookups.iter().find(|l| l.purpose == "reverse")
+                                {
+                                    attempt.status = link.status;
+                                } else {
+                                    attempt.status = LookupStatus::Partial;
+                                    attempt.problem = Some(Problem::MissingRelationFields);
+                                }
+                            }
                             for lookup in &record.lookups {
                                 if (matches!(lookup.target, LookupTarget::OpenAlex(_))
-                                    || attempt.target.provider == "pubmed")
+                                    || matches!(
+                                        attempt.target.provider.as_str(),
+                                        "pubmed" | "europe_pmc"
+                                    ))
                                     && (lookup.target != attempt.target.key
                                         || lookup.purpose != attempt.target.purpose)
                                 {
@@ -1021,8 +1082,10 @@ impl Library {
                         }
                     }
                 }
-                if attempt.status == LookupStatus::Empty
+                if (attempt.status == LookupStatus::Empty
+                    && group.targets[0].status == LookupStatus::Empty)
                     || (attempt.target.purpose == "reverse"
+                        && attempt.target.provider == "crossref"
                         && attempt.status == LookupStatus::Matched)
                 {
                     let coverage = super::Coverage {
@@ -1035,6 +1098,7 @@ impl Library {
                             provider: group.provider.clone(),
                             record_id: match &attempt.target.key {
                                 LookupTarget::Direct(Identifier::Doi(d))
+                                | LookupTarget::Direct(Identifier::Pmid(d))
                                 | LookupTarget::Direct(Identifier::Arxiv(d))
                                 | LookupTarget::Direct(Identifier::EuropePmc(d))
                                 | LookupTarget::Direct(Identifier::Pmlr(d))

@@ -62,3 +62,23 @@ fn europe_pmc_exact_guide_and_invalid_keys_are_local() {
     }
     assert_eq!(s.json(".", &["search", "history", session]), json!([]));
 }
+
+#[test]
+fn publication_pair_guide_and_targeted_refresh_are_local() {
+    let s = Sandbox::new();
+    for (cmd, sub, needle) in [
+        ("library", "refresh", "--europe-pmc-reverse"),
+        ("search", "select", "EFetch"),
+    ] {
+        let help = s.cli(".", &[cmd, sub, "--help"]);
+        assert!(String::from_utf8(help.stdout).unwrap().contains(needle));
+    }
+    let guide = s.json(".", &["search", "guide"]);
+    assert!(guide.as_array().unwrap().iter().any(|q| {
+        q["provider"] == "europe_pmc"
+            && q["limitations"]
+                .as_str()
+                .unwrap()
+                .contains("--europe-pmc-reverse")
+    }));
+}

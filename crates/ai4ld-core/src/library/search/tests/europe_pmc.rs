@@ -361,3 +361,370 @@ async fn conflicting_number_on_a_previously_known_key_does_not_install_new_sibli
     );
     assert!(lib.lookup("PPR:PPR3").unwrap().is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn chemrxiv_revision_dois_require_native_membership_and_each_records_own_doi() {
+    for reverse in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let session = || lib.create_session(None).unwrap().session_id;
+        let observation = |id: &str, n: u32, doi: &str| {
+            core(json!({
+                "source":"PPR","id":id,"versionNumber":n,"doi":doi,"title":id,
+                "versionList":{"version":[{"id":"PPR36064","source":"PPR","versionNumber":1},{"id":"PPR97290","source":"PPR","versionNumber":2},{"id":"PPR97325","source":"PPR","versionNumber":3}]}
+            }))
+        };
+        let mut rows = [
+            (
+                "PPR:PPR36064",
+                observation("PPR36064", 1, "10.26434/chemrxiv.5901226.v1"),
+            ),
+            (
+                "PPR:PPR97325",
+                observation("PPR97325", 3, "10.26434/chemrxiv.5901226.v3"),
+            ),
+        ];
+        if reverse {
+            rows.reverse();
+        }
+        let [(first, a), (second, b)] = rows;
+        let s = session();
+        search(&lib, s, &[first], &[a]).await;
+        let id = select(&lib, s).await;
+        search(&lib, session(), &[second], &[b]).await;
+        let paper = lib.get("10.26434/chemrxiv.5901226.v3").unwrap();
+        assert_eq!(paper, lib.get("10.26434/chemrxiv.5901226.v1").unwrap());
+        assert_eq!(paper.paper_id, id);
+        assert_eq!(paper.title, "PPR97325");
+        assert_eq!(paper.preprints.len(), 1);
+        assert!(
+            lib.lookup("10.26434/chemrxiv.5901226.v2")
+                .unwrap()
+                .is_none()
+        );
+        let revisions = serde_json::to_value(&paper.preprints[0].revisions).unwrap();
+        assert!(
+            revisions
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["version"] == "v1" && v["doi"] == "10.26434/chemrxiv.5901226.v1")
+        );
+        assert!(
+            revisions
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["version"] == "v3" && v["doi"] == "10.26434/chemrxiv.5901226.v3")
+        );
+        search(
+            &lib,
+            session(),
+            &["PPR:PPR97325"],
+            &[observation("PPR97325", 3, "10.26434/rival")],
+        )
+        .await;
+        assert_eq!(paper, lib.get(first).unwrap());
+    }
+}
+
+fn draft(id: &str, links: Value) -> Value {
+    core(
+        json!({"source":"PPR","id":id,"title":id,"commentCorrectionList":{"commentCorrection":links}}),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn shared_formal_id_joins_distinct_drafts_without_claiming_the_publication() {
+    for (src, num, key) in [("MED", "123", "pmid:123"), ("PMC", "PMC567", "PMC567")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let s = lib.create_session(None).unwrap().session_id;
+        let link =
+            json!({"source":src,"id":num,"type":"Preprint of","note":"CrossRef Pre-print loader"});
+        let pair = [draft("PPR1", json!([link])), draft("PPR2", json!([link]))];
+        let h = search(&lib, s, &["PPR:PPR1", "PPR:PPR2"], &pair).await;
+        assert_eq!(h.summary.new_candidates, 1);
+        let id = select(&lib, s).await;
+        let paper = lib.get("PPR:PPR2").unwrap();
+        assert_eq!(paper.paper_id, id);
+        assert_eq!(paper.title, "PPR1");
+        assert_eq!(paper.preprints.len(), 2);
+        assert!(lib.lookup(key).unwrap().is_none());
+        let weak = draft(
+            "PPR3",
+            json!([{"source":src,"id":num,"type":"Preprint of","note":"Link created based on a title-first author match","doi":"10.1234/paper"}]),
+        );
+        let row = core(
+            json!({"source":src,"id":num,"title":"Article","journalTitle":"Journal","doi":"10.1234/paper"}),
+        );
+        search(
+            &lib,
+            s,
+            &["PPR:PPR3", &format!("{src}:{num}")],
+            &[weak, row],
+        )
+        .await;
+        let p = lib.get(key).unwrap();
+        assert_eq!(p.paper_id, id);
+        assert_eq!(p.title, "Article");
+        assert_eq!(p.preprints.len(), 2);
+        assert!(lib.lookup("PPR:PPR3").unwrap().is_none());
+        assert_eq!(lib.candidates(s, Page::default()).unwrap().len(), 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_identifiers_on_one_statement_allow_partial_formal_records_in_either_order() {
+    for reverse in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let s = lib.create_session(None).unwrap().session_id;
+        let mut pair = [
+            (
+                "PPR:PPR9",
+                draft(
+                    "PPR9",
+                    json!([{"source":"MED","id":"123","doi":"10.1234/X","type":"Preprint of"}]),
+                ),
+            ),
+            (
+                "PMC:PMC1",
+                core(
+                    json!({"source":"PMC","id":"PMC1","doi":"10.1234/x","journalTitle":"Journal","title":"Article"}),
+                ),
+            ),
+        ];
+        if reverse {
+            pair.reverse();
+        }
+        let [(a, one), (b, two)] = pair;
+        search(&lib, s, &[a], &[one]).await;
+        let id = select(&lib, s).await;
+        search(&lib, s, &[b], &[two]).await;
+        assert_eq!(id, lib.get(b).unwrap().paper_id);
+        assert!(lib.lookup("pmid:123").unwrap().is_none());
+        let p = lib.get(a).unwrap();
+        assert_eq!(p.title, "Article");
+        let h=search(&lib,s,&["MED:124"],&[core(json!({"source":"MED","id":"124","doi":"10.1234/x","journalTitle":"Journal","title":"Other"}))]).await;
+        assert!(
+            lib.search_results(h.summary.search_id, false, Page::default())
+                .unwrap()[0]
+                .conflict
+                .is_some()
+        );
+        assert_eq!(p, lib.get(a).unwrap());
+    }
+}
+
+async fn separate_declarations(lib: &Library, s: Uuid) -> [Uuid; 2] {
+    let mut a = draft(
+        "PPR1",
+        json!([{"type":"Preprint of","doi":"10.1234/EXAMPLE"}]),
+    );
+    let mut b = draft(
+        "PPR2",
+        json!([{"type":"Preprint of","source":"MED","id":"123"}]),
+    );
+    a["resultList"]["result"][0]["title"] = json!("Testing markers.");
+    b["resultList"]["result"][0]["title"] = json!("Testing markers");
+    let h = search(lib, s, &["PPR:PPR1", "PPR:PPR2"], &[a, b]).await;
+    let rows = lib
+        .search_results(h.summary.search_id, false, Page::default())
+        .unwrap();
+    [rows[0].candidate_id.unwrap(), rows[1].candidate_id.unwrap()]
+}
+
+const E_FETCH: &[u8] = include_bytes!("../../../provider/samples/pubmed.xml");
+
+async fn check_pair(lib: &Library, s: Uuid, id: Uuid, body: &[u8]) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let (out, ()) = tokio::join!(
+        lib.verify_candidate(s, id, &client, Wait::default()),
+        async {
+            let (req, reply) =
+                tokio::time::timeout(std::time::Duration::from_secs(60), wire.recv())
+                    .await
+                    .expect("expected targeted EFetch")
+                    .unwrap();
+            assert_eq!(req.url().path(), "/entrez/eutils/efetch.fcgi");
+            assert!(
+                req.url()
+                    .query_pairs()
+                    .any(|(k, v)| k == "id" && v == "123")
+            );
+            reply.send(Ok(response(200, body))).unwrap();
+        }
+    );
+    out.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn select_uses_targeted_efetch_for_separate_claims_without_creating_a_search() {
+    for reverse in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let s = lib.create_session(None).unwrap().session_id;
+        let mut pair = separate_declarations(&lib, s).await;
+        if reverse {
+            pair.reverse();
+        }
+        lib.screen(s, Decision::Excluded, &[pair[1]]).await.unwrap();
+        check_pair(&lib, s, pair[0], E_FETCH).await;
+        assert!(lib.list().unwrap().is_empty());
+        let done = lib
+            .screen(s, Decision::Selected, &pair)
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].requested_ids, pair);
+        let p = lib.get("10.1234/example").unwrap();
+        assert_eq!(Some(p.paper_id), done[0].paper_id);
+        assert_eq!(
+            p.primary_identity,
+            Identifier::Doi("10.1234/example".into())
+        );
+        assert_eq!(p, lib.get("pmid:123").unwrap());
+        assert_eq!(p.preprints.len(), 2);
+        assert_eq!(lib.search_history(s, Page::default()).unwrap().len(), 1);
+        lib.screen(s, Decision::Pending, &[pair[1]]).await.unwrap();
+        assert_eq!(lib.candidate(pair[0]).unwrap().decision, Decision::Pending);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn efetch_reports_unresolved_pairs_and_blocks_role_conflicts_without_changing_decisions() {
+    for wrong_role in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let s = lib.create_session(None).unwrap().session_id;
+        let [a, b] = separate_declarations(&lib, s).await;
+        lib.screen(s, Decision::Excluded, &[a]).await.unwrap();
+        let body = if wrong_role {
+            String::from_utf8_lossy(E_FETCH).replace("Journal Article", "Preprint")
+        } else {
+            "<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>123</PMID><Article><ArticleTitle>Testing markers</ArticleTitle></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>".to_owned()
+        };
+        check_pair(&lib, s, a, body.as_bytes()).await;
+        let done = lib.screen(s, Decision::Selected, &[a]).await.unwrap().value;
+        if wrong_role {
+            assert!(matches!(done[0].outcome, Outcome::Conflict(_)));
+            assert_eq!(lib.candidate(a).unwrap().decision, Decision::Excluded);
+            assert!(lib.list().unwrap().is_empty());
+        } else {
+            assert_eq!(
+                serde_json::to_value(&done[0]).unwrap()["publication"]["reason"],
+                "missing_article_doi"
+            );
+            assert!(done[0].paper_id.is_some());
+        }
+        assert!(lib.lookup("pmid:123").unwrap().is_none());
+        assert!(lib.lookup("PPR:PPR2").unwrap().is_none());
+        assert_eq!(lib.candidate(b).unwrap().decision, Decision::Pending);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn pubmed_preprint_in_names_a_preprint_pmid_across_sources_in_both_orders() {
+    for reverse in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let s = lib.create_session(None).unwrap().session_id;
+        let formal=String::from_utf8_lossy(E_FETCH).replace("</MedlineCitation>",r#"<CommentsCorrectionsList><CommentsCorrections RefType="PreprintIn"><PMID>55</PMID></CommentsCorrections></CommentsCorrectionsList></MedlineCitation>"#);
+        let draft = core(
+            json!({"source":"MED","id":"55","pubTypeList":{"pubType":["Preprint"]},"title":"Draft"}),
+        );
+        for i in 0..2 {
+            if (i == 0) == reverse {
+                records(
+                    &lib,
+                    s,
+                    Query::PubmedExact {
+                        pmid: vec!["123".into()],
+                        doi: vec![],
+                    },
+                    formal.as_bytes(),
+                )
+                .await;
+            } else {
+                search(&lib, s, &["MED:55"], std::slice::from_ref(&draft)).await;
+            }
+            if i == 0 {
+                select(&lib, s).await;
+            }
+        }
+        let paper = lib.get("pmid:123").unwrap();
+        assert_eq!(paper, lib.get("MED:55").unwrap());
+        assert_eq!(paper.preprints.len(), 1);
+        assert_eq!(paper.title, "Testing markers");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_verified_pair_rechecks_library_ownership_when_a_preprint_was_readmitted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let mut first = draft(
+        "PPR1",
+        json!([{"type":"Preprint of","doi":"10.1234/EXAMPLE"}]),
+    );
+    first["resultList"]["result"][0]["title"] = json!("Testing markers");
+    search(&lib, s, &["PPR:PPR1"], &[first]).await;
+    let old = select(&lib, s).await;
+    let other = lib.create_session(None).unwrap().session_id;
+    let mut second = draft(
+        "PPR2",
+        json!([{"type":"Preprint of","source":"MED","id":"123"}]),
+    );
+    second["resultList"]["result"][0]["title"] = json!("Testing markers");
+    search(&lib, other, &["PPR:PPR2"], &[second]).await;
+    let id = lib.candidates(other, Page::default()).unwrap()[0].candidate_id;
+    check_pair(&lib, other, id, E_FETCH).await;
+    lib.delete(old, lib.delete_preview(old).unwrap().revision)
+        .unwrap();
+    let new = select(&lib, s).await;
+    assert_ne!(old, new);
+    let rejected = lib
+        .screen(other, Decision::Selected, &[id])
+        .await
+        .unwrap()
+        .value;
+    assert!(matches!(rejected[0].outcome, Outcome::Conflict(_)));
+    assert_eq!(lib.list().unwrap().len(), 1);
+    assert!(lib.lookup("PPR:PPR2").unwrap().is_none());
+    check_pair(&lib, other, id, E_FETCH).await;
+    assert_eq!(new, select(&lib, other).await);
+    assert_eq!(lib.get("PPR:PPR2").unwrap().preprints.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_and_doi_in_one_declaration_do_not_trigger_selection_verification() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    search(
+        &lib,
+        s,
+        &["PPR:PPR1"],
+        &[draft(
+            "PPR1",
+            json!([{"type":"Preprint of","source":"MED","id":"123","doi":"10.1234/paper"}]),
+        )],
+    )
+    .await;
+    let id = lib.candidates(s, Page::default()).unwrap()[0].candidate_id;
+    let (client, mut wire) = controlled(tmp.path());
+    tokio::select! {
+        r=lib.verify_candidate(s,id,&client,Wait::default())=>assert!(r.unwrap().is_none()),
+        _=wire.recv()=>panic!("A single declaration has no separate peer to check")
+    }
+    let selected = lib
+        .screen(s, Decision::Selected, &[id])
+        .await
+        .unwrap()
+        .value;
+    assert!(selected[0].publication.is_none());
+}

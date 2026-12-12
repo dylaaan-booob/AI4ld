@@ -104,6 +104,8 @@ pub enum Search {
     ///
     /// PMLR 会议文章与 arXiv 预印本有明确线索时，按需查证官方卷和同一次修订。
     /// conference.status 为 unresolved 时仍可独立收录，日后可能发生 UUID 冲突。
+    /// 预印本声明分别给出正式 DOI 和 PMID 时，按配对线索用 EFetch 核实正式记录自身的 DOI。
+    /// publication.status 为 unresolved 表示关系未决，保留各自独立成立的身份。
     Select(Batch),
     /// 排除候选，保留共享文献和补全
     Exclude(Batch),
@@ -481,7 +483,7 @@ impl Search {
                     "usage":"search exact <SESSION_ID> --provider europe-pmc --key <SOURCE:ID>... [--background]",
                     "scope":"按来源键精查，如 MED:31452104、PMC:PMC123、PPR:PPR97325。来源名转大写，记录号区分大小写，不限制期刊",
                     "execution":"公开 REST，无需凭据。默认同步，去重后按首次出现顺序逐项取 core，按来源和记录号核实",
-                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 的关联编号不作为直接身份，仅以原生版本列表确认兄弟键。异常响应不记空覆盖，可用 library refresh --europe-pmc 定向刷新"
+                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 的关联编号不作为直接身份，仅以原生版本列表确认兄弟键。明确的 Preprint of / in 声明支持跨阶段归属，相似推断仅作线索。异常响应不记空覆盖。library refresh --europe-pmc 刷新 core，--europe-pmc-reverse 按正式 PMID 反查预印本"
                 },{
                     "provider":"pmlr","kind":"exact","required":["article"],
                     "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",
