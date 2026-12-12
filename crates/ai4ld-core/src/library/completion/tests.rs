@@ -775,3 +775,45 @@ async fn a_native_preprint_identity_is_not_a_crossref_doi_target() {
     );
     assert!(lib.lookup("2301.01001").unwrap().is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn local_completion_failure_retains_the_prior_attempt_and_the_failed_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, ()) = tokio::join!(
+        lib.execute_completion(paper, Mode::Complete, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply
+                .send(Ok(response(404, b"Resource not found.")))
+                .unwrap();
+            let (_, reply) = wire.recv().await.unwrap();
+            Connection::open(&lib.path)
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER reject_revision BEFORE UPDATE ON papers
+                 BEGIN SELECT RAISE(ABORT,'rejected revision'); END;",
+                )
+                .unwrap();
+            reply.send(Ok(response(200, OA_EMPTY))).unwrap();
+        }
+    );
+    assert!(done.is_err());
+    let status = Library::in_app_dir(tmp.path())
+        .completion_history(paper, Default::default())
+        .unwrap()
+        .remove(0);
+    assert_eq!(status.state, State::Partial);
+    assert_eq!(status.attempts.len(), 1);
+    assert_eq!(status.attempts[0].target.provider, "crossref");
+    assert_eq!(status.current.unwrap().provider, "openalex");
+    assert!(
+        serde_json::to_value(status.execution_problem).unwrap()["local_failure"]
+            .as_str()
+            .unwrap()
+            .contains("rejected revision")
+    );
+    assert!(status.finished_at_ms.is_some());
+}

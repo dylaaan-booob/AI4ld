@@ -202,6 +202,8 @@ OpenAlex Exact 至少需要一个 Work ID 或 DOI。可同时使用两种标识�
 
 `completed` 包括查无结果。已取得可用结果但仍有局限时返回 `partial`，退出 0 并在 stderr 给出警告。全部失败或收到 Ctrl-C 后取消时，命令退出 1，stdout 为空，诊断提供 `search_id`。执行服务按页提交，取消保留已提交的结果。可在另一目录通过 `history` 和 `show` 核查 `running`、`failed`、`cancelled` 或其他已保存状态。读取失败结局本身可以成功。
 
+检索或补全接管后发生本地存储故障时，若仍能更新执行记录，`execution_problem.local_failure` 给出原因，进度以已提交结果为准。如果连执行记录也无法写入，恢复访问后只能按最后一次提交和执行器是否仍在判断，可能显示 `executor_lost`。
+
 ```sh
 ai4ld search results "$search_id" --offset 0 --limit 20
 ai4ld search results "$search_id" --first

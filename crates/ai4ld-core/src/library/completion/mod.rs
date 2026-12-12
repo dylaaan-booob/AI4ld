@@ -259,6 +259,18 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
 }
 
 impl Summary {
+    fn interrupted_state(&self) -> State {
+        if self
+            .attempts
+            .iter()
+            .any(|a| matches!(a.status, LookupStatus::Matched | LookupStatus::Empty))
+        {
+            State::Partial
+        } else {
+            State::Failed
+        }
+    }
+
     fn settle(&mut self) {
         self.finished_at_ms = Some(now());
         let good = self
@@ -381,15 +393,7 @@ impl Library {
             .map_err(|e| self.problem(e))?;
         let mut latest = self.read_completion(&tx, id)?;
         if latest.state == summary.state {
-            latest.state = if latest
-                .attempts
-                .iter()
-                .any(|a| matches!(a.status, LookupStatus::Matched | LookupStatus::Empty))
-            {
-                State::Partial
-            } else {
-                State::Failed
-            };
+            latest.state = latest.interrupted_state();
             latest.execution_problem = Some(if recorded {
                 let (delivery, cause) = handoff
                     .unwrap_or_else(|| (Delivery::Unconfirmed, "提交者已失联，未确认接管".into()));
@@ -552,14 +556,37 @@ impl Library {
         summary.state = State::Running;
         let initial = matches!(&summary.mode, Mode::Refresh(_))
             .then(|| plan(&paper).into_iter().map(|(t, _)| t).collect::<Vec<_>>());
-        let mut next = summary.next(&paper, None);
+        let next = summary.next(&paper, None);
         if next.is_none() {
             summary.settle();
         }
-        summary.current = next.clone();
+        summary.current = next;
         self.save_completion(&tx, &summary)?;
         tx.commit().map_err(|e| self.problem(e))?;
         accepted();
+        let result = self
+            .complete_targets(&mut db, summary, initial, client, wait)
+            .await;
+        if let Err(error) = &result {
+            let mut saved = self.read_completion(&db, id)?;
+            saved.state = saved.interrupted_state();
+            saved.execution_problem = Some(ExecutionProblem::local(error));
+            saved.finished_at_ms = Some(now());
+            self.save_completion(&db, &saved)?;
+        }
+        result
+    }
+
+    async fn complete_targets(
+        &self,
+        db: &mut Connection,
+        mut summary: Summary,
+        initial: Option<Vec<Target>>,
+        client: &Coordinator,
+        wait: Wait,
+    ) -> Result<Summary> {
+        let paper_id = summary.paper_id;
+        let mut next = summary.current.clone();
         while let Some(target) = next {
             let mut records = vec![];
             let mut repeated = vec![];
