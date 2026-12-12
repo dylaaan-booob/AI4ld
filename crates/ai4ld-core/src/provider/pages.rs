@@ -49,7 +49,12 @@ pub struct Relation {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 pub enum RelationEvidence {
-    Pubmed { seed: String, pmid: Option<String> },
+    Pubmed {
+        seed: String,
+        pmid: Option<String>,
+    },
+    #[serde(rename = "europe_pmc")]
+    EuropePmc(super::europe_pmc::Citation),
     OpenAlex(super::openalex::Endpoints),
     OpenCitations(super::opencitations::Citation),
 }

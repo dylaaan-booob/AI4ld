@@ -50,7 +50,10 @@ impl Scope {
             };
         }
         // Local courtesy limit for public EBI REST queries.
-        if matches!(request, Request::EuropePmcExact { .. }) {
+        if matches!(
+            request,
+            Request::EuropePmcExact { .. } | Request::EuropePmcRelations { .. }
+        ) {
             return Self {
                 service: "europe-pmc-service",
                 pool: "europe-pmc".into(),

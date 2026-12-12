@@ -336,6 +336,19 @@ ai4ld search candidate "$first"
 
 首次收录或后续选入、检索带来新增适用目标时，文献变更和补全责任同时保存。选入回执中的 `completion_id` 和 `delivery` 表示本次补全和交付情况，无新增责任时为空。若同批晋升归并前后分别产生了补全责任，后续交付列在同一回执的 `additional_deliveries` 中。接管成功后即可取得文献 UUID，无需等补全结束。交付受阻或无法确认时保留已收录结果并给出警告。检索概要的 `first_delivery_problem` 给出首项交付问题的补全 ID。用 `completion history "$paper_id"` 查看各次结局，必要时用 `library complete "$paper_id"` 接续。单纯重选和其他联网操作不会重放遗留任务。整体删除调查会停止后续筛选和在途查证，已经提交的文献、笔记和补全继续保留。
 
+### 用 Europe PMC 查证引用端点
+
+```sh
+ai4ld search citation "$session_id" --provider europe-pmc --pmid 31452104 --direction references --limit 2
+ai4ld search citation "$session_id" --provider europe-pmc --key MED:31452104 --direction citations --background
+ai4ld search relations "$search_id" --offset 0 --limit 10
+ai4ld search results "$search_id"
+```
+
+用一个来源键或对应 MED 的 PMID 查参考文献（`references`）或施引文献（`citations`）。公开 REST 无需凭据，不限期刊，与 Europe PMC Exact 和补全共享访问节奏。默认同步取完。检索的 `--limit` 按上游关系顺序截取，重复、未匹配和缺少标识的行都占名额。整轮保持相同页长，`retrieved` 包括末页超额行，`included` 和 `relations` 只算截取范围。读取时的 `--limit` 只控制展示。
+
+`search relations` 先保存原始行 `raw`、种子、方向及位置。`page_number` 是从 1 开始的请求页码，`page` 和页内 `index` 从 0 开始。核对响应种子、方向、页码、页长或总量失败时保留前页。优先按合格来源键核实 core，缺键或 `match=N` 时可按 DOI 查证。每条关系的 `verification_results` 列出查得的文献结果 ID，结果的 `relation` 指回原位置。只有唯一确认的端点才有 `result_id`。查证失败或 DOI 归属有争议时计入 `unresolved_relations`，可独立核实的记录仍可筛选，不分配争议 DOI。一条原始关系可以对应多条有效结果，核验不占关系限量。引用本身不建库，也不递归检索。
+
 ### 用 OpenCitations 追踪引用两端
 
 每次用 DOI、PMID 或 OMID 指定一项种子，支持 `--background`，不应用关注来源。OMID 使用 `br/` 加数字，保留前导零。`references` 检查种子是否位于 `citing` 端，列出种子引用的文献。`citations` 检查种子是否位于 `cited` 端，列出引用种子的文献。

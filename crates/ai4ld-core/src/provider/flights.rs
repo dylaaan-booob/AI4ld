@@ -23,6 +23,7 @@ fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
         Request::RxivInterval(..)
         | Request::OpenAlexReferences(_)
         | Request::OpenCitations(..)
+        | Request::EuropePmcRelations { .. }
         | Request::Pubmed(
             super::pubmed::Utility::Link { .. }
             | super::pubmed::Utility::Search { .. }

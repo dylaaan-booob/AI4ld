@@ -1204,3 +1204,418 @@ async fn a_matching_efetch_doi_without_a_publication_role_cannot_join_two_prepri
     assert!(lib.lookup("pmid:123").unwrap().is_none());
     assert_eq!(lib.candidate(b).unwrap().decision, Decision::Pending);
 }
+
+fn citation(
+    seed: pages::TargetKey,
+    direction: opencitations::Direction,
+    limit: Option<u64>,
+) -> Query {
+    Query::EuropePmcCitation {
+        seed,
+        direction,
+        limit,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn citations_retain_unmatched_and_missing_endpoints_without_creating_candidates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let query = citation(
+        pages::TargetKey::Pmid("31452104".into()),
+        opencitations::Direction::References,
+        Some(2),
+    );
+    let raw = json!({"source":"MED","id":"11","match":"N","title":"Unmatched","citedOrder":1});
+    let data = json!({"request":{"source":"MED","id":"31452104","offSet":1,"pageSize":2},"hitCount":3,
+        "referenceList":{"reference":[raw,{"title":"Unknown","citedOrder":2}]}});
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            let (request, reply) = wire.recv().await.unwrap();
+            assert_eq!(
+                request.url().path(),
+                "/europepmc/webservices/rest/MED/31452104/references"
+            );
+            let params = request.url().query_pairs().collect::<HashMap<_, _>>();
+            assert_eq!(
+                (
+                    params["page"].as_ref(),
+                    params["pageSize"].as_ref(),
+                    params["format"].as_ref()
+                ),
+                ("1", "2", "json")
+            );
+            reply
+                .send(Ok(response(200, data.to_string().as_bytes())))
+                .unwrap();
+            drop(wire);
+        }
+    );
+    let s = done.unwrap();
+    assert_eq!(s.state, State::Partial);
+    assert_eq!(
+        (s.retrieved, s.relations, s.unresolved_relations, s.valid),
+        (2, 2, 2, 0)
+    );
+    assert!(s.limited);
+    assert_eq!(lib.search(id).unwrap().groups[0].total, Some(3));
+    let rows = serde_json::to_value(lib.search_relations(id, Page::default()).unwrap()).unwrap();
+    assert_eq!(rows[0]["raw"], raw);
+    assert_eq!(rows[0]["seed"], "MED:31452104");
+    assert_eq!(rows[0]["direction"], "outgoing");
+    assert_eq!(rows[1]["problem"], "missing_endpoint");
+    assert!(lib.candidates(session, Page::default()).unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn citations_keep_the_native_page_size_and_previous_facts_on_bad_continuations() {
+    for (patch, problem) in [
+        (json!({}), None),
+        (json!({"hitCount":104}), Some(pages::Problem::TotalChanged)),
+        (
+            json!({"request":{"source":"MED","id":"2","offSet":1,"pageSize":100}}),
+            Some(pages::Problem::UnexpectedSeed),
+        ),
+        (
+            json!({"request":{"source":"MED","id":"1","offSet":0,"pageSize":100}}),
+            Some(pages::Problem::InvalidResponse),
+        ),
+        (
+            json!({"request":{"source":"MED","id":"1","offSet":1,"pageSize":1}}),
+            Some(pages::Problem::InvalidResponse),
+        ),
+        (
+            json!({"citationList":null,"referenceList":{"reference":[{}]}}),
+            Some(pages::Problem::InvalidResponse),
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (client, mut wire) = controlled(tmp.path());
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let id = Uuid::new_v4();
+        let query = citation(
+            pages::TargetKey::EuropePmc("med:1".into()),
+            opencitations::Direction::Citations,
+            Some(101),
+        );
+        let (done, ()) = tokio::join!(
+            lib.execute_search(session, id, query, &client, Wait::default()),
+            async {
+                for (page, count) in [(1, 100), (2, 3)] {
+                    let (request, reply) =
+                        tokio::time::timeout(std::time::Duration::from_secs(3), wire.recv())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    assert_eq!(
+                        request.url().path(),
+                        "/europepmc/webservices/rest/MED/1/citations"
+                    );
+                    let params = request.url().query_pairs().collect::<HashMap<_, _>>();
+                    assert_eq!(params["page"], page.to_string());
+                    assert_eq!(params["pageSize"], "100");
+                    let mut data = json!({"request":{"source":"MED","id":"1","offSet":page-1,"pageSize":100},"hitCount":103,
+                    "citationList":{"citation":vec![json!({"title":"Missing"});count]}});
+                    if page == 2 {
+                        assert_eq!(lib.search_status(id).unwrap().relations, 100);
+                        for (k, v) in patch.as_object().unwrap() {
+                            data[k] = v.clone();
+                        }
+                    }
+                    reply
+                        .send(Ok(response(200, data.to_string().as_bytes())))
+                        .unwrap();
+                }
+            }
+        );
+        let s = done.unwrap();
+        let history = lib.search(id).unwrap();
+        if let Some(p) = problem {
+            assert!(history.groups[0].problems.contains(&p));
+            assert_eq!(s.relations, 100);
+            assert!(!s.limited);
+        } else {
+            assert_eq!(
+                (s.retrieved, s.relations, s.included),
+                (103, 101, Some(101))
+            );
+            assert!(s.limited);
+            let item = lib
+                .search_relations(
+                    id,
+                    Page {
+                        offset: 100,
+                        limit: 1,
+                    },
+                )
+                .unwrap()
+                .remove(0);
+            assert_eq!(
+                (item.page, item.index, item.direction.as_str()),
+                (1, 0, "incoming")
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn citations_replay_repeated_endpoints_in_native_order_after_a_shuffled_batch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let query = citation(
+        pages::TargetKey::EuropePmc("MED:1".into()),
+        opencitations::Direction::Citations,
+        Some(4),
+    );
+    let a = json!({"source":"MED","id":"12","doi":"10.1234/X"});
+    let b = json!({"source":"PPR","id":"PPR3"});
+    let data = json!({"request":{"source":"MED","id":"1","offSet":0,"pageSize":4},"hitCount":4,
+        "citationList":{"citation":[a,b,a,{"source":"MED","id":"42"}]}});
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply
+                .send(Ok(response(200, data.to_string().as_bytes())))
+                .unwrap();
+            let (request, reply) =
+                tokio::time::timeout(std::time::Duration::from_secs(3), wire.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            let params = request.url().query_pairs().collect::<HashMap<_, _>>();
+            assert_eq!(
+                params["query"],
+                "(SRC:MED AND EXT_ID:12) OR (SRC:PPR AND EXT_ID:PPR3) OR (SRC:MED AND EXT_ID:42)"
+            );
+            assert_eq!(lib.search_status(id).unwrap().unresolved_relations, 4);
+            let core = json!({"hitCount":2,"resultList":{"result":[
+                {"source":"PPR","id":"PPR3","title":"B"},
+                {"source":"MED","id":"12","title":"A"}
+            ]}});
+            reply
+                .send(Ok(response(200, core.to_string().as_bytes())))
+                .unwrap();
+            drop(wire);
+        }
+    );
+    let s = done.unwrap();
+    assert_eq!(
+        (
+            s.relations,
+            s.unresolved_relations,
+            s.valid,
+            s.distinct_candidates
+        ),
+        (4, 1, 3, 2)
+    );
+    let facts = lib.search_relations(id, Page::default()).unwrap();
+    let results = lib.search_results(id, false, Page::default()).unwrap();
+    assert_eq!(
+        results
+            .iter()
+            .map(|r| r.title.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        ["A", "B", "A"]
+    );
+    for (r, f) in results.iter().zip(&facts) {
+        assert_eq!(f.result_id, Some(r.result_id));
+    }
+    assert!(facts[3].result_id.is_none());
+    assert_eq!(results[0].candidate_id, results[2].candidate_id);
+    assert!(lib.lookup("MED:12").unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn citations_keep_disputed_or_incomplete_doi_results_without_resolving_the_fact() {
+    for interrupted in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (client, mut wire) = controlled(tmp.path());
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let id = Uuid::new_v4();
+        let query = citation(
+            pages::TargetKey::Pmid("1".into()),
+            opencitations::Direction::References,
+            Some(1),
+        );
+        let raw = json!({"source":"MED","id":"33","match":"N","doi":"10.1234/X"});
+        let data = json!({"request":{"source":"MED","id":"1","offSet":1,"pageSize":1},"hitCount":2,
+            "referenceList":{"reference":[raw]}});
+        let ppr = json!({"source":"PPR","id":"PPR9","title":"Preprint","doi":"10.1234/x",
+            "commentCorrectionList":{"commentCorrection":[{"type":"Preprint of","doi":"10.1234/x","source":"MED","id":"12"}]}});
+        let med = json!({"source":"MED","id":"12","title":"Published","doi":"10.1234/X","journalTitle":"Journal",
+            "versionList":{"version":[{"source":"PPR","id":"PPR9","doi":"10.1234/x"}]}});
+        let (done, ()) = tokio::join!(
+            lib.execute_search(session, id, query, &client, Wait::default()),
+            async {
+                for (n, body) in [
+                    data,
+                    first(ppr),
+                    json!({"hitCount":2,"resultList":{"result":[med]}}),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let (request, reply) =
+                        tokio::time::timeout(std::time::Duration::from_secs(3), wire.recv())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    if n > 0 {
+                        let params = request.url().query_pairs().collect::<HashMap<_, _>>();
+                        assert_eq!(params["query"], "DOI:\"10.1234/x\"");
+                        assert_eq!(params["cursorMark"], if n == 1 { "*" } else { "next+==" });
+                        let s = lib.search_status(id).unwrap();
+                        assert_eq!(
+                            (s.relations, s.unresolved_relations, s.valid),
+                            (1, 1, n as u64 - 1)
+                        );
+                    }
+                    reply
+                        .send(Ok(response(
+                            if interrupted && n == 2 { 404 } else { 200 },
+                            body.to_string().as_bytes(),
+                        )))
+                        .unwrap();
+                }
+            }
+        );
+        let s = done.unwrap();
+        let count = if interrupted { 1 } else { 2 };
+        assert_eq!(s.state, State::Partial);
+        assert_eq!(
+            (
+                s.retrieved,
+                s.relations,
+                s.unresolved_relations,
+                s.valid,
+                s.distinct_candidates
+            ),
+            (1, 1, 1, count, count as i64)
+        );
+        let facts =
+            serde_json::to_value(lib.search_relations(id, Page::default()).unwrap()).unwrap();
+        assert_eq!(facts[0]["raw"], raw);
+        assert_eq!(
+            facts[0]["problem"],
+            if interrupted {
+                json!({"transport":{"http":404}})
+            } else {
+                json!("ambiguous_doi")
+            }
+        );
+        assert!(facts[0]["result_id"].is_null());
+        let results = lib.search_results(id, false, Page::default()).unwrap();
+        for (i, r) in results.iter().enumerate() {
+            assert_eq!(facts[0]["verification_results"][i], r.result_id.to_string());
+            assert!(r.doi.is_none());
+        }
+        let ids = results
+            .iter()
+            .map(|r| r.candidate_id.unwrap())
+            .collect::<Vec<_>>();
+        assert!(lib.lookup("PPR:PPR9").unwrap().is_none());
+        lib.screen(session, Decision::Selected, &ids).await.unwrap();
+        assert!(lib.lookup("10.1234/x").unwrap().is_none());
+        if !interrupted {
+            assert_ne!(
+                lib.get("MED:12").unwrap().paper_id,
+                lib.get("PPR:PPR9").unwrap().paper_id
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn citations_cancel_during_a_disputed_lookup_keeps_both_the_dispute_and_interruption() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let query = citation(
+        pages::TargetKey::Pmid("1".into()),
+        opencitations::Direction::References,
+        None,
+    );
+    let wait = Wait::default();
+    let cancel = wait.cancel.clone();
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query, &client, wait),
+        async {
+            for body in [
+                json!({"request":{"source":"MED","id":"1","offSet":1,"pageSize":100},"hitCount":1,
+                "referenceList":{"reference":[{"doi":"10.1234/x"}]}}),
+                json!({"hitCount":3,"nextCursorMark":"later","resultList":{"result":[
+                    {"source":"MED","id":"12","title":"A","doi":"10.1234/x"},
+                    {"source":"PPR","id":"PPR9","title":"B","doi":"10.1234/X"}
+                ]}}),
+            ] {
+                let (_, reply) = wire.recv().await.unwrap();
+                reply
+                    .send(Ok(response(200, body.to_string().as_bytes())))
+                    .unwrap();
+            }
+            let (_, mut late) = wire.recv().await.unwrap();
+            cancel.cancel();
+            late.closed().await;
+        }
+    );
+    let s = done.unwrap();
+    assert_eq!(s.state, State::Cancelled);
+    assert_eq!((s.valid, s.unresolved_relations), (2, 1));
+    let history = lib.search(id).unwrap();
+    assert!(
+        history.groups[0]
+            .problems
+            .contains(&pages::Problem::AmbiguousDoi)
+    );
+    assert!(
+        history.groups[0]
+            .problems
+            .contains(&pages::Problem::Transport(
+                crate::provider::Failure::Cancelled
+            ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn citations_require_the_expected_direction_even_for_an_empty_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let (client, mut wire) = controlled(tmp.path());
+    for (container, state) in [
+        (json!({"citationList":{"citation":[]}}), State::Completed),
+        (json!({"referenceList":{"reference":[]}}), State::Failed),
+    ] {
+        let query = citation(
+            pages::TargetKey::EuropePmc("PPR:PPR97325".into()),
+            opencitations::Direction::Citations,
+            Some(1),
+        );
+        let mut data = json!({"version":"6.9","hitCount":0,"request":{"id":"PPR97325","source":"PPR","offSet":0,"pageSize":1}});
+        data.as_object_mut()
+            .unwrap()
+            .extend(container.as_object().unwrap().clone());
+        let (done, ()) = tokio::join!(
+            lib.execute_search(session, Uuid::new_v4(), query, &client, Wait::default()),
+            async {
+                let (_, reply) = wire.recv().await.unwrap();
+                reply
+                    .send(Ok(response(200, data.to_string().as_bytes())))
+                    .unwrap();
+            }
+        );
+        assert_eq!(done.unwrap().state, state);
+    }
+}
