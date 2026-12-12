@@ -125,6 +125,7 @@ pub(crate) async fn fetch_sources(
         .unwrap_or_default()
         .as_millis() as u64;
     let mut report = SourceReport {
+        preference_warning: None,
         route: SourceRoute::Online,
         registry_release: None,
         status: SourceStatus::Failed,

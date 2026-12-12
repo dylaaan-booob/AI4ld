@@ -935,7 +935,7 @@ impl Search {
                 print_value(library.and_then(|_| ai4ld_core::run::cancel_search(search_id)))
             }
             Self::Wait { search_id } => {
-                print_value(library.and_then(|_| ai4ld_core::run::wait_search(search_id)))
+                print_result(library.and_then(|_| ai4ld_core::run::wait_search(search_id)))
             }
             Self::History { session_id, page } => {
                 print_value(library.and_then(|lib| lib.search_history(session_id, page.into())))

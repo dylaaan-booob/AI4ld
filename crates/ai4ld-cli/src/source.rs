@@ -77,13 +77,19 @@ impl Source {
     pub fn execute(self, directory: &Path) -> ExitCode {
         let library = resolve_directory(directory).and_then(|_| Library::local());
         match self {
-            Self::Registry(action) => print_value(library.and_then(|lib| {
+            Self::Registry(action) => print_result(library.and_then(|lib| {
                 let registry = lib.source_registry();
                 match action {
-                    Registry::Status => registry.status(),
+                    Registry::Status => registry.status().map(|value| ai4ld_core::Report {
+                        value,
+                        warnings: vec![],
+                    }),
                     Registry::Check => source_registry(RegistryAction::Check),
                     Registry::Update => source_registry(RegistryAction::Update),
-                    Registry::Remove => registry.remove(),
+                    Registry::Remove => registry.remove().map(|value| ai4ld_core::Report {
+                        value,
+                        warnings: vec![],
+                    }),
                 }
             })),
             Self::Lookup {

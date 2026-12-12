@@ -336,7 +336,12 @@ async fn handle(
                     .map_err(|_| source_error(ErrorKind::Runtime, "无法创建名录下载客户端"))?;
                 tokio::runtime::Handle::current().block_on(async {
                     match action {
-                        RegistryAction::Check => registry.check(&client, wait).await,
+                        RegistryAction::Check => {
+                            registry.check(&client, wait).await.map(|value| Report {
+                                value,
+                                warnings: vec![],
+                            })
+                        }
                         RegistryAction::Update => registry.update(&client, wait).await,
                     }
                 })
@@ -560,7 +565,7 @@ pub enum RegistryAction {
 }
 
 #[tokio::main(flavor = "current_thread")]
-pub async fn source_registry(action: RegistryAction) -> Result<RegistryStatus> {
+pub async fn source_registry(action: RegistryAction) -> Result<Report<RegistryStatus>> {
     let runtime = |e| {
         source_error(
             ErrorKind::Runtime,
@@ -609,8 +614,14 @@ pub async fn lookup_sources(lookup: SourceLookup) -> Result<Report<SourceResults
             .await
             .map_err(socket_error)??
     };
-    let value = lib.read_sources(receipt)?;
-    let mut warnings = vec![];
+    let mut value = lib.read_sources(receipt)?;
+    let mut warnings: Vec<_> = value
+        .report
+        .preference_warning
+        .take()
+        .into_iter()
+        .map(|e| *e)
+        .collect();
     if let Some(problem) = value.report.problems.first() {
         let error = source_error(ErrorKind::SearchFailed, "未能完整查证出版来源")
             .because(serde_json::to_string(problem).unwrap());
@@ -679,6 +690,7 @@ pub async fn search(session_id: Uuid, query: Query, background: bool) -> Result<
         e
     })?;
     let mut warnings = vec![];
+    warnings.extend(search_preference_warning(&value));
     if let Some(id) = value.first_delivery_problem {
         warnings.push(completion_error(
             id,
@@ -731,10 +743,16 @@ async fn wait_until_settled<T>(
     }
 }
 
+fn search_preference_warning(summary: &Summary) -> Option<Error> {
+    let mut warning = summary.preference_warning.as_deref()?.clone();
+    warning.search_id = Some(Box::new(summary.search_id));
+    Some(warning)
+}
+
 #[tokio::main(flavor = "current_thread")]
-pub async fn wait_search(id: Uuid) -> Result<Summary> {
+pub async fn wait_search(id: Uuid) -> Result<Report<Summary>> {
     let lib = Library::local()?;
-    wait_until_settled(
+    let value = wait_until_settled(
         || {
             let status = lib.search_status(id)?;
             Ok((status.state.clone(), status))
@@ -745,7 +763,11 @@ pub async fn wait_search(id: Uuid) -> Result<Summary> {
             "已中断本次等待，未请求取消检索",
         ),
     )
-    .await
+    .await?;
+    Ok(Report {
+        warnings: search_preference_warning(&value).into_iter().collect(),
+        value,
+    })
 }
 
 async fn request_cancellation(state: SearchState, request: Request) -> io::Result<bool> {
@@ -783,14 +805,24 @@ pub async fn complete(
     paper: Uuid,
     mode: completion::Mode,
     wait: bool,
-) -> Result<completion::Summary> {
+) -> Result<Report<completion::Summary>> {
     let pending = Library::local()?.record_completion(paper, mode)?;
     let summary = deliver_completion(pending).await?;
     if wait {
         await_completion(summary.completion_id).await
     } else {
-        Ok(summary)
+        Ok(completion_report(summary))
     }
+}
+
+fn completion_report(value: completion::Summary) -> Report<completion::Summary> {
+    let mut warnings = vec![];
+    if let Some(error) = value.preference_warning.as_deref() {
+        let mut warning = error.clone();
+        warning.completion_id = Some(Box::new(value.completion_id));
+        warnings.push(warning);
+    }
+    Report { value, warnings }
 }
 
 pub async fn deliver_completion(pending: completion::Pending) -> Result<completion::Summary> {
@@ -843,11 +875,11 @@ fn completion_error(id: Uuid, kind: ErrorKind, message: &str) -> Error {
 }
 
 #[tokio::main(flavor = "current_thread")]
-pub async fn wait_completion(id: Uuid) -> Result<completion::Summary> {
+pub async fn wait_completion(id: Uuid) -> Result<Report<completion::Summary>> {
     await_completion(id).await
 }
 
-async fn await_completion(id: Uuid) -> Result<completion::Summary> {
+async fn await_completion(id: Uuid) -> Result<Report<completion::Summary>> {
     let lib = Library::local()?;
     wait_until_settled(
         || {
@@ -861,6 +893,7 @@ async fn await_completion(id: Uuid) -> Result<completion::Summary> {
         ),
     )
     .await
+    .map(completion_report)
 }
 
 #[derive(Serialize)]

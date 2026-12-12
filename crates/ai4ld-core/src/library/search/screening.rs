@@ -246,7 +246,7 @@ impl Library {
             }
             tx.commit().map_err(|e| self.problem(e))?;
             if let Err(error) = self.adopt_journal_numbers(numbers) {
-                warnings.push(error);
+                warnings.push(crate::library::sources::preference_warning(error));
             }
             if let Some(pending) = pending {
                 let id = pending.completion_id;
@@ -653,6 +653,7 @@ fn admit(
                     .filter(|p| ids.contains(&p.arxiv) || ids.contains(&p.article));
                 library::admit_checked(db, r, ids, target, checked.cloned())
             })? {
+                Admission::WithWarnings(_) => unreachable!("admission still in transaction"),
                 Admission::Created(p) => {
                     target = Some(p.paper_id);
                     outcome = Outcome::Created;

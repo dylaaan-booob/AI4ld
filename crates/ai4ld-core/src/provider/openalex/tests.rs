@@ -1072,3 +1072,75 @@ async fn verified_positions_compete_with_a_number_only_paper_after_the_session_i
     assert!(attribution.source_id.is_none());
     assert_eq!(attribution.candidate_ids, ["S7407053284", "S7407061930"]);
 }
+
+#[tokio::test]
+async fn exact_settles_the_committed_paper_even_if_journal_preferences_cannot_be_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    lib.admit(Publication {
+        title: Some("Prior"),
+        doi: Some("10.1234/a"),
+        ..Default::default()
+    })
+    .unwrap();
+    std::fs::write(tmp.path().join("config.toml"), "[broken").unwrap();
+    let id = Uuid::new_v4();
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, ()) = tokio::join!(
+        lib.execute_search(session, id, query(&["W1"], &[]), &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply.send(Ok(response(200, ARTICLE))).unwrap();
+        }
+    );
+    let reopened = Library::in_app_dir(tmp.path());
+    let saved = reopened.search_status(id).unwrap();
+    assert_eq!(
+        saved.state,
+        State::Completed,
+        "{:?}",
+        saved.execution_problem
+    );
+    assert!(saved.execution_problem.is_none());
+    assert_eq!(
+        saved.preference_warning.unwrap().kind,
+        crate::ErrorKind::Config
+    );
+    assert!(done.is_ok());
+    assert_eq!(
+        reopened.get("10.1234/a").unwrap().bibliography.issns.len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn direct_admission_preserves_the_paper_and_pending_completion_on_preference_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let (found, _) = search(&lib, session, query(&["W1"], &[]), &[(200, ARTICLE)]).await;
+    let rows = lib
+        .search_results(found.summary.search_id, false, Default::default())
+        .unwrap();
+    let evidence = lib
+        .search_result(rows[0].result_id)
+        .unwrap()
+        .evidence
+        .unwrap();
+    std::fs::write(tmp.path().join("config.toml"), "[broken").unwrap();
+    let (result, pending) = evidence
+        .with_publication(|record| lib.admit_with_completion(record))
+        .unwrap();
+    assert!(pending.is_some());
+    let saved = lib.get("10.1234/a").unwrap();
+    let Admission::WithWarnings(receipt) = result else {
+        panic!("missing warning")
+    };
+    assert_eq!(receipt.warnings[0].kind, crate::ErrorKind::Config);
+    let Admission::Created(paper) = receipt.value else {
+        panic!("missing admission")
+    };
+    assert_eq!(paper.paper_id, saved.paper_id);
+    assert_eq!(saved.title, "Article");
+}

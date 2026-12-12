@@ -166,6 +166,8 @@ ai4ld source registry remove
 
 下载由执行服务协调，Ctrl-C 可请求取消。清单或制品无效时报告 `invalid_registry`，格式不支持时报告 `unsupported_registry_format`，访问失败或取消时报告 `registry_access` 和原因。通过大小、摘要及数据库有效性检查后才整库替换。下载期间可继续读取旧版。并发变更或过期清单导致本次更新无法应用时报告 `registry_changed`，可用 `status` 复查。更新和移除均保留本机已核实的身份、出版事实和调查历史，不触发全库重查。
 
+替换名录前会检查关注配置。已有配置损坏时会保留旧版并报告错误。若成功安装后自动选号失败，命令仍返回安装结果并给出警告。修复配置后再次执行 `source registry update` 会重新核对缺号期刊，已是当前版时也会核对。
+
 ## 查找出版来源
 
 ```sh
@@ -201,6 +203,8 @@ ai4ld config sources unfollow --source-id S137773608
 也可从已收录的文献关注期刊。先用 `ai4ld library show "$paper_id"` 核对当前来源和号码。以 Nature 论文为例，可执行 `ai4ld config sources follow --paper "$paper_id" --issn 0028-0836`。每次在 `--paper` 与 `--source-id` 中选一个。`--paper` 接受 UUID 或任一已确认的直接标识，始终采用该文献当前书目已核实的期刊。晋升后即使传入预印本标识，也会核对正式版。来源未决或属于其他类型时无法据此关注。选号规则与按 ID 关注相同，收录本身不会新增关注。
 
 仅按 ID 关注的缺号期刊，在来源查找、安装或更新名录、收录或补充出版记录时，首次取得可靠且无歧义的 ISSN 或 eISSN 后会自动选用这些号码。按同一 Source ID 核对期刊身份，逐个排除有竞争来源的号码。仅凭同名、单独的 ISSN-L、未完成的来源查证或类型冲突的记录不会自动选号。名录更新只在本机核对缺号的关注期刊，不会联网重查文献库。
+
+按号查证还有结果未取得时，单独核实 Source ID 无法排除同号的竞争来源。应再次按该号码完成查证。若来源查找、检索、选入或补全已保存成果，之后自动选号失败，命令仍返回成果并给出警告。检索和补全概要的 `preference_warning` 保留首个选号问题，可用相应的 `wait` 或 `status` 命令复核。
 
 手动或自动选定号码后，新发现的同刊号码不会扩大范围。后续 OpenAlex、PubMed 和 Europe PMC 期刊检索使用更新后的默认范围，仍可用 `--issn` 临时替换或清空。已有调查记录保留提交时的条件、有效范围和结果。
 
@@ -333,6 +337,8 @@ ai4ld search group-pages "$search_id" --offset 0 --limit 10
 ai4ld search groups "$search_id" --offset 0 --limit 25
 ai4ld search groups "$search_id" --part 1
 ```
+
+当同一字段的分组键与主主题或期刊主来源过滤条件冲突时，`out_of_scope` 标明该分项无法核实。分项结果仍可查阅，不能据此合计 Work 总量或全局排名。
 
 Group 沿用 Count 的语料和全部[过滤条件](https://help.openalex.org/api/filtering/)，直接统计 OpenAlex Work，不取书目，不产生候选。每次 Group 在调查中保存一条历史。原始查询见 `query`，例如 `--sort` 记作 `group_sort`，提交时的生效范围见 `effective_scope`。
 

@@ -466,7 +466,7 @@ async fn a_later_direct_source_skips_new_probes_but_keeps_the_verified_number_re
 
 #[tokio::test(start_paused = true)]
 async fn source_completion_supplies_the_first_journal_numbers_to_subsequent_searches() {
-    for position in [false, true] {
+    for (position, broken) in [(false, false), (true, false), (false, true), (true, true)] {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("config.toml"),
@@ -474,6 +474,9 @@ async fn source_completion_supplies_the_first_journal_numbers_to_subsequent_sear
         )
         .unwrap();
         let lib = Library::in_app_dir(dir.path());
+        if broken {
+            std::fs::write(dir.path().join("config.toml"), "[broken").unwrap();
+        }
         let checked = if position {
             let work = br#"{"meta":{"count":1},"results":[{
         "id":"https://openalex.org/W1","title":"Article","doi":"https://doi.org/10.1234/a","type":"article",
@@ -499,6 +502,15 @@ async fn source_completion_supplies_the_first_journal_numbers_to_subsequent_sear
         };
         assert_eq!(checked.state, State::Completed, "{checked:?}");
         let reopened = Library::in_app_dir(dir.path());
+        let saved = reopened.completion_status(checked.completion_id).unwrap();
+        assert_eq!(saved.state, State::Completed);
+        assert!(saved.execution_problem.is_none());
+        if broken {
+            let report = serde_json::to_value(saved).unwrap();
+            assert_eq!(report["preference_warning"]["kind"], "config");
+            assert!(!report.to_string().contains("[broken"));
+            continue;
+        }
         let session = reopened.create_session(None).unwrap().session_id;
         let qid = Uuid::new_v4();
         let query =

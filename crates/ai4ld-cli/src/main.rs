@@ -313,10 +313,10 @@ fn main() -> ExitCode {
             };
             let library = core::library::Library::local();
             match command {
-                Library::Complete { paper_id, wait } => print_value(library.and_then(|_| {
+                Library::Complete { paper_id, wait } => print_result(library.and_then(|_| {
                     core::run::complete(paper_id, core::library::completion::Mode::Complete, wait)
                 })),
-                Library::Refresh(args) => print_value(library.and_then(|_| {
+                Library::Refresh(args) => print_result(library.and_then(|_| {
                     let RefreshArgs {
                         paper_id,
                         doi,
@@ -418,7 +418,7 @@ fn main() -> ExitCode {
                     print_value(lib.and_then(|lib| lib.completion_status(completion_id)))
                 }
                 Completion::Wait { completion_id } => {
-                    print_value(lib.and_then(|_| core::run::wait_completion(completion_id)))
+                    print_result(lib.and_then(|_| core::run::wait_completion(completion_id)))
                 }
             }
         }

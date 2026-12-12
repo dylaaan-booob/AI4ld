@@ -98,6 +98,8 @@ pub struct PaperSummary {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Admission {
+    /// A post-commit warning preserves the original admission and its UUID.
+    WithWarnings(Box<crate::Report<Admission>>),
     Created(Paper),
     Reused(Paper),
     Supplemented {
@@ -313,8 +315,7 @@ impl Library {
         let result = admit_record(&tx, record, record.identifiers(), Some(target))
             .map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;
-        self.adopt_admission(&result)?;
-        Ok(result)
+        Ok(self.adopt_admission(result))
     }
 
     pub fn admit(&self, record: Publication<'_>) -> Result<Admission> {
@@ -333,8 +334,7 @@ impl Library {
         let tx = self.initialize(&mut db)?;
         let result = admit_record(&tx, record, ids, None).map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;
-        self.adopt_admission(&result)?;
-        Ok(result)
+        Ok(self.adopt_admission(result))
     }
 
     fn writer(&self) -> Result<Connection> {

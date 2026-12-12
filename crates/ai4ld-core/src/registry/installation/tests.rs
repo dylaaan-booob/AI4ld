@@ -59,7 +59,7 @@ async fn install_then_update_again_only_fetches_the_manifest_for_an_intact_editi
     });
     let release = "2026-10-14".to_string();
     assert_eq!(
-        done.unwrap(),
+        done.unwrap().value,
         RegistryStatus::Installed {
             release: release.clone()
         }
@@ -77,7 +77,7 @@ async fn install_then_update_again_only_fetches_the_manifest_for_an_intact_editi
         assert_eq!(request.url().as_str(), format!("{CHANNEL}/manifest.json"));
         reply.send(Ok(response(200, &manifest))).unwrap();
     });
-    assert_eq!(done.unwrap(), RegistryStatus::Current { release });
+    assert_eq!(done.unwrap().value, RegistryStatus::Current { release });
 }
 
 fn edition(date: &str) -> (Vec<u8>, Vec<u8>) {
@@ -90,7 +90,11 @@ fn edition(date: &str) -> (Vec<u8>, Vec<u8>) {
     )
 }
 
-async fn install(app: &std::path::Path, manifest: &[u8], body: &[u8]) -> Result<RegistryStatus> {
+async fn install(
+    app: &std::path::Path,
+    manifest: &[u8],
+    body: &[u8],
+) -> Result<Report<RegistryStatus>> {
     let registry = Library::in_app_dir(app).source_registry();
     let (client, mut wire) = controlled(app);
     let mut replies = [manifest, body].into_iter();
@@ -259,7 +263,10 @@ async fn a_large_transfer_has_time_to_finish_when_one_subscriber_cancels() {
     );
     let error = cancelled.unwrap_err();
     assert!(error.cause.unwrap().contains("cancelled"));
-    assert!(matches!(other.unwrap(), RegistryStatus::Installed { .. }));
+    assert!(matches!(
+        other.unwrap().value,
+        RegistryStatus::Installed { .. }
+    ));
     assert!(wire.try_recv().is_err());
 }
 
@@ -404,7 +411,7 @@ async fn rebuilt_registry_update_preserves_the_installed_edition_until_verified(
     stop.store(true, std::sync::atomic::Ordering::Release);
     assert!(reading.join().unwrap() > 0);
     assert_eq!(
-        serde_json::to_value(updated.unwrap()).unwrap(),
+        serde_json::to_value(updated.unwrap().value).unwrap(),
         serde_json::json!({
             "state":"updated","previous":"2026-10-13","release":"2026-10-14"
         })
@@ -449,7 +456,7 @@ async fn concurrent_callers_share_one_download_and_observe_the_same_verified_edi
             }
         }
     );
-    let results = [first.unwrap(), second.unwrap()];
+    let results = [first.unwrap().value, second.unwrap().value];
     let release = "2026-10-14".to_owned();
     assert!(results.contains(&RegistryStatus::Current {
         release: release.clone()
@@ -486,4 +493,45 @@ async fn cancelling_an_accepted_local_search_does_not_record_new_evidence() {
     );
     assert!(lib.known_sources(&target).unwrap().is_empty());
     assert!(wire.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn corrupt_preferences_cannot_replace_the_installed_edition() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let registry = Library::in_app_dir(app).source_registry();
+    let (before, bytes) = edition("2026-10-13");
+    install(app, &before, &bytes).await.unwrap();
+    fs::write(app.join("config.toml"), "[broken").unwrap();
+    let (manifest, new) = edition("2026-10-14");
+    let failure = install(app, &manifest, &new).await.unwrap_err();
+    assert_eq!(failure.kind, ErrorKind::Config);
+    assert_eq!(
+        registry.status().unwrap(),
+        RegistryStatus::Installed {
+            release: "2026-10-13".into()
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_preference_write_failure_preserves_the_receipt_and_a_current_update_rechecks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let config = app.join("config.toml");
+    fs::write(
+        &config,
+        "[[sources.journals]]\nsource_id='S7407061930'\nname='ZFG'\nissn=[]\n",
+    )
+    .unwrap();
+    fs::create_dir(app.join("config.toml.lock")).unwrap();
+    let (manifest, bytes) = edition("2026-10-14");
+    let installed = install(app, &manifest, &bytes).await.unwrap();
+    assert!(matches!(installed.value, RegistryStatus::Installed { .. }));
+    assert_eq!(installed.warnings[0].kind, ErrorKind::Config);
+    fs::remove_dir(app.join("config.toml.lock")).unwrap();
+    let current = install(app, &manifest, &[]).await.unwrap();
+    assert!(matches!(current.value, RegistryStatus::Current { .. }));
+    assert!(current.warnings.is_empty());
+    assert_eq!(crate::Sources::read(&config).unwrap().issn, ["2198-4298"]);
 }

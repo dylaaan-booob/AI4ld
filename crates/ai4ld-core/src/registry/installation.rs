@@ -2,7 +2,7 @@
 use super::{Registry, RegistryManifest, RegistryMatches, RegistryQuery, invalid};
 use crate::ErrorKind;
 use crate::provider::{Coordinator, Failure, Request, Wait};
-use crate::{Error, Result, storage};
+use crate::{Error, Report, Result, storage};
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
 use std::{
@@ -115,10 +115,14 @@ impl SourceRegistry {
         Ok(manifest)
     }
 
-    fn compare(&self, manifest: &RegistryManifest) -> Result<RegistryStatus> {
+    fn compare(&self, manifest: &RegistryManifest, update: bool) -> Result<Report<RegistryStatus>> {
+        let mut warnings = vec![];
         let installed = self.read(|r| {
             if r.release == manifest.release {
                 Registry::verify(&self.path, manifest)?;
+                if update && let Err(e) = self.adopt(&r) {
+                    warnings.push(crate::library::sources::preference_warning(e));
+                }
             }
             Ok(r.release)
         })?;
@@ -133,26 +137,40 @@ impl SourceRegistry {
             ));
         }
         if installed.as_ref() == Some(&manifest.release) {
-            return Ok(RegistryStatus::Current {
-                release: manifest.release.clone(),
+            return Ok(Report {
+                value: RegistryStatus::Current {
+                    release: manifest.release.clone(),
+                },
+                warnings,
             });
         }
-        Ok(RegistryStatus::Available {
-            installed,
-            release: manifest.release.clone(),
-            bytes: manifest.bytes,
+        Ok(Report {
+            value: RegistryStatus::Available {
+                installed,
+                release: manifest.release.clone(),
+                bytes: manifest.bytes,
+            },
+            warnings,
         })
     }
 
     pub async fn check(&self, client: &Coordinator, wait: Wait) -> Result<RegistryStatus> {
-        self.compare(&self.manifest(client, wait).await?)
+        self.compare(&self.manifest(client, wait).await?, false)
+            .map(|r| r.value)
     }
 
-    pub async fn update(&self, client: &Coordinator, wait: Wait) -> Result<RegistryStatus> {
+    fn adopt(&self, registry: &Registry) -> Result<()> {
+        crate::library::Library::in_app_dir(self.path.parent().unwrap()).adopt_registry(registry)
+    }
+
+    pub async fn update(&self, client: &Coordinator, wait: Wait) -> Result<Report<RegistryStatus>> {
         let original = self.identity()?;
         let manifest = self.manifest(client, wait.clone()).await?;
-        let previous = match self.compare(&manifest) {
-            Ok(RegistryStatus::Available { installed, .. }) => installed,
+        let previous = match self.compare(&manifest, true) {
+            Ok(Report {
+                value: RegistryStatus::Available { installed, .. },
+                ..
+            }) => installed,
             Ok(current) => return Ok(current),
             Err(e) if e.kind == ErrorKind::InvalidRegistry => None,
             Err(e) => return Err(e),
@@ -182,7 +200,13 @@ impl SourceRegistry {
         if self.identity()? != original {
             // Another subscriber may have published this very download.
             drop(_lock);
-            if let Ok(current @ RegistryStatus::Current { .. }) = self.compare(&manifest) {
+            if let Ok(
+                current @ Report {
+                    value: RegistryStatus::Current { .. },
+                    ..
+                },
+            ) = self.compare(&manifest, true)
+            {
                 return Ok(current);
             }
             return Err(Error::new(
@@ -191,12 +215,23 @@ impl SourceRegistry {
                 &self.path,
             ));
         }
+        crate::Sources::read(&dir.join("config.toml"))?;
         file.persist(&self.path).map_err(|e| io(e.error))?;
-        crate::library::Library::in_app_dir(dir).adopt_registry(&Registry::open(&self.path)?)?;
+        // Once published, preference failures cannot undo or obscure the
+        // installed edition. A later update rechecks it even when current.
+        let warnings = Registry::open(&self.path)
+            .and_then(|r| self.adopt(&r))
+            .err()
+            .map(crate::library::sources::preference_warning)
+            .into_iter()
+            .collect();
         let release = manifest.release;
-        Ok(match previous {
-            Some(previous) => RegistryStatus::Updated { previous, release },
-            None => RegistryStatus::Installed { release },
+        Ok(Report {
+            value: match previous {
+                Some(previous) => RegistryStatus::Updated { previous, release },
+                None => RegistryStatus::Installed { release },
+            },
+            warnings,
         })
     }
 

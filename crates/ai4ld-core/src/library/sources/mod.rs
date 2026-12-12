@@ -86,6 +86,8 @@ pub enum SourceStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preference_warning: Option<Box<crate::Error>>,
     pub status: SourceStatus,
     pub route: SourceRoute,
     /// Also recorded on an online fallback after an exact local miss.
@@ -108,6 +110,16 @@ pub struct SourceResults {
     pub sources: Vec<SourceEvidence>,
 }
 
+// TOML diagnostics can quote the offending line. Only carry the operation
+// and resource to history and IPC when the preferences file is unreadable.
+pub(crate) fn preference_warning(mut error: crate::Error) -> crate::Error {
+    if error.kind == crate::ErrorKind::Config {
+        error.cause = None;
+    }
+    error.message = format!("未能自动选用期刊号码，{}", error.message);
+    error
+}
+
 impl SourceResults {
     pub(super) fn registry_error(error: crate::Error) -> Self {
         Self::registry_failure(match error.kind {
@@ -120,6 +132,7 @@ impl SourceResults {
     fn registry_failure(problem: Problem) -> Self {
         Self {
             report: SourceReport {
+                preference_warning: None,
                 status: SourceStatus::Failed,
                 route: SourceRoute::Registry,
                 registry_release: None,
@@ -197,6 +210,7 @@ impl SourceLookup {
             SourceStatus::Confirmed
         };
         let report = SourceReport {
+            preference_warning: None,
             status,
             route: SourceRoute::Registry,
             registry_release: Some(found.release.clone()),
@@ -268,6 +282,7 @@ impl SourceLookup {
                 let sources: Vec<_> = facts.into_iter().map(|(_, item)| item).collect();
                 return Ok(SourceResults {
                     report: SourceReport {
+                        preference_warning: None,
                         route: SourceRoute::Known,
                         status: SourceStatus::Ambiguous,
                         registry_release: release,
@@ -556,22 +571,31 @@ impl Library {
             .map(|(id, item)| (id, item.observation.observed_at))
             .collect();
         tx.commit().map_err(|e| self.problem(e))?;
-        self.adopt_lookup(&results)?;
+        results.report.preference_warning = self
+            .adopt_lookup(&results)
+            .err()
+            .map(preference_warning)
+            .map(Box::new);
         Ok(SourceReceipt {
             report: results.report,
             facts,
         })
     }
 
-    pub(super) fn adopt_admission(&self, result: &super::Admission) -> Result<()> {
+    pub(super) fn adopt_admission(&self, result: super::Admission) -> super::Admission {
         use super::Admission;
-        match result {
+        let paper = match &result {
             Admission::Created(paper)
             | Admission::Supplemented { paper, .. }
-            | Admission::Promoted { paper, .. } => {
-                self.adopt_journal_numbers(paper.bibliography.journal_numbers())
-            }
-            _ => Ok(()),
+            | Admission::Promoted { paper, .. } => paper,
+            _ => return result,
+        };
+        match self.adopt_journal_numbers(paper.bibliography.journal_numbers()) {
+            Ok(()) => result,
+            Err(error) => Admission::WithWarnings(Box::new(crate::Report {
+                value: result,
+                warnings: vec![preference_warning(error)],
+            })),
         }
     }
 

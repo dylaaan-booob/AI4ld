@@ -176,6 +176,8 @@ pub struct Summary {
     pub first_problem: Option<pages::Problem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_delivery_problem: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preference_warning: Option<Box<Error>>,
 }
 
 impl Summary {
@@ -401,6 +403,7 @@ impl Library {
             valid: 0,
             first_problem: None,
             first_delivery_problem: None,
+            preference_warning: None,
             matched_papers: 0,
             distinct_candidates: 0,
             confirmed: 0,
@@ -1456,6 +1459,7 @@ impl Execution<'_> {
             };
             saved.execution_problem = Some(ExecutionProblem::local(error));
             saved.first_delivery_problem = summary.first_delivery_problem;
+            saved.preference_warning = summary.preference_warning.clone();
             saved.finished_at_ms = Some(now());
             library.update_summary(&db, &saved)?;
         }
@@ -1497,6 +1501,7 @@ impl Execution<'_> {
             }
         };
         let mut handoffs = tokio::task::JoinSet::new();
+        let mut preference_warning = None;
         let mut deliver =
             |tx: rusqlite::Transaction<'_>, before: HashMap<Uuid, super::Paper>| -> Result<()> {
                 let mut pending = vec![];
@@ -1525,7 +1530,11 @@ impl Execution<'_> {
                         failure
                     });
                 }
-                library.adopt_journal_numbers(numbers)
+                if let Err(error) = library.adopt_journal_numbers(numbers) {
+                    preference_warning
+                        .get_or_insert_with(|| Box::new(super::sources::preference_warning(error)));
+                }
+                Ok(())
             };
         let mut revisions =
             matches!(exact, Plan::RxivInterval(_)).then(interval::Revisions::default);
@@ -1585,6 +1594,7 @@ impl Execution<'_> {
                 .map_err(|e| library.problem(e))?;
             deliver(tx, before)?;
         }
+        summary.preference_warning = preference_warning;
         while let Some(done) = handoffs.join_next().await {
             if let Some(id) = done.map_err(|e| library.problem(e))? {
                 summary.first_delivery_problem.get_or_insert(id);

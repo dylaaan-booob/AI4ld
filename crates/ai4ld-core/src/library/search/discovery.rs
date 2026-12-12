@@ -110,7 +110,12 @@ impl Library {
         summary.source_lookup = Some(report);
         self.update_summary(&tx, summary)?;
         tx.commit().map_err(|e| self.problem(e))?;
-        self.adopt_lookup(&result)
+        if let Err(error) = self.adopt_lookup(&result) {
+            summary.preference_warning =
+                Some(Box::new(crate::library::sources::preference_warning(error)));
+            self.update_summary(db, summary)?;
+        }
+        Ok(())
     }
 }
 

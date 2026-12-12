@@ -261,6 +261,8 @@ pub struct Summary {
     pub delivery: Delivery,
     pub delivery_cause: Option<String>,
     pub execution_problem: Option<ExecutionProblem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preference_warning: Option<Box<Error>>,
     pub current: Option<Target>,
     pub recorded_at_ms: u64,
     pub finished_at_ms: Option<u64>,
@@ -770,8 +772,7 @@ impl Library {
             _ => None,
         };
         tx.commit().map_err(|e| self.problem(e))?;
-        self.adopt_admission(&result)?;
-        Ok((result, pending))
+        Ok((self.adopt_admission(result), pending))
     }
 
     /// Call inside the writer transaction with the Paper at both boundaries.
@@ -830,6 +831,7 @@ impl Library {
             delivery: Delivery::Recorded,
             delivery_cause: None,
             execution_problem: None,
+            preference_warning: None,
             current: None,
             state: State::Recorded,
             attempts: vec![],
@@ -957,7 +959,8 @@ impl Library {
                     .last()
                     .and_then(|a| a.source_lookup.as_ref())
                 {
-                    self.adopt_lookup(result)?;
+                    let update = self.adopt_lookup(result);
+                    self.note_preference_failure(db, &mut summary, update)?;
                 }
                 continue;
             }
@@ -1189,6 +1192,9 @@ impl Library {
                     let result = medical::apply(&tx, &paper, &record, &current)
                         .map_err(|e| self.problem(e))?;
                     match result {
+                        super::Admission::WithWarnings(_) => {
+                            unreachable!("admission still in transaction")
+                        }
                         super::Admission::Conflict(conflict) => {
                             attempt.reject(Problem::Conflict(conflict));
                         }
@@ -1290,9 +1296,24 @@ impl Library {
             summary.attempts.push(attempt);
             next = self.advance(&tx, &mut summary, initial.as_deref(), &wait)?;
             tx.commit().map_err(|e| self.problem(e))?;
-            self.adopt_journal_numbers(numbers)?;
+            self.note_preference_failure(db, &mut summary, self.adopt_journal_numbers(numbers))?;
         }
         Ok(summary)
+    }
+
+    fn note_preference_failure(
+        &self,
+        db: &Connection,
+        summary: &mut Summary,
+        update: Result<()>,
+    ) -> Result<()> {
+        if let Err(error) = update
+            && summary.preference_warning.is_none()
+        {
+            summary.preference_warning = Some(Box::new(super::sources::preference_warning(error)));
+            self.save_completion(db, summary)?;
+        }
+        Ok(())
     }
 
     fn advance(

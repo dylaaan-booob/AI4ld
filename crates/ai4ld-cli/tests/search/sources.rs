@@ -2009,3 +2009,97 @@ fn following_after_id_lookup_reports_registry_competitors_even_after_removal() {
     s.json(".", &["source", "registry", "remove"]);
     assert_eq!(s.json(PROJECT, SHOW), selected);
 }
+
+#[test]
+fn local_source_receipt_survives_broken_preferences_with_a_warning() {
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    ai4ld_core::provider::registry_sample(&app, None);
+    std::fs::write(app.join("config.toml"), "[broken\n").unwrap();
+    let output = s.expect_exit(".", &["source", "lookup", "--source-id", "S7407053284"], 0);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(report["status"], "confirmed");
+    assert_eq!(report["sources"][0]["id"], "S7407053284");
+    assert_eq!(diagnostic["level"], "warning");
+    assert_eq!(diagnostic["code"], "config_error");
+    assert_eq!(
+        s.json(PROJECT, &["source", "known", "--source-id", "S7407053284"])[0]["name"],
+        "ZGD"
+    );
+}
+
+#[test]
+fn a_recorded_source_lookup_keeps_its_warning_across_ipc_and_reopen() {
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    ai4ld_core::provider::registry_sample(&app, None);
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    std::fs::write(app.join("config.toml"), "[broken\n").unwrap();
+    let output = s.cli(
+        ".",
+        &[
+            "source",
+            "lookup",
+            "--source-id",
+            "S7407053284",
+            "--session",
+            id,
+        ],
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(report["state"], "completed");
+    assert_eq!(diagnostic["level"], "warning");
+    assert_eq!(diagnostic["code"], "config_error");
+    let search = report["search_id"].as_str().unwrap();
+    let saved = s.json(PROJECT, &["search", "show", search]);
+    assert_eq!(saved["preference_warning"]["kind"], "config");
+    let waited = s.cli(PROJECT, &["search", "wait", search]);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&waited.stderr).unwrap(),
+        diagnostic
+    );
+    assert!(!saved.to_string().contains("[broken"));
+    assert_eq!(
+        s.json(PROJECT, &["search", "sources", search])[0]["name"],
+        "ZGD"
+    );
+}
+
+#[test]
+fn completed_source_check_reports_preference_failure_without_losing_coverage() {
+    use ai4ld_core::library::{Library, Metadata, Observation, Publication, PublicationType};
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    ai4ld_core::provider::registry_sample(&app, None);
+    let lib = Library::in_app_dir(&app);
+    lib.admit(Publication {
+        title: Some("Article"),
+        wos: Some("WOS:1"),
+        source: Some(&Observation {
+            provider: "crossref".into(),
+            record_id: "10.1234/a".into(),
+            observed_at: 1,
+        }),
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Journal),
+            issns: &["2198-4298"],
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let id = lib.get("WOS:1").unwrap().paper_id.to_string();
+    std::fs::write(app.join("config.toml"), "[broken").unwrap();
+    let output = s.cli(".", &["library", "complete", &id, "--wait"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["state"], "completed");
+    assert_eq!(report["preference_warning"]["kind"], "config");
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(diagnostic["level"], "warning");
+    assert_eq!(diagnostic["code"], "config_error");
+    assert_eq!(diagnostic["completion_id"], report["completion_id"]);
+    assert_eq!(lib.get("WOS:1").unwrap().bibliography.coverage.len(), 1);
+}
