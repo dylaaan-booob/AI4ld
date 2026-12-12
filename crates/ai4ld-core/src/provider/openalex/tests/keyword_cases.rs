@@ -1560,3 +1560,50 @@ async fn group_cursor_unknown_does_not_mask_a_reversed_year() {
     assert_eq!(result.summary.first_problem, Some(Problem::NoProgress));
     assert_eq!(result.summary.state, State::Partial);
 }
+
+#[tokio::test]
+async fn journal_linking_number_alone_neither_matches_nor_enters_the_library_number_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let mut row = article(1);
+    for entry in ["/primary_location/source", "/locations/0/source"] {
+        let source = row.pointer_mut(entry).unwrap();
+        source["issn"] = Value::Null;
+        source["issn_l"] = json!("1476-4687");
+    }
+    let page = json!({"meta":{"count":1},"results":[row]});
+    let (result, _) = run(&lib, journal(), vec![page.clone()], false).await;
+    assert_eq!(result.summary.valid, 0);
+    lib.admit(Publication {
+        doi: Some("10.1234/a"),
+        title: Some("Original"),
+        ..Default::default()
+    })
+    .unwrap();
+    let session = lib.create_session(None).unwrap().session_id;
+    search(
+        &lib,
+        session,
+        query(&["W1"], &[]),
+        &[(200, &serde_json::to_vec(&page).unwrap())],
+    )
+    .await;
+    let paper = lib.get("10.1234/a").unwrap();
+    assert_eq!(
+        paper.bibliography.publication_sources[0].value.issns[0].role,
+        IssnRole::Linking
+    );
+    assert!(paper.bibliography.issns.is_empty());
+    assert!(
+        lib.source_scopes(&paper).unwrap()[0]
+            .observed_issn
+            .is_empty()
+    );
+    assert!(
+        lib.known_sources(&crate::library::sources::SourceTarget::Issn(
+            "1476-4687".into()
+        ))
+        .unwrap()
+        .is_empty()
+    );
+}

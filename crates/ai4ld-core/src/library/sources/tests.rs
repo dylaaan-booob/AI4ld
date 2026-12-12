@@ -1,7 +1,7 @@
 use super::*;
 use crate::provider::{Wait, fixture::*};
 
-const NATURE: &str = r#"{"id":"https://openalex.org/S137773608","display_name":"Nature","type":"journal","issn_l":"0028-0836","issn":["0028-0836","1476-4687"],"host_organization_name":"Nature Portfolio","alternate_titles":[],"ids":{"openalex":"https://openalex.org/S137773608","issn_l":"0028-0836","issn":["0028-0836","1476-4687"]}}"#;
+const NATURE: &str = r#"{"id":"https://openalex.org/S137773608","display_name":"Nature","type":"journal","issn_l":"0028-0836","issn":["0028-0836","1476-4687"],"host_organization":"https://openalex.org/P4310319908","host_organization_name":"Nature Portfolio","alternate_titles":[],"ids":{"openalex":"https://openalex.org/S137773608","issn_l":"0028-0836","issn":["0028-0836","1476-4687"]}}"#;
 
 #[tokio::test]
 async fn nature_by_id_is_a_durable_source_without_a_session_or_paper() {
@@ -346,5 +346,62 @@ async fn partial_issn_results_keep_valid_rows_without_confirming_the_whole_looku
             .source
             .id,
         "S7407061930"
+    );
+}
+
+#[tokio::test]
+async fn a_linking_number_is_evidence_by_id_but_not_an_issn_match() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let lookup = SourceLookup {
+        target: SourceTarget::Id("S1".into()),
+        limit: 25,
+    };
+    let (done, ()) = tokio::join!(
+        lib.lookup_sources(&lookup, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply.send(Ok(response(200,br#"{"id":"S1","type":"journal","display_name":"Example","issn_l":"2698-6752","issn":null}"#))).unwrap();
+        }
+    );
+    let results = done.unwrap();
+    assert_eq!(results.report.status, SourceStatus::Confirmed);
+    assert_eq!(
+        results.sources[0].source.issn_l.as_deref(),
+        Some("2698-6752")
+    );
+    assert!(results.sources[0].source.issns.is_empty());
+    assert!(
+        lib.known_sources(&SourceTarget::Issn("2698-6752".into()))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn an_institution_host_is_not_a_publisher() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let lookup = SourceLookup {
+        target: SourceTarget::Name("Repository".into()),
+        limit: 25,
+    };
+    let (done, ()) = tokio::join!(
+        lib.lookup_sources(&lookup, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply.send(Ok(response(200,br#"{"meta":{"count":2},"results":[
+           {"id":"S1","type":"repository","display_name":"Repository A","host_organization":"https://openalex.org/I1","host_organization_name":"University"},
+           {"id":"S2","type":"repository","display_name":"Repository B","host_organization":"https://openalex.org/P2","host_organization_name":"Press"}
+        ]}"#))).unwrap();
+        }
+    );
+    let results = done.unwrap();
+    assert_eq!(results.sources[0].source.publisher, None);
+    assert_eq!(
+        results.sources[1].source.publisher.as_deref(),
+        Some("Press")
     );
 }

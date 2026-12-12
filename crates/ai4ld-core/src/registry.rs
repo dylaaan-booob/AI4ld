@@ -48,7 +48,7 @@ fn invalid(path: &Path) -> Error {
     Error::new(ErrorKind::InvalidRegistry, "OpenAlex 来源名录无效", path)
 }
 
-fn name_key(raw: &str) -> String {
+pub(crate) fn name_key(raw: &str) -> String {
     caseless::default_case_fold_str(&raw.nfkc().collect::<String>())
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -202,7 +202,9 @@ impl Registry {
             || issns
                 .iter()
                 .any(|n| crate::library::normalize_issn(n).as_ref() != Some(n))
-            || issn_l.as_ref().is_some_and(|n| !issns.contains(n))
+            || issn_l
+                .as_ref()
+                .is_some_and(|n| crate::library::normalize_issn(n).as_ref() != Some(n))
         {
             return Err(invalid(&self.path));
         }

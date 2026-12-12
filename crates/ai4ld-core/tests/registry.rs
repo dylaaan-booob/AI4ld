@@ -136,7 +136,7 @@ fn unsupported_format_and_damaged_registry_never_masquerade_as_a_miss() {
 fn broken_source_relationships_do_not_establish_identity() {
     for change in [
         "UPDATE identifiers SET issn='2698-6751' WHERE issn='2698-6752'",
-        "UPDATE sources SET issn_l='0028-0836' WHERE id=7407053284",
+        "UPDATE sources SET issn_l='0028-0835' WHERE id=7407053284",
         "UPDATE sources SET type='' WHERE id=7407053284",
         "UPDATE sources SET title='' WHERE id=7407053284",
         "PRAGMA foreign_keys=OFF; UPDATE sources SET publisher_id=12 WHERE id=7407053284",
@@ -226,7 +226,7 @@ fn release_requires_matching_identity_digest_relationships_and_database_integrit
 #[test]
 fn manifest_and_sqlite_checks_alone_cannot_confirm_broken_linking_issns() {
     for change in [
-        "UPDATE sources SET issn_l='0028-0836' WHERE id=7407053284",
+        "UPDATE sources SET issn_l='0028-0835' WHERE id=7407053284",
         "UPDATE identifiers SET issn='2698-6751' WHERE issn='2698-6752';
          UPDATE sources SET issn_l='2698-6751' WHERE id=7407053284",
     ] {
@@ -243,4 +243,25 @@ fn manifest_and_sqlite_checks_alone_cannot_confirm_broken_linking_issns() {
             ai4ld_core::ErrorKind::InvalidRegistry
         );
     }
+}
+
+#[test]
+fn a_linking_issn_can_be_verified_without_becoming_a_search_number() {
+    let file = fixture();
+    let path = file.path();
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute("UPDATE sources SET issn_l='0028-0836' WHERE id=11", [])
+        .unwrap();
+    let registry = Registry::verify(path, &fixture_manifest(path)).unwrap();
+    let by_id = registry.lookup(RegistryQuery::Id("S11"), None).unwrap();
+    assert_eq!(by_id.sources[0].issn_l.as_deref(), Some("0028-0836"));
+    assert!(by_id.sources[0].issns.is_empty());
+    assert_eq!(
+        registry
+            .lookup(RegistryQuery::Issn("0028-0836"), None)
+            .unwrap()
+            .total,
+        0
+    );
 }

@@ -143,11 +143,7 @@ pub struct SharedIssn {
 }
 
 fn name_key(name: &str) -> SourceTarget {
-    use unicode_normalization::UnicodeNormalization;
-    let text = name.nfkc().collect::<String>();
-    SourceTarget::Name(caseless::default_case_fold_str(
-        &text.split_whitespace().collect::<Vec<_>>().join(" "),
-    ))
+    SourceTarget::Name(crate::registry::name_key(name))
 }
 
 impl SourceTarget {
@@ -312,8 +308,7 @@ pub(super) fn remember_position(
     for number in &venue.issns {
         if number.role == super::IssnRole::Linking {
             issn_l = Some(number.value.clone());
-        }
-        if !issns.contains(&number.value) {
+        } else if !issns.contains(&number.value) {
             issns.push(number.value.clone());
         }
     }

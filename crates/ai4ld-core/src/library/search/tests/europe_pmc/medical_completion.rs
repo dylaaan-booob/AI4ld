@@ -427,7 +427,6 @@ async fn separate_medical_declarations_require_one_article_to_confirm_the_whole_
             (404, b"Resource not found."),
             (200, OA_EMPTY),
             (200, OA_EMPTY),
-            (200, OA_EMPTY),
         ],
     )
     .await;
@@ -443,8 +442,9 @@ async fn separate_medical_declarations_require_one_article_to_confirm_the_whole_
             .filter(
                 |a| a.target.purpose == "source" && a.target.version == promoted.primary_identity
             )
-            .count(),
-        2
+            .map(|a| &a.target.key)
+            .collect::<Vec<_>>(),
+        [&crate::library::LookupTarget::Issn("1940-6029".into())]
     );
     assert!(
         promoted.preprints[0]

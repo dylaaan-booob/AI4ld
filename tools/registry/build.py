@@ -23,7 +23,7 @@ def fingerprint(path):
 
 
 def valid_issn(number):
-    if not re.fullmatch("[0-9]{4}-[0-9]{3}[0-9X]", number):
+    if number == "0000-0000" or not re.fullmatch("[0-9]{4}-[0-9]{3}[0-9X]", number):
         return False
     values = (10 if c == "X" else int(c) for c in number if c != "-")
     return sum(v * (8 - i) for i, v in enumerate(values)) % 11 == 0
@@ -40,8 +40,9 @@ def project_row(raw):
             return value.removeprefix("https://openalex.org/")
 
     def number(value):
-        compact = (clean(value) or "").upper().replace("-", "")
-        formatted = compact[:4] + "-" + compact[4:]
+        formatted = (clean(value) or "").upper()
+        if len(formatted) == 8:
+            formatted = formatted[:4] + "-" + formatted[4:]
         if valid_issn(formatted):
             return formatted
 
@@ -56,7 +57,7 @@ def project_row(raw):
     if not (sid and re.fullmatch("S[1-9][0-9]*", sid) and kind and title):
         raise ValueError(f"Source identity, type or title missing: {sid}")
     linking = number(raw.get("issn_l"))
-    numbers = {number(value) for value in values("issn")} | {linking}
+    numbers = {number(value) for value in values("issn")}
     return {
         "id": sid, "type": kind, "title": title, "issn_l": linking,
         "issns": sorted(numbers - {None}),
@@ -103,7 +104,7 @@ def index_sources(db, projection):
 
     def publisher(item):
         # Institutional hosts (I...) do not establish publication by that institution.
-        if re.fullmatch("P[0-9]+", item["host_id"] or ""):
+        if re.fullmatch("P[1-9][0-9]*", item["host_id"] or ""):
             return item["host_name"]
 
     names = sorted(set(filter(None, map(publisher, rows()))))
@@ -114,7 +115,7 @@ def index_sources(db, projection):
                 or not source["title"].strip() or not source["type"].strip()
                 or any(not name.strip() for name in source["aliases"])
                 or not all(map(valid_issn, source["issns"]))
-                or source["issn_l"] is not None and source["issn_l"] not in source["issns"]):
+                or source["issn_l"] is not None and not valid_issn(source["issn_l"])):
             raise ValueError(f"Invalid source or ISSN relationship: {source['id']}")
         sid = int(source["id"][1:])
         db.execute("INSERT INTO sources VALUES (?, ?, ?, ?, ?)",

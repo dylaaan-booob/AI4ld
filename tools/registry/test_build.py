@@ -27,9 +27,10 @@ class Rebuild(unittest.TestCase):
             with gzip.open(raw, "wt") as f:
                 for item in [
                     {"id": "https://openalex.org/S137773608", "type": "journal", "display_name": "Nature",
-                     "issn_l": "0028-0836", "issn": ["14764687", "0028-0835"], "host_organization": "https://openalex.org/P1",
+                     "issn_l": "0028-0836", "issn": ["14764687", "0028-0836"], "host_organization": "https://openalex.org/P1",
                      "host_organization_name": "Nature Portfolio", "alternate_titles": ["Example"], "abbreviated_title": "Nat."},
-                    {"id": "S100000117", "type": "journal", "display_name": "Progress in Psychobiology and Physiological Psychology"},
+                    {"id": "S100000117", "type": "journal", "display_name": "Progress in Psychobiology and Physiological Psychology",
+                     "issn_l": "2698-6752", "issn": ["0000-0000", "147-64687", "0028-0835", "1476--4687"]},
                 ]:
                     print(json.dumps(item), file=f)
             meta = {"record_count": 2, "content_length": raw.stat().st_size}
@@ -55,14 +56,23 @@ class Rebuild(unittest.TestCase):
             self.assertIn(b"part_0000.gz", subprocess.run(command, capture_output=True).stderr)
             self.assertFalse(projection.exists())
             raw.write_bytes(contents)
-            subprocess.run(command, check=True, stdout=subprocess.PIPE)
+            digest = subprocess.run(command, check=True, stdout=subprocess.PIPE)
+            review["inputs"]["sources.jsonl.gz"] = json.loads(digest.stdout)
+            (edition / "review.json").write_text(json.dumps(review))
             with gzip.open(projection) as f:
                 first, second = map(json.loads, f)
             self.assertEqual(first["issns"], [])
+            self.assertEqual(first["issn_l"], "2698-6752")
             self.assertEqual(second, {"id": "S137773608", "type": "journal", "title": "Nature",
                                       "issns": ["0028-0836", "1476-4687"], "issn_l": "0028-0836",
                                       "host_id": "P1", "host_name": "Nature Portfolio",
                                       "aliases": ["Example"], "abbreviation": "Nat."})
+
+            candidate = inputs / "candidate.sqlite"
+            result = subprocess.run([*command[:-2], "--candidate", candidate], check=True, stdout=subprocess.PIPE)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["review"]["relations"]["issn_l"], 2)
+            self.assertEqual(report["manifest"]["rows"]["identifiers"], 2)
 
     def test_bad_input_cannot_replace_a_previous_artifact(self):
         with tempfile.TemporaryDirectory() as tmp:

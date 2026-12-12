@@ -1232,14 +1232,16 @@ async fn pubmed_checks_work_pmid_against_own_doi_even_with_abstract_and_keeps_co
                 (200, body),
                 (200, NO_MED),
                 (200, OA_EMPTY),
-                (200, OA_EMPTY),
             ],
         )
         .await;
-        assert_eq!(requests.len(), if ok { 5 } else { 2 });
+        assert_eq!(requests.len(), if ok { 4 } else { 2 });
         if ok {
             assert_eq!(requests[3].path(), "/sources");
-            assert_eq!(requests[4].path(), "/sources");
+            assert_eq!(
+                requests[3].query(),
+                Some("filter=issn%3A1940-6029&per_page=100")
+            );
         }
         assert!(requests[1].path().ends_with("/efetch.fcgi"));
         assert_eq!(

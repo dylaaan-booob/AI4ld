@@ -96,19 +96,7 @@ impl Registry {
         if manifest.rows != actual {
             return Err(invalid(path).because("名录关系数量与版本清单不符"));
         }
-        // ISSN-L membership is a domain constraint beyond SQLite's source_id foreign key.
-        if db
-            .prepare(
-                "SELECT 1 FROM sources s WHERE s.issn_l IS NOT NULL AND NOT EXISTS
-             (SELECT 1 FROM identifiers i WHERE i.issn=s.issn_l AND i.source_id=s.id)",
-            )
-            .map_err(error)?
-            .exists([])
-            .map_err(error)?
-        {
-            return Err(invalid(path).because("ISSN-L 未关联到相应来源"));
-        }
-        let mut numbers = db.prepare("SELECT issn FROM identifiers").map_err(error)?;
+        let mut numbers = db.prepare("SELECT issn FROM identifiers UNION ALL SELECT issn_l FROM sources WHERE issn_l IS NOT NULL").map_err(error)?;
         for row in numbers
             .query_map([], |r| r.get::<_, String>(0))
             .map_err(error)?

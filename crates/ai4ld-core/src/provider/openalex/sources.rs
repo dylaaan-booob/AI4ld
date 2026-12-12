@@ -14,6 +14,7 @@ struct NativeSource {
     kind: String,
     issn: Option<Vec<String>>,
     issn_l: Option<String>,
+    host_organization: Option<String>,
     host_organization_name: Option<String>,
     alternate_titles: Option<Vec<String>>,
     abbreviated_title: Option<String>,
@@ -32,11 +33,7 @@ fn parse_source(
     let issn_l = native
         .issn_l
         .as_deref()
-        .map(|raw| {
-            normalize_issn(raw)
-                .filter(|n| issns.contains(n))
-                .ok_or(Problem::InvalidResponse)
-        })
+        .map(|raw| normalize_issn(raw).ok_or(Problem::InvalidResponse))
         .transpose()?;
     if native.display_name.trim().is_empty()
         || !matches!(
@@ -82,7 +79,18 @@ fn parse_source(
             kind: native.kind,
             issns,
             issn_l,
-            publisher: native.host_organization_name,
+            publisher: native.host_organization_name.filter(|_| {
+                native
+                    .host_organization
+                    .as_deref()
+                    .map(|id| id.strip_prefix("https://openalex.org/").unwrap_or(id))
+                    .and_then(|id| id.strip_prefix('P'))
+                    .is_some_and(|n| {
+                        !n.is_empty()
+                            && !n.starts_with('0')
+                            && n.bytes().all(|b| b.is_ascii_digit())
+                    })
+            }),
             aliases: native.alternate_titles.unwrap_or_default(),
             abbreviation: native.abbreviated_title,
         },

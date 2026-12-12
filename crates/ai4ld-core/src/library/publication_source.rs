@@ -32,7 +32,8 @@ impl super::Evidence {
         let roles = &mut self.discovery.issn_roles;
         let before = roles.len();
         SourceNumber::add(roles, raw, role);
-        if let Some(number) = roles.get(before)
+        if role != IssnRole::Linking
+            && let Some(number) = roles.get(before)
             && !self.issns.contains(&number.value)
         {
             self.issns.push(number.value.clone());
@@ -169,7 +170,7 @@ impl super::Bibliography {
                     .collect();
             }
             for number in &fact.value.issns {
-                if !numbers.contains(&number.value) {
+                if number.role != IssnRole::Linking && !numbers.contains(&number.value) {
                     numbers.push(number.value.clone());
                 }
             }
@@ -392,38 +393,39 @@ pub struct RecordScope {
 impl super::Library {
     pub fn source_scopes(&self, paper: &super::Paper) -> crate::Result<Vec<RecordScope>> {
         let preferences = crate::Sources::read(&self.path.with_file_name("config.toml"))?;
-        let scope =
-            |version: &super::Identifier, book: &super::Bibliography, ids: &[super::Identifier]| {
-                let source = book.source_key(ids);
-                let kind = book.publication_type.as_ref().map(|fact| fact.value);
-                let journal = preferences
-                    .journals
-                    .iter()
-                    .find(|j| kind == Some(PublicationType::Journal) && j.source_id == source);
-                let conference = kind == Some(PublicationType::Conference)
-                    && preferences.conference.iter().any(|id| id == source);
-                let mut observed_issn = vec![];
-                for fact in &book.publication_sources {
-                    for number in &fact.value.issns {
-                        if !observed_issn.contains(&number.value) {
-                            observed_issn.push(number.value.clone());
-                        }
+        let scope = |version: &super::Identifier,
+                     book: &super::Bibliography,
+                     ids: &[super::Identifier]| {
+            let source = book.source_key(ids);
+            let kind = book.publication_type.as_ref().map(|fact| fact.value);
+            let journal = preferences
+                .journals
+                .iter()
+                .find(|j| kind == Some(PublicationType::Journal) && j.source_id == source);
+            let conference = kind == Some(PublicationType::Conference)
+                && preferences.conference.iter().any(|id| id == source);
+            let mut observed_issn = vec![];
+            for fact in &book.publication_sources {
+                for number in &fact.value.issns {
+                    if number.role != IssnRole::Linking && !observed_issn.contains(&number.value) {
+                        observed_issn.push(number.value.clone());
                     }
                 }
-                RecordScope {
-                    version: version.clone(),
-                    source: source.to_owned(),
-                    followed: journal.is_some() || conference,
-                    default_issn: preferences
-                        .issn
-                        .iter()
-                        .filter(|n| observed_issn.contains(n))
-                        .cloned()
-                        .collect(),
-                    observed_issn,
-                    selected_issn: journal.map(|j| j.issn.clone()).unwrap_or_default(),
-                }
-            };
+            }
+            RecordScope {
+                version: version.clone(),
+                source: source.to_owned(),
+                followed: journal.is_some() || conference,
+                default_issn: preferences
+                    .issn
+                    .iter()
+                    .filter(|n| observed_issn.contains(n))
+                    .cloned()
+                    .collect(),
+                observed_issn,
+                selected_issn: journal.map(|j| j.issn.clone()).unwrap_or_default(),
+            }
+        };
         let current = paper
             .preprints
             .iter()

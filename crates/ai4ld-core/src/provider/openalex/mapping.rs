@@ -92,7 +92,7 @@ pub(super) fn position(value: &Value) -> PublicationPosition {
     };
     let source = &value["source"];
     let mut issns = vec![];
-    for s in array(&source["issn"]).chain([&source["issn_l"]]) {
+    for s in array(&source["issn"]) {
         if let Some(issn) = s.as_str().and_then(normalize_issn)
             && !issns.contains(&issn)
         {

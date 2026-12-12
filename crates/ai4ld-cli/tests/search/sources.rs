@@ -11,7 +11,7 @@ fn offline_source_lookup_reopens_history_and_excludes_late_responses() {
     let id = session["session_id"].as_str().unwrap();
     let app = s.path("Library/Application Support/AI4ld");
     let project = "Research/study/main";
-    let nature = json!({"id":"https://openalex.org/S137773608","display_name":"Nature","type":"journal","issn_l":"0028-0836","issn":["0028-0836","1476-4687"],"host_organization_name":"Nature Portfolio"});
+    let nature = json!({"id":"https://openalex.org/S137773608","display_name":"Nature","type":"journal","issn_l":"0028-0836","issn":["0028-0836","1476-4687"],"host_organization":"https://openalex.org/P4310319908","host_organization_name":"Nature Portfolio"});
     for target in [
         SourceTarget::Name("Nature".into()),
         SourceTarget::Id("S137773608".into()),
