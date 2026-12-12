@@ -1,4 +1,5 @@
 //! OpenAlex Works queries. A Work is a discovery clue, not a publication identity.
+pub(crate) mod cursor;
 pub(crate) mod mapping;
 use super::{Coordinator, Failure, Request, Wait, pages::*};
 use crate::library::{Identifier, LookupStatus, normalize_doi};
@@ -98,6 +99,7 @@ impl Exact {
         for (field, values) in [("ids.openalex", &self.works), ("doi", &self.dois)] {
             for (targets, single) in batches(field, values) {
                 let mut group = Group {
+                    limited: false,
                     provider: "openalex".into(),
                     problems: vec![],
                     observed_at: 0,
