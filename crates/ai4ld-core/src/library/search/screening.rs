@@ -50,6 +50,18 @@ pub struct DecisionRecord {
     pub paper_exists: bool,
 }
 
+pub type ScreeningResult = std::result::Result<Report<Vec<Receipt>>, Box<ScreeningFailure>>;
+
+#[derive(Debug, Serialize)]
+pub struct ScreeningFailure {
+    #[serde(flatten)]
+    pub error: Error,
+    pub session_id: Uuid,
+    pub failed_id: Option<Uuid>,
+    pub settled: Vec<Receipt>,
+    pub warnings: Vec<Error>,
+}
+
 fn handled_alias(
     db: &Connection,
     current: Uuid,
@@ -74,19 +86,47 @@ impl Library {
         session: Uuid,
         decision: Decision,
         requested: &[Uuid],
-    ) -> Result<Report<Vec<Receipt>>> {
+    ) -> ScreeningResult {
+        let mut report = Report {
+            value: vec![],
+            warnings: vec![],
+        };
+        let mut failed_id = None;
+        match self
+            .screen_batch(session, decision, requested, &mut report, &mut failed_id)
+            .await
+        {
+            Ok(()) => Ok(report),
+            Err(error) => Err(Box::new(ScreeningFailure {
+                error,
+                session_id: session,
+                failed_id,
+                settled: report.value,
+                warnings: report.warnings,
+            })),
+        }
+    }
+
+    async fn screen_batch(
+        &self,
+        session: Uuid,
+        decision: Decision,
+        requested: &[Uuid],
+        report: &mut Report<Vec<Receipt>>,
+        failed_id: &mut Option<Uuid>,
+    ) -> Result<()> {
         self.session(session)?;
         let mut db = self
             .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
             .ok_or_else(|| self.missing_session(session))?;
-        let mut warnings = vec![];
+        let Report { value, warnings } = report;
         let mut seen = HashSet::new();
-        let mut value: Vec<Receipt> = vec![];
         let mut handled: HashMap<Uuid, usize> = HashMap::new();
         for &id in requested {
             if !seen.insert(id) {
                 continue;
             }
+            *failed_id = Some(id);
             let needs_verification = decision == Decision::Selected
                 && db
                     .query_row(
@@ -233,7 +273,7 @@ impl Library {
                 value.push(receipt);
             }
         }
-        Ok(Report { value, warnings })
+        Ok(())
     }
 
     pub(super) async fn handoff(&self, pending: completion::Pending) -> Result<()> {

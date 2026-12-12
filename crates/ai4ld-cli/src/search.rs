@@ -102,11 +102,25 @@ pub struct Batch {
 
 impl Batch {
     fn execute(self, directory: &Path, decision: Decision) -> ExitCode {
-        print_result(
-            resolve_directory(directory).and_then(|_| {
-                ai4ld_core::run::screen(self.session_id, decision, &self.candidate_id)
-            }),
-        )
+        if let Err(error) = resolve_directory(directory) {
+            return crate::print_error(&error);
+        }
+        match ai4ld_core::run::screen(self.session_id, decision, &self.candidate_id) {
+            Ok(report) => print_result(Ok(report)),
+            Err(failure) => {
+                for warning in &failure.warnings {
+                    crate::diagnose("warning", warning);
+                }
+                let mut diagnostic = crate::diagnostic("error", &failure.error);
+                diagnostic["session_id"] = failure.session_id.to_string().into();
+                if let Some(id) = failure.failed_id {
+                    diagnostic["failed_id"] = id.to_string().into();
+                    diagnostic["settled"] = serde_json::json!(failure.settled);
+                }
+                eprintln!("{diagnostic}");
+                crate::failure_status(&failure.error.kind)
+            }
+        }
     }
 }
 

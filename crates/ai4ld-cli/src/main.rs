@@ -417,6 +417,10 @@ fn failure_status(kind: &core::ErrorKind) -> ExitCode {
 }
 
 fn diagnose(level: &str, error: &core::Error) {
+    eprintln!("{}", diagnostic(level, error));
+}
+
+fn diagnostic(level: &str, error: &core::Error) -> serde_json::Value {
     use core::ErrorKind::*;
     let code = match error.kind {
         ResearchDirRegistration => "research_dir_registration",
@@ -483,7 +487,7 @@ fn diagnose(level: &str, error: &core::Error) {
     if let Some(id) = &error.search_id {
         diagnostic["search_id"] = id.to_string().into();
     }
-    eprintln!("{diagnostic}");
+    diagnostic
 }
 
 #[cfg(test)]

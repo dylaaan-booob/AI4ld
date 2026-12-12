@@ -239,6 +239,8 @@ ai4ld search candidate "$first"
 - `insufficient_evidence` 表示证据不足，`verification_unavailable` 表示无法通过执行服务查证，`verification_failed` 携带具体查证问题。`conflict` 提供冲突原因和各标识当前的归属。`not_found` 表示本调查没有这个候选。失败项保留原决定，不影响其他成功项。
 - `excluded` 和 `pending` 表示排除或恢复待定。调查不存在时整条命令失败，退出 1。
 
+批量筛选遇到本地存储故障时，命令退出 1，stdout 为空。stderr 保留此前的交付警告，错误诊断含 `session_id`。若在逐项处理期间失败，`failed_id` 标明失败的请求 ID，`settled` 列出此前已结算的回执。
+
 首次收录或后续选入、检索带来新增适用目标时，文献变更和补全责任同时保存。选入回执中的 `completion_id` 和 `delivery` 表示本次补全和交付情况，无新增责任时为空。若同批晋升归并前后分别产生了补全责任，后续交付列在同一回执的 `additional_deliveries` 中。接管成功后即可取得文献 UUID，无需等补全结束。交付受阻或无法确认时保留已收录结果并给出警告。检索概要的 `first_delivery_problem` 给出首项交付问题的补全 ID。用 `completion history "$paper_id"` 查看各次结局，必要时用 `library complete "$paper_id"` 接续。单纯重选和其他联网操作不会重放遗留任务。整体删除调查会停止后续筛选和在途查证，已经提交的文献、笔记和补全继续保留。
 
 ### 沿 OpenAlex 引用链或相似性继续检索

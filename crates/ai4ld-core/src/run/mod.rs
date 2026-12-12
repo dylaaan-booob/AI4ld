@@ -350,8 +350,17 @@ pub async fn screen(
     session: uuid::Uuid,
     decision: crate::library::search::Decision,
     requested: &[uuid::Uuid],
-) -> Result<Report<Vec<crate::library::search::Receipt>>> {
-    crate::library::Library::local()?
+) -> crate::library::search::ScreeningResult {
+    crate::library::Library::local()
+        .map_err(|error| {
+            Box::new(crate::library::search::ScreeningFailure {
+                error,
+                session_id: session,
+                failed_id: None,
+                settled: vec![],
+                warnings: vec![],
+            })
+        })?
         .screen(session, decision, requested)
         .await
 }

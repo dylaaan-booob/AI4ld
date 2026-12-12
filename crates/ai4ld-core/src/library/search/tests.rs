@@ -1390,3 +1390,56 @@ async fn screening_reselect_after_deletion() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn a_later_store_failure_reports_settled_receipts_warnings_and_failed_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let rows = records(
+        &lib,
+        session,
+        query(),
+        br#"{"status":"ok","message-type":"work-list","message":{"items":[
+        {"DOI":"10.1234/a","title":["First"]},{"DOI":"10.1234/b","title":["Second"]}
+    ],"total-results":2}}"#,
+    )
+    .await;
+    let a = rows[0].candidate_id.unwrap();
+    let b = rows[1].candidate_id.unwrap();
+    Connection::open(&lib.path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_second BEFORE INSERT ON screening_decisions
+         WHEN EXISTS(SELECT 1 FROM screening_decisions)
+         BEGIN SELECT RAISE(ABORT,'second decision rejected'); END;",
+        )
+        .unwrap();
+    let err = lib
+        .screen(session, Decision::Selected, &[a, b])
+        .await
+        .err()
+        .unwrap();
+    let report = serde_json::to_value(err).unwrap();
+    assert_eq!(report["failed_id"], b.to_string());
+    assert_eq!(report["session_id"], session.to_string());
+    assert_eq!(
+        report["settled"][0]["paper_id"],
+        lib.get("10.1234/a").unwrap().paper_id.to_string()
+    );
+    assert_eq!(report["settled"][0]["requested_ids"][0], a.to_string());
+    assert_eq!(report["settled"][0]["delivery"], "blocked");
+    assert_eq!(
+        report["warnings"][0]["completion_id"],
+        report["settled"][0]["completion_id"]
+    );
+    assert!(
+        report["cause"]
+            .as_str()
+            .unwrap()
+            .contains("second decision rejected")
+    );
+    assert_eq!(lib.candidate(a).unwrap().decision, Decision::Selected);
+    assert_eq!(lib.candidate(b).unwrap().decision, Decision::Pending);
+    assert!(lib.lookup("10.1234/b").unwrap().is_none());
+}
