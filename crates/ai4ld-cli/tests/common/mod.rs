@@ -25,7 +25,7 @@ impl Sandbox {
         self.0.path().canonicalize().unwrap().join(path)
     }
 
-    fn command(&self, program: &str, cwd: impl AsRef<Path>) -> Command {
+    pub fn command(&self, program: &str, cwd: impl AsRef<Path>) -> Command {
         let mut command = Command::new(program);
         command
             .current_dir(self.path(cwd))

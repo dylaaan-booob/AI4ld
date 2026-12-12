@@ -11,6 +11,7 @@ Usage: ai4ld [OPTIONS] <COMMAND>
 
 Commands:
   context   返回当前目录、科研项目、工作树和工作区笔记位置
+  project   管理科研项目
   worktree  管理当前科研项目的工作树
   help      Print this message or the help of the given subcommand(s)
 
@@ -33,6 +34,62 @@ Options:
 返回当前目录、科研项目、工作树和工作区笔记位置
 
 Usage: ai4ld context [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld project`
+
+```text
+管理科研项目
+
+Usage: ai4ld project [OPTIONS] <COMMAND>
+
+Commands:
+  list        列出索引中可核实的科研项目
+  unregister  从当前工作树解除整个项目的注册，保留仓库和文件
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld project list`
+
+```text
+列出索引中可核实的科研项目
+
+Usage: ai4ld project list [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld project unregister`
+
+```text
+从当前工作树解除整个项目的注册，保留仓库和文件
+
+Usage: ai4ld project unregister [OPTIONS]
 
 Options:
   -C, --directory <DIR>

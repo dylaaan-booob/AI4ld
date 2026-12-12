@@ -22,9 +22,20 @@ struct Cli {
 enum Commands {
     /// 返回当前目录、科研项目、工作树和工作区笔记位置
     Context,
+    /// 管理科研项目
+    #[command(subcommand)]
+    Project(Project),
     /// 管理当前科研项目的工作树
     #[command(subcommand)]
     Worktree(Worktree),
+}
+
+#[derive(Subcommand)]
+enum Project {
+    /// 列出索引中可核实的科研项目
+    List,
+    /// 从当前工作树解除整个项目的注册，保留仓库和文件
+    Unregister,
 }
 
 #[derive(Subcommand)]
@@ -36,6 +47,12 @@ enum Worktree {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
+        Commands::Project(Project::List) => print_result(
+            core::resolve_directory(&cli.directory).and_then(|_| core::list_projects()),
+        ),
+        Commands::Project(Project::Unregister) => {
+            print_result(core::unregister_project(&cli.directory))
+        }
         Commands::Context => print_result(core::context(&cli.directory)),
         Commands::Worktree(Worktree::List) => print_result(core::list_worktrees(&cli.directory)),
     }
@@ -70,12 +87,14 @@ fn diagnose(level: &str, error: &core::Error) {
         WorktreeUnavailable => "worktree_unavailable",
         InvalidDirectory => "invalid_directory",
         UserInterventionRequired => "user_intervention_required",
+        IndexReadFailed => "index_read_failed",
         IndexUpdateFailed => "index_update_failed",
         WorkspaceNoteConflict => "workspace_note_conflict",
         NotARepository => "not_a_repository",
         NotAWorktree => "not_a_worktree",
         UnsupportedRepositoryLayout => "unsupported_repository_layout",
         NestedRepository => "nested_repository",
+        ProjectUnavailable => "project_unavailable",
         ProjectNotRegistered => "project_not_registered",
         Git => "git_error",
         Io => "io_error",

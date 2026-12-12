@@ -3,6 +3,7 @@ mod index;
 mod storage;
 mod workspace;
 
+pub use index::list_projects;
 pub use workspace::*;
 
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ pub struct Error {
 pub enum ErrorKind {
     InvalidDirectory,
     UserInterventionRequired,
+    IndexReadFailed,
     IndexUpdateFailed,
     WorktreeUnavailable,
     WorkspaceNoteConflict,
@@ -27,6 +29,7 @@ pub enum ErrorKind {
     UnsupportedRepositoryLayout,
     NestedRepository,
     ProjectNotRegistered,
+    ProjectUnavailable,
     Git,
     Io,
 }

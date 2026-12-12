@@ -1,4 +1,4 @@
-use crate::{Error, ErrorKind, Report, Result, git};
+use crate::{Error, ErrorKind, Report, Result, git, index};
 use serde::Serialize;
 use std::{
     fs,
@@ -62,6 +62,47 @@ pub fn context(directory: &Path) -> Result<Report<Context>> {
         &repo.common,
         Vec::new(),
     ))
+}
+
+pub fn unregister_project(directory: &Path) -> Result<Report<Project>> {
+    let repo = Repository::discover(&resolve_directory(directory)?)?;
+    let project = repo.project()?;
+    for key in ["ai4ld.worktreeRoot", "ai4ld.name"] {
+        git::run(&repo.root, &["config", "--local", "--unset-all", key])
+            .and_then(|out| {
+                // --unset-all returns 5 if the key is absent.
+                if out.status.success()
+                    || (key == "ai4ld.worktreeRoot" && out.status.code() == Some(5))
+                {
+                    Ok(())
+                } else {
+                    Err(git::failure(&repo.root, &out))
+                }
+            })
+            .map_err(|mut e| {
+                e.message = if key == "ai4ld.name" {
+                    "ai4ld.worktreeRoot 已移除或原本缺失，未能移除 ai4ld.name".into()
+                } else {
+                    "未能移除 ai4ld.worktreeRoot，尚未处理 ai4ld.name".into()
+                };
+                e
+            })?;
+    }
+    let mut warnings = Vec::new();
+    if let Err(e) = index::forget(&repo.common) {
+        warnings.push(
+            Error::new(
+                ErrorKind::IndexUpdateFailed,
+                "已解除注册，未能清理项目索引",
+                &repo.common,
+            )
+            .because(e),
+        );
+    }
+    Ok(Report {
+        value: project,
+        warnings,
+    })
 }
 
 impl WorkspaceNote {

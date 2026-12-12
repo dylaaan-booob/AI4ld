@@ -40,9 +40,33 @@ git config --local --replace-all ai4ld.worktreeRoot ..
 
 查询成功时，AI4ld 将规范化的 Git Common Directory 路径收录到 `~/Library/Application Support/AI4ld/projects.json`。索引丢失后可再次访问项目以恢复收录。查询不会创建默认科研目录。
 
+## 列举项目和解除注册
+
+在工作树之外也可运行 `ai4ld project list`。命令只核实索引中已知的位置，直接返回当前项目名称和主工作树根目录的数组。例如
+
+```json
+[{"name":"概率 研究","main_worktree":"/Users/me/Research/概率/main"}]
+```
+
+索引缺失时返回 `[]`，不会扫描磁盘。多个同名仓库分别列出，原址更换仓库后采用新仓库的信息。移动项目后，可在新位置运行 `ai4ld context` 重新收录。列举会清理已不存在的位置、已确认的非仓库和失去项目身份的记录，包括未挂载磁盘上的缺失路径。暂时无权访问或配置异常时保留记录，略过该项并报告 `project_unavailable`。全部暂不可用时仍返回 `[]` 和逐项警告。索引无法读取或解析时报告 `index_read_failed`，系统 Git 不可用导致查询失败时报告 `git_error`。
+
+从任一工作树或其子目录运行以下命令，解除**整个仓库**的注册。
+
+```sh
+ai4ld -C "$HOME/proof/计算" project unregister
+```
+
+成功时返回解除前的项目对象，例如
+
+```json
+{"name":"概率 研究","main_worktree":"/Users/me/Research/概率/main"}
+```
+
+命令依次移除共享配置中的 `ai4ld.worktreeRoot`、`ai4ld.name` 和索引记录，保留其他配置、文件、暂存状态、分支、工作树及历史。位置配置缺失和笔记冲突不影响解除注册。身份移除后若索引清理失败，命令仍成功并报告 `index_update_failed`，下次列举时可清理失效记录。
+
 ## 结果和诊断
 
-成功时退出码为 0，默认 stderr 为空。业务诊断只写入 stderr，每行一个 JSON 对象，含 `level`、`code` 和 `message`，可附 `path` 和 `cause`。警告 `worktree_unavailable` 和 `index_update_failed` 不影响退出码及成功结果。失败时 stdout 为空。
+成功时退出码为 0，默认 stderr 为空。业务诊断只写入 stderr，每行一个 JSON 对象，含 `level`、`code` 和 `message`，可附 `path` 和 `cause`。警告 `worktree_unavailable`、`project_unavailable` 和 `index_update_failed` 不影响退出码及成功结果。失败时 stdout 为空。
 
 | 退出码 | 含义 |
 | --- | --- |
