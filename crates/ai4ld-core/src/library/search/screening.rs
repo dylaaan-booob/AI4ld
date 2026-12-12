@@ -512,7 +512,7 @@ pub(super) fn versions(
     let mut stmt = db.prepare(
         "SELECT DISTINCT c.current_id FROM candidate_versions v
         JOIN candidates c USING(candidate_id)
-        WHERE v.session_id=?1 AND v.target=?2 AND v.toward_preprint=?3",
+        WHERE v.session_id=?1 AND v.target=?2 AND v.toward_preprint=?3 AND NOT v.disputed",
     )?;
     let mut declared = |key: &Identifier, preprint: bool| -> rusqlite::Result<()> {
         for id in stmt.query_map(params![session, key, preprint], |r| r.get(0))? {
@@ -595,7 +595,7 @@ pub(super) fn index_versions(
     }
     for key in targets {
         db.execute(
-            "INSERT OR IGNORE INTO candidate_versions VALUES(?1,?2,?3,?4)",
+            "INSERT INTO candidate_versions VALUES(?1,?2,?3,?4,0) ON CONFLICT DO UPDATE SET disputed=0",
             params![session, key, !draft, id],
         )?;
     }
@@ -694,9 +694,10 @@ fn admit(
 
 // Each record may be consistent on its own while the set has competing owners,
 // publication targets or incompatible roles. Never let arrival order decide.
-pub(super) fn conflict(
+fn conflict(
     db: &Connection,
     records: &[Evidence],
+    paper: Option<&library::Paper>,
 ) -> rusqlite::Result<Option<IdentityConflict>> {
     use library::ConflictReason;
     let mut formal = vec![];
@@ -724,6 +725,15 @@ pub(super) fn conflict(
             }
         });
     }
+    if let Some(paper) = paper {
+        formal.extend(
+            paper
+                .preprints
+                .iter()
+                .flat_map(|p| p.declarations())
+                .cloned(),
+        );
+    }
     for key in formal.iter().chain(&drafts) {
         if !claims.contains(key) {
             claims.push(key.clone());
@@ -741,7 +751,9 @@ pub(super) fn conflict(
         > 1
     {
         ConflictReason::MultipleOwners
-    } else if formal.iter().any(|k| drafts.contains(k)) || revisions::competing_numbers(records) {
+    } else if formal.iter().any(|k| drafts.contains(k))
+        || revisions::competing_numbers(records, paper)
+    {
         ConflictReason::IncompatibleVersion
     } else if library::inconsistent(&formal) {
         ConflictReason::CompetingPublication
@@ -917,19 +929,35 @@ fn same_publication(clue: &Evidence, hit: &Evidence) -> bool {
 }
 
 pub(super) fn resolve_set(db: &Connection, records: &[Evidence]) -> rusqlite::Result<RecordMatch> {
-    if let Some(c) = conflict(db, records)? {
-        return Ok(RecordMatch::Conflict(c));
-    }
     let mut matched = RecordMatch::CluesOnly;
     for record in records {
         match resolve(db, record)? {
             bad @ RecordMatch::Conflict(_) => return Ok(bad),
-            hit @ RecordMatch::Matched(_) => matched = hit,
+            RecordMatch::Matched(paper) => {
+                if let RecordMatch::Matched(prior) = &matched
+                    && prior.paper_id != paper.paper_id
+                {
+                    return Ok(RecordMatch::Conflict(IdentityConflict {
+                        reason: library::ConflictReason::MultipleOwners,
+                        owners: [prior, &paper]
+                            .map(|p| (p.primary_identity.clone(), Some(p.paper_id)))
+                            .into(),
+                    }));
+                }
+                matched = RecordMatch::Matched(paper);
+            }
             direct @ RecordMatch::Unmatched(_) if matches!(matched, RecordMatch::CluesOnly) => {
                 matched = direct
             }
             _ => (),
         }
+    }
+    let paper = match &matched {
+        RecordMatch::Matched(p) => Some(p),
+        _ => None,
+    };
+    if let Some(c) = conflict(db, records, paper)? {
+        return Ok(RecordMatch::Conflict(c));
     }
     Ok(matched)
 }

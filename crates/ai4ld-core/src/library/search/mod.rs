@@ -752,7 +752,13 @@ fn classify(
             }
         }
     }
-    revisions::index(db, candidate, evidence)?;
+    revisions::index(
+        db,
+        summary.session_id,
+        candidate,
+        evidence,
+        result.conflict.is_some(),
+    )?;
     result.candidate_id = Some(candidate);
     result.first = first;
     summary.new_candidates += u64::from(first);

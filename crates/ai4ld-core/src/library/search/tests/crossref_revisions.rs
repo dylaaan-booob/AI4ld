@@ -917,3 +917,205 @@ async fn the_same_doi_retains_its_book_when_the_native_number_becomes_known() {
     );
     assert_eq!(p.bibliography.coverage.len(), 2);
 }
+
+fn release(doi: &str, number: u32, target: Option<&str>) -> Value {
+    let mut work = json!({"type":"posted-content","subtype":"preprint","DOI":doi,"version":number,"title":[doi]});
+    if let Some(target) = target {
+        work["relation"] = json!({"has-version":[{"id-type":"doi","id":target}]});
+    }
+    work
+}
+
+#[tokio::test]
+async fn duplicate_numbers_block_the_connected_group_before_any_alias_is_written() {
+    const THIRD: &str = "10.1234/third";
+    const OTHER: &str = "10.1234/other";
+    for (target, number) in [(EARLY, 2), (LATE, 1)] {
+        for reverse in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = Library::in_app_dir(tmp.path());
+            let s = lib.create_session(None).unwrap().session_id;
+            let row = search(&lib, s, &[release(EARLY, 1, None)]).await.remove(0);
+            let original = row.candidate_id.unwrap();
+            select(&lib, s, original).await;
+            let before = lib.get(EARLY).unwrap();
+            let mut works = [
+                release(LATE, 2, Some(EARLY)),
+                release(THIRD, number, Some(target)),
+            ];
+            if reverse {
+                works.reverse()
+            }
+            let rows = search(
+                &lib,
+                s,
+                &[works[0].clone(), release(OTHER, 2, None), works[1].clone()],
+            )
+            .await;
+            for row in [&rows[0], &rows[2]] {
+                assert_eq!(
+                    row.conflict.as_ref().map(|c| &c.reason),
+                    Some(&ConflictReason::IncompatibleVersion)
+                );
+                let id = row.candidate_id.unwrap();
+                assert_ne!(id, original);
+                assert!(matches!(
+                    select(&lib, s, id).await.outcome,
+                    Outcome::Conflict(_)
+                ));
+            }
+            assert_ne!(rows[0].candidate_id, rows[2].candidate_id);
+            assert_eq!(
+                lib.candidate(original).unwrap().decision,
+                Decision::Selected
+            );
+            assert_eq!(lib.get(EARLY).unwrap(), before);
+            assert_eq!(
+                select(&lib, s, rows[1].candidate_id.unwrap()).await.outcome,
+                Outcome::Created
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn two_reverse_matches_block_the_whole_page_component() {
+    const LAST: &str = "10.1234/last";
+    for reverse in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let session = || lib.create_session(None).unwrap().session_id;
+        for (key, target) in [(EARLY, LATE), (OTHER, LAST)] {
+            let s = session();
+            let row = search(&lib, s, &[release(key, 1, Some(target))])
+                .await
+                .remove(0);
+            assert_eq!(
+                select(&lib, s, row.candidate_id.unwrap()).await.outcome,
+                Outcome::Created
+            );
+        }
+        let p = lib.get(EARLY).unwrap();
+        let q = lib.get(OTHER).unwrap();
+        let s = session();
+        let mut works = [release(LATE, 2, Some(LAST)), release(LAST, 3, None)];
+        if reverse {
+            works.reverse()
+        }
+        for row in search(&lib, s, &works).await {
+            assert_eq!(
+                row.conflict.map(|c| c.reason),
+                Some(ConflictReason::MultipleOwners)
+            );
+            let id = row.candidate_id.unwrap();
+            assert_eq!(
+                lib.candidate(id).unwrap().match_status,
+                MatchStatus::Conflict
+            );
+            assert!(matches!(
+                select(&lib, s, id).await.outcome,
+                Outcome::Conflict(_)
+            ));
+        }
+        assert_eq!(lib.get(EARLY).unwrap(), p);
+        assert_eq!(lib.get(OTHER).unwrap(), q);
+    }
+}
+
+#[tokio::test]
+async fn unbound_target_conflicts_are_symmetric_without_linking_independent_claims() {
+    for same_page in [false, true] {
+        for reverse in [false, true] {
+            for (mut other, conflict) in [
+                (release(OTHER, 1, Some(LATE)), true),
+                (release(OTHER, 2, Some(LATE)), false),
+                (release(OTHER, 2, None), true),
+            ] {
+                if other.get("relation").is_none() {
+                    other["relation"] = json!({"is-preprint-of":[{"id-type":"doi","id":LATE}]});
+                }
+                let tmp = tempfile::tempdir().unwrap();
+                let lib = Library::in_app_dir(tmp.path());
+                let s = lib.create_session(None).unwrap().session_id;
+                let mut works = [release(EARLY, 1, Some(LATE)), other];
+                if reverse {
+                    works.reverse()
+                }
+                let mut rows = vec![];
+                for chunk in works.chunks(if same_page { 2 } else { 1 }) {
+                    rows.extend(search(&lib, s, chunk).await);
+                }
+                let a = rows[0].candidate_id.unwrap();
+                let b = rows[1].candidate_id.unwrap();
+                assert_ne!(a, b);
+                if conflict {
+                    assert!(rows[1].conflict.is_some());
+                    if same_page {
+                        assert!(rows[0].conflict.is_some());
+                    }
+                    for id in [a, b] {
+                        assert_eq!(
+                            lib.candidate(id).unwrap().match_status,
+                            MatchStatus::Conflict
+                        );
+                        assert!(matches!(
+                            select(&lib, s, id).await.outcome,
+                            Outcome::Conflict(_)
+                        ));
+                    }
+                    assert!(lib.list().unwrap().is_empty());
+                } else {
+                    assert_eq!(
+                        lib.candidate(a).unwrap().match_status,
+                        MatchStatus::Unmatched
+                    );
+                    assert_eq!(select(&lib, s, a).await.outcome, Outcome::Created);
+                    assert_eq!(
+                        lib.candidate(b).unwrap().match_status,
+                        MatchStatus::Unmatched
+                    );
+                }
+                assert!(lib.lookup(LATE).unwrap().is_none());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn stored_declarations_participate_in_page_validation_across_sessions() {
+    for siblings in [false, true] {
+        for reverse in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = Library::in_app_dir(tmp.path());
+            let session = || lib.create_session(None).unwrap().session_id;
+            let s = session();
+            let mut a = published(release(EARLY, 1, None));
+            let (b, c) = if siblings {
+                a["relation"]["has-version"] =
+                    json!([{"id-type":"doi","id":LATE},{"id-type":"doi","id":OTHER}]);
+                (release(LATE, 2, None), release(OTHER, 2, None))
+            } else {
+                let mut c = release(OTHER, 3, Some(LATE));
+                c["relation"]["is-preprint-of"] = json!([{"id-type":"doi","id":"10.1234/rival"}]);
+                (release(LATE, 2, Some(EARLY)), c)
+            };
+            let row = search(&lib, s, &[a]).await.remove(0);
+            select(&lib, s, row.candidate_id.unwrap()).await;
+            lib.delete_session(s).unwrap();
+            let before = lib.get(EARLY).unwrap();
+            let s = session();
+            let mut works = [b, c];
+            if reverse {
+                works.reverse();
+            }
+            for result in search(&lib, s, &works).await {
+                assert!(result.conflict.is_some(), "siblings={siblings}");
+                assert!(matches!(
+                    select(&lib, s, result.candidate_id.unwrap()).await.outcome,
+                    Outcome::Conflict(_)
+                ));
+            }
+            assert_eq!(lib.get(EARLY).unwrap(), before);
+        }
+    }
+}

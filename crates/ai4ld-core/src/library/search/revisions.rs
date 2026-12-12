@@ -12,7 +12,30 @@ fn endpoints(e: &Evidence) -> Vec<Identifier> {
     e.with_publication(|r| r.revision_targets())
 }
 
-pub(super) fn index(db: &Connection, id: Uuid, e: &Evidence) -> rusqlite::Result<()> {
+fn publications(e: &Evidence) -> Vec<Identifier> {
+    if e.published_dois.is_empty() || e.publication_type != Some(library::PublicationType::Preprint)
+    {
+        return vec![];
+    }
+    e.with_publication(|r| r.published_targets(&r.identifiers()))
+}
+
+pub(super) fn index(
+    db: &Connection,
+    session: Uuid,
+    id: Uuid,
+    e: &Evidence,
+    disputed: bool,
+) -> rusqlite::Result<()> {
+    // Retain contradictory roles for conflict checks only, never for merging candidates.
+    if disputed {
+        for key in publications(e) {
+            db.execute(
+                "INSERT OR IGNORE INTO candidate_versions VALUES(?1,?2,0,?3,1)",
+                params![session, key, id],
+            )?;
+        }
+    }
     if let Some(source) = e.doi.as_deref().and_then(library::normalize_doi) {
         for key in endpoints(e) {
             db.execute("INSERT OR IGNORE INTO revision_links(candidate_id,source,target) VALUES (?1,?2,?3)",params![id,source,key])?;
@@ -51,21 +74,74 @@ pub(super) fn peers(db: &Connection, session: Uuid, e: &Evidence) -> rusqlite::R
     Ok(found)
 }
 
-pub(super) fn competing_numbers(records: &[Evidence]) -> bool {
-    records.iter().any(|e| {
-        let Some(number) = e.with_publication(|r| r.revision_number()) else {
-            return false;
+// Revision numbers are unique within a connected set of declarations.
+// Sharing a publication alone never puts two drafts in this set.
+pub(super) fn competing_numbers(records: &[Evidence], paper: Option<&library::Paper>) -> bool {
+    let mut links: HashMap<Identifier, Vec<Identifier>> = HashMap::new();
+    let mut numbers: HashMap<Identifier, HashSet<String>> = HashMap::new();
+    let mut connect = |a: Identifier, b: Identifier| {
+        links.entry(a.clone()).or_default().push(b.clone());
+        links.entry(b).or_default().push(a);
+    };
+    for e in records {
+        let Some(doi) = e.doi.as_deref().and_then(library::normalize_doi) else {
+            continue;
         };
-        let targets = endpoints(e);
-        records.iter().any(|other| {
-            other
-                .doi
-                .as_deref()
-                .and_then(library::normalize_doi)
-                .is_some_and(|key| targets.contains(&key))
-                && other.with_publication(|r| r.revision_number()).as_ref() == Some(&number)
-        })
-    })
+        for target in endpoints(e) {
+            connect(doi.clone(), target);
+        }
+        if let Some(number) = e.with_publication(|r| r.revision_number()) {
+            numbers.entry(doi).or_default().insert(number);
+        }
+    }
+    for draft in paper.into_iter().flat_map(|p| &p.preprints) {
+        for (source, target) in draft.revision_links() {
+            connect(source, target);
+        }
+        for (doi, number) in draft.numbered_dois() {
+            numbers
+                .entry(Identifier::Doi(doi.to_owned()))
+                .or_default()
+                .insert(number);
+        }
+    }
+    while let Some(start) = links.keys().next().cloned() {
+        let mut stack = vec![start];
+        let mut used = HashSet::new();
+        while let Some(key) = stack.pop() {
+            if let Some(neighbors) = links.remove(&key) {
+                stack.extend(neighbors);
+                if let Some(values) = numbers.remove(&key)
+                    && (values.len() > 1 || values.into_iter().any(|n| !used.insert(n)))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+// Walk only indexed Library declarations. These extra endpoints are for
+// conflict checks, never for claiming the identity of a missing revision.
+fn connected(db: &Connection, e: &Evidence) -> rusqlite::Result<Vec<Identifier>> {
+    let mut keys = endpoints(e);
+    let mut pending = keys.clone();
+    pending.extend(e.doi.as_deref().and_then(library::normalize_doi));
+    let mut stmt = db.prepare(
+        "SELECT source FROM revision_links WHERE paper_id IS NOT NULL AND target=?1
+        UNION SELECT target FROM revision_links WHERE paper_id IS NOT NULL AND source=?1",
+    )?;
+    while let Some(key) = pending.pop() {
+        for key in stmt.query_map([key], |r| r.get::<_, Identifier>(0))? {
+            let key = key?;
+            if !keys.contains(&key) {
+                pending.push(key.clone());
+                keys.push(key);
+            }
+        }
+    }
+    Ok(keys)
 }
 
 pub(super) fn conflict(
@@ -87,30 +163,31 @@ pub(super) fn conflict(
         let mut candidates = peers(db, session, e)?;
         // A declaration reserves no identity, but an unobserved DOI cannot
         // simultaneously denote a release and a formal publication.
-        for target in endpoints(e) {
+        let targets = connected(db, e)?;
+        for target in &targets {
             let mut stmt=db.prepare("SELECT current_id FROM candidate_versions JOIN candidates USING(candidate_id,session_id)
-                WHERE session_id=?1 AND target=?2 AND toward_preprint=0")?;
+                WHERE session_id=?1 AND target=?2 AND toward_preprint=0
+                UNION SELECT current_id FROM revision_links JOIN candidates USING(candidate_id)
+                WHERE session_id=?1 AND target=?2
+                UNION SELECT current_id FROM candidate_identities JOIN candidates USING(candidate_id,session_id)
+                WHERE session_id=?1 AND identity=?2")?;
             for row in stmt.query_map(params![session, target], |r| r.get(0))? {
                 candidates.push(row?);
             }
         }
-        if !e.published_dois.is_empty()
-            && e.publication_type == Some(library::PublicationType::Preprint)
-        {
-            for target in e.with_publication(|r| r.published_targets(&r.identifiers())) {
-                let mut stmt = db.prepare(
-                    "SELECT current_id FROM revision_links JOIN candidates USING(candidate_id)
+        let formal = publications(e);
+        for target in &formal {
+            let mut stmt = db.prepare(
+                "SELECT current_id FROM revision_links JOIN candidates USING(candidate_id)
                     WHERE session_id=?1 AND target=?2",
-                )?;
-                for row in stmt.query_map(params![session, target], |r| r.get(0))? {
-                    candidates.push(row?);
-                }
+            )?;
+            for row in stmt.query_map(params![session, target], |r| r.get(0))? {
+                candidates.push(row?);
             }
         }
         if !page.is_empty()
             && let Some(own) = e.doi.as_deref().and_then(library::normalize_doi)
         {
-            let targets = endpoints(e);
             for (i, item) in page.iter().enumerate() {
                 let Some(other) = item
                     .evidence
@@ -125,7 +202,10 @@ pub(super) fn conflict(
                         .as_deref()
                         .and_then(library::normalize_doi)
                         .is_some_and(|k| targets.contains(&k))
-                        || endpoints(other).contains(&own))
+                        || endpoints(other)
+                            .iter()
+                            .any(|t| t == &own || targets.contains(t) || formal.contains(t))
+                        || publications(other).iter().any(|t| targets.contains(t)))
                 {
                     seen.insert(i);
                     related.push(other.clone());

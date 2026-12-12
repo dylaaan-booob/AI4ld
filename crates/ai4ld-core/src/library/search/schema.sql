@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS candidate_versions (
     target TEXT NOT NULL,
     toward_preprint INTEGER NOT NULL,
     candidate_id BLOB NOT NULL REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+    disputed INTEGER NOT NULL,
     PRIMARY KEY(session_id,target,toward_preprint,candidate_id)
 );
 CREATE INDEX IF NOT EXISTS declarations_by_candidate ON candidate_versions(candidate_id);
@@ -68,6 +69,7 @@ CREATE TABLE IF NOT EXISTS revision_links (
     UNIQUE(candidate_id,source,target)
 );
 CREATE INDEX IF NOT EXISTS revision_targets ON revision_links(target);
+CREATE INDEX IF NOT EXISTS revision_sources ON revision_links(source) WHERE paper_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS search_relations (
     search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
     source_group INTEGER NOT NULL,

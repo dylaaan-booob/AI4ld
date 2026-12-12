@@ -399,7 +399,7 @@ impl Preprint {
             })
     }
 
-    fn numbered_dois(&self) -> impl Iterator<Item = (&str, String)> {
+    pub(super) fn numbered_dois(&self) -> impl Iterator<Item = (&str, String)> {
         let native = self.revisions.iter().filter_map(|r| {
             if r.version.is_empty() {
                 return None;
