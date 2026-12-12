@@ -194,3 +194,113 @@ fn offline_crossref_revision_completion_tracks_the_unbound_target_and_retry() {
         b"Trace earlier results"
     );
 }
+
+#[test]
+#[ignore = "uses public Crossref REST for three releases and the article"]
+fn online_crossref_chemrxiv_revision_completion_and_promotion() {
+    const MIDDLE: &str = "10.26434/chemrxiv.5901226.v2";
+    const ARTICLE: &str = "10.1021/acsinfecdis.9b00099";
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let session = session["session_id"].as_str().unwrap();
+    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+    fs::write(
+        s.path(APP).join("provider-cooldowns.json"),
+        json!({"europe-pmc-service":deadline,"ncbi-service":deadline,"openalex-service":deadline})
+            .to_string(),
+    )
+    .unwrap();
+    let search = s.json(
+        ".",
+        &[
+            "search",
+            "exact",
+            session,
+            "--provider",
+            "crossref",
+            "--doi",
+            LATE,
+        ],
+    );
+    assert_eq!(search["confirmed"], 1, "{search}");
+    let rows = s.json(
+        ".",
+        &["search", "results", search["search_id"].as_str().unwrap()],
+    );
+    let receipt = s.json(
+        PROJECT,
+        &[
+            "search",
+            "select",
+            session,
+            rows[0]["candidate_id"].as_str().unwrap(),
+        ],
+    );
+    let id = receipt[0]["paper_id"].as_str().unwrap();
+    let done = s.json(
+        ".",
+        &[
+            "completion",
+            "wait",
+            receipt[0]["completion_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(done["state"], "partial", "{done}");
+    let attempts = done["attempts"].as_array().unwrap();
+    assert_eq!(
+        attempts
+            .iter()
+            .filter(|a| a["target"]["provider"] == "crossref")
+            .count(),
+        3,
+        "{done}"
+    );
+    for doi in [EARLY, MIDDLE, ARTICLE] {
+        assert!(
+            attempts
+                .iter()
+                .any(|a| a["target"]["key"]["direct"]["doi"] == doi
+                    && a["target"]["provider"] == "crossref"
+                    && a["status"] == "matched"),
+            "{done}"
+        );
+    }
+    s.wait_for_exit();
+    let paper = s.json(".", &["library", "show", EARLY]);
+    assert_eq!(paper["paper_id"], id);
+    assert_eq!(paper["primary_identity"]["doi"], ARTICLE);
+    assert_eq!(paper["preprints"].as_array().unwrap().len(), 1);
+    let draft = &paper["preprints"][0];
+    assert_eq!(draft["bibliography_revision"]["doi"], LATE);
+    let revisions = draft["revisions"].as_array().unwrap();
+    assert_eq!(revisions.len(), 3);
+    for doi in [EARLY, MIDDLE, LATE] {
+        assert!(
+            revisions
+                .iter()
+                .any(|r| r["doi"] == doi && r.get("version").is_none())
+        );
+    }
+    save_note(&s, id, "Keep after refresh");
+    assert_eq!(
+        s.json(PROJECT, &["search", "history", session])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let refresh = s.json(
+        PROJECT,
+        &["library", "refresh", id, "--doi", EARLY, "--wait"],
+    );
+    assert_eq!(
+        refresh["attempts"].as_array().unwrap().len(),
+        1,
+        "{refresh}"
+    );
+    assert_eq!(refresh["attempts"][0]["status"], "matched", "{refresh}");
+    assert_eq!(
+        s.cli(".", &["library", "note", "read", id]).stdout,
+        b"Keep after refresh"
+    );
+}

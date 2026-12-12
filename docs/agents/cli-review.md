@@ -128,6 +128,17 @@ scripts/review-cli "$sha" --case offline_crossref_revision_preserves_note_across
 
 离线例以受控 Crossref 响应驱动 Search，跨目录和调查通过真实 CLI 检查选入、笔记、旧结果和 UUID。在线例匿名按 `10.26434/chemrxiv.5901226.v3`、`10.26434/chemrxiv.5901226.v1` 先后精查，核对 `has-version`、`asserted_by`、单一候选、书目和日期。两例均隔离选入后的联网补全，只核对交付和失败结算。执行 `cargo test --locked -p ai4ld-core --lib crossref_revisions` 可另核对两种方向与顺序、同批、历史候选、冲突和删除重收录。
 
+### Crossref 修订补全验收
+
+```sh
+scripts/review-cli "$sha" --case offline_crossref_revision_completion_tracks_the_unbound_target_and_retry \
+  --case online_crossref_chemrxiv_revision_completion_and_promotion
+```
+
+离线例预置访问失败，检查真实 IPC 自动补查和定向刷新结局、未绑定 DOI、笔记与历史。在线例匿名精查并选入 `10.26434/chemrxiv.5901226.v3`。实际样本中，正式版 `10.1021/acsinfecdis.9b00099` 指向 v3 和 v2，二者各自指向 v1。检查自动补查三项目标、同一 UUID 下的三次修订及晋升，再单独刷新 v1。预置 OpenAlex、NCBI 和 Europe PMC 冷却，自动补全整体为 `partial`，单独核对 Crossref 各项目标。上游登记变化可能影响样本。
+
+执行 `cargo test --locked -p ai4ld-core --lib -- crossref_revisions::completion library::completion` 核对受控补全、增量与覆盖、循环、角色和编号冲突、取消、并发重收录以及正式 DOI 多拼写反查。
+
 ### arXiv 与 PMLR 会议关系验收
 
 ```sh

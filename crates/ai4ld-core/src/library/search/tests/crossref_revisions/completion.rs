@@ -7,6 +7,7 @@ use crate::library::{
     },
 };
 
+const MIDDLE: &str = "10.26434/chemrxiv.5901226.v2";
 const ARTICLE: &str = "10.1021/acsinfecdis.9b00099";
 
 fn key(doi: &str) -> LookupTarget {
@@ -213,4 +214,90 @@ async fn cancelled_and_late_replies_neither_claim_a_rival_identity_nor_update_a_
             assert_eq!(lib.get(LATE).unwrap(), before);
         }
     }
+}
+
+// Crossref's article names two distinct DOIs. Both reference an earlier
+// release whose own registration says nothing about either of them.
+#[tokio::test(start_paused = true)]
+async fn automatic_completion_joins_two_preprints_only_after_the_common_revision_is_verified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let row = search(&lib, s, &[late()]).await.remove(0);
+    let receipt = select(&lib, s, row.candidate_id.unwrap()).await;
+    let id = receipt.paper_id.unwrap();
+    let auto = lib
+        .completion_status(receipt.completion_id.unwrap())
+        .unwrap();
+    lib.save_note(id, &lib.read_note(id).unwrap(), "Keep")
+        .unwrap();
+    let article = json!({"DOI":ARTICLE,"type":"journal-article","title":["Article"],"abstract":"Published",
+        "relation":{"has-preprint":[{"id-type":"doi","id":LATE,"asserted-by":"object"},{"id-type":"doi","id":MIDDLE,"asserted-by":"object"}]}});
+    let mut middle = late();
+    middle["DOI"] = json!(MIDDLE);
+    middle["URL"] = json!(format!("https://doi.org/{MIDDLE}"));
+    middle["posted"]["date-parts"] = json!([[2019, 3, 11]]);
+    let (partial, _) = probe(
+        &lib,
+        id,
+        auto.mode,
+        &[
+            (200, &hit(article)),
+            (200, &hit(middle)),
+            (404, b"proxy"),
+            (200, OA_EMPTY),
+            (200, OA_EMPTY),
+            (403, b""),
+        ],
+    )
+    .await;
+    assert_eq!(partial.state, State::Partial, "{partial:?}");
+    assert_eq!(partial.attempts[2].target.key, key(EARLY));
+    assert_eq!(partial.attempts[2].status, LookupStatus::Failed);
+    assert_eq!(partial.attempts[5].target.key, key(MIDDLE));
+    assert_eq!(partial.attempts[5].status, LookupStatus::Failed);
+    assert_eq!(lib.get(ARTICLE).unwrap().preprints.len(), 2);
+    assert!(lib.lookup(EARLY).unwrap().is_none());
+    let (done, _) = probe(
+        &lib,
+        id,
+        refresh(EARLY),
+        &[(200, &hit(early())), (200, OA_EMPTY)],
+    )
+    .await;
+    assert_eq!(done.state, State::Completed, "{done:?}");
+    assert_eq!(done.attempts[1].target.key, key(EARLY));
+    assert_eq!(done.attempts[1].target.provider, "openalex");
+    let (retry, _) = probe(&lib, id, Mode::Complete, &[(200, OA_EMPTY)]).await;
+    assert_eq!(retry.attempts[0].target.key, key(MIDDLE));
+    let p = lib.get(ARTICLE).unwrap();
+    assert_eq!(p.paper_id, id);
+    assert_eq!(p.title, "Article");
+    assert_eq!(p.preprints.len(), 1);
+    let draft = &p.preprints[0];
+    assert_eq!(draft.revisions.len(), 3);
+    assert_eq!(
+        draft.bibliography_revision.as_ref().unwrap().doi.as_deref(),
+        Some(LATE)
+    );
+    for target in [EARLY, MIDDLE, LATE] {
+        assert_eq!(lib.get(target).unwrap(), p);
+        assert!(
+            draft
+                .bibliography
+                .coverage
+                .iter()
+                .any(|c| c.source.provider == "crossref"
+                    && c.lookup.target == key(target)
+                    && c.lookup.status == LookupStatus::Matched)
+        );
+    }
+    assert_eq!(lib.read_note(id).unwrap().markdown, "Keep");
+    assert!(
+        probe(&lib, id, Mode::Complete, &[])
+            .await
+            .0
+            .attempts
+            .is_empty()
+    );
 }

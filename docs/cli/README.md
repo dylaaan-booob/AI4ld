@@ -551,6 +551,10 @@ PubMed 的 `confirm_doi`、`summary` 和 `efetch` 分别记录正式 DOI 核实�
 
 选入指定 arXiv 修订后，仅在裸号尚无可靠覆盖时自动查证最新版。原生查询按编号分别记录裸号 `exact` 和指定修订 `exact:vN` 的覆盖。字段缺口见 `discovery.gaps`，查证成功后仍可能缺少摘要。正式记录明确声明的 arXiv 身份也会触发原生查证。OpenAlex 的 Work、预印本 DOI 和 arXiv 的原生查证各自判断覆盖。原生记录新增的正式 DOI 声明可继续触发 Crossref 查证。
 
+已收录的预印本有 Crossref 修订声明时，补全按 `is-version-of` 或 `has-version` 指向的 DOI 向 Crossref 精查另一端。核实该修订的自身 DOI、预印本角色和归属后，才把 DOI 加入同一条预印本记录，并继续查证新出现的发表目标等。重复声明和循环不会重复触发同一查询。各修订 DOI 的 Crossref 覆盖、原生平台覆盖和书目缺项分别记录，内部查证不新增 Search。
+
+例如仅选入 ChemRxiv 的 `10.26434/chemrxiv.5901226.v3` 后，可用 `completion history "$paper_id"` 查看另一端的补查结果。即使目标还未绑定，也可用 `library refresh "$paper_id" --doi 10.26434/chemrxiv.5901226.v1 --wait` 定向重查。冲突、异常响应和取消不会形成可靠空覆盖。用 `library complete "$paper_id" --wait` 接续未完成的目标。
+
 正式版尚未关联预印本时，补全会用 Crossref 的 [relation.type 和 relation.object 过滤](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/)反查正式 DOI。每条结果都须有指向目标 DOI 的 `is-preprint-of`，还要核实预印本自身 DOI、类型和当前归属。正式版的 `has-preprint` 和预印本的 `is-preprint-of` 可触发对所指 DOI 的定向精查。精查与反查各自记录覆盖。已经关联预印本后仍接受新声明，默认不再主动反查。
 
 DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观察到的写法。OpenAlex DOI 查询和 Crossref DOI 精查各用一种规范拼写。Crossref 的 `relation.object` 实测可区分大小写，例如 `10.1364/OE.572415`。反查按原拼写、全大写和全小写去重请求，合并各页核验结果，一次反查只记一个目标。部分失败保留已确认的证据和问题，不记可靠空覆盖。`empty` 只表明所查拼写均无结果，不排除其他混合大小写或未索引的关系。
