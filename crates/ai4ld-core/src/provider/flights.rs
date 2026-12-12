@@ -24,6 +24,7 @@ fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
             false
         }
         Request::Pubmed(_)
+        | Request::EuropePmcExact(_)
         | Request::OpenAlexWork(_)
         | Request::CrossrefDoi(_)
         | Request::PmlrArticle(_)

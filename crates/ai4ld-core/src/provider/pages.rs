@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetKey {
+    EuropePmc(String),
     Arxiv(String),
     Doi(String),
     WorkId(String),
@@ -147,6 +148,9 @@ impl Group {
                         (lookup, value)
                     }
                     TargetKey::Pmlr(value) => (direct(Identifier::Pmlr(value.clone())), value),
+                    TargetKey::EuropePmc(value) => {
+                        (super::europe_pmc::lookup(value, t.status), value)
+                    }
                     TargetKey::WorkId(_) | TargetKey::Pmid(_) => return None,
                 };
                 Some(Coverage {

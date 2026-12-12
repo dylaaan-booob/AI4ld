@@ -44,18 +44,42 @@ impl Evidence {
             .map(|s| s.as_deref().unwrap_or_default())
             .collect::<Vec<_>>();
         let issns = self.issns.iter().map(String::as_str).collect::<Vec<_>>();
+        let mut versions = vec![];
+        let preprint = match (self.source.provider.as_str(), &self.discovery.europe_pmc) {
+            ("arxiv", _) => Some(super::NativePreprint::Arxiv(&self.source.record_id)),
+            ("europe_pmc", Some(entry)) if self.source.record_id.starts_with("PPR:") => {
+                versions.push(super::PprVersion {
+                    key: &self.source.record_id,
+                    number: entry.number.map(u64::from),
+                });
+                versions.extend(
+                    entry
+                        .versions
+                        .iter()
+                        .filter(|v| v.role == VersionRole::Revision)
+                        .map(|v| super::PprVersion {
+                            key: &v.key,
+                            number: v.number.map(u64::from),
+                        }),
+                );
+                Some(super::NativePreprint::EuropePmc {
+                    versions: &versions,
+                })
+            }
+            _ => None,
+        };
         use_record(Publication {
             source: Some(&self.source),
-            preprint: (self.source.provider == "arxiv")
-                .then_some(super::NativePreprint::Arxiv(&self.source.record_id)),
+            preprint,
             arxiv_claims: self
                 .discovery
                 .arxiv
                 .as_ref()
                 .map_or(&[], |a| a.claims.as_slice()),
-            doi: self.doi.as_deref(),
             pmid: self.discovery.pmid.as_deref(),
             pmcid: self.discovery.pmcid.as_deref(),
+            europe_pmc: (self.source.provider == "europe_pmc").then_some(&self.source.record_id),
+            doi: self.doi.as_deref(),
             title: self
                 .title
                 .as_deref()
@@ -79,6 +103,12 @@ impl Evidence {
                 .collect::<Vec<_>>(),
             issn: issns.first().copied(),
             metadata: Metadata {
+                subjects: &self
+                    .discovery
+                    .mesh
+                    .iter()
+                    .map(|m| m.descriptor.name.as_str())
+                    .collect::<Vec<_>>(),
                 publication_type: self.publication_type,
                 abstract_text: self.abstract_text.as_deref().filter(|_| own_work),
                 source_name: self.source_name.as_deref(),
@@ -88,12 +118,6 @@ impl Evidence {
                     .iter()
                     .filter(|_| own_work)
                     .map(String::as_str)
-                    .collect::<Vec<_>>(),
-                subjects: &self
-                    .discovery
-                    .mesh
-                    .iter()
-                    .map(|m| m.descriptor.name.as_str())
                     .collect::<Vec<_>>(),
                 volume: self.volume.as_deref(),
                 issue: self.issue.as_deref(),
@@ -166,29 +190,17 @@ pub struct ArxivEntry {
     pub authors: Vec<Option<String>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MeshHeading {
-    pub descriptor: MeshTerm,
-    pub qualifiers: Vec<MeshTerm>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MeshTerm {
-    pub name: String,
-    pub ui: Option<String>,
-    pub major: Option<bool>,
-}
-
 /// Ordered evidence from a single source record. Gaps identify partial fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
-    /// Direct article identities, distinct from OpenAlex Work clues.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mesh: Vec<MeshHeading>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub europe_pmc: Option<Box<EuropePmcEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pmid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pmcid: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mesh: Vec<MeshHeading>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arxiv: Option<Box<ArxivEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -334,4 +346,51 @@ impl Evidence {
         db.execute_batch("RELEASE apply_observation")?;
         Ok(result)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeshTerm {
+    pub name: String,
+    pub ui: Option<String>,
+    pub major: Option<bool>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeshHeading {
+    pub descriptor: MeshTerm,
+    pub qualifiers: Vec<MeshTerm>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EuropePmcEntry {
+    pub comments: Vec<EuropePmcLink>,
+    pub versions: Vec<EuropePmcVersion>,
+    pub number: Option<u32>,
+    pub related_pmid: Option<String>,
+    pub related_pmcid: Option<String>,
+    pub raw_doi: Option<String>,
+    pub publisher: Option<String>,
+    pub publication_types: Vec<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EuropePmcVersion {
+    pub key: String,
+    pub number: Option<u32>,
+    pub date: Option<PublicationEvent>,
+    pub doi: Option<String>,
+    pub role: VersionRole,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionRole {
+    Revision,
+    Preprint,
+    Published,
+    Related,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EuropePmcLink {
+    pub kind: String,
+    pub key: Option<String>,
+    pub doi: Option<String>,
+    pub note: Option<String>,
 }

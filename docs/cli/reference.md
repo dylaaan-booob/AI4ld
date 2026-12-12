@@ -311,6 +311,9 @@ Options:
       --pubmed-summary <PMID>...
           仅用 PubMed ESummary 更新指定 PMID 的概要
 
+      --europe-pmc <KEY>...
+          用 Europe PMC 来源键（如 MED:31452104）刷新 core
+
       --pmlr <ARTICLE>...
           用 PMLR 文章键或规范文章 URL 刷新已确认的正式出版记录
 
@@ -497,7 +500,7 @@ Commands:
   guide       查看各提供方可用的查询条件、范围和限制
   session     管理本机跨项目的文献调查
   keyword     按出版范围检索 OpenAlex Works，或按原生表达式、类别和提交日期检索 arXiv
-  exact       精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本或 PMLR 文章，不应用关注来源范围
+  exact       精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
   citation    查询 OpenAlex 或 OpenCitations 引用关系。OpenCitations 仅记录关系，端点可另行精查
   related     查询 OpenAlex 相关 Works，仅表示相似性
   relations   按原始顺序读取关系、原始参考条目和未解析端点
@@ -726,7 +729,7 @@ Options:
 ## `ai4ld search exact`
 
 ```text
-精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本或 PMLR 文章，不应用关注来源范围
+精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
 
 Usage: ai4ld search exact [OPTIONS] --provider <PROVIDER> <SESSION_ID>
 
@@ -741,10 +744,13 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: pubmed, arxiv, pmlr, crossref, openalex]
+          [possible values: pubmed, europe-pmc, arxiv, pmlr, crossref, openalex]
 
       --id <ID>...
           仅 arXiv，接受新旧编号、arXiv: 前缀或摘要页 URL。裸号取最新版，附 vN 指定修订
+
+      --key <KEY>...
+          仅 Europe PMC，来源键如 MED:31452104、PMC:PMC123、PPR:PPR97325
 
       --article <ARTICLE>...
           仅 PMLR，接受文章键或规范 URL，例如 pmlr-v300-hirose26a

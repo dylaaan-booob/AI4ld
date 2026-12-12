@@ -37,6 +37,7 @@ pub enum Failure {
 #[derive(Clone, Debug)]
 pub enum Request {
     Pubmed(pubmed::Utility),
+    EuropePmcExact(String),
     ArxivExact(String),
     ArxivKeyword(Vec<(String, String)>),
     PmlrArticle(String),
@@ -104,7 +105,8 @@ impl Coordinator {
             .try_acquire()
             .map_err(|_| Failure::LocalResource)?;
         let access = match request {
-            Request::PmlrArticle(_)
+            Request::EuropePmcExact(_)
+            | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
             | Request::ArxivKeyword(_) => Credentials::default(),
@@ -222,6 +224,21 @@ impl Shared {
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
         }
+        if let Request::EuropePmcExact(key) = request {
+            let (source, id) = key.split_once(':').ok_or(Failure::InvalidRequest)?;
+            let mut url =
+                Url::parse("https://www.ebi.ac.uk/europepmc/webservices/rest/search").unwrap();
+            url.query_pairs_mut()
+                .append_pair("query", &format!("(SRC:{source} AND EXT_ID:{id})"))
+                .append_pair("resultType", "core")
+                .append_pair("format", "json");
+            return self
+                .client
+                .get(url)
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
         if let Request::OpenCitations(direction, seed) = request {
             let mut url = Url::parse("https://api.opencitations.net/index/v2").unwrap();
             url.path_segments_mut()
@@ -247,7 +264,8 @@ impl Shared {
         })
         .unwrap();
         match request {
-            Request::PmlrArticle(_)
+            Request::EuropePmcExact(_)
+            | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
             | Request::ArxivKeyword(_) => {
@@ -396,6 +414,7 @@ fn search_sample(
 
 pub mod arxiv;
 pub mod crossref;
+pub(crate) mod europe_pmc;
 pub mod openalex;
 pub mod opencitations;
 pub mod pages;
@@ -614,4 +633,13 @@ pub fn pubmed_sample(app: &std::path::Path, session: uuid::Uuid) {
         },
         include_bytes!("samples/pubmed.xml"),
     );
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn europe_pmc_sample(app: &std::path::Path, session: uuid::Uuid) {
+    let query = crate::library::search::Query::EuropePmcExact {
+        key: vec!["MED:12".into()],
+    };
+    search_sample(app,session,query,br#"{"hitCount":1,"resultList":{"result":[{"source":"MED","id":"12","pmid":"12","doi":"10.1234/Example","title":"Example","journalTitle":"Journal"}]}}"#)
 }
