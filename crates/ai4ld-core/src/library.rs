@@ -16,6 +16,8 @@ mod session;
 pub use session::SearchSession;
 mod deletion;
 pub use deletion::*;
+mod publication_source;
+pub use publication_source::*;
 mod metadata;
 pub use metadata::*;
 pub(crate) mod pmlr;
@@ -1026,3 +1028,5 @@ pub use evidence::*;
 
 pub mod completion;
 pub mod search;
+
+pub mod sources;

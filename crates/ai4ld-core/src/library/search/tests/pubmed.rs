@@ -59,6 +59,15 @@ async fn pubmed_efetch_keeps_article_identity_separate_from_references() {
         b.publication_type.as_ref().unwrap().value,
         PublicationType::Journal
     );
+    let venue = serde_json::to_value(&b.publication_sources[0]).unwrap();
+    assert_eq!(venue["value"]["name"], "Example");
+    assert_eq!(
+        venue["value"]["issns"],
+        serde_json::json!([
+            {"value":"1940-6029","role":"electronic"},
+            {"value":"1064-3745","role":"linking"}
+        ])
+    );
     assert_eq!(b.authors.as_ref().unwrap().value, ["Lucy Stone", "Team"]);
     assert_eq!(b.abstract_text.as_ref().unwrap().value, "Results: A & B");
     assert_eq!(b.subjects[0].value, "Software");
@@ -79,6 +88,45 @@ async fn pubmed_efetch_keeps_article_identity_separate_from_references() {
             .collect::<Vec<_>>(),
         ["efetch", "summary"]
     );
+}
+
+#[tokio::test]
+async fn only_compatible_journals_editions_and_volumes_can_supply_missing_pages() {
+    for (name, role, number, volume, compatible) in [
+        ("Example", "print", "1064-3745", "8", false),
+        ("Other", "electronic", "1940-6029", "8", false),
+        ("Example", "electronic", "1940-6029", "27", false),
+        ("Example", "electronic", "1940-6029", "8", true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let session = lib.create_session(None).unwrap().session_id;
+        let crossref = serde_json::json!({"status":"ok","message-type":"work","message":{
+            "DOI":"10.1234/example","title":["Testing markers"],"type":"journal-article",
+            "container-title":[name],"issn-type":[{"type":role,"value":number}],"volume":volume
+        }});
+        let query = Query::CrossrefExact {
+            doi: vec!["10.1234/example".into()],
+        };
+        let row = records(&lib, session, query, crossref.to_string().as_bytes()).await;
+        lib.screen(session, Decision::Selected, &[row[0].candidate_id.unwrap()])
+            .await
+            .unwrap();
+        let query = Query::PubmedExact {
+            pmid: vec!["123".into()],
+            doi: vec![],
+        };
+        records(&lib, session, query, XML.as_bytes()).await;
+        let book = lib.get("pmid:123").unwrap().bibliography;
+        assert_eq!(book.publication_sources.len(), 2);
+        assert_eq!(
+            book.publication_sources[1].value.pages.as_deref(),
+            Some("12-14")
+        );
+        assert_eq!(book.pages.is_some(), compatible);
+        assert_eq!(book.issue.is_some(), compatible);
+        assert_eq!(book.abstract_text.unwrap().value, "Results: A & B");
+    }
 }
 
 async fn run(query: Query, bodies: &[&str]) -> (Search, Vec<crate::library::Evidence>) {

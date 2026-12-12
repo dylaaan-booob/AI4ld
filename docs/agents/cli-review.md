@@ -41,7 +41,7 @@ scripts/review-cli "$sha" --case rxiv_guide_configuration_and_invalid_combinatio
   --case rxiv::online_rxiv_biorxiv_interval_and_medrxiv_exact
 ```
 
-前两例离线核对命令、范围配置、真实 IPC 后台结局，以及受控区间和 Exact 写入后跨进程选入、晋升、笔记和首次公开日期。预置服务冷却验证补全交付及定向刷新失败。在线例匿名按 bioRxiv 2025-03-21 至 03-28 的 `cell_biology` 取前两行，再向 medRxiv 精查 `10.1101/2020.09.09.20191205`，核实修订和正式声明。两站共享同一主机，请串行运行。`scripts/test-offline -p ai4ld-core --lib '::rxiv'` 另核对受控分页、跨页竞争声明、修订书目、自动补全、请求共享、单订阅取消和跨重启冷却。
+前两例离线核对命令、范围配置、真实 IPC 后台结局，以及受控区间和 Exact 写入后跨进程选入、晋升、笔记和首次公开日期。删除调查后另查正式版的 Crossref 纸本及电子版号码、bioRxiv 两次修订的来源、原 UUID 和笔记。预置服务冷却验证补全交付及定向刷新失败。在线例匿名按 bioRxiv 2025-03-21 至 03-28 的 `cell_biology` 取前两行，再向 medRxiv 精查 `10.1101/2020.09.09.20191205`，核实修订和正式声明。两站共享同一主机，请串行运行。`scripts/test-offline -p ai4ld-core --lib '::rxiv'` 另核对受控分页、跨页竞争声明、修订书目、自动补全、请求共享、单订阅取消和跨重启冷却。
 
 ### arXiv 验收
 
@@ -225,3 +225,16 @@ scripts/review-cli "$sha" --case europe_pmc::europe_pmc_keyword_guide_validation
 ```
 
 前三例离线。用预置服务冷却检查范围替换、IPC 取消和调查删除。受控 core 写入后，跨目录选入、变更配置、补入摘要并复查原始结果和 Paper，覆盖调查删除后的迟到响应。自动补全仅检查失败结算。最后一例通过公开 REST 在同一调查按 `TITLE:cancer` 和 2024 年首次出版日期分别查询 Nature（0028-0836）与 PPR，各取前两行。另用 `scripts/test-offline -p ai4ld-core --lib europe_pmc::keyword` 核对角色与修订、跨组重叠、游标、总量变化和异常页。
+
+### 出版来源验收
+
+```sh
+scripts/review-cli "$sha" --case sources::source_lookup_validates_locally_and_cancels_its_scheduled_search \
+  --case sources::standalone_source_failures_use_the_openalex_cooldown_without_new_history \
+  --case sources::offline_source_lookup_reopens_history_and_excludes_late_responses \
+  --case sources::online_openalex_source_nature_and_shared_issn
+```
+
+前三例离线。真实 IPC 通过预置 OpenAlex 冷却验证取消、独立查询失败及关联调查的失败结算。受控 Search 按名称、Source ID 和号码取得 Nature，跨进程回读、复查本机身份，删除调查后拒收迟到结果。最后一例使用匿名公开接口，按 ID 和名称查 Nature，按 1476-4687 查证并保存，再查 2698-6752。公开接口返回数量会随时间变化，单条结果只代表本次观察。
+
+`scripts/test-offline -p ai4ld-core --lib -- ::sources:: identical_source_lookups` 使用受控传输。共享号码的样本取自 [Allfold 固定提交](https://github.com/dylaaan-booob/allfold/tree/336f47f2f9a5bafd78cd9063f9954102c80ec792/resources) 中的 OpenAlex CC0 来源数据。2026-10-14 的投影同时包含 S7407053284 和 S7407061930。测试先返回两条再只返回后一条，核对限量下的竞争身份、历史和重启回读。另验标识冲突、同名异源、旧名、无号条目、不完整响应、认证头和共享请求中的独立取消。

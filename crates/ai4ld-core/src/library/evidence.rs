@@ -207,6 +207,11 @@ pub struct RxivEntry {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issn_roles: Vec<super::SourceNumber>,
+    /// The OpenAlex conference position confirmed by this publisher response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_location: Option<Box<super::Fact<super::PublicationSource>>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mesh: Vec<MeshHeading>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub europe_pmc: Option<Box<EuropePmcEntry>>,
@@ -241,6 +246,8 @@ pub struct WorkAssociation {
     pub pmid: Option<String>,
     pub pmcid: Option<String>,
     pub primary: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unindexed_primary: Option<Box<super::SourceLocation>>,
     pub selected: Option<usize>,
     pub positions: Vec<PublicationPosition>,
     pub locations_count: Option<u64>,

@@ -2,6 +2,7 @@ mod note;
 mod provider;
 mod run;
 mod search;
+mod source;
 
 use ai4ld_core as core;
 use clap::{Parser, Subcommand};
@@ -40,6 +41,9 @@ enum Commands {
     /// 访问本机跨项目共享的文献库
     #[command(subcommand)]
     Library(Library),
+    /// 查找出版来源与核实原生标识
+    #[command(subcommand)]
+    Source(source::Source),
     /// 检索文献与管理调查
     #[command(subcommand)]
     Search(search::Search),
@@ -130,7 +134,7 @@ enum Library {
     Refresh(Box<RefreshArgs>),
     /// 列出文献 UUID、题名和主要身份
     List,
-    /// 按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
+    /// 按 UUID、正式版或预印本的直接标识读取当前书目、各出版记录的来源与版本证据及出版时间线
     Show {
         /// 文献 UUID 或直接标识，PMLR 可用完整文章键或出版方文章链接
         key: String,
@@ -375,6 +379,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Commands::Source(command) => command.execute(&cli.directory),
         Commands::Search(command) => command.execute(&cli.directory),
         Commands::Run(command) => command.execute(&cli.directory),
         Commands::Project(Project::Register {

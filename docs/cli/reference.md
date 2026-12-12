@@ -14,6 +14,7 @@ Commands:
   project     管理科研项目
   worktree    管理当前科研项目的工作树
   library     访问本机跨项目共享的文献库
+  source      查找出版来源与核实原生标识
   search      检索文献与管理调查
   completion  查询和控制独立执行的文献补全
   run         独立托管本地程序并查询结果
@@ -236,7 +237,7 @@ Commands:
   complete        查证当前缺少可靠覆盖的目标，默认在接管后返回
   refresh         强制刷新全部或指定目标，包括已有可靠覆盖的目标
   list            列出文献 UUID、题名和主要身份
-  show            按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
+  show            按 UUID、正式版或预印本的直接标识读取当前书目、各出版记录的来源与版本证据及出版时间线
   note            读取或保存全局共享的文献笔记
   delete-preview  预览永久删除的目标、影响和当前版本，供研究者核对
   delete          仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
@@ -359,7 +360,7 @@ Options:
 ## `ai4ld library show`
 
 ```text
-按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
+按 UUID、正式版或预印本的直接标识读取当前书目、各出版记录的来源与版本证据及出版时间线
 
 Usage: ai4ld library show [OPTIONS] <KEY>
 
@@ -498,6 +499,91 @@ Options:
           Print help
 ```
 
+## `ai4ld source`
+
+```text
+查找出版来源与核实原生标识
+
+Usage: ai4ld source [OPTIONS] <COMMAND>
+
+Commands:
+  lookup  按原生标识核实来源，或按名称从 OpenAlex 发现候选来源
+  known   在本机查找已核实来源，名称与别名按规范化后的完整名称匹配
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source lookup`
+
+```text
+按原生标识核实来源，或按名称从 OpenAlex 发现候选来源
+
+Usage: ai4ld source lookup [OPTIONS] <--source-id <SOURCE_ID>|--issn <ISSN>|--name <NAME>>
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --source-id <SOURCE_ID>
+          OpenAlex Source ID 或其规范 URL
+
+      --issn <ISSN>
+          ISSN 或 eISSN，接受带或不带连字符的号码
+
+      --name <NAME>
+          名称、历史刊名、别名或缩写
+
+      --session <SESSION>
+          将查证存入指定调查，之后用 search sources 读取
+
+      --limit <LIMIT>
+          名称取前 N 条，按号查证先检查完整返回再限制显示
+
+          [default: 25]
+
+      --background
+          关联调查时可在执行服务接管后直接返回 search_id
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source known`
+
+```text
+在本机查找已核实来源，名称与别名按规范化后的完整名称匹配
+
+Usage: ai4ld source known [OPTIONS] <--source-id <SOURCE_ID>|--issn <ISSN>|--name <NAME>>
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --source-id <SOURCE_ID>
+          OpenAlex Source ID 或其规范 URL
+
+      --issn <ISSN>
+          ISSN 或 eISSN，接受带或不带连字符的号码
+
+      --name <NAME>
+          名称、历史刊名、别名或缩写
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld search`
 
 ```text
@@ -519,6 +605,7 @@ Commands:
   cancel      请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
   history     按发起顺序读取调查中的检索概要
   show        读取检索条件、分组、原生总数和实际限制
+  sources     读取来源查找保存的出版来源及依据，包含已知竞争身份
   results     按原生顺序读取检索结果
   result      读取一次出现的书目证据
   select      按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
@@ -1053,6 +1140,37 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search sources`
+
+```text
+读取来源查找保存的出版来源及依据，包含已知竞争身份
+
+Usage: ai4ld search sources [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
 
   -h, --help
           Print help
