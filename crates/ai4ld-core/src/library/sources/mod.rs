@@ -248,7 +248,8 @@ impl SourceLookup {
             && !wait.cancel.is_cancelled()
             && let Some(mut receipt) = db
                 .query_row(
-                    "SELECT receipt FROM source_checks WHERE issn=?1",
+                    "SELECT receipt FROM source_checks WHERE issn=?1
+                       AND json_extract(receipt,'$.report.status')='confirmed'",
                     [issn],
                     |row| decode::<SourceReceipt>(row, 0),
                 )
@@ -358,6 +359,16 @@ fn remember(db: &Connection, item: &SourceEvidence) -> rusqlite::Result<i64> {
         )?;
     }
     Ok(fact)
+}
+
+// A direct ID response can establish the ID's own numbers, but cannot
+// rule out an unseen competitor from an incomplete ISSN lookup.
+pub(super) fn incomplete_check(db: &Connection, issn: &str) -> rusqlite::Result<bool> {
+    db.prepare(
+        "SELECT 1 FROM source_checks WHERE issn=?1
+                AND json_extract(receipt,'$.report.status')='incomplete'",
+    )?
+    .exists([issn])
 }
 
 // The latest display record alone cannot rule out a conflicting source type.
@@ -600,19 +611,21 @@ impl Library {
         self.adopt_journal_numbers(numbers)
     }
 
-    pub(super) fn adopt_journal_numbers(&self, mut numbers: Vec<(String, String)>) -> Result<()> {
+    pub(super) fn adopt_journal_numbers(&self, numbers: Vec<(String, String)>) -> Result<()> {
         if numbers.is_empty() {
             return Ok(());
         }
-        let mut pending = self.pending_journals()?;
-        pending.retain(|id| numbers.iter().any(|(source, _)| id == source));
-        if pending.is_empty() {
-            return Ok(());
-        }
-        numbers.retain(|(id, _)| pending.contains(id));
+        // Persist the edition's competing identities when the source is
+        // verified. A later explicit follow must see them even after removal.
         if self
             .source_registry()
-            .read(|registry| self.registry_numbers(&registry, pending, Some(&numbers)))?
+            .read(|registry| {
+                let ids = numbers
+                    .iter()
+                    .map(|(id, _)| id.clone())
+                    .collect::<std::collections::BTreeSet<_>>();
+                self.registry_numbers(&registry, ids.into_iter().collect(), Some(&numbers))
+            })?
             .is_none()
         {
             self.apply_numbers(&numbers)?;
@@ -659,7 +672,12 @@ impl Library {
     }
 
     fn apply_numbers(&self, numbers: &[(String, String)]) -> Result<()> {
-        if numbers.is_empty() {
+        if numbers.is_empty()
+            || !self
+                .pending_journals()?
+                .iter()
+                .any(|id| numbers.iter().any(|(source, _)| source == id))
+        {
             return Ok(());
         }
         let path = self.path.with_file_name("config.toml");
@@ -685,6 +703,7 @@ impl Library {
                         let owners = identities(&tx, &SourceTarget::Issn(n.clone()))
                             .map_err(|e| self.problem(e))?;
                         if matches!(owners.as_slice(), [(id,kind)] if id == source_id && kind == "journal")
+                            && !incomplete_check(&tx, n).map_err(|e| self.problem(e))?
                         {
                             journal.issn.push(n.clone());
                         }
@@ -737,12 +756,15 @@ impl Library {
         }
         if let SourceTarget::Issn(issn) = target
             && results.report.route != SourceRoute::Known
-            && results.report.status == SourceStatus::Confirmed
+            && (results.report.status == SourceStatus::Confirmed
+                || (results.report.status == SourceStatus::Incomplete
+                    && (results.report.retrieved > 0
+                        || results.report.total.is_some_and(|n| n > 0))))
         {
             let time = results.report.observed_at;
             let receipt = SourceReceipt {
                 report: results.report.clone(),
-                facts: vec![(ids[0], time)],
+                facts: ids.iter().map(|&id| (id, time)).collect(),
             };
             tx.execute(
                 "INSERT INTO source_checks VALUES(?1,?2,?3)

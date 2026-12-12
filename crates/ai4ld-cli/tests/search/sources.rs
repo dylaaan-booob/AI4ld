@@ -1430,6 +1430,12 @@ fn id_only_follow_rejects_shared_incomplete_or_conflicting_evidence_and_stops_af
     let numbered = source(&["2198-4298", "2698-6752"]);
     lookup("2198-4298", 2, json!([numbered]));
     assert_eq!(s.json(PROJECT, SHOW), original);
+    observe_source(&s, id, numbered.clone());
+    assert_eq!(
+        s.json(PROJECT, SHOW),
+        original,
+        "the missing ISSN result could still be a competitor"
+    );
     lookup("2198-4298", 1, json!([numbered]));
     let selected = s.json(".", SHOW);
     assert_eq!(selected["journals"][0]["issn"], json!(["2198-4298"]));
@@ -1975,4 +1981,31 @@ fn library_lists_shared_number_owners_separately_and_leaves_the_number_alone_unr
     }
     assert_eq!(s.json(".", &["library", "sources"]), counts);
     assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+fn following_after_id_lookup_reports_registry_competitors_even_after_removal() {
+    let s = RunSandbox::new();
+    ai4ld_core::provider::registry_sample(&s.path("Library/Application Support/AI4ld"), None);
+    let id = "S7407053284";
+    let by_id = s.json(".", &["source", "lookup", "--source-id", id]);
+    assert_eq!(by_id["sources"].as_array().unwrap().len(), 1);
+    let selected = s.json(
+        ".",
+        &[
+            "config",
+            "sources",
+            "follow",
+            "--source-id",
+            id,
+            "--issn",
+            "2698-6752",
+        ],
+    );
+    assert_eq!(
+        selected["shared_issn"][0]["source_ids"],
+        json!([id, "S7407061930"])
+    );
+    s.json(".", &["source", "registry", "remove"]);
+    assert_eq!(s.json(PROJECT, SHOW), selected);
 }

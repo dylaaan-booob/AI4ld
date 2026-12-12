@@ -518,3 +518,27 @@ async fn source_completion_supplies_the_first_journal_numbers_to_subsequent_sear
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_unseen_competitor_blocks_issn_attribution_and_reuse_until_a_complete_recheck() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(dir.path());
+    let id = add(&lib, "WOS:1", &["2698-6752"]);
+    probe(&lib, id, Mode::Complete, &[(200, SINGLE)]).await;
+    let partial = String::from_utf8_lossy(SINGLE).replace("\"count\":1", "\"count\":2");
+    let (done, _) = probe(
+        &lib,
+        id,
+        Mode::Refresh(Refresh::default()),
+        &[(200, partial.as_bytes())],
+    )
+    .await;
+    assert_eq!(done.attempts[0].status, LookupStatus::Partial);
+    let book = lib.get("WOS:1").unwrap().bibliography;
+    assert_eq!(book.coverage.len(), 1);
+    assert!(book.source_attribution.unwrap().source_id.is_none());
+    let second = add(&lib, "WOS:2", &["2698-6752"]);
+    let (_, requests) = probe(&lib, second, Mode::Complete, &[(200, SINGLE)]).await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(lib.list_by_source("S7407053284").unwrap().len(), 2);
+}

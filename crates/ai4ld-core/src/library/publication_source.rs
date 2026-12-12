@@ -232,6 +232,7 @@ impl super::Bibliography {
         let mut complete = true;
         let mut matched = false;
         for number in numbers {
+            complete &= !super::sources::incomplete_check(db, &number)?;
             let key = LookupTarget::Issn(number);
             match self.coverage.iter().find(|c| {
                 c.source.provider == "openalex"
