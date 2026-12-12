@@ -255,7 +255,11 @@ Usage: ai4ld run start [OPTIONS] -- <COMMAND>...
 
 Arguments:
   <COMMAND>...
-          PROGRAM [ARG…]，程序路径和原样参数。参数与输出会保存，标准输入为 EOF
+          PROGRAM [ARG…]，相对路径以执行目录为准。裸名称先查本次 PATH，未命中时补查登录 Shell 环境
+
+          参数原样传递，标准输入为 EOF。管道和重定向需显式运行 Shell。
+
+          程序路径、参数和输出会保存，请通过环境、凭据存储或适当文件传递凭据。
 
 Options:
   -C, --directory <DIR>
@@ -282,7 +286,7 @@ Options:
           对 --before 和 --after 只记录大小，托管副本始终计算哈希
 
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 ## `ai4ld run attach`

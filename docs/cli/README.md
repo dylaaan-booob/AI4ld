@@ -142,7 +142,7 @@ ai4ld -C "$HOME/Documents" project register Thesis --name '概率 研究' --work
 
 ## 托管本地程序
 
-在已注册工作树的根目录或子目录中指定程序路径。以 `--` 分开 AI4ld 选项和程序参数。下面的程序在实际执行目录中运行，启动后可离开发起终端。
+在已注册工作树的根目录或子目录中指定程序路径或名称。以 `--` 分开 AI4ld 选项和程序参数。下面的程序在实际执行目录中运行，启动后可离开发起终端。
 
 ```sh
 ai4ld -C "$HOME/proof/计算" run start -- /bin/sh ./train.sh '样本 1'
@@ -157,9 +157,23 @@ ai4ld run result 43dc2c03-29da-451e-a066-e2cba8b7ac48
 
 - `status` 返回 `state`（`preparing`、`start_failed`、`running` 或 `finished`），以及已知的记录、启动和退出时间（Unix 毫秒）、程序退出码 `exit_code` 或信号编号 `signal`。成功查询时 CLI 退出 0，即使程序自身以非零状态退出。尚未观察到的结果为 `null`。
 - 工作空间检查完成后，`result` 还返回实际的 `directory`、`project`、`worktree` 和 `git_common_dir`。启动前记录分支、完整 HEAD、是否有未提交修改 `has_uncommitted_changes` 和是否有未忽略的未跟踪文件 `has_untracked_files`。存在此类文件时两项均为真。该记录不能还原文件内容。缺失或冲突的工作区笔记不阻止启动，收录项目失败仅警告。
-- 提交使用调用方环境和普通用户权限。标准输入为 EOF，程序在独立进程组中运行。需要解释 Shell 语法时显式运行 Shell。实际程序、参数和两路输出会保存，请通过环境、凭据存储或合适的文件传递凭据。AI4ld 不把整份环境写入运行记录。
+- 程序使用本次调用的环境和普通用户权限，遵守宿主授权与沙箱限制，在独立进程组中运行。标准输入为 EOF。
 - Run Store 位于 `~/Library/Application Support/AI4ld/runs/`。SQLite 保存运行记录，`stdout`、`stderr` 分别指向两路日志文件。主进程退出后即可结算。仍持有文件描述符的派生进程可能继续写入日志。
 - 提交失败时 stdout 为空，stderr 诊断附可用的 `run_id`。未形成记录时查询报告 `run_not_found`。程序启动失败报告 `program_start_failed`，可查看已保存的尝试及失败原因。若通信中断，先按已有 ID 查询，避免重复执行。历史查询直接读取 Run Store，服务空闲退出后仍可用。
+
+### 选择程序与传递参数
+
+```sh
+ai4ld -C "$HOME/proof/计算" run start -- ./tools/fit -C '样本 1' '' --help
+ai4ld -C "$HOME/proof/计算" run start -- uv run train.py
+ai4ld -C "$HOME/proof/计算" run start -- /bin/sh -c 'sort data | uniq > counts'
+```
+
+含 `/` 的程序路径直接使用，相对路径以执行目录为基准。裸名称按本次调用的 `PATH` 顺序查找可执行文件。相对的搜索目录也以执行目录为基准，空项指执行目录。即使多个调用共享执行服务，每个程序的当前目录和 `PWD` 都对应本次执行目录，项目中的工具链配置由程序自行读取。
+
+仅在裸名称查找失败且调用方的 `SHELL` 指向绝对路径时，AI4ld 才启动该 Shell 的非交互登录会话补查导出的环境。补查成功后保留调用方变量，补入缺失的变量，并把新增搜索目录追加到 `PATH`。登录启动文件可能执行其中的命令。AI4ld 不向补查的 Shell 传入待运行的程序或参数，也不查找别名或函数。
+
+`--` 后的参数原样传递，包括空参数和与 AI4ld 同名的选项。管道、重定向等语法需像第三个示例那样显式运行 Shell。运行记录会保存实际程序路径 `program`、参数 `args` 和两路输出。找不到可执行程序时，`program` 保留提交的名称。AI4ld 不保存整份环境。请通过环境、凭据存储或适当的文件传递凭据，避免让程序将其写入输出。
 
 ### 执行服务与连接故障
 
