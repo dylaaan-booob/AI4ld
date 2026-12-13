@@ -410,3 +410,128 @@ fn online_crossref_and_ppr_chemrxiv_then_article() {
         json!({"doi":"10.1021/acsinfecdis.9b00099"})
     );
 }
+
+#[allow(dead_code)]
+#[path = "common/network.rs"]
+mod network;
+
+#[test]
+fn offline_crossref_batch_keeps_new_candidates_readable_until_explicit_selection() {
+    use ai4ld_core::{
+        library::search::Query,
+        provider::{crossref::revision_sample, delayed_sequence},
+    };
+    let s = RunSandbox::new();
+    let app = s.path(APP);
+    let session = s.json(".", &["search", "session", "create"]);
+    let session = session["session_id"].as_str().unwrap();
+    let uid = session.parse().unwrap();
+    let initial = revision_sample(&app, uid, false).to_string();
+    let first = s.json(".", &["search", "results", &initial]);
+    let old = first[0]["candidate_id"].as_str().unwrap();
+    let page = json!({"status":"ok","message-type":"work-list","message":{"items":[
+        {"DOI":EARLY,"type":"posted-content","subtype":"preprint","title":["Unsettled"],
+         "relation":{"is-version-of":[{"id-type":"doi","id":LATE}]}},
+        {"DOI":LATE,"type":"posted-content","subtype":"preprint","title":["Later"],"posted":{"date-parts":[[2019,3,28]]}},
+        {"DOI":"10.1234/new","type":"journal-article","title":["New"]}
+    ],"total-results":4,"next-cursor":"next"}});
+    let end = json!({"status":"ok","message-type":"work-list","message":{"items":[
+        {"DOI":"10.1234/end","type":"journal-article","title":["Last"]}
+    ],"total-results":4}});
+    let mut observed = json!(null);
+    let done = delayed_sequence(
+        &app,
+        uid,
+        Query::CrossrefExact {
+            doi: [EARLY, LATE, "10.1234/new", "10.1234/end"]
+                .map(String::from)
+                .into(),
+        },
+        &[page.to_string().as_bytes()],
+        end.to_string().as_bytes(),
+        || {
+            let history = s.json(PROJECT, &["search", "history", session]);
+            let active = &history[1];
+            assert_eq!(active["state"], "running");
+            assert_eq!(active["retrieved"], 3);
+            assert_eq!(active["distinct_candidates"], 3);
+            let id = active["search_id"].as_str().unwrap();
+            observed = s.json(".", &["search", "results", id]);
+            assert_eq!(observed[0]["candidate_id"], old);
+            let later = observed[1]["candidate_id"].as_str().unwrap();
+            let new = observed[2]["candidate_id"].as_str().unwrap();
+            assert_ne!(later, old);
+            assert_eq!(
+                s.json(".", &["search", "candidate", later])["title"],
+                "Later"
+            );
+            assert_eq!(
+                s.json(".", &["search", "candidate", old])["latest_result"],
+                first[0]["result_id"]
+            );
+            s.json(".", &["search", "exclude", session, new]);
+            network::cool_services(&s, std::time::Duration::from_secs(600));
+            let receipts = s.json(PROJECT, &["search", "select", session, later, old, new]);
+            assert_eq!(receipts.as_array().unwrap().len(), 3);
+            for index in [0, 2] {
+                let item = &receipts[index];
+                assert_eq!(item["outcome"], "search_in_progress");
+                assert!(
+                    item["paper_id"].is_null()
+                        && item["completion_id"].is_null()
+                        && item["delivery"].is_null()
+                );
+            }
+            let selected = &receipts[1];
+            assert_eq!(selected["outcome"], "created");
+            let completion = s.json(
+                ".",
+                &[
+                    "completion",
+                    "wait",
+                    selected["completion_id"].as_str().unwrap(),
+                ],
+            );
+            assert_eq!(completion["state"], "failed");
+            let paper = s.json(".", &["library", "show", EARLY]);
+            assert_eq!(paper["title"], "Early");
+            assert_eq!(
+                paper["bibliography"]["discovery"].as_array().unwrap().len(),
+                1
+            );
+            s.failure(".", &["library", "show", LATE], "paper_not_found");
+            let excluded = s.json(".", &["search", "candidate", new]);
+            assert_eq!(excluded["decision"], "excluded");
+            assert_eq!(excluded["decisions"].as_array().unwrap().len(), 1);
+            s.json(".", &["search", "pending", session, new]);
+            s.wait_for_exit();
+        },
+    )
+    .unwrap();
+    let rows = s.json(PROJECT, &["search", "results", &done.search_id.to_string()]);
+    for index in 0..3 {
+        assert_eq!(rows[index]["result_id"], observed[index]["result_id"]);
+    }
+    assert_eq!(rows[1]["candidate_id"], old);
+    let later = observed[1]["candidate_id"].as_str().unwrap();
+    let alias = s.json(".", &["search", "candidate", later]);
+    assert_eq!(alias["candidate_id"], old);
+    assert_eq!(alias["original_results"], json!([observed[1]["result_id"]]));
+    let new = observed[2]["candidate_id"].as_str().unwrap();
+    assert_eq!(
+        s.json(".", &["search", "candidate", new])["decision"],
+        "pending"
+    );
+    s.failure(".", &["library", "show", "10.1234/new"], "paper_not_found");
+    let admitted = s.json(".", &["search", "select", session, new]);
+    assert_eq!(admitted[0]["outcome"], "created");
+    let completion = s.json(
+        ".",
+        &[
+            "completion",
+            "wait",
+            admitted[0]["completion_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(completion["state"], "failed");
+}

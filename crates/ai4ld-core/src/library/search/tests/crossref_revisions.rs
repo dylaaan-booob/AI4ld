@@ -1257,3 +1257,218 @@ async fn later_order_evidence_reselects_an_already_observed_book() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn competing_numbers_block_the_batch_across_pages_and_native_filters() {
+    const THIRD: &str = "10.1234/third";
+    // A comma forces a singleton request. Keep this control in every query.
+    const CONTROL: &str = "10.1234/one,two";
+    for (split, separate) in [(false, false), (true, false), (false, true)] {
+        for reverse in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = Library::in_app_dir(tmp.path());
+            let s = lib.create_session(None).unwrap().session_id;
+            let original = search(&lib, s, &[release(EARLY, 1, None)]).await[0]
+                .candidate_id
+                .unwrap();
+            let owner = select(&lib, s, original).await.paper_id.unwrap();
+            lib.save_note(owner, &lib.read_note(owner).unwrap(), "Keep")
+                .unwrap();
+            let before = lib.get(EARLY).unwrap();
+            let history = || {
+                serde_json::to_value(lib.completion_history(owner, Page::default()).unwrap())
+                    .unwrap()
+            };
+            let previous = history();
+            let mut works = vec![release(LATE, 2, Some(EARLY)), release(THIRD, 1, Some(LATE))];
+            if reverse {
+                works.reverse();
+            }
+            works.insert(if separate { 1 } else { 2 }, release(CONTROL, 2, None));
+            let query = Query::CrossrefExact {
+                doi: works
+                    .iter()
+                    .map(|v| v["DOI"].as_str().unwrap().into())
+                    .collect(),
+            };
+            let id = Uuid::new_v4();
+            let (client, mut wire) = controlled(tmp.path());
+            let (done, ()) = tokio::join!(
+                lib.execute_search(s, id, query, &client, Wait::default()),
+                async {
+                    for (i, chunk) in works
+                        .chunks(if split || separate { 1 } else { 2 })
+                        .enumerate()
+                    {
+                        let (request, reply) = wire.recv().await.unwrap();
+                        let body = if separate || chunk[0]["DOI"] == CONTROL {
+                            assert!(request.url().query_pairs().all(|(key, _)| key != "cursor"));
+                            json!({"status":"ok","message-type":"work","message":chunk[0]})
+                        } else {
+                            assert!(
+                                request.url().query_pairs().any(|(k, v)| k == "cursor"
+                                    && v == if i == 0 { "*" } else { "next" })
+                            );
+                            let mut body = json!({"status":"ok","message-type":"work-list","message":{"items":chunk,"total-results":2}});
+                            if split && i == 0 {
+                                body["message"]["next-cursor"] = json!("next");
+                            }
+                            body
+                        };
+                        reply
+                            .send(Ok(response(200, body.to_string().as_bytes())))
+                            .unwrap();
+                    }
+                }
+            );
+            let done = done.unwrap();
+            let rows = lib.search_results(id, false, Page::default()).unwrap();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(done.confirmed, 1);
+            assert_eq!(done.distinct_candidates, 3);
+            assert_eq!(done.matched_papers, 0);
+            assert!(done.first_delivery_problem.is_none());
+            assert_eq!(
+                lib.search(id).unwrap().groups.len(),
+                if separate { 3 } else { 2 }
+            );
+            for (i, (row, work)) in rows.iter().zip(&works).enumerate() {
+                let position = if separate {
+                    (i, 0, 0)
+                } else if i == 2 {
+                    (1, 0, 0)
+                } else if split {
+                    (0, i, 0)
+                } else {
+                    (0, 0, i)
+                };
+                assert_eq!((row.group, row.page, row.index), position);
+                let evidence = lib.search_result(row.result_id).unwrap().evidence.unwrap();
+                assert_eq!(evidence.source.record_id, work["DOI"]);
+                let candidate = row.candidate_id.unwrap();
+                assert_ne!(candidate, original);
+                if work["DOI"] == CONTROL {
+                    assert_eq!(select(&lib, s, candidate).await.outcome, Outcome::Created);
+                } else {
+                    assert_eq!(
+                        evidence.relations[0].target,
+                        work["relation"]["has-version"][0]["id"]
+                    );
+                    assert_eq!(
+                        row.conflict.as_ref().unwrap().reason,
+                        ConflictReason::IncompatibleVersion
+                    );
+                    assert!(matches!(
+                        select(&lib, s, candidate).await.outcome,
+                        Outcome::Conflict(_)
+                    ));
+                }
+            }
+            assert_eq!(lib.get(EARLY).unwrap(), before);
+            assert!(lib.lookup(LATE).unwrap().is_none());
+            assert!(lib.lookup(THIRD).unwrap().is_none());
+            assert_eq!(lib.read_note(owner).unwrap().markdown, "Keep");
+            assert_eq!(
+                lib.candidate(original).unwrap().decision,
+                Decision::Selected
+            );
+            assert_eq!(lib.decision_history(original).unwrap().len(), 1);
+            assert_eq!(history(), previous);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_complete_chain_rechecks_the_live_owner_even_when_the_bridge_arrives_last() {
+    const THIRD: &str = "10.1234/third";
+    for reverse in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let s = lib.create_session(None).unwrap().session_id;
+        let original = search(&lib, s, &[release(EARLY, 1, None)]).await[0]
+            .candidate_id
+            .unwrap();
+        let mut works = [release(LATE, 2, Some(EARLY)), release(THIRD, 3, Some(LATE))];
+        if reverse {
+            works.reverse();
+        }
+        let id = Uuid::new_v4();
+        let query = Query::CrossrefExact {
+            doi: vec![LATE.into(), THIRD.into()],
+        };
+        let (client, mut wire) = controlled(tmp.path());
+        let (done, owner) = tokio::join!(
+            lib.execute_search(s, id, query, &client, Wait::default()),
+            async {
+                let (_, reply) = wire.recv().await.unwrap();
+                let page = json!({"status":"ok","message-type":"work-list","message":{"items":[works[0]],"total-results":2,"next-cursor":"next"}});
+                reply
+                    .send(Ok(response(200, page.to_string().as_bytes())))
+                    .unwrap();
+                let (_, reply) = wire.recv().await.unwrap();
+                let initial = lib.search_results(id, false, Page::default()).unwrap()[0]
+                    .candidate_id
+                    .unwrap();
+                assert_ne!(initial, original);
+                assert_eq!(
+                    select(&lib, s, initial).await.outcome,
+                    Outcome::SearchInProgress
+                );
+                let owner = select(&lib, s, original).await.paper_id.unwrap();
+                assert!(lib.lookup(LATE).unwrap().is_none());
+                assert!(lib.lookup(THIRD).unwrap().is_none());
+                let page = json!({"status":"ok","message-type":"work-list","message":{"items":[works[1]],"total-results":2}});
+                reply
+                    .send(Ok(response(200, page.to_string().as_bytes())))
+                    .unwrap();
+                owner
+            }
+        );
+        let done = done.unwrap();
+        let paper = lib.get(EARLY).unwrap();
+        assert_eq!(lib.get(THIRD).unwrap(), paper);
+        assert_eq!(lib.get(LATE).unwrap(), paper);
+        assert_eq!(paper.title, THIRD);
+        assert_eq!(done.distinct_candidates, 1);
+        assert_eq!(done.new_candidates, 0);
+        for row in lib.search_results(id, false, Page::default()).unwrap() {
+            assert_eq!(row.paper_id, Some(owner));
+            assert_eq!(row.candidate_id, Some(original));
+            assert!(!row.first);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_publication_role_conflict_protects_the_entire_revision_chain() {
+    for reverse in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let s = lib.create_session(None).unwrap().session_id;
+        let original = search(&lib, s, &[release(EARLY, 1, None)]).await[0]
+            .candidate_id
+            .unwrap();
+        select(&lib, s, original).await;
+        let before = lib.get(EARLY).unwrap();
+        let mut bridge = release(LATE, 2, Some(EARLY));
+        bridge["relation"]["is-preprint-of"] = json!([{"id-type":"doi","id":ARTICLE}]);
+        let mut works = [bridge, release(ARTICLE, 3, None)];
+        if reverse {
+            works.reverse();
+        }
+        let rows = search(&lib, s, &works).await;
+        for row in rows {
+            assert_eq!(
+                row.conflict.map(|c| c.reason),
+                Some(ConflictReason::IncompatibleVersion)
+            );
+            assert!(matches!(
+                select(&lib, s, row.candidate_id.unwrap()).await.outcome,
+                Outcome::Conflict(_)
+            ));
+        }
+        assert_eq!(lib.get(EARLY).unwrap(), before);
+        assert!(lib.lookup(ARTICLE).unwrap().is_none());
+        assert!(lib.lookup(LATE).unwrap().is_none());
+    }
+}

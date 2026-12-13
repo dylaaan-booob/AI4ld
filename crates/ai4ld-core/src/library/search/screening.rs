@@ -17,6 +17,7 @@ pub enum Outcome {
     Promoted,
     Conflict(IdentityConflict),
     InsufficientEvidence,
+    SearchInProgress,
     VerificationUnavailable,
     VerificationFailed(pages::Problem),
 }
@@ -132,6 +133,7 @@ impl Library {
             }
             *failed_id = Some(id);
             let needs_verification = decision == Decision::Selected
+                && !batch::pending(&db, session, id).map_err(|e| self.problem(e))?
                 && (db
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM candidates c
@@ -446,7 +448,8 @@ pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Eviden
             "SELECT coalesce(v.evidence,r.evidence) FROM candidates c
          JOIN search_results r USING(candidate_id)
          LEFT JOIN candidate_verifications v USING(result_id)
-                WHERE c.current_id=?1 ORDER BY r.rowid",
+                WHERE c.current_id=?1 AND json_extract(r.summary,'$.pending_identity') IS NOT TRUE
+                ORDER BY r.rowid",
         )?
         .query_map([id], |r| decode(r, 0))?
         .collect::<rusqlite::Result<Vec<Evidence>>>()?;
@@ -608,6 +611,9 @@ fn admit(
         [current],
         |r| r.get(0),
     )?;
+    if batch::pending(db, session, current)? {
+        return Ok(Outcome::SearchInProgress);
+    }
     if let Some(c) = revisions::conflict(db, session, &records, None)? {
         return Ok(Outcome::Conflict(c));
     }

@@ -463,6 +463,8 @@ PMLR Exact 使用[出版方公开文章页](https://proceedings.mlr.press/v300/h
 
 Crossref Exact 将输入中的 DOI 规范化并按首次出现顺序去重。任一 DOI 无效时整条查询在联网前报 `invalid_query`。精查不限制出版来源。执行服务按请求大小和原生过滤能力分组，依次读完各组，核对每条记录本身的 DOI。返回顺序可以与输入顺序不同。
 
+规范化后有多个目标时，每页的结果、候选和进度即时可查。`pending_identity: true` 表示这次出现的版本归属尚待核对。已有候选继续使用此前确认的证据。查询结束时，系统跨页、跨请求组核对版本关系和当时的文献归属。冲突组的候选保留各自的证据，不向已有文献写入部分别名或书目。归并后仍可用在途取得的候选 ID 查看原始结果和筛选决定。
+
 同一调查可一次或分次精查不同修订的 DOI。例如
 
 ```sh
@@ -539,6 +541,7 @@ ai4ld search candidate "$first"
 
 - `created`、`reused`、`supplemented`、`promoted` 分别表示新建、复用、增补和晋升，均返回 `paper_id`。
 - `insufficient_evidence` 表示证据不足，`verification_unavailable` 表示无法通过执行服务查证，`verification_failed` 携带具体查证问题。`conflict` 提供冲突原因和各标识当前的归属。`not_found` 表示本调查没有这个候选。失败项保留原决定，不影响其他成功项。
+- `search_in_progress` 表示该候选在尚未结束的多目标 Crossref 精查中首次出现。选入保留原决定，不查证、不交付补全，也不会自动重试。其他项正常处理。此时可排除或恢复待定，查询结束后可再次明确选入。
 - `excluded` 和 `pending` 表示排除或恢复待定。调查不存在时整条命令失败，退出 1。
 
 批量筛选遇到本地存储故障时，命令退出 1，stdout 为空。stderr 保留此前的交付警告，错误诊断含 `session_id`。若在逐项处理期间失败，`failed_id` 标明失败的请求 ID，`settled` 列出此前已结算的回执。

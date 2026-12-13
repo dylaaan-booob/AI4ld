@@ -36,6 +36,21 @@ fn publications(e: &Evidence) -> Vec<Identifier> {
     e.with_publication(|r| r.published_targets(&r.identifiers()))
 }
 
+fn publication_edges(e: &Evidence) -> Vec<(Identifier, bool)> {
+    match e.publication_type {
+        None => vec![],
+        Some(library::PublicationType::Preprint) => publications(e)
+            .into_iter()
+            .map(|key| (key, false))
+            .collect(),
+        Some(_) => e
+            .with_publication(|r| r.preprint_targets())
+            .into_iter()
+            .map(|key| (key, true))
+            .collect(),
+    }
+}
+
 pub(super) fn index(
     db: &Connection,
     session: Uuid,
@@ -45,10 +60,10 @@ pub(super) fn index(
 ) -> rusqlite::Result<()> {
     // Retain contradictory roles for conflict checks only, never for merging candidates.
     if disputed {
-        for key in publications(e) {
+        for (key, reverse) in publication_edges(e) {
             db.execute(
-                "INSERT OR IGNORE INTO candidate_versions VALUES(?1,?2,0,?3,1)",
-                params![session, key, id],
+                "INSERT OR IGNORE INTO candidate_versions VALUES(?1,?2,?3,?4,1)",
+                params![session, key, reverse, id],
             )?;
         }
     }
@@ -195,6 +210,26 @@ pub(super) fn conflict(
             }
         }
         let mut candidates = peers(db, session, e)?;
+        // A declared article can itself arrive as a draft (and conversely).
+        // Check the other end's evidence even if its role prevents a merge.
+        if e.source.provider == "crossref"
+            && let Some(own) = e.doi.as_deref().and_then(library::normalize_doi)
+        {
+            let mut incoming = db.prepare(
+                "SELECT current_id FROM candidate_versions JOIN candidates USING(session_id,candidate_id)
+                 WHERE session_id=?1 AND target=?2")?;
+            for row in incoming.query_map(params![session, own], |r| r.get(0))? {
+                candidates.push(row?);
+            }
+            let mut direct = db.prepare(
+                "SELECT current_id FROM candidate_identities JOIN candidates USING(session_id,candidate_id)
+                 WHERE session_id=?1 AND identity=?2")?;
+            for (key, _) in publication_edges(e) {
+                for row in direct.query_map(params![session, key], |r| r.get(0))? {
+                    candidates.push(row?);
+                }
+            }
+        }
         // A declaration reserves no identity, but an unobserved DOI cannot
         // simultaneously denote a release and a formal publication.
         let targets = connected(db, e)?;
