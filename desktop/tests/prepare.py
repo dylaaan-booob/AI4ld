@@ -34,7 +34,7 @@ class Service(BaseHTTPRequestHandler):
         self.end_headers()
         if challenge:
             self.wfile.write(b"""<title>Verify you are human</title>
-                <main><h1>Verify you are human</h1><p>Confirm access to this archive.</p>
+                <main style="padding-top:70px"><h1>Verify you are human</h1><p>Confirm access to this archive.</p>
                 <form id="challenge-form"><button type="button" style="position:absolute;left:0;top:0;width:180px;height:70px"
                 onclick="window.open('/confirm')">Verify</button></form></main>""")
             self.wfile.write(paint_signal(button=True))

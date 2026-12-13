@@ -38,7 +38,7 @@ class Site(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html")
         self.end_headers()
         if path == "/idp/profile/continue":
-            self.wfile.write(b"""<title>Institution</title><main>Complete verification</main>
+            self.wfile.write(b"""<title>Institution</title><main style="padding-top:70px">Complete verification</main>
               <button style="position:absolute;left:0;top:0;width:180px;height:70px"
                 onclick="window.open('/results')">Continue</button>""")
             if BACKGROUND:
