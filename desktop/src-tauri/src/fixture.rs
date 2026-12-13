@@ -62,6 +62,7 @@ pub fn drive(app: &AppHandle) {
                 "exit_on_failure" => "if(document.querySelector('output').value.includes('ERR_UNSAFE_PORT'))document.querySelector('#exit').click()".into(),
                 "view" => r#"window.__TAURI_INTERNALS__.invoke('ui_state', {view: {
                     address: document.querySelector('input').value,
+                    requests: [...document.querySelectorAll('#requests > div')].map(r=>r.textContent),
                     reason: document.querySelector('output').value,
                     focused: document.activeElement?.matches('.selected .title'),
                     back: document.querySelector('#back')?.matches(':enabled'),
@@ -70,6 +71,9 @@ pub fn drive(app: &AppHandle) {
                     tabs: [...document.querySelectorAll('.tab .title')].map(t => t.textContent),
                     selected: document.querySelector('.selected .title')?.textContent,
                 }})"#.into(),
+                "cancel_request" => "document.querySelector('.cancel-request')?.click()".into(),
+                "review" => "document.querySelector('.review')?.click()".into(),
+                "present" => "document.querySelector('.present')?.click()".into(),
                 "focus" => "document.querySelector('.selected .title')?.focus()".into(),
                 "first" => "document.querySelector('.tab .title')?.click()".into(),
                 "second" => "document.querySelectorAll('.tab .title')[1]?.click()".into(),

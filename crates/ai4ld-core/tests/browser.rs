@@ -872,7 +872,8 @@ async fn native_popup() {
         ids.push(popup.page.id);
         let origin = popup.popup.unwrap();
         println!("origin {} {origin:?}", popup.page.id);
-        assert_eq!(origin.operation, open);
+        assert_eq!(origin.opener, open.page);
+        assert_eq!(origin.source, PopupSource::Action(open.sequence));
         assert_eq!(origin.document, entry.document);
         assert_eq!(origin.main_frame, path != "/result");
         assert!(!origin.frame_id.is_empty());
@@ -984,4 +985,292 @@ async fn cancel_during_popup_creation() {
     );
     assert!(client.task_pages(task).await.unwrap().is_empty());
     println!("cancelled {}", opener.id);
+}
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn intervention() {
+    use ai4ld_core::browser::{BrowserClient, task::*};
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let client = BrowserClient::existing().await.unwrap();
+    let task = client.begin_task().await.unwrap();
+    let page = client.new_task_page(task).await.unwrap();
+    let url = env::var("AI4LD_TEST_URL").unwrap();
+    let op = client
+        .start_page_action(page, TaskAction::Navigate(url.replace("/paper", "/entry")))
+        .await
+        .unwrap();
+    let entry = client.wait_page_action(op).await.unwrap();
+    let observer = BrowserClient::existing().await.unwrap();
+    let (request, noticed) = tokio::join!(
+        client.request_intervention(page, &entry.document, "查阅档案", "确认访问"),
+        observer.wait_for_intervention(task)
+    );
+    let request = request.unwrap();
+    let noticed = noticed.unwrap();
+    assert_eq!(request, noticed);
+    assert_eq!((&*noticed.step, &*noticed.reason), ("查阅档案", "确认访问"));
+    assert!(!noticed.presented);
+    assert_eq!(client.task_status(task).await.unwrap(), TaskStatus::Active);
+    let probe = |js: &str| TaskAction::Evaluate {
+        document: entry.document.clone(),
+        expression: js.into(),
+    };
+    let token_op = client
+        .start_page_action(page, probe("token"))
+        .await
+        .unwrap();
+    let token = client.wait_page_action(token_op).await.unwrap().value;
+    let other = client.begin_task().await.unwrap();
+    let opener = client.new_task_page(other).await.unwrap();
+    let open = client
+        .start_page_action(
+            opener,
+            TaskAction::Navigate(url.replace("/paper", "/source")),
+        )
+        .await
+        .unwrap();
+    let source = client.wait_page_action(open).await.unwrap();
+    let open = client
+        .start_page_action(
+            opener,
+            TaskAction::OpenPopup {
+                document: source.document,
+                expression: "window.access=window.open('/popup')".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let popup = client.wait_page_action(open).await.unwrap().popup.unwrap();
+    let wait_document = async |path: &'static str| {
+        loop {
+            if let Some(p) = client
+                .task_pages(other)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|p| p.document.is_some() && p.address.ends_with(path))
+            {
+                break (p.page, p.document.unwrap());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    };
+    let (_, document) = wait_document("/popup").await;
+    let original = client
+        .start_page_action(
+            popup,
+            TaskAction::Evaluate {
+                document: document.clone(),
+                expression: "opener.access===window && token".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let original = client.wait_page_action(original).await.unwrap().value;
+    assert!(original.is_string());
+    let second = client
+        .request_intervention(popup, &document, "补充材料", "在弹窗中选择资料")
+        .await
+        .unwrap();
+    println!("pending {} {} {}", page.id, opener.id, popup.id);
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let observed = observer.interventions(task).await.unwrap().remove(0);
+    assert!(observed.presented && observed.review_requested);
+    let ready = client
+        .start_page_action(page, probe("!!window.done"))
+        .await
+        .unwrap();
+    assert_eq!(client.wait_page_action(ready).await.unwrap().value, false);
+    client.resolve_intervention(&observed, false).await.unwrap();
+    assert!(client.resolve_intervention(&observed, true).await.is_err());
+    println!("denied {}", observed.id);
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let next = observer.interventions(task).await.unwrap().remove(0);
+    assert!(!next.review_requested);
+    let confirmed = client
+        .start_page_action(page, probe("done && token"))
+        .await
+        .unwrap();
+    assert_eq!(
+        client.wait_page_action(confirmed).await.unwrap().value,
+        token
+    );
+    client.resolve_intervention(&next, true).await.unwrap();
+    assert!(observer.interventions(task).await.unwrap().is_empty());
+    assert!(observer.present_intervention(next.id).await.is_err());
+    println!("resumed {}", next.id);
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let resume = client
+        .start_page_action(page, probe("token"))
+        .await
+        .unwrap();
+    assert_eq!(client.wait_page_action(resume).await.unwrap().value, token);
+    assert_eq!(
+        observer.interventions(other).await.unwrap(),
+        vec![second.clone()]
+    );
+    observer.present_intervention(second.id).await.unwrap();
+    let (child, child_doc) = wait_document("/manual").await;
+    println!("manual {}", child.id);
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let check = client
+        .start_page_action(
+            child,
+            TaskAction::Evaluate {
+                document: child_doc,
+                expression: "done && opener.token".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        client.wait_page_action(check).await.unwrap().value,
+        original
+    );
+    let second = client.interventions(other).await.unwrap().remove(0);
+    client.resolve_intervention(&second, true).await.unwrap();
+    println!("restored {}", child.id);
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let closing = client
+        .request_intervention(popup, &document, "查阅附录", "核对内容")
+        .await
+        .unwrap();
+    client.present_intervention(closing.id).await.unwrap();
+    let _ = client
+        .start_page_action(
+            popup,
+            TaskAction::Evaluate {
+                document,
+                expression: "window.close()".into(),
+            },
+        )
+        .await
+        .unwrap();
+    while client
+        .task_pages(other)
+        .await
+        .unwrap()
+        .iter()
+        .any(|p| p.page == popup)
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let closed = client.interventions(other).await.unwrap().remove(0);
+    assert!(!closed.presented && closed.feedback.contains("关闭"));
+    assert!(client.review_intervention(closing.id).await.is_err());
+    assert!(client.resolve_intervention(&closing, true).await.is_err());
+    client.withdraw_intervention(closing.id).await.unwrap();
+    client.finish_task(other).await.unwrap();
+    assert_eq!(
+        client.wait_task_end(other).await.unwrap(),
+        TaskStatus::Finished
+    );
+    client.finish_task(task).await.unwrap();
+    assert_eq!(
+        client.wait_task_end(task).await.unwrap(),
+        TaskStatus::Finished
+    );
+}
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn intervention_races() {
+    use ai4ld_core::browser::{BrowserClient, task::*};
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let client = BrowserClient::existing().await.unwrap();
+    let task = client.begin_task().await.unwrap();
+    let page = client.new_task_page(task).await.unwrap();
+    let url = env::var("AI4LD_TEST_URL").unwrap();
+    let op = client
+        .start_page_action(page, TaskAction::Navigate(url.replace("/paper", "/reload")))
+        .await
+        .unwrap();
+    let entry = client.wait_page_action(op).await.unwrap();
+    let current = async |previous: &str| {
+        loop {
+            if let Some(doc) = client.task_pages(task).await.unwrap()[0].document.clone()
+                && doc != previous
+            {
+                return doc;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    };
+    let stale = client
+        .request_intervention(page, &entry.document, "确认版本", "核查记录")
+        .await
+        .unwrap();
+    println!("replace {}", page.id);
+    let doc = current(&entry.document).await;
+    let err = client
+        .present_intervention(stale.id)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("确认版本") && err.contains("文档已失效"),
+        "{err}"
+    );
+    println!("failed {err}");
+    assert!(
+        client.interventions(task).await.unwrap()[0]
+            .feedback
+            .contains("文档已失效")
+    );
+    client.withdraw_intervention(stale.id).await.unwrap();
+    let pending = client
+        .request_intervention(page, &doc, "登录", "完成跳转")
+        .await
+        .unwrap();
+    assert!(client.present_intervention(stale.id).await.is_err());
+    assert!(client.close_task_page(page).await.is_err());
+    assert!(client.finish_task(task).await.is_err());
+    assert!(
+        client
+            .start_page_action(page, TaskAction::Navigate(url))
+            .await
+            .is_err()
+    );
+    client.present_intervention(pending.id).await.unwrap();
+    client.review_intervention(pending.id).await.unwrap();
+    let before_navigation = client.interventions(task).await.unwrap().remove(0);
+    println!("navigate {}", page.id);
+    let doc = current(&doc).await;
+    assert!(
+        client
+            .resolve_intervention(&before_navigation, true)
+            .await
+            .is_err()
+    );
+    let after_navigation = client.interventions(task).await.unwrap().remove(0);
+    assert_eq!(after_navigation.document, doc);
+    assert!(after_navigation.presented);
+    client.withdraw_intervention(pending.id).await.unwrap();
+    assert!(client.present_intervention(pending.id).await.is_err());
+    assert!(
+        client
+            .resolve_intervention(&after_navigation, true)
+            .await
+            .is_err()
+    );
+    println!("expired {}", page.id);
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let last = client
+        .request_intervention(page, &doc, "确认版本", "核查记录")
+        .await
+        .unwrap();
+    client.present_intervention(last.id).await.unwrap();
+    client.review_intervention(last.id).await.unwrap();
+    let reviewing = client.interventions(task).await.unwrap().remove(0);
+    println!("reviewing {}", page.id);
+    while client.task_status(task).await.unwrap() == TaskStatus::Active {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(client.resolve_intervention(&reviewing, true).await.is_err());
+    assert!(client.present_intervention(reviewing.id).await.is_err());
+    assert_eq!(
+        client.wait_task_end(task).await.unwrap(),
+        TaskStatus::Cancelled
+    );
 }

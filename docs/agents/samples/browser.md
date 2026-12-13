@@ -89,3 +89,11 @@ python3 desktop/tests/host.py
 - 检查原生 `window.open`、链接默认的 `noopener`、先开空白页再跳转、子 Frame 表单 POST 和 303 重定向。核对实际发起 Frame、操作编号、请求次数、表单正文和 Cookie。检查弹窗及其子 Frame 均无 Tauri API，原生层丢弃两者的 IPC 消息。核实 Helper 沙箱、后台弹窗与用户页的选择及焦点，截图见 `src-tauri/target/browser/popup.png`。
 - 让测试包暂缓取消文件选择回调，触发 [CEF 的真实创建中止路径](https://github.com/chromiumembedded/cef/blob/14c5a08/libcef/browser/browser_info_manager.cc#L239-L260)，不打开系统选择器或读取文件。检查 OnBeforePopupAborted、调用方错误、未访问目标及原页后续操作。正常创建后单独关闭发起页，核对弹窗的原 Document 仍可操作。
 - 在测试包的 OnBeforePopup 中安排任务取消，延后发起页的原生关闭，检查实际迟到的 OnAfterCreated 和两页各自的 OnBeforeClose。普通构建不注入这一时序。检查任务终态、用户页存续及宿主退出。
+
+## 人工介入
+
+用上述隔离的 `desktop-test` 构建在仓库根目录执行 `python3 desktop/tests/intervention.py`。脚本运行 Core 的 `intervention` 和 `intervention_races` 两个忽略样本。需要图形会话、临时 Profile 和环回 HTTP。脚本通过受信任 UI 的实际按钮与 CEF 鼠标事件完成操作。
+
+- 业务通过 `BrowserClient::request_intervention` 指定任务页、当前 Document、步骤和原因。另一调用方可以在同步等待期间并发使用 `wait_for_intervention`，也可以用 `interventions` 查询该任务的所有请求。撤回观察不改变任务。研究者选择处理后，GUI 或 `present_intervention` 呈现原页。对照 `intervention-pending.png`、`intervention-entry.png` 和 `intervention-popup.png`，核对两个任务独立等待、用户页焦点、隐藏重开及访问次数。
+- 点击继续或 `review_intervention` 只提出复核请求。业务读取最新快照，核实后将该快照与结论交给 `resolve_intervention`。未通过时保留等待，也可以在业务自动确认后直接通过。核对原 Document 中的随机值及同一任务继续执行的结果。人工点击创建的原生弹窗由同一请求接管，核实真实 opener 和实际点击。对照 `intervention-manual.png`、`intervention-resumed.png` 和本地请求记录，确认继续执行后人工输入失效。
+- 调用方自行确定期限，用 `withdraw_intervention` 撤回请求。取消任务可用 `cancel_intervention`，再用 `wait_task_end` 核实实际结束。复核期间取消、同址 Document 被替换、人工导航、弹窗自行关闭时检查旧结果失效。呈现失败由直接调用返回，也通过请求的 `feedback` 提供给业务。该样本没有接入真实认证或机构服务。

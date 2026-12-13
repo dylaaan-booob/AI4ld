@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
 type Page = { occupied: boolean, id: number, address: string, title: string, back: boolean, forward: boolean, error: string, closing: boolean };
+type Intervention = { id: string, step: string, reason: string, page: { id: number }, presented: boolean, review_requested: boolean, feedback: string };
+const requests = document.querySelector("#requests")!;
 const form = document.querySelector("form")!;
 const address = document.querySelector("input")!;
 const status = document.querySelector("output")!;
@@ -51,7 +53,7 @@ function addTab(id: number) {
 const controls = new Map<number, ReturnType<typeof addTab>>();
 
 window.addEventListener("pages", event => {
-  const state = (event as CustomEvent<{pages: Page[], selected: number | null}>).detail;
+  const state = (event as CustomEvent<{pages: Page[], selected: number | null, requests: Intervention[], manual:boolean}>).detail;
   const previous = selected;
   selected = state.pages.find(p => p.id === state.selected);
   const occupied = !!selected?.occupied;
@@ -65,7 +67,39 @@ window.addEventListener("pages", event => {
     address.value = selected?.address === "about:blank" ? "" : selected?.address ?? "";
     if (!address.value) address.focus();
   }
-  status.title = status.value = occupied ? "任务占用中，仅可查看" : selected?.error ? "加载失败 " + selected.error : "";
+  const manual = state.manual;
+  requests.replaceChildren(...state.requests.map(request => {
+    const row = document.createElement("div");
+    const step = document.createElement("strong");
+    step.title = step.textContent = request.step;
+    const reason = document.createElement("span");
+    reason.title = reason.textContent = request.reason;
+    const respond = (action: string) => invoke("page", {action: {type:"respond", request:request.id, action}})
+      .catch(error => status.title = status.value = String(error));
+    const present = document.createElement("button");
+    present.className = "present";
+    present.disabled = !state.pages.some(p => p.id === request.page.id && !p.closing);
+    present.textContent = request.presented ? "返回页面" : "处理";
+    present.onclick = () => respond("present");
+    row.append(step, reason);
+    if (request.feedback) row.append(request.feedback);
+    if (!request.presented || request.page.id !== selected?.id) row.append(present);
+    if (request.presented) {
+      const review = document.createElement("button");
+      review.className = "review";
+      review.disabled = request.review_requested;
+      review.textContent = request.review_requested ? "复核中" : "继续";
+      review.onclick = () => respond("review");
+      row.append(review);
+    }
+    const cancel = document.createElement("button");
+    cancel.className = "cancel-request";
+    cancel.textContent = "取消任务";
+    cancel.onclick = () => respond("cancel");
+    row.append(cancel);
+    return row;
+  }));
+  status.title = status.value = manual ? "" : occupied ? "任务占用中，仅可查看" : selected?.error ? "加载失败 " + selected.error : "";
   const open = new Set(state.pages.map(page => page.id));
   for (const [id, item] of controls) {
     if (!open.has(id)) {

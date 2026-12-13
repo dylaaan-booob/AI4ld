@@ -5,6 +5,7 @@ use std::{io, time::Duration};
 use uuid::Uuid;
 
 pub type TaskId = Uuid;
+pub type InterventionId = Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskPage {
@@ -61,9 +62,16 @@ pub struct PageResult {
     pub value: serde_json::Value,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PopupSource {
+    Action(i32),
+    Intervention(InterventionId),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PopupOrigin {
-    pub operation: PageOperation,
+    pub opener: TaskPage,
+    pub source: PopupSource,
     /// Top-level document of the opener at the time of the request.
     pub document: String,
     /// Actual originating CEF frame, including child frames.
@@ -86,6 +94,11 @@ pub struct TaskPageState {
 
 #[derive(Serialize, Deserialize)]
 pub enum TaskCommand {
+    RequestIntervention(TaskPage, String, String, String),
+    Interventions(TaskId),
+    Respond(InterventionId, InterventionAction),
+    ResolveIntervention(InterventionId, Uuid, bool),
+    WithdrawIntervention(InterventionId),
     Ready(TaskPage),
     Pages(TaskId),
     Close(TaskPage),
@@ -101,6 +114,9 @@ pub enum TaskCommand {
 
 #[derive(Serialize, Deserialize)]
 pub enum TaskReply {
+    Requested(Intervention),
+    Responded,
+    Interventions(Vec<Intervention>),
     Ready(bool),
     Pages(Vec<TaskPageState>),
     Closing,
@@ -247,5 +263,116 @@ impl BrowserClient {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Intervention {
+    pub id: Uuid,
+    pub page: TaskPage,
+    pub document: String,
+    pub step: String,
+    pub reason: String,
+    pub presented: bool,
+    pub review_requested: bool,
+    pub feedback: String,
+    pub revision: Uuid,
+}
+
+impl BrowserClient {
+    pub async fn request_intervention(
+        &self,
+        page: TaskPage,
+        document: &str,
+        step: &str,
+        reason: &str,
+    ) -> io::Result<Intervention> {
+        match self
+            .task(TaskCommand::RequestIntervention(
+                page,
+                document.into(),
+                step.into(),
+                reason.into(),
+            ))
+            .await?
+        {
+            TaskReply::Requested(request) => Ok(request),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub async fn interventions(&self, task: TaskId) -> io::Result<Vec<Intervention>> {
+        match self.task(TaskCommand::Interventions(task)).await? {
+            TaskReply::Interventions(requests) => Ok(requests),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Can be selected alongside a synchronous business result. Dropping this
+    /// future detaches only the observer. The owner controls cancellation.
+    pub async fn wait_for_intervention(&self, task: TaskId) -> io::Result<Intervention> {
+        loop {
+            if let Some(request) = self.interventions(task).await?.into_iter().next() {
+                return Ok(request);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterventionAction {
+    Present,
+    Review,
+    Cancel,
+}
+
+impl BrowserClient {
+    async fn respond(&self, id: InterventionId, action: InterventionAction) -> io::Result<()> {
+        match self.task(TaskCommand::Respond(id, action)).await? {
+            TaskReply::Responded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub async fn present_intervention(&self, id: InterventionId) -> io::Result<()> {
+        self.respond(id, InterventionAction::Present).await
+    }
+
+    /// Asks the owner to check again. This never confirms the outcome.
+    pub async fn review_intervention(&self, id: InterventionId) -> io::Result<()> {
+        self.respond(id, InterventionAction::Review).await
+    }
+
+    /// The owner can also confirm automatically, without a review request.
+    pub async fn resolve_intervention(
+        &self,
+        request: &Intervention,
+        passed: bool,
+    ) -> io::Result<()> {
+        match self
+            .task(TaskCommand::ResolveIntervention(
+                request.id,
+                request.revision,
+                passed,
+            ))
+            .await?
+        {
+            TaskReply::Responded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+    /// Expire a request according to the caller's own deadline, keeping the task.
+    pub async fn withdraw_intervention(&self, id: InterventionId) -> io::Result<()> {
+        match self.task(TaskCommand::WithdrawIntervention(id)).await? {
+            TaskReply::Responded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Cancel the owning task only if the specified request is still current.
+    pub async fn cancel_intervention(&self, id: InterventionId) -> io::Result<()> {
+        self.respond(id, InterventionAction::Cancel).await
     }
 }

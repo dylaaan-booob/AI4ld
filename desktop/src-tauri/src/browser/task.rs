@@ -31,6 +31,47 @@ impl Tasks {
 }
 
 impl BrowserSession {
+    pub(super) fn can_focus(&self, id: i32) -> bool {
+        self.selected == Some(id)
+            && self.pages.iter().any(|p| {
+                p.id == id && !p.closing && (p.owner.is_none() || self.manual_request(id).is_some())
+            })
+    }
+
+    pub(super) fn manual_request(&self, id: i32) -> Option<InterventionId> {
+        let p = self.pages.iter().find(|p| p.id == id && !p.closing)?;
+        let source = p.control.as_ref()?.origin.as_ref().map(|o| o.source);
+        self.interventions
+            .iter()
+            .find(|r| {
+                r.presented && (r.page.id == id || source == Some(PopupSource::Intervention(r.id)))
+            })
+            .map(|r| r.id)
+    }
+
+    pub(super) fn closed_intervention(&mut self, id: i32) -> Vec<Browser> {
+        let Some(index) = self.interventions.iter().position(|r| r.page.id == id) else {
+            return Vec::new();
+        };
+        let request = self.interventions[index].id;
+        let children = self
+            .pages
+            .iter()
+            .filter(|p| p.id != id && self.manual_request(p.id) == Some(request))
+            .map(|p| p.browser.clone())
+            .collect();
+        let request = &mut self.interventions[index];
+        request.presented = false;
+        request.review_requested = false;
+        request.feedback = "页面已关闭".into();
+        request.revision = InterventionId::new_v4();
+        children
+    }
+
+    pub(super) fn has_intervention(&self, page: TaskPage) -> bool {
+        self.interventions.iter().any(|r| r.page == page) || self.manual_request(page.id).is_some()
+    }
+
     pub(super) fn settle_task(&mut self, id: TaskId) {
         let ended = match self.tasks.live.get(&id) {
             Some(TaskStatus::Finishing) => TaskStatus::Finished,
@@ -53,6 +94,163 @@ impl BrowserSession {
             return Err("浏览器尚未就绪或正在退出".into());
         }
         match command {
+            TaskCommand::RequestIntervention(page, document, step, reason) => {
+                let (_, control) = session.held(page)?;
+                if control.context.as_ref() != Some(&document) {
+                    return Err("原文档已失效".into());
+                }
+                if control.busy() || session.has_intervention(page) {
+                    return Err("页面操作尚未结束".into());
+                }
+                let request = Intervention {
+                    id: TaskId::new_v4(),
+                    page,
+                    document,
+                    step,
+                    reason,
+                    presented: false,
+                    review_requested: false,
+                    feedback: String::new(),
+                    revision: InterventionId::new_v4(),
+                };
+                session.interventions.push(request.clone());
+                drop(session);
+                super::publish(app);
+                Ok(TaskReply::Requested(request))
+            }
+            TaskCommand::Respond(id, InterventionAction::Review) => {
+                let request = session
+                    .interventions
+                    .iter_mut()
+                    .find(|r| r.id == id)
+                    .ok_or("介入请求已失效")?;
+                if !request.presented || request.review_requested {
+                    return Err("当前无法请求复核".into());
+                }
+                request.review_requested = true;
+                request.feedback.clear();
+                request.revision = InterventionId::new_v4();
+                drop(session);
+                super::publish(app);
+                Ok(TaskReply::Responded)
+            }
+            TaskCommand::Respond(id, InterventionAction::Cancel) => {
+                let task = session
+                    .interventions
+                    .iter()
+                    .find(|r| r.id == id)
+                    .ok_or("介入请求已失效")?
+                    .page
+                    .task;
+                drop(session);
+                Self::task(app, TaskCommand::Cancel(task))?;
+                Ok(TaskReply::Responded)
+            }
+            TaskCommand::ResolveIntervention(id, revision, passed) => {
+                let index = session
+                    .interventions
+                    .iter()
+                    .position(|r| r.id == id && r.revision == revision)
+                    .ok_or("复核结果已失效")?;
+                let request = session.interventions[index].clone();
+                let (_, control) = session.held(request.page)?;
+                if control.context.as_ref() != Some(&request.document) {
+                    return Err("原文档已失效".into());
+                }
+                if passed {
+                    drop(session);
+                    return Self::task(app, TaskCommand::WithdrawIntervention(id));
+                }
+                let request = &mut session.interventions[index];
+                request.review_requested = false;
+                request.feedback = "复核未通过".into();
+                request.revision = InterventionId::new_v4();
+                drop(session);
+                super::publish(app);
+                Ok(TaskReply::Responded)
+            }
+            TaskCommand::WithdrawIntervention(id) => {
+                if !session.interventions.iter().any(|r| r.id == id) {
+                    return Err("介入请求已失效".into());
+                }
+                let browsers: Vec<_> = session
+                    .pages
+                    .iter()
+                    .filter(|p| session.manual_request(p.id) == Some(id))
+                    .map(|p| p.browser.clone())
+                    .collect();
+                drop(session);
+                for browser in browsers {
+                    super::input(&browser, false)?;
+                }
+                state.lock().unwrap().interventions.retain(|r| r.id != id);
+                super::publish(app);
+                Ok(TaskReply::Responded)
+            }
+            TaskCommand::Respond(id, InterventionAction::Present) => {
+                let request = session
+                    .interventions
+                    .iter()
+                    .find(|r| r.id == id)
+                    .ok_or("介入请求已失效")?
+                    .clone();
+                let browser = session.held(request.page).and_then(|(browser, control)| {
+                    control.ready()?;
+                    if control.context.as_ref() != Some(&request.document) {
+                        return Err("原文档已失效".into());
+                    }
+                    Ok(browser.clone())
+                });
+                drop(session);
+                let result = browser.and_then(|browser| {
+                    crate::host::reopen(app)?;
+                    super::input(&browser, true)?;
+                    Ok(browser)
+                });
+                let mut session = state.lock().unwrap();
+                let request = session
+                    .interventions
+                    .iter_mut()
+                    .find(|r| r.id == id)
+                    .ok_or("介入请求已失效")?;
+                let browser = match result {
+                    Ok(browser) => browser,
+                    Err(reason) => {
+                        request.feedback = format!("无法呈现，{reason}");
+                        let message = format!("{}，{}", request.step, request.feedback);
+                        drop(session);
+                        super::publish(app);
+                        return Err(message);
+                    }
+                };
+                if !request.presented {
+                    request.presented = true;
+                    request.feedback.clear();
+                    request.revision = InterventionId::new_v4();
+                }
+                let page_id = request.page.id;
+                let previous = session.select(page_id);
+                drop(session);
+                if let Some(previous) = previous {
+                    super::show(&previous, false);
+                }
+                super::show(&browser, true);
+                super::publish(app);
+                Ok(TaskReply::Responded)
+            }
+            TaskCommand::Interventions(task) => {
+                if session.tasks.status(task)? != TaskStatus::Active {
+                    return Err("任务已结束或正在结束".into());
+                }
+                Ok(TaskReply::Interventions(
+                    session
+                        .interventions
+                        .iter()
+                        .filter(|r| r.page.task == task)
+                        .cloned()
+                        .collect(),
+                ))
+            }
             TaskCommand::Begin => {
                 let id = TaskId::new_v4();
                 session.tasks.live.insert(id, TaskStatus::Active);
@@ -95,6 +293,9 @@ impl BrowserSession {
                 Ok(TaskReply::Pages(pages))
             }
             TaskCommand::Close(page) => {
+                if session.has_intervention(page) {
+                    return Err("正在等待人工介入".into());
+                }
                 let target = session
                     .pages
                     .iter_mut()
@@ -110,6 +311,10 @@ impl BrowserSession {
                 Ok(TaskReply::Closing)
             }
             TaskCommand::Start(page, action) => {
+                if session.has_intervention(page) && !matches!(action, TaskAction::Evaluate { .. })
+                {
+                    return Err("正在等待人工介入".into());
+                }
                 let (browser, control) = session.held(page)?;
                 let host = browser.host().ok_or("页面不可用")?;
                 let (sequence, message) = control.start(action)?;
@@ -181,6 +386,9 @@ impl BrowserSession {
                 let next = if matches!(command, TaskCommand::Cancel(_)) {
                     TaskStatus::Cancelling
                 } else {
+                    if session.interventions.iter().any(|r| r.page.task == task) {
+                        return Err("正在等待人工介入".into());
+                    }
                     if session
                         .pages
                         .iter()
@@ -191,6 +399,14 @@ impl BrowserSession {
                     }
                     TaskStatus::Finishing
                 };
+                let revoke: Vec<_> = session
+                    .pages
+                    .iter()
+                    .filter(|p| p.owner == Some(task) && session.manual_request(p.id).is_some())
+                    .map(|p| p.browser.clone())
+                    .collect();
+                let pending = session.interventions.iter().any(|r| r.page.task == task);
+                session.interventions.retain(|r| r.page.task != task);
                 session.tasks.live.insert(task, next);
                 let closing: Vec<_> = session
                     .pages
@@ -204,6 +420,12 @@ impl BrowserSession {
                 session.settle_task(task);
                 let status = session.tasks.status(task)?;
                 drop(session);
+                for browser in revoke {
+                    let _ = super::input(&browser, false);
+                }
+                if pending {
+                    super::publish(app);
+                }
                 for browser in closing {
                     #[cfg(feature = "desktop-test")]
                     if next == TaskStatus::Cancelling
@@ -228,28 +450,36 @@ impl BrowserSession {
         browser: &Browser,
         frame: &Frame,
         popup_id: i32,
+        gesture: bool,
     ) -> Option<PopupOrigin> {
         let id = browser.identifier();
+        if frame.is_valid() == 0 {
+            return None;
+        }
+        let manual = self
+            .manual_request(id)
+            .filter(|_| gesture && self.selected == Some(id));
         let opener = self.pages.iter_mut().find(|p| p.id == id && !p.closing)?;
         let task = opener.owner?;
         let control = opener.control.as_mut()?;
-        if !matches!(control.opening, Some(Opening::Requested))
-            || control.result.is_some()
-            || frame.is_valid() == 0
-        {
+        let source = if let Some(request) = manual {
+            PopupSource::Intervention(request)
+        } else if matches!(control.opening, Some(Opening::Requested)) && control.result.is_none() {
+            PopupSource::Action(control.sequence)
+        } else {
             return None;
-        }
+        };
         let origin = PopupOrigin {
-            operation: PageOperation {
-                page: TaskPage { task, id },
-                sequence: control.sequence,
-            },
+            opener: TaskPage { task, id },
+            source,
             document: control.context.clone()?,
             frame_id: CefString::from(&frame.identifier()).to_string(),
             main_frame: frame.is_main() != 0,
             popup_id,
         };
-        control.opening = Some(Opening::Creating(popup_id));
+        if manual.is_none() {
+            control.opening = Some(Opening::Creating(popup_id));
+        }
         Some(origin)
     }
 
@@ -266,22 +496,43 @@ impl BrowserSession {
     }
 
     pub(super) fn popup_created(app: &AppHandle, browser: &Browser, origin: &PopupOrigin) {
-        let opener = origin.operation.page;
+        let opener = origin.opener;
         let id = Self::register(app, browser, String::new(), Some(opener.task));
         let page = TaskPage {
             task: opener.task,
             id,
         };
         let state = app.state::<Mutex<Self>>();
-        let valid = browser.host().is_some_and(|host| host.opener_identifier()==opener.id)
-            && state.lock().unwrap().held(opener).is_ok_and(|(_, c)| {
-            c.sequence == origin.operation.sequence
-                && c.context.as_ref() == Some(&origin.document)
-                && matches!(c.opening, Some(Opening::Creating(current)) if current == origin.popup_id)
-        });
-        if valid && Self::attach(app, page, Some(origin.clone())).is_ok() {
-            if let Ok((_, control)) = state.lock().unwrap().held(opener) {
-                control.opening = Some(Opening::Created(page));
+        let valid = browser
+            .host()
+            .is_some_and(|host| host.opener_identifier() == opener.id)
+            && {
+                let mut session = state.lock().unwrap();
+                let manual = session.manual_request(opener.id);
+                session.held(opener).is_ok_and(|(_,c)|c.context.as_ref()==Some(&origin.document)
+                && match origin.source {
+                    PopupSource::Action(sequence)=>c.sequence==sequence && matches!(c.opening,Some(Opening::Creating(current)) if current==origin.popup_id),
+                    PopupSource::Intervention(request)=>manual==Some(request),
+                })
+            };
+        let manual = matches!(origin.source, PopupSource::Intervention(_));
+        if valid
+            && Self::attach(app, page, Some(origin.clone())).is_ok()
+            && (!manual || super::input(browser, true).is_ok())
+        {
+            let mut session = state.lock().unwrap();
+            if manual && session.selected == Some(opener.id) {
+                let previous = session.select(page.id);
+                drop(session);
+                if let Some(previous) = previous {
+                    super::show(&previous, false);
+                }
+                super::show(browser, true);
+            } else {
+                if !manual && let Ok((_, control)) = session.held(opener) {
+                    control.opening = Some(Opening::Created(page));
+                }
+                drop(session);
             }
             super::publish(app);
         } else {
@@ -650,8 +901,27 @@ wrap_dev_tools_message_observer! {
                     println!("late {}", self.page.id);
                 }
                 let state = self.app.state::<Mutex<BrowserSession>>();
-                if let Ok((_, control)) = state.lock().unwrap().held(self.page) {
+                let mut session=state.lock().unwrap();
+                if let Ok((_, control)) = session.held(self.page) {
+                    let previous=control.context.clone();
                     control.observe(&message, &self.app, self.page);
+                    if previous!=control.context {
+                        let current=control.context.clone();
+                        let manual=session.manual_request(self.page.id);
+                        if let Some(request)=session.interventions.iter_mut().find(|r|r.page==self.page || Some(r.id)==manual){
+                            request.revision=InterventionId::new_v4();
+                            request.review_requested=false;
+                            if request.page==self.page {
+                                if request.presented {
+                                    if let Some(current)=current {request.document=current;}
+                                }else{
+                                    request.feedback="原文档已失效".into();
+                                }
+                            }
+                            drop(session);
+                            super::publish(&self.app);
+                        }
+                    }
                 }
             }
             1

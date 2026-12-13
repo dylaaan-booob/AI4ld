@@ -1,6 +1,8 @@
 mod get;
 mod task;
-use ai4ld_core::browser::task::{PopupOrigin, TaskId};
+use ai4ld_core::browser::task::{
+    InterventionAction, InterventionId, PopupOrigin, TaskCommand, TaskId,
+};
 use cef::*;
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use std::{path::Path, sync::Mutex};
@@ -33,13 +35,30 @@ fn occupied<S: serde::Serializer>(
 #[derive(serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PageAction {
+    Respond {
+        request: InterventionId,
+        action: InterventionAction,
+    },
     New,
-    Select { id: i32 },
-    Back { id: i32 },
-    Forward { id: i32 },
-    Reload { id: i32 },
-    Navigate { id: Option<i32>, address: String },
-    Close { id: i32 },
+    Select {
+        id: i32,
+    },
+    Back {
+        id: i32,
+    },
+    Forward {
+        id: i32,
+    },
+    Reload {
+        id: i32,
+    },
+    Navigate {
+        id: Option<i32>,
+        address: String,
+    },
+    Close {
+        id: i32,
+    },
 }
 
 #[derive(Default)]
@@ -49,6 +68,7 @@ pub struct BrowserSession {
     gets: get::Requests,
     selected: Option<i32>,
     tasks: task::Tasks,
+    interventions: Vec<ai4ld_core::browser::task::Intervention>,
     exiting: bool,
 }
 
@@ -101,13 +121,13 @@ wrap_life_span_handler! {
                 host.window_handle().cast::<NSView>().as_ref().and_then(|v| v.superview())
             }) else { return 1 };
             let state = self.app.state::<Mutex<BrowserSession>>();
-            let Some(origin) = state.lock().unwrap().reserve_popup(browser, frame, popup_id)
+            let Some(origin) = state.lock().unwrap().reserve_popup(browser, frame, popup_id, _gesture!=0)
                 else { return 1 };
             #[cfg(feature="desktop-test")]
             if std::env::var_os("AI4LD_TEST_DELAY_CLOSE").is_some()
                 && _name.is_some_and(|n| n.to_string() == "cancelDuringCreation") {
                 use ai4ld_core::browser::task::TaskCommand;
-                BrowserSession::task(&self.app, TaskCommand::Cancel(origin.operation.page.task)).unwrap();
+                BrowserSession::task(&self.app, TaskCommand::Cancel(origin.opener.task)).unwrap();
             }
             *info = BrowserSession::child_window(&parent);
             *client = Some(LiteratureClient::new(self.app.clone(), true, Some(origin)));
@@ -142,6 +162,7 @@ wrap_life_span_handler! {
             let mut session = state.lock().unwrap();
             let id = browser.identifier();
             let Some(index) = session.pages.iter().position(|page| page.id == id) else { return };
+            let revoked=session.closed_intervention(id);
             let removed = session.pages.remove(index);
             if let Some(owner) = removed.owner {
                 session.settle_task(owner);
@@ -155,6 +176,7 @@ wrap_life_span_handler! {
                 next
             } else { None };
             drop(session);
+            for child in revoked { let _=input(&child,false); }
             if let Some(browser) = next { show(&browser, true); }
             if !exiting { publish(&self.app); }
             #[cfg(feature = "desktop-test")]
@@ -218,8 +240,29 @@ fn show(browser: &Browser, visible: bool) {
 fn publish(app: &AppHandle) {
     let state = app.state::<Mutex<BrowserSession>>();
     let session = state.lock().unwrap();
-    let detail = serde_json::json!({"pages": session.pages, "selected": session.selected});
+    let detail = serde_json::json!({"pages": session.pages, "selected": session.selected,"requests":session.interventions, "manual":session.selected.is_some_and(|id|session.manual_request(id).is_some())});
+    let selected = session
+        .pages
+        .iter()
+        .find(|p| Some(p.id) == session.selected && !p.closing)
+        .map(|p| p.browser.clone());
+    let rows = session.interventions.len().min(2);
     drop(session);
+    // CEF children sit above the trusted webview. Reserve the visible
+    // request rows without detaching or recreating the current child.
+    if let Some(host) = selected.and_then(|b| b.host())
+        && let Some(view) = unsafe { host.window_handle().cast::<NSView>().as_ref() }
+        && let Some(parent) = unsafe { view.superview() }
+    {
+        let header = 96.0 + 44.0 * rows as f64;
+        let mut frame = view.frame();
+        let height = parent.bounds().size.height - header;
+        if frame.size.height != height {
+            frame.origin.y = if parent.isFlipped() { header } else { 0.0 };
+            frame.size.height = height;
+            view.setFrame(frame);
+        }
+    }
     if let Some(window) = app.get_webview_window("browser") {
         let _ = window.eval(format!(
             "window.dispatchEvent(new CustomEvent('pages', {{ detail: {detail} }}))"
@@ -283,9 +326,12 @@ wrap_display_handler! {
 }
 
 wrap_focus_handler! {
-    struct ReadOnly;
+    struct ReadOnly {app: AppHandle}
     impl FocusHandler {
-        fn on_set_focus(&self, _browser: Option<&mut Browser>, _source: FocusSource) -> i32 { 1 }
+        fn on_set_focus(&self, browser: Option<&mut Browser>, _source: FocusSource) -> i32 {
+            let state=self.app.state::<Mutex<BrowserSession>>();
+            i32::from(!browser.is_some_and(|b|state.try_lock().is_ok_and(|s|s.can_focus(b.identifier()))))
+        }
     }
 }
 
@@ -296,7 +342,7 @@ wrap_client! {
         fn dialog_handler(&self) -> Option<DialogHandler> {
             self.occupied.then(BackgroundDialogs::new)
         }
-        fn focus_handler(&self) -> Option<FocusHandler> { self.occupied.then(ReadOnly::new) }
+        fn focus_handler(&self) -> Option<FocusHandler> { self.occupied.then(||ReadOnly::new(self.app.clone())) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(PageLoad::new(self.app.clone())) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(Location::new(self.app.clone())) }
         fn permission_handler(&self) -> Option<PermissionHandler> {
@@ -380,6 +426,11 @@ impl BrowserSession {
             return Err("浏览器尚未就绪或正在退出".into());
         }
         let target = match &action {
+            PageAction::Respond { request, action } => {
+                drop(session);
+                return Self::task(window.app_handle(), TaskCommand::Respond(*request, *action))
+                    .map(|_| ());
+            }
             PageAction::New | PageAction::Select { .. } => None,
             PageAction::Navigate { id, .. } => *id,
             PageAction::Back { id }
@@ -395,6 +446,7 @@ impl BrowserSession {
             return Err("任务占用中，仅可查看".into());
         }
         let url = match action {
+            PageAction::Respond { .. } => unreachable!(),
             PageAction::New => "about:blank".to_string(),
             PageAction::Select { id } => {
                 let browser = session
@@ -566,4 +618,16 @@ impl BrowserSession {
         }
         id
     }
+}
+
+fn input(browser: &Browser, enabled: bool) -> Result<(), String> {
+    let host = browser.host().ok_or("页面不可用")?;
+    if !enabled {
+        host.set_focus(0);
+    }
+    let message = serde_json::json!({"id":7,"method":"Input.setIgnoreInputEvents","params":{"ignore":!enabled}});
+    if host.send_dev_tools_message(Some(message.to_string().as_bytes())) == 0 {
+        return Err("浏览器拒绝切换页面输入".into());
+    }
+    Ok(())
 }

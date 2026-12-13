@@ -61,3 +61,16 @@ nav { background: #dde8e4; height: 40px; padding: 0 10px; }
 #new, .close { font: 20px system-ui; padding: 0 9px; }
 button:has(svg) { padding: 7px; }
 svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#requests { max-height: 88px; overflow-y: auto; }
+#requests > div {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  gap: 14px;
+  padding: 0 14px;
+  box-shadow: inset 0 -1px #dce4e1;
+}
+#requests strong { color: #126456; max-width: 30%; }
+#requests strong, #requests span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#requests span { flex: 1; }
+#requests .present:enabled, #requests .review:enabled { background: #126456; color: white; }
