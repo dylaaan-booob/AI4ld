@@ -10,6 +10,7 @@ CREATE INDEX IF NOT EXISTS active_crossref ON searches(search_id)
     WHERE json_extract(summary,'$.state')='running' AND json_extract(summary,'$.provider')='crossref';
 CREATE TABLE IF NOT EXISTS withdrawn_revisions (
     search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    -- Legacy name. SHA-256 of the canonical, namespaced Identifier JSON, including non-DOI keys.
     doi_hash BLOB NOT NULL,
     PRIMARY KEY(search_id,doi_hash)
 );

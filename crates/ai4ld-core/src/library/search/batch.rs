@@ -62,7 +62,10 @@ pub(super) fn recheck(db: &Connection, search: Search, id: Uuid) -> rusqlite::Re
     let mut items = pending_rows(db, search.summary.search_id)?;
     let mut keys = HashSet::new();
     let mut selected = HashSet::from([id]);
-    let edges: Vec<_> = items.iter().map(|(_, e)| revisions::claims(e)).collect();
+    let edges = items
+        .iter()
+        .map(|(_, e)| revisions::connected(db, session, e))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     loop {
         let size = keys.len();
         for ((result, _), edge) in items.iter().zip(&edges) {
@@ -93,14 +96,10 @@ pub(super) fn recheck(db: &Connection, search: Search, id: Uuid) -> rusqlite::Re
     }
     for (mut result, evidence, conflict) in check(db, &search.summary, items, &missing)? {
         if let Some(conflict) = conflict {
-            if !matches!(
-                conflict.reason,
-                super::super::ConflictReason::TargetMismatch
-                    | super::super::ConflictReason::IncompleteEvidence
-            ) {
+            result.conflict = Some(conflict);
+            if result.can_bind(&evidence) {
                 revisions::index(db, session, result.candidate_id.unwrap(), &evidence, true)?;
             }
-            result.conflict = Some(conflict);
             db.execute(
                 "UPDATE search_results SET summary=?2 WHERE result_id=?1",
                 params![result.result_id, encode(&result)?],
@@ -216,8 +215,7 @@ pub(super) fn settle(
         .collect();
     let items = pending_rows(db, summary.search_id)?;
     let mut remaining = check(db, summary, items, &missing)?;
-    let mut write =
-        db.prepare("UPDATE search_results SET summary=?2,first=?3,paper_id=?4 WHERE result_id=?1")?;
+    let mut classified = Vec::with_capacity(remaining.len());
     // A chain can arrive leaf first. Apply live matches before unbound records.
     let mut seek_owner = true;
     while !remaining.is_empty() {
@@ -242,17 +240,27 @@ pub(super) fn settle(
                 &evidence,
                 conflict,
             )?;
-            result.first = first && result.candidate_id == Some(initial);
-            // Keep the original candidate_id column for lookups by a provisional alias.
-            write.execute(params![
-                result.result_id,
-                encode(&result)?,
-                result.first,
-                result.paper_id
-            ])?;
+            classified.push((initial, first, result));
         }
         seek_owner = deferred.len() < count;
         remaining = deferred;
+    }
+    // The oldest candidate survives a merge. Only its original first
+    // occurrence can be new here, even if a later row joined the chain.
+    // Keep the original candidate_id column for lookups by a provisional alias.
+    let mut current = db.prepare("SELECT current_id FROM candidates WHERE candidate_id=?1")?;
+    let mut write =
+        db.prepare("UPDATE search_results SET summary=?2,first=?3,paper_id=?4 WHERE result_id=?1")?;
+    for (initial, first, mut result) in classified {
+        let id = current.query_row([initial], |r| r.get(0))?;
+        result.candidate_id = Some(id);
+        result.first = first && id == initial;
+        write.execute(params![
+            result.result_id,
+            encode(&result)?,
+            result.first,
+            result.paper_id
+        ])?;
     }
     (summary.matched_papers, summary.distinct_candidates, summary.new_candidates) = db.query_row(
         "SELECT count(DISTINCT paper_id),count(DISTINCT json_extract(summary,'$.candidate_id')),count(*) FILTER (WHERE first)

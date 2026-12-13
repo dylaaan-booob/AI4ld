@@ -267,6 +267,22 @@ pub struct SearchResult {
     pub problem: Option<pages::Problem>,
 }
 
+impl SearchResult {
+    // Withdrawn and unresolved Crossref claims remain visible in history,
+    // but cannot supply a link for conflict checks, merging or admission.
+    fn can_bind(&self, evidence: &Evidence) -> bool {
+        !self.pending_identity
+            && !(evidence.source.provider == "crossref"
+                && matches!(
+                    self.conflict.as_ref().map(|c| &c.reason),
+                    Some(
+                        super::ConflictReason::TargetMismatch
+                            | super::ConflictReason::IncompleteEvidence
+                    )
+                ))
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct ResultDetail {
     #[serde(flatten)]
@@ -814,12 +830,7 @@ fn classify(
             }
         }
     }
-    let unusable = evidence.source.provider == "crossref"
-        && matches!(
-            result.conflict.as_ref().map(|c| &c.reason),
-            Some(super::ConflictReason::TargetMismatch | super::ConflictReason::IncompleteEvidence)
-        );
-    if !unusable {
+    if result.can_bind(evidence) {
         revisions::index(
             db,
             summary.session_id,

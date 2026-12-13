@@ -458,20 +458,21 @@ impl Evidence {
 }
 
 pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Evidence>> {
-    let mut records = db
-        .prepare(
-            "SELECT coalesce(v.evidence,r.evidence) FROM candidates c
+    let mut stmt = db.prepare(
+        "SELECT coalesce(v.evidence,r.evidence),r.summary FROM candidates c
          JOIN search_results r USING(candidate_id)
          LEFT JOIN candidate_verifications v USING(result_id)
-                WHERE c.current_id=?1
-                  AND json_extract(r.summary,'$.pending_identity') IS NOT TRUE
-                  AND NOT (coalesce(json_extract(r.summary,'$.conflict.reason'),'') IN ('target_mismatch','incomplete_evidence')
-                       AND json_extract(r.evidence,'$.source.provider') IS 'crossref')
-                ORDER BY r.rowid",
-        )?
-        .query_map([id], |r| decode(r, 0))?
-        .collect::<rusqlite::Result<Vec<Evidence>>>()?;
-    // A withdrawn or unresolved occurrence remains in history but cannot supply a binding.
+         WHERE c.current_id=?1 ORDER BY r.rowid",
+    )?;
+    let mut records = Vec::new();
+    let mut rows = stmt.query([id])?;
+    while let Some(row) = rows.next()? {
+        let result: SearchResult = decode(row, 1)?;
+        let evidence: Evidence = decode(row, 0)?;
+        if result.can_bind(&evidence) {
+            records.push(evidence);
+        }
+    }
     if records.is_empty() {
         return Ok(records);
     }

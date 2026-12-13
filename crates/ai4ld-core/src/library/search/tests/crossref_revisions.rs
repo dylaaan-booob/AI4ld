@@ -5,13 +5,22 @@ use serde_json::{Value, json};
 
 use crossref::revisions::*;
 async fn search(lib: &Library, session: Uuid, works: &[Value]) -> Vec<SearchResult> {
-    let tmp = tempfile::tempdir().unwrap();
-    let (client, mut wire) = controlled(tmp.path());
-    let id = Uuid::new_v4();
     let doi = works
         .iter()
         .map(|item| item["DOI"].as_str().unwrap().to_owned())
         .collect();
+    search_in_order(lib, session, doi, works).await
+}
+
+async fn search_in_order(
+    lib: &Library,
+    session: Uuid,
+    doi: Vec<String>,
+    works: &[Value],
+) -> Vec<SearchResult> {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let id = Uuid::new_v4();
     let body = if works.len() == 1 {
         json!({"status":"ok","message-type":"work","message":works[0]})
     } else {
@@ -1755,3 +1764,162 @@ async fn a_withdrawn_batch_cannot_rejoin_candidates_on_later_independent_hits() 
     assert_eq!(lib.get(EARLY).unwrap(), before);
 }
 mod interrupted;
+
+fn formal_claim(doi: &str, draft: &str) -> Value {
+    json!({"DOI":doi,"type":"journal-article","title":[doi],"relation":{"has-preprint":[{"id-type":"doi","id":draft}]}})
+}
+
+#[tokio::test(start_paused = true)]
+async fn competing_articles_cannot_promote_an_existing_preprint_in_another_session() {
+    for reverse in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let archive = lib.create_session(None).unwrap().session_id;
+        let key = search(&lib, archive, &[release(EARLY, 1, None)]).await[0]
+            .candidate_id
+            .unwrap();
+        select(&lib, archive, key).await;
+        let before = lib.get(EARLY).unwrap();
+        let session = lib.create_session(None).unwrap().session_id;
+        let mut works = [ARTICLE, OTHER].map(|doi| formal_claim(doi, EARLY));
+        if reverse {
+            works.reverse();
+        }
+        let rows = search(&lib, session, &works).await;
+        assert_eq!(
+            lib.get(EARLY).unwrap().primary_identity,
+            before.primary_identity
+        );
+        for row in rows {
+            assert_eq!(
+                row.conflict.map(|c| c.reason),
+                Some(ConflictReason::CompetingPublication)
+            );
+            let receipt = select(&lib, session, row.candidate_id.unwrap()).await;
+            assert!(
+                matches!(receipt.outcome, Outcome::Conflict(c) if c.reason == ConflictReason::CompetingPublication)
+            );
+            assert!(receipt.completion_id.is_none());
+        }
+        assert_eq!(lib.get(EARLY).unwrap(), before);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_discovery_counts_the_final_candidate_when_the_bridge_arrives_last() {
+    const THIRD: &str = "10.1234/third";
+    for existing in [false, true] {
+        for reverse in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = Library::in_app_dir(tmp.path());
+            let s = lib.create_session(None).unwrap().session_id;
+            let mut works = vec![
+                release(EARLY, 1, None),
+                release(THIRD, 3, Some(LATE)),
+                release(LATE, 2, Some(EARLY)),
+            ];
+            let original = if existing {
+                let id = search(&lib, s, &[works.remove(0)]).await[0].candidate_id;
+                works.reverse();
+                id
+            } else {
+                None
+            };
+            let targets = works
+                .iter()
+                .map(|w| w["DOI"].as_str().unwrap().to_owned())
+                .collect();
+            if reverse {
+                works.reverse();
+            }
+            let rows = search_in_order(&lib, s, targets, &works).await;
+            let id = rows[0].search_id;
+            let lib = Library::in_app_dir(tmp.path());
+            let summary = lib.search_status(id).unwrap();
+            let first = lib.search_results(id, true, Page::default()).unwrap();
+            assert_eq!(
+                (
+                    summary.distinct_candidates,
+                    summary.new_candidates,
+                    first.len()
+                ),
+                (1, u64::from(!existing), usize::from(!existing))
+            );
+            let candidates = lib.candidates(s, Page::default()).unwrap();
+            assert_eq!(candidates.len(), 1);
+            let current = candidates[0].candidate_id;
+            if existing {
+                assert_eq!(original, Some(current));
+            }
+            assert_eq!(rows.len(), works.len());
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(row.candidate_id, Some(current));
+                assert_eq!(row.first, !existing && i == 0);
+            }
+            let owner = select(&lib, s, current).await.paper_id.unwrap();
+            for doi in [EARLY, LATE, THIRD] {
+                assert_eq!(lib.get(doi).unwrap().paper_id, owner);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_claims_respect_native_revision_groups_and_independent_papers() {
+    for shared in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let archive = lib.create_session(None).unwrap().session_id;
+        for later in [false, true] {
+            let row = if shared {
+                native(&lib, archive, ppr(later)).await
+            } else {
+                let doi = if later { LATE } else { EARLY };
+                search(&lib, archive, &[release(doi, 1, None)])
+                    .await
+                    .remove(0)
+            };
+            select(&lib, archive, row.candidate_id.unwrap()).await;
+        }
+        let early = lib.get(EARLY).unwrap();
+        let late = lib.get(LATE).unwrap();
+        assert_eq!(early.paper_id == late.paper_id, shared);
+        if shared {
+            let s = lib.create_session(None).unwrap().session_id;
+            let same_number = search(
+                &lib,
+                s,
+                &[
+                    release(ARTICLE, 4, Some(EARLY)),
+                    release(OTHER, 4, Some(LATE)),
+                ],
+            )
+            .await;
+            assert!(
+                same_number.iter().all(|r| matches!(
+                    r.conflict.as_ref().map(|c| &c.reason),
+                    Some(ConflictReason::IncompatibleVersion)
+                )),
+                "{same_number:?}"
+            );
+            assert_eq!(lib.get(EARLY).unwrap(), early);
+        }
+        let s = lib.create_session(None).unwrap().session_id;
+        let rows = search(
+            &lib,
+            s,
+            &[formal_claim(ARTICLE, EARLY), formal_claim(OTHER, LATE)],
+        )
+        .await;
+        if shared {
+            assert!(rows.iter().all(|r| matches!(
+                r.conflict.as_ref().map(|c| &c.reason),
+                Some(ConflictReason::CompetingPublication)
+            )));
+            assert_eq!(lib.get(EARLY).unwrap(), early);
+        } else {
+            assert_eq!(lib.get(ARTICLE).unwrap().paper_id, early.paper_id);
+            assert_eq!(lib.get(OTHER).unwrap().paper_id, late.paper_id);
+        }
+    }
+}

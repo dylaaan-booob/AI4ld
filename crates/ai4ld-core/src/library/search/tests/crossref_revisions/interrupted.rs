@@ -241,3 +241,159 @@ async fn lost_publication_claim_cannot_supplement_a_replacement() {
         );
     }
 }
+
+async fn stopped_after_first_page(
+    tmp: &std::path::Path,
+    lib: &Library,
+    s: Uuid,
+    works: &[Value],
+    lost: bool,
+) -> Vec<SearchResult> {
+    let (client, mut wire) = controlled(tmp);
+    let id = Uuid::new_v4();
+    let query = Query::CrossrefExact {
+        doi: [ARTICLE, OTHER, MISSING].map(String::from).into(),
+    };
+    let mut run = Box::pin(lib.execute_search(s, id, query, &client, Wait::default()));
+    tokio::select! {
+        result = &mut run => panic!("{result:?}"),
+        _ = async {
+            let (_,reply) = wire.recv().await.unwrap();
+            reply.send(Ok(response(200,first_page(works).as_bytes()))).unwrap();
+            let (_,next) = wire.recv().await.unwrap();
+            if !lost { next.send(Ok(response(403,b""))).unwrap(); }
+        } => ()
+    }
+    if lost {
+        drop(run);
+    } else {
+        run.await.unwrap();
+    }
+    let reopened = Library::in_app_dir(tmp);
+    let state = reopened.search_status(id).unwrap();
+    assert_eq!(state.state, State::Partial);
+    assert_eq!(
+        matches!(
+            state.execution_problem,
+            Some(ExecutionProblem::ExecutorLost)
+        ),
+        lost
+    );
+    reopened.search_results(id, false, Page::default()).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn competing_claims_on_existing_revisions_are_checked_together_after_loss() {
+    for lost in [false, true] {
+        for draft in [None, Some(EARLY), Some(LATE)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = Library::in_app_dir(tmp.path());
+            let archive = lib.create_session(None).unwrap().session_id;
+            let key = search(
+                &lib,
+                archive,
+                &[release(EARLY, 1, None), release(LATE, 2, Some(EARLY))],
+            )
+            .await[0]
+                .candidate_id
+                .unwrap();
+            let owner = select(&lib, archive, key).await.paper_id.unwrap();
+            assert_eq!(lib.get(LATE).unwrap().paper_id, owner);
+            let before = lib.get(EARLY).unwrap();
+            let s = lib.create_session(None).unwrap().session_id;
+            let (works, reason) = if let Some(target) = draft {
+                (
+                    [formal_claim(ARTICLE, EARLY), formal_claim(OTHER, target)],
+                    ConflictReason::CompetingPublication,
+                )
+            } else {
+                (
+                    [
+                        release(ARTICLE, 3, Some(EARLY)),
+                        release(OTHER, 3, Some(LATE)),
+                    ],
+                    ConflictReason::IncompatibleVersion,
+                )
+            };
+            let rows = stopped_after_first_page(tmp.path(), &lib, s, &works, lost).await;
+            let lib = Library::in_app_dir(tmp.path());
+            assert_eq!(lib.get(EARLY).unwrap(), before);
+            for row in rows {
+                let receipt = select(&lib, s, row.candidate_id.unwrap()).await;
+                assert!(
+                    matches!(receipt.outcome, Outcome::Conflict(ref c) if c.reason == reason),
+                    "{lost}/{draft:?}: {receipt:?}"
+                );
+                assert!(receipt.completion_id.is_none());
+                assert_eq!(lib.get(EARLY).unwrap(), before);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_competition_also_checks_prior_revisions_of_an_unselected_candidate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let initial = search(
+        &lib,
+        s,
+        &[release(EARLY, 1, None), release(LATE, 2, Some(EARLY))],
+    )
+    .await;
+    assert_eq!(initial[0].candidate_id, initial[1].candidate_id);
+    let works = [
+        release(ARTICLE, 3, Some(EARLY)),
+        release(OTHER, 3, Some(LATE)),
+    ];
+    let rows = stopped_after_first_page(tmp.path(), &lib, s, &works, true).await;
+    let lib = Library::in_app_dir(tmp.path());
+    let receipt = select(&lib, s, rows[0].candidate_id.unwrap()).await;
+    assert!(
+        matches!(receipt.outcome, Outcome::Conflict(ref c) if c.reason == ConflictReason::IncompatibleVersion),
+        "{receipt:?}"
+    );
+    assert!(lib.list().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unresolved_reverse_claim_cannot_block_a_later_verified_promotion() {
+    for lost in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let archive = lib.create_session(None).unwrap().session_id;
+        let key = search(&lib, archive, &[release(EARLY, 1, None)]).await[0]
+            .candidate_id
+            .unwrap();
+        let owner = select(&lib, archive, key).await.paper_id.unwrap();
+        let s = lib.create_session(None).unwrap().session_id;
+        let mut claim = formal_claim(ARTICLE, EARLY);
+        claim["relation"]["has-preprint"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id-type":"doi","id":MISSING}));
+        let rows =
+            stopped_after_first_page(tmp.path(), &lib, s, &[claim, release(OTHER, 1, None)], lost)
+                .await;
+        let lib = Library::in_app_dir(tmp.path());
+        let receipt = select(&lib, s, rows[0].candidate_id.unwrap()).await;
+        assert!(
+            matches!(receipt.outcome,Outcome::Conflict(ref c) if c.reason==ConflictReason::IncompleteEvidence),
+            "{receipt:?}"
+        );
+        assert!(lib.lookup(ARTICLE).unwrap().is_none());
+        assert_eq!(
+            select(&lib, s, rows[1].candidate_id.unwrap()).await.outcome,
+            Outcome::Created
+        );
+        let hit = search(&lib, s, &[formal_claim(CONTROL, EARLY)])
+            .await
+            .remove(0);
+        assert_eq!(hit.paper_id, Some(owner));
+        assert_eq!(
+            lib.get(EARLY).unwrap().primary_identity,
+            Identifier::Doi(CONTROL.into())
+        );
+    }
+}
