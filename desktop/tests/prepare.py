@@ -10,7 +10,7 @@ import threading
 from urllib.parse import urlsplit
 
 from task import milestone
-from browser import BACKGROUND, CALLER, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, paint_signal, wait_for
+from browser import BACKGROUND, wait_for_button, CALLER, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, paint_signal, wait_for
 
 
 class Service(BaseHTTPRequestHandler):
@@ -248,7 +248,7 @@ def visit(home, server):
                 access("review", sid, request["id"], presented["revision"])
                 assert "未通过" in signal("intervention_feedback")["message"]
                 wait_for(lambda: "未通过" in ui.view()["requests"][0])
-                wait_for(lambda: "/painted/catalog" in server.paths)
+                wait_for_button(ui, server, target, "/catalog")
                 ui.screenshot("prepare-intervention")
                 ui.step(f"article {target}")
                 wait_for(lambda: "/approval" in server.paths and "/painted/confirm" in server.paths)

@@ -74,14 +74,42 @@ def wait_for(condition):
     raise AssertionError(condition)
 
 
-# Report after two rendering opportunities. Buttons must be under the CEF
-# mouse coordinates before a test sends input.
+# A task page can finish loading behind the settings panel while its
+# native view is only one pixel high. Wait for the real CEF click point.
 def paint_signal(button=False):
-    ready = "document.elementFromPoint(60,50)?.tagName === 'BUTTON'" if button else "document.body"
-    return f"""<script>addEventListener('pageshow', () =>
-      requestAnimationFrame(() => requestAnimationFrame(() => {{
-        if ({ready}) fetch('/painted'+location.pathname)
-      }})))</script>""".encode()
+    if not button:
+        return b"""<script>addEventListener('pageshow', () =>
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (document.body) fetch('/painted'+location.pathname)
+          })))</script>"""
+    return b"""<script>addEventListener('pageshow', () => {
+      let ready = false;
+      function check() {
+        const hit = document.elementFromPoint(60,50);
+        const clickable = document.visibilityState === 'visible' &&
+          hit?.matches('button:enabled') &&
+          hit.checkVisibility({opacityProperty:true,visibilityProperty:true});
+        if (clickable && ready) {
+          fetch('/painted'+location.pathname);
+          return;
+        }
+        ready = clickable;
+        requestAnimationFrame(check);
+      }
+      requestAnimationFrame(check);
+    })</script>"""
+
+
+def wait_for_button(ui, server, page, path):
+    try:
+        wait_for(lambda: "/painted" + path in server.paths)
+    except AssertionError:
+        state = ui.view()
+        ui.step(f"height {page}")
+        print("button not ready", path, "selected", state.get("selected"),
+              "available", state["available"], "settings open", bool(state["access"]),
+              "document requests", server.paths.count(path))
+        raise
 
 
 class Fixture(BaseHTTPRequestHandler):

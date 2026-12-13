@@ -5,7 +5,7 @@ import tempfile
 import threading
 from urllib.parse import urlsplit
 
-from browser import BACKGROUND, access_cli, EVIDENCE, TEMP_ROOT, desktop, wait_for, paint_signal
+from browser import BACKGROUND, wait_for_button, access_cli, EVIDENCE, TEMP_ROOT, desktop, wait_for, paint_signal
 
 SCHOOL = "https://idp.xmu.edu.cn/idp/shibboleth"
 
@@ -106,7 +106,7 @@ def visit(home, server):
             server.release.set()
         else:
             access("present", sid, request["id"], request["revision"])
-            wait_for(lambda: "/painted/idp/profile/continue" in server.paths)
+            wait_for_button(ui, server, original, "/idp/profile/continue")
             wait_for(lambda: ui.view().get("selected") == "任务 · Institution")
             ui.screenshot("wayfless-intervention")
             ui.step(f"article {original}")
