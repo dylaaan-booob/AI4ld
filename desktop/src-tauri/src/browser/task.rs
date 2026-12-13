@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager};
 
 #[derive(Default)]
 pub(super) struct Tasks {
-    live: HashMap<TaskId, TaskStatus>,
+    pub(super) live: HashMap<TaskId, TaskStatus>,
     recent: VecDeque<(TaskId, TaskStatus)>,
 }
 
@@ -424,6 +424,9 @@ impl BrowserSession {
                 Ok(TaskReply::Closing)
             }
             TaskCommand::Begin => {
+                if session.ending.is_some() {
+                    return Err("正在结束浏览器会话".into());
+                }
                 let id = TaskId::new_v4();
                 session.tasks.live.insert(id, TaskStatus::Active);
                 Ok(TaskReply::Started(id))
@@ -617,16 +620,7 @@ impl BrowserSession {
                 }
                 super::publish(app);
                 for browser in closing {
-                    #[cfg(feature = "desktop-test")]
-                    if next == TaskStatus::Cancelling
-                        && std::env::var_os("AI4LD_TEST_DELAY_CLOSE").is_some()
-                    {
-                        post_delayed_task(ThreadId::UI, Some(&mut LateClose::new(browser)), 1100);
-                        continue;
-                    }
-                    if let Some(host) = browser.host() {
-                        host.close_browser(1);
-                    }
+                    super::session::close(browser, next == TaskStatus::Cancelling);
                 }
                 Ok(TaskReply::Status(status))
             }
@@ -1190,7 +1184,7 @@ wrap_dev_tools_message_observer! {
 
 #[cfg(feature = "desktop-test")]
 wrap_task! {
-    struct LateClose { browser: Browser }
+    pub(super) struct LateClose { browser: Browser }
     impl Task {
         fn execute(&self) {
             if let Some(host) = self.browser.host() {

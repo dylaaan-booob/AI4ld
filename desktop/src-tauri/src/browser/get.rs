@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager};
 
 #[derive(Default)]
 pub(super) struct Requests {
-    active: HashMap<GetId, Urlrequest>,
+    pub(super) active: HashMap<GetId, Urlrequest>,
     completed: VecDeque<(GetId, GetOutcome)>,
 }
 
@@ -48,6 +48,9 @@ impl BrowserSession {
                     .ok_or_else(|| "未找到 GET 记录".into())
             }
             GetCommand::Start { id, url, limit } => {
+                if session.ending.is_some() {
+                    return Err("正在结束浏览器会话".into());
+                }
                 if limit > MAX_GET_BYTES {
                     return Err(format!("GET 响应大小上限不能超过 {MAX_GET_BYTES} 字节"));
                 }
@@ -133,6 +136,8 @@ wrap_urlrequest_client! {
             session.gets.active.remove(&self.id);
             if session.gets.completed.len() >= 16 { session.gets.completed.pop_front(); }
             session.gets.completed.push_back((self.id, outcome));
+            drop(session);
+            BrowserSession::settled(&self.app);
         }
     }
 }

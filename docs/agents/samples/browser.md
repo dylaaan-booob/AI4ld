@@ -124,3 +124,19 @@ python3 desktop/tests/host.py
 - `new_task_page` 遇到临时竞争返回 `WouldBlock`。调用方可用 `wait_for_page_capacity` 等待最多 20 秒，随时撤回。等待只查询，不预占名额。实际建页时宿主重新核对任务与容量。若即使其他活动任务全部完成，也必须处理待介入任务或释放已有页面，立即说明原因。样本核对等待期间转为人工阻塞、撤回等待、取消任务和刚获得可用状态时取消。
 - 用文件选择器触发真实创建中止，核对目标未被访问。早期在满载后切换到借用的服务页，文件选择器偶尔未进入待处理状态。现用首个任务页，在保留前确认选择器待处理才触发弹窗。测试包重复投递实际中止与创建回调，检查仍可开满两窗且各只访问一次。满额后检查人工点击与业务操作均未访问额外目标。对照 `capacity.png` 中两个介入请求和容量反馈。
 - 隐藏后向真实页面的观察器注入 `Inspector.targetCrashed`，未实际使渲染进程崩溃。取消有未返回脚本的任务，放行环回响应，核对 `late` 事件、关闭中的页面、真实 OnBeforeClose 和剩余名额。取消、迟到结果和请求关闭都不能提前取得名额，原生销毁后仅能再建一页。
+
+## 清理会话和退出浏览器
+
+使用上述 `desktop-test` 应用包，在仓库根目录执行
+
+```sh
+cargo build --offline --locked -p ai4ld-cli
+python3 desktop/tests/session.py
+```
+
+脚本单独启用 Core 的 `test-support` 来运行 `session_research`、`capacity::clear_session` 和 `capacity::session_restart`。同一临时 HOME 内，文献页使用环回 HTTP，普通 CLI 和执行服务沿用离线 IP 限制。截图保存在 `desktop/src-tauri/target/browser/session-*.png`。
+
+- 在两个用户页、一个服务页、待介入任务、脚本等待中的任务、等待页面容量的任务和无页面 GET 同时存在时隐藏窗口，经 AppKit 的 `terminate:` 请求退出。对照 `session-native.png` 与工具栏的 `session-preview.png`。两次选择保留现状后核对原页、请求和在途状态。再用同数目的新任务替换等待者，验证旧确认失效。
+- 确认后一并取消当前浏览器工作。检查容量等待结束、新任务和新 GET 被拒绝、原 GET 的实际取消结果及连接关闭。测试构建延后任务页关闭，在此期间放行原脚本的迟到响应。对照 `session-draining.png`、`late` 和十个浏览器各自的 `closed` 记录。清理完成后在同一实例核对任务终态、待介入列表和服务页，再打开文献页（`session-continued.png`）。
+- 从工具栏确认退出（`session-quit.png`），检查已观察到的 Helper、宿主和端点都已退出或释放。用同一 Profile 重启，再在原生 GET 和服务页并存时强制结束测试宿主并重启。两次重启后均核对旧引用失效和旧页未恢复。强制结束时原 GET 的结果无法确认。实测清理后新页可读到持久 Cookie、会话 Cookie 和 localStorage，正常重启后只保留持久 Cookie 和 localStorage。两次新页的 sessionStorage 均为空。
+- 使用受控 Crossref 样本与 CLI 选入一篇合成文献，阻断后续联网补全。分阶段比对同一调查的检索历史、结果、候选决定、同一 Paper 的详情和已完成 Run 的结果与日志。另一项运行跨过清理、退出、重启和强制终止，最后自行完成并核实日志。浏览器任务的终态只表示宿主已处理相应资源，科研业务仍自行结算。本样本未接入机构认证和 Prepare 成功判断。

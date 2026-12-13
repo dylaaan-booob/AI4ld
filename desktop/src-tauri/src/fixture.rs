@@ -50,6 +50,15 @@ pub fn drive(app: &AppHandle) {
                 continue;
             }
             let js = match step.as_str() {
+                "native_quit" => {
+                    window.run_on_main_thread(|| {
+                        objc2_app_kit::NSApplication::sharedApplication(
+                            objc2::MainThreadMarker::new().unwrap()
+                        ).terminate(None);
+                    }).unwrap();
+                    continue;
+                }
+                "quit" => "document.querySelector('#exit').click()".into(),
                 "hide" => {
                     window.close().unwrap();
                     continue;
@@ -59,10 +68,15 @@ pub fn drive(app: &AppHandle) {
                     format!("document.querySelector('input').value={};document.querySelector('form').requestSubmit()", serde_json::to_string(&address).unwrap())
                 },
                 "fail" => "document.querySelector('input').value='http://127.0.0.1:1/blocked';document.querySelector('form').requestSubmit()".into(),
-                "exit_on_failure" => "if(document.querySelector('output').value.includes('ERR_UNSAFE_PORT'))document.querySelector('#exit').click()".into(),
+                "exit" | "exit_on_failure" => format!(r#"
+                    if ({} || document.querySelector('output').value.includes('ERR_UNSAFE_PORT')) {{
+                      window.addEventListener('session', () => document.querySelector('#confirm').click(), {{ once:true }});
+                      document.querySelector('#exit').click();
+                    }}"#, step == "exit"),
                 "view" => r#"window.__TAURI_INTERNALS__.invoke('ui_state', {view: {
                     address: document.querySelector('input').value,
                     requests: [...document.querySelectorAll('#requests > div')].map(r=>r.textContent),
+                    prompt: document.querySelector('#session:not([hidden])')?.innerText ?? "",
                     reason: document.querySelector('output').value,
                     focused: document.activeElement?.matches('.selected .title'),
                     back: document.querySelector('#back')?.matches(':enabled'),
@@ -77,10 +91,9 @@ pub fn drive(app: &AppHandle) {
                 "focus" => "document.querySelector('.selected .title')?.focus()".into(),
                 "first" => "document.querySelector('.tab .title')?.click()".into(),
                 "second" => "document.querySelectorAll('.tab .title')[1]?.click()".into(),
-                "new" | "back" | "forward" | "reload" => format!("document.querySelector('#{step}')?.click()"),
+                "clear" | "keep" | "confirm" | "new" | "back" | "forward" | "reload" => format!("document.querySelector('#{step}')?.click()"),
                 "close_second" => "document.querySelectorAll('.tab .close')[1]?.click()".into(),
                 "close" => "document.querySelector('.selected .close')?.click()".into(),
-                "exit" => "document.querySelector('#exit').click()".into(),
                 _ => panic!("unknown step"),
             };
             window.eval(js).unwrap();

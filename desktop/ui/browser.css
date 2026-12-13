@@ -74,3 +74,19 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
 #requests strong, #requests span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #requests span { flex: 1; }
 #requests .present:enabled, #requests .review:enabled { background: #126456; color: white; }
+#clear { margin-left: auto; }
+#clear, #exit { font-size: 13px; }
+#session {
+  box-sizing: border-box;
+  height: 96px;
+  padding: 10px 16px;
+  background: #edf3f0;
+  border-bottom: 1px solid #c7d4d0;
+}
+#session div { display: flex; gap: 10px; align-items: center; height: 38px; }
+#session strong { font-size: 16px; white-space: nowrap; }
+#session span { line-height: 18px; }
+#session small { margin-right: auto; color: #526965; font-size: 13px; }
+#keep { background: white; border-color: #c7d4d0; }
+#confirm { color: white; background: #a6361c; }
+#confirm:hover { background: #83290a; }

@@ -14,7 +14,7 @@ import threading
 import time
 
 
-def compile_caller():
+def compile_caller(*options):
     lines = subprocess.check_output(
         [
             "cargo",
@@ -27,6 +27,7 @@ def compile_caller():
             "--test",
             "browser",
             "--message-format=json",
+            *options,
         ],
         cwd=DESKTOP.parent,
         text=True,

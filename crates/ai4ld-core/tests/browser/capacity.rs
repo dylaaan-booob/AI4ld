@@ -241,3 +241,165 @@ async fn mixed_pages() {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn clear_session() {
+    use ai4ld_core::browser::GetOutcome;
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let client = BrowserClient::existing().await.unwrap();
+    let url = env::var("AI4LD_TEST_URL").unwrap();
+    let (page, doc) = navigate(&client, "/service").await;
+    let service = client
+        .retain_service_page(Uuid::new_v4(), None, page, &doc)
+        .await
+        .unwrap();
+    client.finish_task(page.task).await.unwrap();
+    let (pending, doc) = navigate(&client, "/pending-user").await;
+    let request = client
+        .request_intervention(pending, &doc, "访问文献", "请确认访问条件")
+        .await
+        .unwrap();
+    let (active, doc) = navigate(&client, "/active").await;
+    let mut ids = vec![page.id, pending.id, active.id];
+    for _ in 0..5 {
+        ids.push(client.new_task_page(active.task).await.unwrap().id);
+    }
+    let late = client
+        .start_page_action(
+            active,
+            TaskAction::Evaluate {
+                document: doc,
+                expression: "fetch('/pending').then(()=> 'late')".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let waiting = client.begin_task().await.unwrap();
+    assert_eq!(
+        client.new_task_page(waiting).await.unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    let wait = client.wait_for_page_capacity(waiting);
+    tokio::pin!(wait);
+    let short = Duration::from_millis(100);
+    assert!(timeout(short, &mut wait).await.is_err());
+    let get = client
+        .start_get(url.replace("/paper", "/slow"), 20)
+        .await
+        .unwrap();
+    pause(&format!(
+        "occupied {}",
+        ids.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    ));
+    assert_eq!(client.interventions(pending.task).await.unwrap(), [request]);
+    assert_eq!(
+        client
+            .service_page(service.service)
+            .await
+            .unwrap()
+            .unwrap()
+            .page,
+        service
+    );
+    assert!(client.page_result(late).await.unwrap().is_none());
+    assert!(timeout(short, get.wait()).await.is_err());
+    assert!(timeout(short, &mut wait).await.is_err());
+    client.finish_task(waiting).await.unwrap();
+    let replacement = client.begin_task().await.unwrap();
+    let next = client.wait_for_page_capacity(replacement);
+    tokio::pin!(next);
+    assert!(timeout(short, &mut next).await.is_err());
+    pause("changed");
+    assert_eq!(
+        client.task_status(replacement).await.unwrap(),
+        TaskStatus::Active
+    );
+    pause("confirm");
+    assert!(
+        timeout(Duration::from_secs(4), next)
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(
+        client.task_status(replacement).await.unwrap(),
+        TaskStatus::Cancelled
+    );
+    assert_eq!(
+        client.task_status(active.task).await.unwrap(),
+        TaskStatus::Cancelling
+    );
+    assert!(
+        client
+            .begin_task()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("会话")
+    );
+    assert!(client.start_get(url.clone(), 50).await.is_err());
+    assert!(matches!(get.wait().await.unwrap(), GetOutcome::Cancelled));
+    assert!(client.page_result(late).await.is_err());
+    println!("draining {}", active.id);
+    for id in [pending.task, active.task] {
+        assert_eq!(
+            client.wait_task_end(id).await.unwrap(),
+            TaskStatus::Cancelled
+        );
+    }
+    assert!(
+        client
+            .service_page(service.service)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let task = client.begin_task().await.unwrap();
+    client.finish_task(task).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn session_restart() {
+    use ai4ld_core::browser::GetOutcome;
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let service = Uuid::new_v4();
+    let url = env::var("AI4LD_TEST_URL")
+        .unwrap()
+        .replace("/paper", "/slow");
+    for phase in ["quit", "crash"] {
+        let client = BrowserClient::existing().await.unwrap();
+        let (page, doc) = navigate(&client, "/service").await;
+        let held = client
+            .retain_service_page(service, None, page, &doc)
+            .await
+            .unwrap();
+        let get = client.start_get(url.clone(), 20).await.unwrap();
+        pause(&format!("{} {}", phase, page.id));
+        if phase == "quit" {
+            assert!(matches!(get.wait().await.unwrap(), GetOutcome::Cancelled));
+            assert_eq!(
+                client.task_status(page.task).await.unwrap(),
+                TaskStatus::Cancelling
+            );
+            pause("cancelled");
+        } else {
+            assert!(
+                get.wait()
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("无法确认")
+            );
+        }
+        let restarted = BrowserClient::existing().await.unwrap();
+        assert_ne!(client.instance(), restarted.instance());
+        assert!(client.task_status(page.task).await.is_err());
+        assert!(restarted.service_page(service).await.unwrap().is_none());
+        assert!(restarted.release_service_page(held).await.is_err());
+    }
+}

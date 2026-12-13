@@ -1,4 +1,5 @@
 mod get;
+pub mod session;
 mod task;
 use ai4ld_core::browser::task::{
     InterventionAction, InterventionId, PopupOrigin, ServicePage, TaskCommand, TaskId,
@@ -71,7 +72,7 @@ pub struct BrowserSession {
     selected: Option<i32>,
     tasks: task::Tasks,
     interventions: Vec<ai4ld_core::browser::task::Intervention>,
-    exiting: bool,
+    ending: Option<session::End>,
 }
 
 wrap_request_context_handler! {
@@ -80,7 +81,7 @@ wrap_request_context_handler! {
         fn on_request_context_initialized(&self, context: Option<&mut RequestContext>) {
             let state = self.app.state::<Mutex<BrowserSession>>();
             let mut session = state.lock().unwrap();
-            if !session.exiting {
+            if session.ending.is_none() {
                 session.context = context.cloned();
                 #[cfg(feature = "desktop-test")]
                 if session.context.is_some() { println!("context initialized"); }
@@ -183,9 +184,7 @@ wrap_life_span_handler! {
             if let Some(owner) = removed.owner {
                 session.settle_task(owner);
             }
-            let exiting = session.exiting;
-            let done = session.pages.is_empty();
-            let next = if !exiting && session.selected == Some(id) {
+            let next = if session.selected == Some(id) {
                 let page = session.pages.iter().rev().find(|page| !page.closing && page.owner.is_none());
                 let next = page.map(|p| p.browser.clone());
                 session.selected = page.map(|p| p.id);
@@ -194,12 +193,10 @@ wrap_life_span_handler! {
             drop(session);
             for child in revoked { let _=input(&child,false); }
             if let Some(browser) = next { show(&browser, true); }
-            if !exiting { publish(&self.app); }
+            publish(&self.app);
             #[cfg(feature = "desktop-test")]
             println!("closed {id}");
-            if exiting && done {
-                self.app.exit(0);
-            }
+            BrowserSession::settled(&self.app);
         }
     }
 }
@@ -257,7 +254,7 @@ fn publish(app: &AppHandle) {
     let state = app.state::<Mutex<BrowserSession>>();
     let session = state.lock().unwrap();
     let detail = serde_json::json!({"pages": session.pages, "selected": session.selected,
-        "requests": session.interventions,
+        "requests": session.interventions, "ending": session.ending,
         "manual": session.selected.is_some_and(|id| session.manual_request(id).is_some())
     });
     let selected = session
@@ -401,33 +398,7 @@ impl BrowserSession {
     }
 
     pub fn ready(&self) -> bool {
-        self.context.is_some() && !self.exiting
-    }
-
-    pub fn exit(app: &AppHandle) -> bool {
-        let state = app.state::<Mutex<Self>>();
-        let mut session = state.lock().unwrap();
-        session.exiting = true;
-        if session.pages.is_empty() {
-            session.context = None;
-            return false;
-        }
-        let browsers: Vec<_> = session
-            .pages
-            .iter_mut()
-            .filter(|p| !p.closing)
-            .map(|p| {
-                p.closing = true;
-                p.browser.clone()
-            })
-            .collect();
-        drop(session);
-        for browser in browsers {
-            if let Some(host) = browser.host() {
-                host.close_browser(1);
-            }
-        }
-        true
+        self.context.is_some()
     }
 
     fn select(&mut self, id: i32) -> Option<Browser> {
@@ -441,8 +412,8 @@ impl BrowserSession {
     pub fn apply(window: &WebviewWindow, action: PageAction) -> Result<(), String> {
         let state = window.state::<Mutex<Self>>();
         let mut session = state.lock().unwrap();
-        if !session.ready() {
-            return Err("浏览器尚未就绪或正在退出".into());
+        if !session.ready() || session.ending.is_some() {
+            return Err("浏览器尚未就绪或正在结束会话".into());
         }
         let target = match &action {
             PageAction::Respond { request, action } => {

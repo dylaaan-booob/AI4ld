@@ -14,11 +14,6 @@ async fn page(window: WebviewWindow, action: browser::PageAction) -> Result<(), 
         .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-fn exit(app: tauri::AppHandle) {
-    app.exit(0);
-}
-
 #[tauri_runtime_cef::cef_entry_point]
 fn main() {
     if let Err(error) = start() {
@@ -84,7 +79,7 @@ fn start() -> std::io::Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             page,
-            exit,
+            browser::session::end_session,
             #[cfg(feature = "desktop-test")]
             fixture::ui_state
         ])
@@ -97,8 +92,11 @@ fn start() -> std::io::Result<()> {
                 }
             }
             tauri::RunEvent::ExitRequested { api, .. } => {
-                if BrowserSession::exit(app) {
+                if !BrowserSession::can_exit(app) {
                     api.prevent_exit();
+                    if let Err(error) = BrowserSession::request_quit(app) {
+                        eprintln!("无法退出浏览器：{error}");
+                    }
                 }
             }
             tauri::RunEvent::WindowEvent {

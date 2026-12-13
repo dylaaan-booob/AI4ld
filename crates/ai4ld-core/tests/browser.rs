@@ -1649,3 +1649,12 @@ async fn service_cancel() {
 
 #[path = "browser/capacity.rs"]
 mod capacity;
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+fn session_research() {
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let session = env::var("AI4LD_SAMPLE_SESSION").unwrap().parse().unwrap();
+    ai4ld_core::provider::crossref_sample(&ai4ld_core::app_dir().unwrap(), session);
+}

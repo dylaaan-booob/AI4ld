@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 type Page = { occupied: boolean, id: number, address: string, title: string, back: boolean, forward: boolean, error: string, closing: boolean };
 type Intervention = { id: string, step: string, reason: string, page: { id: number }, presented: boolean, review_requested: boolean, feedback: string };
-const requests = document.querySelector("#requests")!;
+const requests = document.querySelector<HTMLElement>("#requests")!;
 const form = document.querySelector("form")!;
 const address = document.querySelector("input")!;
 const status = document.querySelector("output")!;
@@ -10,7 +10,14 @@ const back = document.querySelector<HTMLButtonElement>("#back")!;
 const forward = document.querySelector<HTMLButtonElement>("#forward")!;
 const reload = document.querySelector<HTMLButtonElement>("#reload")!;
 const tabs = document.querySelector("#tabs")!;
+type End = "Clear" | "Quit";
+type Impact = { pages: number[], tasks: string[], requests: string[], gets: string[], services: unknown[] };
+const header = document.querySelector("header")!;
+const prompt = document.querySelector<HTMLElement>("#session")!;
+const keep = document.querySelector<HTMLButtonElement>("#keep")!;
+const confirmSession = document.querySelector<HTMLButtonElement>("#confirm")!;
 let selected: Page | undefined;
+let ending = false;
 
 async function act(type: string, id = selected?.id, url?: string) {
   status.value = "";
@@ -33,7 +40,6 @@ form.onsubmit = event => {
   act("navigate", selected?.id, address.value);
 };
 document.querySelector<HTMLButtonElement>("#new")!.onclick = () => act("new");
-document.querySelector<HTMLButtonElement>("#exit")!.onclick = () => invoke("exit");
 
 function addTab(id: number) {
   const tab = document.createElement("div");
@@ -53,7 +59,18 @@ function addTab(id: number) {
 const controls = new Map<number, ReturnType<typeof addTab>>();
 
 window.addEventListener("pages", event => {
-  const state = (event as CustomEvent<{pages: Page[], selected: number | null, requests: Intervention[], manual:boolean}>).detail;
+  const state = (event as CustomEvent<{pages: Page[], selected: number | null, requests: Intervention[], manual:boolean, ending: End | null}>).detail;
+  if (state.ending) {
+    ending = true;
+    prompt.querySelector("strong")!.textContent = state.ending === "Quit" ? "正在退出浏览器" : "正在清理会话";
+    prompt.querySelector("span")!.textContent = "等待浏览器操作结束和页面关闭…";
+    keep.hidden = confirmSession.hidden = true;
+  } else if (ending) {
+    ending = false;
+    hidePrompt();
+    address.value = "";
+    address.focus();
+  }
   const previous = selected;
   selected = state.pages.find(p => p.id === state.selected);
   const occupied = !!selected?.occupied;
@@ -123,4 +140,37 @@ window.addEventListener("pages", event => {
     if (page.occupied) close.title = "任务占用中，无法关闭";
   }
   if (changed) tabs.querySelector(".selected")?.scrollIntoView({ inline: "nearest" });
+});
+
+function hidePrompt() {
+  prompt.hidden = true;
+  header.hidden = requests.inert = false;
+}
+
+function endSession(action: End, confirmed?: Impact) {
+  if (confirmed) keep.disabled = confirmSession.disabled = true;
+  invoke("end_session", { action, confirmed }).catch(error => {
+    keep.disabled = confirmSession.disabled = false;
+    if (prompt.hidden) status.title = status.value = String(error);
+    else prompt.querySelector("span")!.textContent = String(error);
+  });
+}
+document.querySelector<HTMLButtonElement>("#clear")!.onclick = () => endSession("Clear");
+document.querySelector<HTMLButtonElement>("#exit")!.onclick = () => endSession("Quit");
+keep.onclick = hidePrompt;
+window.addEventListener("session", event => {
+  const { action, impact, changed } = (event as CustomEvent<{ action: End, impact: Impact, changed: boolean }>).detail;
+  const label = action === "Quit" ? "退出浏览器" : "清理会话";
+  const { pages, services, tasks, requests: pending, gets } = impact;
+  const summary = [`将关闭 ${pages.length} 个页面` + (services.length ? `（含 ${services.length} 个服务页）` : "")];
+  if (tasks.length) summary.push(`${tasks.length} 项任务` + (pending.length ? `（${pending.length} 项待介入）` : ""));
+  if (gets.length) summary.push(`${gets.length} 项 GET`);
+  prompt.querySelector("strong")!.textContent = changed ? "占用已变化" : label + "？";
+  prompt.querySelector("span")!.textContent = summary.join(" · ");
+  header.hidden = requests.inert = true;
+  keep.disabled = confirmSession.disabled = false;
+  prompt.hidden = keep.hidden = confirmSession.hidden = false;
+  confirmSession.textContent = tasks.length || gets.length ? "一并取消，" + label : label;
+  confirmSession.onclick = () => endSession(action, impact);
+  keep.focus();
 });

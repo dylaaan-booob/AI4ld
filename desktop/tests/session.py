@@ -1,0 +1,301 @@
+"""Browser Session management. Run with a desktop-test bundle and a local HTTP fixture."""
+from browser import DESKTOP, EXE, EVIDENCE, capture, helpers, alive
+from host import compile_caller, wait_for, visible
+from task import Article, milestone
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from queue import Queue
+import json
+import subprocess
+import tempfile
+import threading
+import time
+
+
+class Sample(Article):
+    def do_GET(self):
+        if self.path == "/paper":
+            self.server.paths.append(self.path)
+            self.server.cookies.append(self.headers.get("Cookie"))
+            self.send_response(200)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Set-Cookie", "paper=retained; Max-Age=3600; Path=/")
+            self.send_header("Set-Cookie", "session=short; Path=/")
+            self.end_headers()
+            self.wfile.write(b"""<title>Reading</title>
+                <style>body{margin:8%;font:18px system-ui;color:#203034}
+                h1{font:42px Georgia}p{color:#126456}</style>
+                <p>Field study &nbsp; / &nbsp; 2026</p>
+                <h1>Light and the changing seasons</h1>
+                <script>
+                fetch('/storage/'+localStorage.paper+'/'+sessionStorage.paper);
+                localStorage.paper = sessionStorage.paper = "seen";
+                </script>""")
+            return
+        if self.path.startswith("/storage/"):
+            self.server.storage.append(self.path)
+        if self.path == "/slow":
+            self.server.slow.set()
+            self.connection.settimeout(20)
+            if not self.connection.recv(1):
+                self.server.closed.set()
+            return
+        super().do_GET()
+
+
+class Desktop:
+    def __init__(self, app):
+        self.app = app
+        self.events = Queue()
+        self.views = Queue()
+        threading.Thread(target=self.receive, daemon=True).start()
+        assert {self.event(), self.event()} == {"ui loaded", "context initialized"}
+
+    def receive(self):
+        for line in self.app.stdout:
+            if line.startswith("view "):
+                self.views.put(json.loads(line[5:]))
+            else:
+                print(line.strip())
+                self.events.put(line.strip())
+
+    def event(self):
+        return self.events.get(timeout=10)
+
+    def step(self, name):
+        print(name, file=self.app.stdin, flush=True)
+
+    def view(self):
+        self.step("view")
+        return self.views.get(timeout=5)
+
+    def screenshot(self, name):
+        time.sleep(0.2)
+        capture(self.app.pid, "session-" + name)
+
+
+@contextmanager
+def desktop(home, env):
+    with subprocess.Popen([EXE], cwd=home, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as app:
+        print("host", app.pid)
+        try:
+            yield Desktop(app)
+        finally:
+            if app.poll() is None:
+                app.kill()
+
+
+def clear(home, env, ui, server, caller, users):
+    args = [caller, "--ignored", "--exact", "capacity::clear_session", "--nocapture"]
+    with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as work:
+        try:
+            ids = milestone(work, "sample")
+            assert ids.pop(0) == "occupied"
+            assert server.slow.wait(3) and server.pending.wait(3)
+            initial = ui.view()
+            assert len(initial["requests"]) == 1 and len(initial["tabs"]) == 10
+            ui.step("hide")
+            wait_for(lambda: not visible(ui.app.pid))
+            ui.step("native_quit")
+            wait_for(lambda: visible(ui.app.pid))
+            wait_for(lambda: "退出浏览器" in ui.view()["prompt"])
+            assert "一并取消" in ui.view()["prompt"]
+            ui.screenshot("native")
+            ui.step("keep")
+            wait_for(lambda: not ui.view()["prompt"])
+            assert ui.view() == initial
+            ui.step("clear")
+            wait_for(lambda: "清理会话" in ui.view()["prompt"])
+            summary = ui.view()["prompt"]
+            for text in ["10 个页面", "1 个服务页", "3 项任务", "1 项待介入", "1 项 GET", "一并取消"]:
+                assert text in summary, summary
+            ui.screenshot("preview")
+            ui.step("keep")
+            wait_for(lambda: not ui.view()["prompt"])
+            assert ui.view() == initial and not server.closed.is_set()
+            assert server.paths.count("/paper") == 1
+            ui.step("clear")
+            wait_for(lambda: ui.view()["prompt"] == summary)
+            print("", file=work.stdin, flush=True)
+            assert milestone(work, "sample") == ["changed"]
+            ui.step("confirm")
+            wait_for(lambda: "已变化" in ui.view()["prompt"])
+            print("", file=work.stdin, flush=True)
+            assert milestone(work, "sample") == ["confirm"]
+            ui.step("confirm")
+            print("", file=work.stdin, flush=True)
+            [late] = milestone(work, "draining")
+            assert "正在" in ui.view()["prompt"]
+            assert server.closed.wait(2)
+            server.release.set()
+            ui.screenshot("draining")
+            events = [ui.event() for _ in range(11)]
+            assert set(events) == {"late " + late, *("closed " + i for i in ids + users)}
+            assert events.index("late " + late) < events.index("closed " + late)
+            assert "test result: ok." in work.communicate(timeout=10)[0] and work.returncode == 0
+            wait_for(lambda: not ui.view()["prompt"])
+            state = ui.view()
+            assert state["requests"] == state["tabs"] == [] and not state["address"]
+            ui.step("open")
+            assert ui.event().startswith("isolated contexts ")
+            wait_for(lambda: ui.view().get("selected") == "Reading")
+            assert ui.view()["address"] == env["AI4LD_TEST_URL"]
+            ui.screenshot("continued")
+        finally:
+            server.release.set()
+            if work.poll() is None:
+                work.kill()
+
+
+@contextmanager
+def research(home, env, caller):
+    # Keep the CLI and its execution service under the ordinary offline IP policy.
+    import sys
+    sys.path.insert(0, str(DESKTOP.parent / "scripts"))
+    from test_env import SANDBOX
+    cli = DESKTOP.parent / "target/debug/ai4ld"
+
+    def read(*args):
+        return subprocess.check_output([*SANDBOX, cli, *args], cwd=home, env=env,
+                                       text=True, timeout=15)
+
+    def query(*args):
+        return json.loads(read(*args))
+
+    (home / ".gitconfig").write_text("[user]\n  name = Research\n  email = reader@example.org\n")
+    query("project", "create", "study")
+    session = query("search", "session", "create")["session_id"]
+    subprocess.run([caller, "--ignored", "--exact", "session_research"], cwd=home,
+                   env={**env, "AI4LD_SAMPLE_SESSION": session}, check=True, timeout=15)
+    candidate = query("search", "candidates", session)[0]["candidate_id"]
+    (home / "Library/Application Support/AI4ld/private").write_text("blocked")
+    selected = query("search", "select", session, candidate)[0]
+    paper = selected["paper_id"]
+    query("completion", "wait", selected["completion_id"])
+    start = ["-C", "Research/study/main", "run", "start", "--"]
+    saved = query(*start, "/bin/echo", "saved")["run_id"]
+    query("run", "wait", saved)
+
+    def snapshot():
+        records = query("search", "history", session)
+        results = query("search", "results", records[0]["search_id"])
+        detail = query("search", "candidate", candidate)
+        article = query("library", "show", "10.1234/example")
+        outcome = query("run", "result", saved)
+        assert records[0]["session_id"] == session and len(results) == 1
+        assert article["paper_id"] == detail["paper_id"] == paper
+        assert outcome["run_id"] == saved and outcome["exit_code"] == 0
+        assert read("run", "log", saved, "stdout") == "saved\n"
+        return records, results, detail, article, outcome
+
+    before = snapshot()
+    script = '''for i in {1..1200}; do
+        if [ -e "$HOME/finish" ]; then echo continued; exit 0; fi
+        /bin/sleep 0.05
+    done
+    exit 1'''
+    active = query(*start, "/bin/bash", "-c", script)["run_id"]
+
+    def check(stage):
+        assert snapshot() == before
+        assert query("run", "status", active)["state"] == "running"
+        print(stage, "session", session, "paper", paper, "saved", saved, "running", active)
+
+    try:
+        check("before")
+        yield check
+    finally:
+        (home / "finish").touch()
+        query("run", "wait", active)
+        assert query("run", "result", active)["exit_code"] == 0
+        assert read("run", "log", active, "stdout") == "continued\n"
+        wait_for(lambda: not (home / ".ai4ld/exec.sock").exists())
+
+
+def visit(home, server, caller):
+    env = dict(AI4LD_TEST_DELAY_CLOSE="1", PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
+               AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/paper")
+    (home / "AI4LD_DESKTOP_SAMPLE").touch()
+    with research(home, env, caller) as check:
+        with desktop(home, env) as ui:
+            ui.step("open")
+            users = [ui.event().split()[-1]]
+            wait_for(lambda: ui.view().get("selected") == "Reading")
+            ui.step("new")
+            users.append(ui.event().split()[-1])
+            wait_for(lambda: ui.view().get("selected") == "新标签页")
+            ui.step("first")
+            wait_for(lambda: ui.view().get("selected") == "Reading")
+            clear(home, env, ui, server, caller, users)
+            check("cleared")
+            assert server.cookies == [None, "paper=retained; session=short"], server.cookies
+            assert server.storage == ["/storage/undefined/undefined", "/storage/seen/undefined"]
+            server.slow.clear()
+            server.closed.clear()
+            args = [caller, "--ignored", "--exact", "capacity::session_restart", "--nocapture"]
+            with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE) as work:
+                try:
+                    [page] = milestone(work, "sample")[1:]
+                    assert server.slow.wait(3)
+                    observed = helpers(ui.app.pid)
+                    ui.step("quit")
+                    wait_for(lambda: "退出浏览器" in ui.view()["prompt"])
+                    assert "一并取消" in ui.view()["prompt"]
+                    ui.screenshot("quit")
+                    ui.step("confirm")
+                    assert server.closed.wait(2)
+                    print("", file=work.stdin, flush=True)
+                    assert milestone(work, "sample") == ["cancelled"]
+                    assert ui.app.wait(timeout=10) == 0
+                    assert "closed " + page in {ui.event(), ui.event()}
+                    assert not (home / ".ai4ld/browser.sock").exists()
+                    wait_for(lambda: not any(map(alive, observed)))
+                    check("quit")
+
+                    server.slow.clear()
+                    with desktop(home, env) as restarted:
+                        assert not restarted.view()["tabs"]
+                        check("restarted")
+                        restarted.step("open")
+                        assert restarted.event().startswith("isolated contexts ")
+                        wait_for(lambda: len(server.storage) == 3)
+                        assert server.cookies[-1] == "paper=retained", server.cookies
+                        assert server.storage[-1] == "/storage/seen/undefined"
+                        print("cookies", server.cookies, "local/tab storage", server.storage)
+                        print("", file=work.stdin, flush=True)
+                        assert milestone(work, "sample")[0] == "crash"
+                        assert server.slow.wait(3)
+                        assert len(restarted.view()["tabs"]) == 2
+                        restarted.app.kill()
+                        assert restarted.app.wait(timeout=10) == -9
+                        check("crashed")
+                    with desktop(home, env) as recovered:
+                        assert not recovered.view()["tabs"]
+                        assert "test result: ok." in work.communicate("\n", timeout=10)[0]
+                        assert work.returncode == 0
+                        check("recovered")
+                        recovered.step("exit")
+                        assert recovered.app.wait(timeout=10) == 0
+                finally:
+                    if work.poll() is None:
+                        work.kill()
+
+
+if __name__ == "__main__":
+    EVIDENCE.mkdir(exist_ok=True)
+    subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
+    with tempfile.TemporaryDirectory(prefix="session-", dir="/tmp") as home, \
+            ThreadingHTTPServer(("127.0.0.1", 0), Sample) as http:
+        http.paths, http.cookies, http.storage = [], [], []
+        http.pending, http.release = threading.Event(), threading.Event()
+        http.slow, http.closed = threading.Event(), threading.Event()
+        threading.Thread(target=http.serve_forever, daemon=True).start()
+        try:
+            visit(Path(home), http, compile_caller("--features", "test-support"))
+        finally:
+            http.shutdown()
+    print("PASS", EVIDENCE)
