@@ -1,12 +1,14 @@
 //! A service attempt runs in the desktop host. Clients only submit or read
 //! short requests, always against the original desktop instance.
 mod intervention;
+mod recovery;
 use super::{AccessService, Entry, settings};
 use crate::{
     Error, ErrorKind, Result,
     browser::{BrowserClient, BrowserCommand, BrowserReply, task::*},
 };
 pub use intervention::{Receipt, respond};
+pub use recovery::{AccessEvidence, RecordRecovery, Recovery};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -185,7 +187,7 @@ impl Request {
         }
     }
 
-    pub async fn run(self, mut progress: impl FnMut(&Status)) -> Result<Status> {
+    pub async fn run(self, progress: impl FnMut(&Status)) -> Result<Status> {
         use tokio::signal::unix::{SignalKind, signal};
         let mut interrupt = signal(SignalKind::interrupt())
             .map_err(|_| error(ErrorKind::Runtime, "无法接收等待中断"))?;
@@ -199,21 +201,31 @@ impl Request {
                 .await
                 .map_err(|e| error(ErrorKind::Runtime, "无法连接桌面宿主").because(e))?
         };
+        self.run_on(&client, progress, interrupt.recv()).await
+    }
+
+    async fn run_on(
+        self,
+        client: &BrowserClient,
+        mut progress: impl FnMut(&Status),
+        interrupt: impl Future,
+    ) -> Result<Status> {
+        tokio::pin!(interrupt);
         if matches!(
             self.action,
             Action::Status | Action::Progress | Action::Cancel
         ) {
-            return self.send(&client).await;
+            return self.send(client).await;
         }
         if matches!(self.action, Action::Open) {
             let mut state = Self {
                 action: Action::Status,
                 ..self
             }
-            .send(&client)
+            .send(client)
             .await?;
             if state.page.is_some() {
-                state.present(&client).await?;
+                state.present(client).await?;
                 return Ok(state);
             }
         }
@@ -226,7 +238,7 @@ impl Request {
             },
             ..self
         }
-        .send(&client)
+        .send(client)
         .await?;
         let id = state.latest.as_ref().ok_or_else(unknown)?.id;
         let query = Self::new(id, Action::Progress)?;
@@ -251,15 +263,15 @@ impl Request {
                 return Ok(state);
             }
             tokio::select! {
-                _ = interrupt.recv() => {
+                _ = &mut interrupt => {
                     if waiting {
                         return Err(error(ErrorKind::Runtime, "已停止等待，托管准备未取消"));
                     }
-                    return Self { action: Action::Cancel, ..query }.send(&client).await;
+                    return Self { action: Action::Cancel, ..query }.send(client).await;
                 }
                 next = async {
                     tokio::time::sleep(Duration::from_millis(75)).await;
-                    query.send(&client).await
+                    query.send(client).await
                 } => state=next?,
             }
         }
@@ -269,7 +281,7 @@ impl Request {
                 Some(Outcome::Opened { .. })
             )
         {
-            state.present(&client).await?;
+            state.present(client).await?;
         }
         Ok(state)
     }
@@ -354,7 +366,7 @@ impl State {
             .get_mut(service)
             .filter(|work| work.calls.contains(&id))
             .ok_or_else(unknown)?;
-        if work.committing || work.stop.is_cancelled() {
+        if work.stop.is_cancelled() || (work.committing && work.calls.len() == 1) {
             return Ok(());
         }
         if work.calls.len() > 1 {
@@ -528,7 +540,7 @@ impl Session {
         }
         let start = !state.active.contains_key(&id);
         let work = state.active.entry(id).or_default();
-        if work.stop.is_cancelled() || work.committing {
+        if work.stop.is_cancelled() {
             return Err(error(
                 ErrorKind::AccessConflict,
                 "原准备正在结算，请稍后再试",

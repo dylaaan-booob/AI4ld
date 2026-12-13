@@ -118,7 +118,21 @@ window.addEventListener("pages", event => {
     const cancel = document.createElement("button");
     cancel.className = "cancel-request";
     cancel.textContent = "取消任务";
-    cancel.onclick = () => respond("cancel");
+    cancel.onclick = () => {
+      const original = Array.from(row.childNodes);
+      const keep = document.createElement("button");
+      keep.textContent = "保留任务";
+      keep.onclick = () => row.replaceChildren(...original);
+      const confirm = document.createElement("button");
+      confirm.className = "cancel-request";
+      confirm.textContent = "确认取消";
+      confirm.onclick = () => {
+        confirm.disabled = true;
+        void respond("cancel").finally(() => row.replaceChildren(...original));
+      };
+      row.replaceChildren(step, "取消将影响所有等待方", keep, confirm);
+      keep.focus();
+    };
     row.append(cancel);
     return row;
   }));

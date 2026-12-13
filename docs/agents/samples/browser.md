@@ -72,7 +72,7 @@ scripts/review-desktop HEAD --all
 
 对照实际入口请求、跨站主文档、同步进度与页面编号。200 登录表单等待介入时取消和普通 403 失败都应保留旧页，原址刷新和关闭不改历史。再次从 GUI 准备后，用 `use_prepared_service` 独占已保留页，核对 CLI 报告占用、拒绝替换且没有再次请求入口。集中前台检查 `direct-opened.png`、`direct-status.png`、`direct-reopened.png` 和 `direct-occupied.png`。
 
-同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
+同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。两个 CLI 调用共享一次介入时，第一次点击取消必须说明会影响所有等待方，确认后两次调用均应收到实际取消结果。前台对照 `prepare-cancel-all.png`。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
 
 ## 期刊访问途径发现
 
@@ -119,6 +119,8 @@ scripts/test-offline -p ai4ld-cli --test runtime
 - 运行 `scripts/test-offline -p ai4ld-cli --test access`。其中 `detached_preparation_never_relaunches_a_missing_host` 核对按调用标识查询、等待和取消都不会重启宿主。
 - 运行 `scripts/test-offline -p ai4ld-core --test browser -- --exact managed_preparation_settles_only_after_native_closure`。通过原生 IPC 和受控任务回执验证调用期限、迟到关闭、未确认结局、跨会话取消和配置占用。这里的页面回执来自测试端。
 - 运行 `scripts/review-desktop HEAD --case managed --case prepare`。用隔离的 Direct 环回站点暂缓响应，检查 CLI 返回后 GUI 可看到准备，等待时 Ctrl-C 不撤销需求，同步调用 Ctrl-C 只撤销自己的需求。检查 GUI 取消、超时与原生关闭之间的状态和重新准备后的旧回执。修改入口或删除服务应拒绝尚未结算的准备和占用中的服务页。换校与仅修改映射均应保留 Direct 页。
+- `recovery_requires_a_definite_barrier_and_target_record` 核对公开访问、单独 403、可选登录、权限未知、目标记录不适用和共享会话失效。上述托管离线样本同时检查恢复调用撤回及等待原生保留回执期间加入共享。
+- `managed` 中，GUI 发起准备后让 CLI 加入，重新打开设置并撤回 GUI 的调用，确认 CLI 仍在等待。宿主重启后运行 `concurrent_record_recovery`，让两个 Rust 调用从同一篇合成期刊记录发起恢复，再从 CLI 主动准备。核对三个不同调用标识、一次入口请求、同一目标页和代次。再次遇阻时不得循环准备，显式重新准备必须产生新代次。
 - 在准备进行中确认清理和完整重置，延迟原生关闭，检查新的 Prepare 被拒绝。清理后同一宿主可以再次准备，重置或崩溃后新宿主不能恢复旧状态或重发访问。前台对照 `managed-progress.png`、`managed-clear.png` 和 `managed-reset.png`。
 
 ## 后台任务页

@@ -17,7 +17,7 @@ from pathlib import Path
 
 # Exact libtest invocations per Python scenario, including separate callers.
 BACKGROUND = {
-    "managed": [],
+    "managed": ["concurrent_record_recovery"],
     "prepare": ["use_prepared_service"],
     "access": ["session_research"],
     "host": ["desktop_caller"] * 8,
@@ -29,7 +29,7 @@ BACKGROUND = {
     "reset": ["session_research", "capacity::reset_profile"],
 }
 FOREGROUND = {
-    "managed": [],
+    "managed": ["concurrent_record_recovery"],
     "prepare": ["use_prepared_service"],
     "access": ["session_research"],
     "host": ["desktop_caller"] * 2,

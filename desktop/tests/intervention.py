@@ -160,6 +160,8 @@ def visit(home, server, caller):
                     milestone(work, "reviewing")
                     wait_for(lambda: any("复核中" in row for row in view()["requests"]))
                     step("cancel_request")
+                    wait_for(lambda: any("所有等待方" in r for r in view()["requests"]))
+                    step("cancel_request")
                     print(work.communicate(timeout=6)[0])
                     assert work.returncode == 0
                     assert ui.event(5) == f"closed {target}"
