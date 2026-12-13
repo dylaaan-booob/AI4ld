@@ -1686,3 +1686,71 @@ async fn a_publication_role_conflict_protects_the_entire_revision_chain() {
         assert!(lib.lookup(LATE).unwrap().is_none());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_withdrawn_batch_cannot_rejoin_candidates_on_later_independent_hits() {
+    const THIRD: &str = "10.1234/third";
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let original = search(&lib, s, &[release(EARLY, 1, None)]).await[0]
+        .candidate_id
+        .unwrap();
+    let old = select(&lib, s, original).await.paper_id.unwrap();
+    let id = Uuid::new_v4();
+    let (client, mut wire) = controlled(tmp.path());
+    let query = Query::CrossrefExact {
+        doi: vec![LATE.into(), THIRD.into()],
+    };
+    let (done, before) = tokio::join!(
+        lib.execute_search(s, id, query, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            let page = json!({"status":"ok","message-type":"work-list","message":{"items":[release(LATE,2,Some(EARLY))],"total-results":2,"next-cursor":"next"}});
+            reply
+                .send(Ok(response(200, page.to_string().as_bytes())))
+                .unwrap();
+            let (_, reply) = wire.recv().await.unwrap();
+            lib.delete(old, lib.delete_preview(old).unwrap().revision)
+                .unwrap();
+            let new = select(&lib, s, original).await.paper_id.unwrap();
+            assert_ne!(new, old);
+            let before = lib.get(EARLY).unwrap();
+            let page = json!({"status":"ok","message-type":"work-list","message":{"items":[release(THIRD,3,Some(LATE))],"total-results":2}});
+            reply
+                .send(Ok(response(200, page.to_string().as_bytes())))
+                .unwrap();
+            before
+        }
+    );
+    assert_eq!(done.unwrap().confirmed, 0);
+    let rows = lib.search_results(id, false, Page::default()).unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(
+            row.conflict.as_ref().unwrap().reason,
+            ConflictReason::TargetMismatch
+        );
+        let receipt = select(&lib, s, row.candidate_id.unwrap()).await;
+        assert!(
+            matches!(receipt.outcome,Outcome::Conflict(c) if c.reason==ConflictReason::TargetMismatch)
+        );
+        assert!(receipt.completion_id.is_none());
+    }
+    // No new relation in either reply. A withdrawn reverse index would join B and C.
+    for (i, key) in [LATE, THIRD].into_iter().enumerate() {
+        let hit = search(&lib, s, &[release(key, i as u32 + 2, None)])
+            .await
+            .remove(0);
+        assert_eq!(hit.candidate_id, rows[i].candidate_id);
+        assert_eq!(
+            select(&lib, s, hit.candidate_id.unwrap()).await.outcome,
+            Outcome::Created
+        );
+    }
+    assert_ne!(
+        lib.get(LATE).unwrap().paper_id,
+        lib.get(THIRD).unwrap().paper_id
+    );
+    assert_eq!(lib.get(EARLY).unwrap(), before);
+}
