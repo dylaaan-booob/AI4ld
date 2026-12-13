@@ -1,6 +1,12 @@
 # 维护 OpenAlex 来源名录
 
-构建工具只供维护者离线使用。研究者使用共享 Rust Core 读取已验证的 SQLite，应用不内置投影、数据库或 Python 环境。
+构建工具供维护和离线测试使用。研究者使用共享 Rust Core 读取已验证的 SQLite，应用不内置投影、数据库或 Python 环境。
+
+## 默认离线检查
+
+`scripts/test-offline --workspace` 包含 [Rust 名录测试](../../crates/ai4ld-core/tests/registry.rs)，单独运行用 `scripts/test-offline -p ai4ld-core --test registry`。测试用 PATH 中的 `python3`（3.9 起，仅标准库）在临时目录生成[合成分区](sample.py)、测试许可和独立清单，调用 `build.py --project` 和 `--candidate`。Rust 用本次输出的清单校验同一份 SQLite，再按 ID、号码和名称查询。七条记录的号码角色、别名、机构等均按测试需要构造，不代表实际快照。
+
+其中 S100000117 只有合法的 ISSN-L，按 0036-8075 检索无命中。Nature 的 0028-0836 同时是检索号和链接号。2698-6752 有两个来源，限制返回一条仍须报告两个。另查全零、校验位错误、无号会议、出版者与机构、全角字符和大小写折叠。用重算摘要的损坏数据库分别检查 Rust 能否拒绝无效检索号和链接号。
 
 ## 2026-10-14 的输入与交付
 
@@ -22,7 +28,7 @@
 
 ## 隔离复现
 
-在 AI4ld 根目录使用 Python 3.12.14、SQLite 3.53.1、Unicode 15.0.0。可用 `uv python install 3.12.14` 准备。将 `archive` 指向包含固定提交的本机 Git 仓库，仅通过 Git 读取数据。已有上述四个输入文件时，可直接指定 `OPENALEX_INPUTS`，跳过导出步骤。
+在 AI4ld 根目录使用 Python 3.12.14、SQLite 3.53.1、Unicode 15.0.0。可用 `uv python install 3.12.14` 准备。将 `archive` 指向包含固定提交的本机 Git 仓库，仅通过 Git 读取数据。已有上述四个输入文件时，先确认来源目录及文件均非符号链接、四项均为常规文件，并按维护记录核对大小与摘要。执行到 `mkdir` 后，只将这四个文件复制到 `$OPENALEX_INPUTS`，跳过 Git 导出步骤。
 
 ```sh
 set -eu
@@ -43,10 +49,10 @@ export OPENALEX_REGISTRY="$work/registry.sqlite"
 python3.12 -B tools/registry/test_build.py
 python3.12 -B tools/registry/build.py "$OPENALEX_INPUTS" --output "$OPENALEX_REGISTRY" > "$work/manifest.json"
 cmp "$work/manifest.json" tools/registry/2026-10-14/manifest.json
-scripts/test-offline -p ai4ld-core --test registry -- --include-ignored
+scripts/test-offline --workspace --no-fail-fast -- --ignored rebuilt_
 ```
 
-构建工具只读输入。临时数据库与输出在同一文件系统，核对输入、格式、计数、完整性、外键及最终摘要后才原子替换输出。指定新的路径保存标准输出，避免 shell 预先截断旧清单。默认工作区测试使用按相同格式创建的小型隔离数据库。上述命令另选入完整制品测试，核对 268,629 个来源、Nature 两个号码、`2698-6752` 的两个 ID、`S100000117` 无号期刊、会议、中文别名和同名异刊。
+构建工具只读输入。临时数据库与输出在同一文件系统，核对输入、格式、计数、完整性、外键及最终摘要后才原子替换输出。指定新的路径保存标准输出，避免 shell 预先截断旧清单。上述命令选入完整制品的 Core 读取、安装和三项 CLI 测试，使用受控传输检查换库保护、补全和期刊范围。整库核对 268,629 个来源、Nature 两个号码、`2698-6752` 的两个 ID、`S100000117` 无号期刊、会议、中文别名和同名异刊。
 
 Core 使用 `Registry::verify(path, &manifest)` 验证独占的下载临时文件，使用 `Registry::open(path)` 只读打开已核实的文件。后者检查格式、元数据和必备列，读取时复核命中行，避免每次查询遍历整库。`Registry::lookup` 按 Source ID、经校验的 ISSN 或规范化名称精确匹配，分别返回版次、限量前的总数和实际返回项。名称按 NFKC、大小写折叠和空白合并处理，保留标点。名称或别名只用于发现，不能单独认证来源。有效号码保留多对多关系，单列 ISSN-L，数组次序不表示印刷版或电子版。仅 `P` 开头的出版者 ID 支持采用对应的出版者名称。
 
