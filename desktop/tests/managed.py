@@ -9,7 +9,8 @@ import select
 import tempfile
 import threading
 
-from browser import BACKGROUND, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, wait_for
+from task import milestone
+from browser import BACKGROUND, CALLER, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, wait_for
 
 
 class Service(BaseHTTPRequestHandler):
@@ -77,9 +78,22 @@ def visit(home, server):
         changed = access("status", sid)
         assert not changed["prepared"] and not changed["latest"] and not changed["page"]
         server.release.clear()
+        ui.step("access")
+        wait_for(lambda: "准备" in ui.view()["access"])
+        ui.step("prepare-service")
+        wait_for(lambda: len(server.arrivals) == 2)
+        gui_call = access("status", sid)["latest"]["id"]
+        wait_for(lambda: gui_call[:8] in ui.view()["access"])
         submitted = access("prepare", sid, "--background")
         active = submitted["latest"]["id"]
-        wait_for(lambda: len(server.arrivals) == 2)
+        assert gui_call != active
+        ui.step("access")
+        wait_for(lambda: not ui.view()["access"])
+        ui.step("access")
+        wait_for(lambda: gui_call[:8] in ui.view()["access"])
+        ui.step("cancel-prepare")
+        wait_for(lambda: access("progress", gui_call)["latest"]["outcome"] == "Cancelled")
+        assert access("progress", active)["latest"]["outcome"] == "Preparing"
         assert access("progress", attempt)["latest"] == opened["latest"]
         with subprocess.Popen([*cli, "wait", active], cwd=home, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as waiter:
@@ -89,7 +103,6 @@ def visit(home, server):
             output, diagnostics = waiter.communicate(timeout=5)
             assert waiter.returncode == 1 and not output and "已停止等待" in diagnostics
         assert access("progress", active)["latest"]["outcome"] == "Preparing"
-        ui.step("access")
         wait_for(lambda: active[:8] in ui.view()["access"] and "取消准备" in ui.view()["access"])
         ui.step("cancel-prepare")
         wait_for(lambda: "正在取消" in ui.view()["access"])
@@ -161,6 +174,29 @@ def visit(home, server):
         failure = access("wait", lost, failure="runtime_error")
         assert "无法确认" in failure["message"]
         assert not access("status", sid)["latest"] and len(server.arrivals) == 7
+        access("map", sid, "--issn", "0028-0836")
+        server.release.clear()
+        with subprocess.Popen([CALLER, "--ignored", "--exact", "concurrent_record_recovery", "--nocapture"],
+                              cwd=home, env=env, text=True, stdout=subprocess.PIPE) as readers:
+            try:
+                left, = milestone(readers, "joined")
+                right, = milestone(readers, "joined")
+                wait_for(lambda: len(server.arrivals) == 8)
+                explicit = access("prepare", sid, "--background")["latest"]["id"]
+                assert len({left, right, explicit}) == 3
+                server.release.set()
+                result = access("wait", explicit)
+                assert result["latest"]["outcome"] == "Opened"
+                generation, = milestone(readers, "resumed")
+                assert readers.wait(timeout=10) == 0
+                assert len(server.arrivals) == 8 and result["page"]["generation"] == json.loads(generation)
+                for call in [left, right]:
+                    assert access("progress", call)["latest"]["target_page_id"] == result["page"]["id"]
+            finally:
+                if readers.poll() is None:
+                    readers.kill()
+        fresh = access("prepare", sid)
+        assert len(server.arrivals) == 9 and fresh["page"]["generation"] != result["page"]["generation"]
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 

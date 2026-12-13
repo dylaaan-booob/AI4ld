@@ -217,6 +217,10 @@ type ServiceStatus = {
   page: { original_document: boolean, occupied: boolean, closing: boolean, error?: string } | null
 };
 
+// A later CLI or article request can change the service's latest call.
+// Keep the settings panel's own receipt across refreshes until settlement.
+const guiCalls = new Map<string, string>();
+
 function serviceControls(service: Service, summary: HTMLElement, row: HTMLElement) {
   const state = document.createElement("div");
   state.setAttribute("role", "status");
@@ -229,7 +233,10 @@ function serviceControls(service: Service, summary: HTMLElement, row: HTMLElemen
   row.append(open, prepare, cancel);
   let timer: number | undefined;
   let version = 0;
+  let submitting = false;
   async function run(action: "open" | "submit" | "status" | "cancel") {
+    if (action === "status" && submitting) return;
+    if (action === "submit") submitting = true;
     const current = ++version;
     window.clearTimeout(timer);
     if (action !== "status") {
@@ -237,9 +244,18 @@ function serviceControls(service: Service, summary: HTMLElement, row: HTMLElemen
       state.textContent = action === "cancel" ? "正在请求取消…" : "正在准备…";
     }
     try {
-      const request = { id: action === "cancel" ? attempt : service.id, revision: service.revision, action };
+      const own = action === "status" && guiCalls.get(service.id);
+      const request = {
+        id: own || (action === "cancel" ? attempt : service.id),
+        revision: service.revision, action: own ? "progress" : action
+      };
       const { latest, prepared, page } = await invoke<ServiceStatus>("access_service", { request });
       if (current !== version) return;
+      if (action === "submit" && latest && !latest.settled) guiCalls.set(service.id, latest.id);
+      if (latest?.settled && (own || action === "cancel")) {
+        if (guiCalls.get(service.id) === latest.id) guiCalls.delete(service.id);
+        return run("status");
+      }
       attempt = latest?.id;
       const parts: string[] = [];
       if (latest) parts.push(latest.id.slice(0,8));
@@ -260,7 +276,8 @@ function serviceControls(service: Service, summary: HTMLElement, row: HTMLElemen
       } else if (prepared) parts.push("服务页已关闭");
       state.textContent = parts.join(" · ");
       const active = !!latest && !latest.settled;
-      prepare.disabled = !!page?.occupied || !!page?.closing || active;
+      prepare.disabled = !!page?.occupied || !!page?.closing ||
+        (active && (guiCalls.has(service.id) || !["Preparing", "Queued"].includes(latest.outcome)));
       open.disabled = active && !page;
       cancel.hidden = !active;
       cancel.disabled = latest?.outcome !== "Queued" && latest?.outcome !== "Preparing";
@@ -272,6 +289,8 @@ function serviceControls(service: Service, summary: HTMLElement, row: HTMLElemen
       state.textContent = String(reason);
       open.disabled = prepare.disabled = false;
       cancel.hidden = true;
+    } finally {
+      if (action === "submit") submitting = false;
     }
   }
   row.addEventListener("refresh-progress", () => void run("status"));

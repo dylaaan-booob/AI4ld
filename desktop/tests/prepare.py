@@ -71,7 +71,7 @@ def visit(home, server):
         assert result.returncode == 0, result.stderr
         diagnostics = [json.loads(line) for line in result.stderr.splitlines()]
         if args[0] == "prepare":
-            assert any(d["level"] == "info" and d["code"] == "preparing"
+            assert any(d["level"] == "info" and d["code"] == ("intervention_required" if "--background" in args else "preparing")
                        and d["service_id"] == args[1] for d in diagnostics), diagnostics
         report = json.loads(result.stdout)
         if args[0] == "prepare" and report["latest"]["outcome"] == "Failed":
@@ -136,8 +136,16 @@ def visit(home, server):
             assert request["revision"] == notice["revision"]
             wait_for(lambda: any(sid[:8] in r for r in ui.view()["requests"]))
             assert ui.view()["selected"] == "Ocean research"
+            shared = access("prepare", sid, "--background")["latest"]
+            assert shared["id"] != pending["id"] and shared["interventions"] == [request]
+            ui.step("cancel_request")
+            wait_for(lambda: any("所有等待方" in r for r in ui.view()["requests"]))
+            assert not access("progress", pending["id"])["latest"]["settled"]
+            if not BACKGROUND:
+                ui.screenshot("prepare-cancel-all")
             ui.step("cancel_request")
             assert work.wait(timeout=10) == 0
+            assert access("wait", shared["id"])["latest"]["outcome"] == "Cancelled"
             cancelled = json.loads(work.stdout.read())
             assert cancelled["latest"]["id"] == pending["id"]
             assert cancelled["latest"]["outcome"] == "Cancelled", cancelled

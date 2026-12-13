@@ -97,6 +97,8 @@ ai4ld access review "$ID" "$REQUEST" "$CURRENT_REVISION"
 
 从 `latest.interventions` 取请求的 `id` 与最新 `revision`。呈现、换文档和复核都可能更新版本，旧版本失效。同步诊断和请求的 `feedback` 会说明仍需处理的情况。操作回执只表明请求已受理。继续后由原任务检查当前文档，障碍解除后才继续准备。隐藏窗口保留请求，不延长准备期限。
 
+主动准备与文献任务按需发起的恢复可以共享同一项准备。`access cancel "$ATTEMPT"` 只撤回指定调用。研究者在介入页确认取消任务时，所有等待方都会收到该任务的实际结局。
+
 ### 查询期刊的 CARSI 候选
 
 ```sh
