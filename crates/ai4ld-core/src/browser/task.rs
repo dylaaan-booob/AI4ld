@@ -183,6 +183,7 @@ pub enum TaskCommand {
     Poll(PageOperation),
     Begin,
     NewPage(TaskId),
+    ReserveService(TaskId),
     NewServicePage(TaskId, Option<ServicePage>),
     PageCapacity(TaskId),
     Finish(TaskId),
@@ -251,6 +252,29 @@ impl BrowserClient {
     /// and capacity are checked together again when actually creating.
     pub async fn new_task_page(&self, task: TaskId) -> io::Result<TaskPage> {
         self.create_page(TaskCommand::NewPage(task)).await
+    }
+
+    /// Queue for a retained slot without consuming a temporary browser
+    /// while an earlier service establishes the institution's login.
+    pub(crate) async fn reserve_service(&self, task: TaskId) -> io::Result<()> {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match self.task(TaskCommand::ReserveService(task)).await? {
+                    TaskReply::Capacity(true) => return Ok(()),
+                    TaskReply::Capacity(false) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await
+                    }
+                    _ => return Err(unexpected()),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "等待页面容量超时，请释放页面后重试",
+            ))
+        })
     }
 
     /// Service admission reserves the eventual retained slot and creates
@@ -331,15 +355,22 @@ impl BrowserClient {
     pub(crate) async fn start_carsi_entry(
         &self,
         page: TaskPage,
-        action: TaskAction,
-        deadline: std::time::SystemTime,
-    ) -> io::Result<PageOperation> {
+        mut action: TaskAction,
+        limit: Duration,
+    ) -> io::Result<(PageOperation, std::time::SystemTime)> {
         loop {
+            let deadline = std::time::SystemTime::now() + limit;
+            if let TaskAction::RepeatableNavigation {
+                deadline: until, ..
+            } = &mut action
+            {
+                *until = deadline;
+            }
             match self
                 .task(TaskCommand::StartCarsi(page, action.clone(), deadline))
                 .await?
             {
-                TaskReply::Accepted(operation) => return Ok(operation),
+                TaskReply::Accepted(operation) => return Ok((operation, deadline)),
                 // The host has not started a navigation. Keep the same turn
                 // until dispatch, even when a later response extends cooldown.
                 TaskReply::CoolingUntil(until) => {

@@ -508,12 +508,24 @@ impl BrowserSession {
             }
             TaskCommand::PageCapacity(task)
             | TaskCommand::NewPage(task)
+            | TaskCommand::ReserveService(task)
             | TaskCommand::NewServicePage(task, _) => {
-                let mut available = session.task_capacity(task)?;
-                if let TaskCommand::NewServicePage(_, previous) = command {
-                    if let Some(old) = previous {
-                        session.idle_service(old)?;
-                    } else if let Err(error) = session.check_retention() {
+                let mut available = if matches!(command, TaskCommand::ReserveService(_)) {
+                    if session.tasks.status(task)? != TaskStatus::Active {
+                        return Err("准备任务已结束".into());
+                    }
+                    true
+                } else {
+                    session.task_capacity(task)?
+                };
+                if let TaskCommand::NewServicePage(_, Some(old)) = command {
+                    session.idle_service(old)?;
+                } else if matches!(
+                    command,
+                    TaskCommand::NewServicePage(_, None) | TaskCommand::ReserveService(_)
+                ) && !session.tasks.reservations.contains(&task)
+                {
+                    if let Err(error) = session.check_retention() {
                         // An admitted service may fail, or a closing browser
                         // may release its slot. Never evict a retained page.
                         if session.tasks.reservations.is_empty()
@@ -534,7 +546,12 @@ impl BrowserSession {
                 } else {
                     session.tasks.capacity_denied.insert(task);
                 }
-                if !available || matches!(command, TaskCommand::PageCapacity(_)) {
+                if !available
+                    || matches!(
+                        command,
+                        TaskCommand::PageCapacity(_) | TaskCommand::ReserveService(_)
+                    )
+                {
                     return Ok(TaskReply::Capacity(available));
                 }
                 drop(session);

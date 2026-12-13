@@ -394,7 +394,7 @@ impl State {
 
     fn cancel(&mut self, id: Uuid, timeout: bool) -> Result<()> {
         let (service, attempt) = self.calls.get_mut(&id).ok_or_else(unknown)?;
-        if attempt.settled || matches!(attempt.result, Outcome::Unconfirmed) {
+        if attempt.settled {
             return Ok(());
         }
         let work = self
@@ -868,8 +868,6 @@ async fn prepare(
     }
     let previous = previous.map(|p| p.page);
     let limit = Duration::from_secs(600);
-    let deadline = SystemTime::now() + limit;
-    let until = tokio::time::Instant::now() + limit;
     let task = client.begin_task().await.map_err(|_| "无法启动准备任务")?;
     session
         .0
@@ -879,76 +877,99 @@ async fn prepare(
         .get_mut(&service.id)
         .unwrap()
         .task = Some(task);
-    let visit = async {
-        let mut flow = auth::Flow::new(session);
-        let (action, route) = match &service.entry {
-            Entry::Direct { url } => (
-                TaskAction::RepeatableNavigation {
-                    address: url.clone(),
-                    from_document: None,
-                    deadline,
-                },
-                None,
-            ),
-            Entry::Carsi { .. } => {
-                let route = carsi::route(service, None).map_err(carsi::VisitError::message)?;
-                let action = if route.portal.is_some() {
-                    portal::navigation(&route, deadline)
-                } else {
-                    TaskAction::Navigate(route.address.to_string())
-                };
-                (action, Some(route))
+    let dispatch = async {
+        let route = if matches!(service.entry, Entry::Carsi { .. }) {
+            let route = carsi::route(service, None).map_err(carsi::VisitError::message)?;
+            if previous.is_none() {
+                client
+                    .reserve_service(task)
+                    .await
+                    .map_err(|e| e.to_string())?;
             }
+            session.0.lock().unwrap().queue.pop_front();
+            session.wait_for_school(service.id).await;
+            Some(route)
+        } else {
+            None
         };
         let page = client
             .prepare_page(task, previous)
             .await
             .map_err(|e| e.to_string())?;
-        let op = if route.is_some() {
-            session.0.lock().unwrap().queue.pop_front();
-            session.wait_for_school(service.id).await;
+        let (op, deadline) = if let Some(route) = &route {
+            let action = if route.portal.is_some() {
+                portal::navigation(route, SystemTime::now() + limit)
+            } else {
+                TaskAction::Navigate(route.address.to_string())
+            };
             client
-                .start_carsi_entry(page, action, deadline)
+                .start_carsi_entry(page, action, limit)
                 .await
                 .map_err(|_| "无法访问入口")?
         } else {
             if !matches!(self::service(service.id),Ok(s) if s==*service) {
-                return Err("服务配置已变更".into());
+                return Err("服务配置已变更".to_owned());
             }
+            let Entry::Direct { url } = &service.entry else {
+                unreachable!()
+            };
+            let deadline = SystemTime::now() + limit;
             let op = client
-                .start_page_action(page, action)
+                .start_page_action(
+                    page,
+                    TaskAction::RepeatableNavigation {
+                        address: url.clone(),
+                        from_document: None,
+                        deadline,
+                    },
+                )
                 .await
                 .map_err(|_| "无法访问入口")?;
             let mut state = session.0.lock().unwrap();
             state.queue.pop_front();
             state.started(service.id);
-            op
+            (op, deadline)
         };
-        let result = client
-            .wait_managed_page_action(op)
-            .await
-            .map_err(|_| "主文档导航失败")?;
-        let (page, document) = match route {
-            Some(route) => {
-                portal::visit(client, page, result, service, route, deadline, &mut flow).await?
-            }
-            None => intervention::verify(client, page, result, service, None, &mut flow)
+        Ok((page, route, op, deadline))
+    };
+    let visit = async {
+        let (page, route, op, deadline) = dispatch.await?;
+        let remaining = deadline
+            .duration_since(SystemTime::now())
+            .unwrap_or_default();
+        let run = async {
+            let mut flow = auth::Flow::new(session);
+            let result = client
+                .wait_managed_page_action(op)
                 .await
-                .map_err(carsi::VisitError::message)?,
+                .map_err(|_| "主文档导航失败")?;
+            let (page, document) = match route {
+                Some(route) => {
+                    portal::visit(client, page, result, service, route, deadline, &mut flow).await?
+                }
+                None => intervention::verify(client, page, result, service, None, &mut flow)
+                    .await
+                    .map_err(carsi::VisitError::message)?,
+            };
+            if !matches!(self::service(service.id),Ok(s) if s==*service) {
+                return Err("服务配置已变更".into());
+            }
+            Ok((page, document))
         };
-        if !matches!(self::service(service.id),Ok(s) if s==*service) {
-            return Err("服务配置已变更".into());
+        match tokio::time::timeout(remaining, run).await {
+            Ok(result) => result,
+            Err(_) => {
+                let mut state = session.0.lock().unwrap();
+                for call in state.active[&service.id].calls.clone() {
+                    let _ = state.cancel(call, true);
+                }
+                Err("服务准备超时".into())
+            }
         }
-        Ok((page, document))
     };
     let result = tokio::select! {
         biased;
         _=stop.cancelled()=>Err("准备已取消".to_string()),
-        _=tokio::time::sleep_until(until)=>{
-            let mut state=session.0.lock().unwrap();
-            for call in state.active[&service.id].calls.clone() { let _=state.cancel(call,true); }
-            Err("服务准备超时".into())
-        },
         result=visit=>result,
     };
     // Stop pending dispatches at detection, before waiting for native closure.

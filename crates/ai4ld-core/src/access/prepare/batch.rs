@@ -118,6 +118,9 @@ impl Command {
         loop {
             for item in &report.items {
                 let attempt = item.latest.as_ref().ok_or_else(unknown)?;
+                if report.batch_id.is_none() && matches!(attempt.result, Outcome::Unconfirmed) {
+                    return Err(unknown());
+                }
                 if seen.get(&attempt.id) != Some(attempt) {
                     progress(report.batch_id, item);
                     seen.insert(attempt.id, attempt.clone());
@@ -240,6 +243,11 @@ impl Session {
                     };
                     if matches!(command, Command::Cancel { .. }) {
                         for &call in &calls {
+                            if batch.is_some()
+                                && matches!(state.calls[&call].1.result, Outcome::Unconfirmed)
+                            {
+                                continue;
+                            }
                             state.cancel(call, false)?;
                         }
                     }
