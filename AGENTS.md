@@ -2,7 +2,11 @@
 
 ### Issue tracker
 
-读取工单、合入集成分支和通过 PR 结单见 [Issue tracker](docs/agents/issue-tracker.md)。审查时实跑 CLI 见[隔离验证](docs/agents/cli-review.md)。
+读取工单、合入集成分支和通过 PR 结单见 [Issue tracker](docs/agents/issue-tracker.md)。
+
+### 验证
+
+分阶段选测、按业务找样本、指定提交隔离审查及外部 API 迁移与联网验收见[测试与隔离验收](docs/agents/cli-review.md)。
 
 ### Triage labels
 
