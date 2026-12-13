@@ -1,3 +1,4 @@
+pub(super) mod download;
 use super::BrowserSession;
 use ai4ld_core::browser::task::*;
 use cef::*;
@@ -328,6 +329,13 @@ impl BrowserSession {
                 });
                 drop(session);
                 let result = browser.and_then(|browser| {
+                    #[cfg(feature = "desktop-test")]
+                    if std::env::var_os("AI4LD_TEST_WOS_PRESENT_FAILURE").is_some()
+                        && request.step == "Web of Science"
+                        && request.feedback.is_empty()
+                    {
+                        return Err("测试窗口不可用".into());
+                    }
                     let window = app.get_webview_window("browser").ok_or("未找到浏览窗口")?;
                     window
                         .eval("window.dispatchEvent(new Event('service-presented'))")
@@ -642,6 +650,8 @@ impl BrowserSession {
                 }
                 let (browser, control) = session.held(page)?;
                 let host = browser.host().ok_or("页面不可用")?;
+                let download =
+                    matches!(action, TaskAction::Download { .. }).then(|| browser.clone());
                 let (sequence, message) = control.start(action)?;
                 let operation = PageOperation { page, sequence };
                 if let Some(recovery) = &control.recovery {
@@ -667,6 +677,22 @@ impl BrowserSession {
                     return Ok(TaskReply::Accepted(operation));
                 }
                 drop(session);
+                if let Some(browser) = download {
+                    // Chromium requires a separate interaction for each export.
+                    // Send a non-printing key only to this controlled page, never
+                    // to the OS. Restore input exclusion before the script checks
+                    // the live controls and clicks Export exactly once.
+                    super::input(&browser, true)?;
+                    let sent = ["rawKeyDown", "keyUp"].into_iter().all(|kind| {
+                        let key = json!({"id":8,"method":"Input.dispatchKeyEvent",
+                            "params":{"type":kind,"key":"F24","code":"F24","windowsVirtualKeyCode":135}});
+                        host.send_dev_tools_message(Some(key.to_string().as_bytes())) != 0
+                    });
+                    super::input(&browser, false)?;
+                    if !sent {
+                        return Err("浏览器拒绝导出操作".into());
+                    }
+                }
                 let send = || host.send_dev_tools_message(Some(&message)) != 0;
                 let sent = match entry {
                     Some(deadline) => app
@@ -687,12 +713,25 @@ impl BrowserSession {
                     return Err("操作已失效".into());
                 }
                 // A completed operation remains part of the service history,
-                // but its return value belongs only to that live Document.
+                // but only an explicit submission receipt survives navigation.
                 let mut result = control.outcome().transpose()?.cloned();
                 if let Some(completed) = &result
                     && control.context.as_ref() != Some(&completed.document)
+                    && !(control.submitting && completed.value == "submitted")
                 {
                     return Err("原文档已失效".into());
+                }
+                if let Some(completed) = &mut result
+                    && let Some(d) = &mut control.download
+                {
+                    if let Some((callback, path)) = d.destination(completed) {
+                        drop(session);
+                        callback.cont(Some(&CefString::from(path.as_str())), 0);
+                        return Ok(TaskReply::Result(None));
+                    }
+                    if !d.result(completed)? {
+                        return Ok(TaskReply::Result(None));
+                    }
                 }
                 if let Some(completed) = &mut result
                     && let Some(Opening::Created(page)) = control.opening
@@ -777,7 +816,9 @@ impl BrowserSession {
                 }
                 super::publish(app);
                 for browser in closing {
-                    super::session::close(browser, next == TaskStatus::Cancelling);
+                    if !download::stop(app, &browser) {
+                        super::session::close(browser, next == TaskStatus::Cancelling);
+                    }
                 }
                 Ok(TaskReply::Status(status))
             }
@@ -952,6 +993,8 @@ impl BrowserSession {
             sequence: 10,
             context: None,
             evaluating: false,
+            submitting: false,
+            download: None,
             recovery: None,
             prior_failure: None,
             result: None,
@@ -1024,6 +1067,8 @@ pub(super) struct Control {
     sequence: i32,
     context: Option<String>,
     evaluating: bool,
+    submitting: bool,
+    download: Option<download::Download>,
     recovery: Option<Recovery>,
     prior_failure: Option<String>,
     result: Option<Result<PageResult, String>>,
@@ -1136,7 +1181,8 @@ impl Control {
     }
 
     fn busy(&self) -> bool {
-        !self.manual_popups.is_empty()
+        self.download.is_some()
+            || !self.manual_popups.is_empty()
             || self.sequence != 10
                 && (self.result.is_none() || matches!(self.opening, Some(Opening::Creating(_))))
     }
@@ -1144,6 +1190,12 @@ impl Control {
     fn start(&mut self, action: TaskAction) -> Result<(i32, Vec<u8>), String> {
         if !self.ready()? {
             return Err("任务页尚未就绪".into());
+        }
+        if let Some(d) = &self.download
+            && !d.pending()
+            && self.result.is_some()
+        {
+            self.download = None;
         }
         if self.busy() {
             return Err("页面操作尚未结束".into());
@@ -1164,11 +1216,31 @@ impl Control {
             }
             _ => None,
         };
+        let download = if let TaskAction::Download {
+            document,
+            token,
+            return_address,
+            ..
+        } = &action
+        {
+            Some(download::Download::new(
+                document.clone(),
+                token.to_string(),
+                return_address.clone(),
+                &self.frame,
+            )?)
+        } else {
+            None
+        };
         let popup = matches!(action, TaskAction::OpenPopup { .. });
+        let submitting = matches!(action, TaskAction::SubmitQuery { .. });
         let evaluating = popup
+            || submitting
             || matches!(
                 action,
-                TaskAction::Evaluate { .. } | TaskAction::Institution { .. }
+                TaskAction::Evaluate { .. }
+                    | TaskAction::Download { .. }
+                    | TaskAction::Institution { .. }
             );
         let message = match action {
             TaskAction::Institution {
@@ -1192,6 +1264,15 @@ impl Control {
                 }})
             }
             TaskAction::OpenPopup {
+                document,
+                expression,
+            }
+            | TaskAction::Download {
+                document,
+                expression,
+                ..
+            }
+            | TaskAction::SubmitQuery {
                 document,
                 expression,
             }
@@ -1234,8 +1315,10 @@ impl Control {
                 navigate(id, url.as_str())
             }
         };
+        self.download = download;
         self.sequence = id;
         self.evaluating = evaluating;
+        self.submitting = submitting;
         self.opening = popup.then_some(Opening::Requested);
         self.recovery = recovery;
         self.prior_failure = None;
@@ -1255,6 +1338,9 @@ impl Control {
                 *count += 1;
             }
             return;
+        }
+        if let Some(d) = &mut self.download {
+            d.observe(message);
         }
         let params = &message["params"];
         if self.busy()

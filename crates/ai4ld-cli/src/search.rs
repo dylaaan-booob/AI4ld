@@ -1,4 +1,7 @@
 use crate::{print_result, print_value};
+use ai4ld_core::browser::task::{InterventionAction, InterventionId, InterventionRevision};
+use ai4ld_core::library::search::Summary;
+
 use ai4ld_core::library::search::{Decision, Page, Query};
 use ai4ld_core::provider::{
     openalex::{Citation, Keyword, Scope},
@@ -10,6 +13,37 @@ use ai4ld_core::{library::Library, resolve_directory};
 use clap::Subcommand;
 use std::{path::Path, process::ExitCode};
 use uuid::Uuid;
+
+#[derive(clap::Args)]
+pub struct Intervention {
+    search_id: Uuid,
+    request_id: InterventionId,
+    revision: InterventionRevision,
+}
+
+impl Intervention {
+    fn respond(self, lib: ai4ld_core::Result<Library>, action: InterventionAction) -> ExitCode {
+        print_value(lib.and_then(|lib| {
+            ai4ld_core::library::search::respond(
+                &lib,
+                self.search_id,
+                self.request_id,
+                self.revision,
+                action,
+            )
+        }))
+    }
+}
+
+fn progress() -> impl FnMut(&Summary) {
+    let mut notify = crate::intervention_progress("search_id");
+    move |summary| {
+        notify(
+            summary.search_id,
+            summary.wos.as_ref().and_then(|w| w.intervention.as_ref()),
+        )
+    }
+}
 
 #[derive(Subcommand)]
 pub enum Search {
@@ -40,7 +74,7 @@ pub enum Search {
         #[arg(long)]
         background: bool,
     },
-    /// 按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
+    /// 按原生条件检索 OpenAlex Works、arXiv、PubMed、Europe PMC 或 WoS Core Collection
     Keyword(Box<KeywordArgs>),
     /// 按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
     Count(Box<AggregateArgs>),
@@ -169,6 +203,10 @@ pub enum Search {
     },
     /// 查看本次检索进度或最终结局
     Status { search_id: Uuid },
+    /// 按研究者选择呈现本次 WoS 检索待介入的原页或弹窗
+    Present(Intervention),
+    /// 请 WoS 检索任务复核当前介入页
+    Review(Intervention),
     /// 等待检索结束，中断等待不取消执行
     Wait { search_id: Uuid },
     /// 请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
@@ -208,6 +246,9 @@ pub enum Search {
         include_abstract: bool,
     },
     /// 按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
+    ///
+    /// 用回执中的 completion_id 查询或等待。自动补全在 API 查证后检查当前书目，
+    /// 仍缺摘要且有可靠入口时访问文章页。无待查 API 目标时也可能接续。
     ///
     /// PMLR 会议文章与 arXiv 预印本有明确线索时，按需查证官方卷和同一次修订。
     /// conference.status 为 unresolved 时仍可独立收录，日后可能发生 UUID 冲突。
@@ -489,9 +530,9 @@ impl AggregateArgs {
 #[derive(clap::Args)]
 pub struct KeywordArgs {
     session_id: Uuid,
-    #[arg(long,value_parser=["openalex","arxiv","pubmed","europe-pmc"])]
+    #[arg(long,value_parser=["openalex","arxiv","pubmed","europe-pmc","wos"])]
     provider: String,
-    /// OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 固定 journal
+    /// OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 和 WoS 固定 journal
     #[arg(long,value_parser=["journal","conference","preprint"],required_if_eq_any([("provider","openalex"),("provider","europe-pmc")]))]
     scope: Option<String>,
     /// arXiv 类别，例如 cs.LG。可单独查询，不自动套用关注来源
@@ -509,17 +550,17 @@ pub struct KeywordArgs {
     /// 仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
     #[arg(long,num_args=1..)]
     source_id: Vec<String>,
-    /// Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
+    /// WoS 高级检索式（必填，整体分组后与 IS 相交，需 Web of Science CARSI 服务）、Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
     #[arg(
         long,
         conflicts_with = "search_exact",
-        required_if_eq("provider", "pubmed")
+        required_if_eq_any([("provider", "pubmed"),("provider","wos")])
     )]
     search: Option<String>,
     /// 仅 OpenAlex，保留词形，支持布尔式和通配符
     #[arg(long)]
     search_exact: Option<String>,
-    /// 出版日期下界（Europe PMC 用 FIRST_PDATE，PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
+    /// WoS 的 DOP 须同时提供起止日，含首尾，精度取决于原生记录。出版日期下界（Europe PMC 用 FIRST_PDATE，PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
     #[arg(long, value_name = "YYYY-MM-DD")]
     from: Option<String>,
     /// 出版日期上界，arXiv 按 GMT 提交日期，含当日
@@ -534,7 +575,7 @@ pub struct KeywordArgs {
     /// OpenAlex 原生排序，多键以逗号分隔
     #[arg(long)]
     sort: Option<String>,
-    /// 跨页、跨组原始行数上限，省略则持续翻页。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
+    /// 跨页、跨组原始行数上限，省略则持续翻页。WoS 默认分批导出全部命中，重复、无效及范围不符的记录均占用限量。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
     limit: Option<u64>,
     /// 执行服务接管后返回检索身份，默认同步等待
@@ -587,17 +628,32 @@ impl KeywordArgs {
                 )
                 .exit()
         }
-        if matches!(self.provider.as_str(), "pubmed" | "europe-pmc")
+        if matches!(self.provider.as_str(), "pubmed" | "europe-pmc" | "wos")
             && (self.scope.as_deref() == Some("conference")
-                || (self.provider == "pubmed" && self.scope.as_deref() == Some("preprint"))
+                || (self.provider != "europe-pmc" && self.scope.as_deref() == Some("preprint"))
                 || has_openalex_options)
         {
             crate::Cli::command()
                 .error(
                     clap::error::ErrorKind::ArgumentConflict,
-                    "PubMed 只支持期刊，Europe PMC 支持期刊和预印本。均不支持 OpenAlex 专用条件",
+                    "WoS 和 PubMed 只支持期刊，Europe PMC 支持期刊和预印本。均不支持 OpenAlex 专用条件",
                 )
                 .exit()
+        }
+        if self.provider == "wos" {
+            let query = Query::WosKeyword(Box::new(ai4ld_core::provider::wos::Keyword {
+                search: self.search.unwrap_or_default(),
+                issn: self.issn,
+                from: self.from,
+                to: self.to,
+                limit: self.limit,
+            }));
+            return ai4ld_core::run::search_with_progress(
+                self.session_id,
+                query,
+                self.background,
+                progress(),
+            );
         }
         if self.provider == "pubmed" {
             let query = Query::PubmedKeyword(Box::new(ai4ld_core::provider::pubmed::Keyword {
@@ -663,6 +719,13 @@ impl Search {
                     "scope":"查询各类型出版来源。名称、别名和缩写用于发现，按 Source ID 或 ISSN、eISSN 核实。source known 只读本机证据",
                     "execution":"source registry status 查看本机名录。先在已安装名录精确查找，未安装或确无命中时联网。--session 记入调查，search sources 分页读取，不产生文献候选",
                     "limitations":"限量 1 至 100，默认 25。按号码核对本地全部或在线至多 100 条及本机已知竞争身份。名录无效时请先更新或移除。ISSN-L 单列，不按数组顺序判定载体"
+                },{
+                    "provider":"wos","kind":"keyword","required":["search"],
+                    "usage":"search keyword <SESSION_ID> --provider wos --search EXPR [--scope journal] [--issn [ISSN...]] [--from YYYY-MM-DD --to YYYY-MM-DD] [--limit N] [--background]",
+                    "scope":"Web of Science Core Collection 原生高级检索式整体分组后与 IS 相交。默认采用提交时的期刊号码，--issn 替换为指定列表，空范围不访问",
+                    "execution":"按需使用 Web of Science CARSI 服务，独立于期刊映射。search show 核对 wos.native、wos.total、wos.batches 各批区间、容量、数量和问题。search results 逐条回读，在途新增候选可排除或恢复待定，选入返回 search_in_progress",
+                    "intervention":"同步调用和 wait 的 stderr 及 search status 的 wos.intervention 提示介入。按研究者选择执行 search present <SEARCH_ID> <REQUEST_ID> <REVISION>，用最新参数执行 search review 请求复核",
+                    "limitations":"DOP 起止日须成对提供，含首尾，同日用单日。原生日期可能只有年或月。命中总量不表示已导出，--limit 按原始记录计。默认按区间控件上限分批导出全部命中，损坏批次仅计闭合记录数。换结果文档或顺序时停止，保留前批"
                 },{
                     "provider":"openalex","kind":"keyword",
                     "usage":"search keyword <SESSION_ID> --provider openalex --scope journal|conference|preprint [--issn [ISSN...] | --source-id ID...] [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--sort KEYS] [--limit N] [--background]",
@@ -928,6 +991,8 @@ impl Search {
                 ai4ld_core::run::search(options.session_id, query, options.background)
             })),
             Self::Relations {search_id,page} => print_value(library.and_then(|lib|lib.search_relations(search_id,page.into()))),
+            Self::Present(i)=>i.respond(library,InterventionAction::Present),
+            Self::Review(i)=>i.respond(library,InterventionAction::Review),
             Self::Status { search_id } => {
                 print_value(library.and_then(|lib| lib.search_status(search_id)))
             }
@@ -935,7 +1000,7 @@ impl Search {
                 print_value(library.and_then(|_| ai4ld_core::run::cancel_search(search_id)))
             }
             Self::Wait { search_id } => {
-                print_result(library.and_then(|_| ai4ld_core::run::wait_search(search_id)))
+                print_result(library.and_then(|_| ai4ld_core::run::wait_search_with_progress(search_id,progress())))
             }
             Self::History { session_id, page } => {
                 print_value(library.and_then(|lib| lib.search_history(session_id, page.into())))

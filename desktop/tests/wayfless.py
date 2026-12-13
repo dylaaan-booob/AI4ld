@@ -127,6 +127,8 @@ def visit(home, server):
                                 ("GALE数据库", "缺少 WAYFless 参数"),
                                 ("中国科学院文献情报中心期刊分区表", "停止运行")]:
             other = access("add", "--carsi", product)["services"][-1]
+            if product == "GALE数据库":
+                gale = other
             before = len(server.paths)
             failure = access("prepare", other["id"])["latest"]
             assert failure["outcome"] == "Failed" and reason in failure["error"], failure
@@ -141,8 +143,12 @@ def visit(home, server):
             ("Statista", [], "&target=https%3A%2F%2Fshibboleth.statista.com%2Findex.php%3Fidp%3D"
              "aHR0cHM6Ly9pZHAueG11LmVkdS5jbi9pZHAvc2hpYmJvbGV0aA%253D%253D"),
         ]:
-            other = access("add", "--carsi", product, *params, "--institution-revision",
-                           school["institution_revision"])["services"][-1]
+            action = ["update", gale["id"], "--revision", gale["revision"]] if product == "GALE数据库" else ["add"]
+            services = access(*action, "--carsi", product, *params, "--institution-revision",
+                              school["institution_revision"])["services"]
+            other, = [s for s in services if s["entry"].get("production") == product]
+            if product == "GALE数据库":
+                assert other["id"] == gale["id"]
             before = len(server.paths)
             status = access("prepare", other["id"])
             assert status["prepared"], status

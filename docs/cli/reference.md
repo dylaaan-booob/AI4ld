@@ -367,7 +367,7 @@ Options:
           公开 HTTP(S) 入口，不得含账号、密钥或一次性信息
 
       --carsi <PRODUCTION>
-          目录中的完整 production。模板缺参时使用 Portal
+          目录中的完整 production，每个产品限一个服务。模板缺参时使用 Portal
 
       --product-tenant-id <PRODUCT_TENANT_ID>
           智通达纸电全链一体化平台的公开 tenant ID
@@ -409,7 +409,7 @@ Options:
           公开 HTTP(S) 入口，不得含账号、密钥或一次性信息
 
       --carsi <PRODUCTION>
-          目录中的完整 production。模板缺参时使用 Portal
+          目录中的完整 production，每个产品限一个服务。模板缺参时使用 Portal
 
       --product-tenant-id <PRODUCT_TENANT_ID>
           智通达纸电全链一体化平台的公开 tenant ID
@@ -468,7 +468,7 @@ Options:
           [default: .]
 
       --carsi <PRODUCTION>
-          明确为期刊新建 CARSI 服务并保存映射，使用目录中的完整 production
+          按完整 production 复用 CARSI 服务并保存期刊映射，尚未配置时新建服务
 
       --issn <ISSN>
           期刊 ISSN 或 eISSN
@@ -797,8 +797,9 @@ Options:
 Usage: ai4ld library [OPTIONS] <COMMAND>
 
 Commands:
-  complete        查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
-  refresh         强制刷新全部或指定目标，包括已有可靠覆盖的目标
+  web-complete    访问当前出版记录的文章页查证摘要、出版时间线和 PDF 线索，已有摘要也可执行。默认接管后返回
+  complete        仅用 API 查证缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
+  refresh         仅用 API 强制刷新全部或指定目标，包括已有可靠覆盖的目标
   sources         按当前书目的出版来源统计文献，未决文献单列为 unresolved。将 source 值传给 library list --source 可列出对应文献
   list            列出文献 UUID、题名和主要身份
   show            按 UUID、正式版或预印本的直接标识查看当前书目、各出版记录的来源、关注与默认号码、版本证据及出版时间线
@@ -817,10 +818,34 @@ Options:
           Print help
 ```
 
+## `ai4ld library web-complete`
+
+```text
+访问当前出版记录的文章页查证摘要、出版时间线和 PDF 线索，已有摘要也可执行。默认接管后返回
+
+Usage: ai4ld library web-complete [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --wait
+          等到临时页关闭与补全结算，中断等待不取消任务
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld library complete`
 
 ```text
-查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
+仅用 API 查证缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
 
 Usage: ai4ld library complete [OPTIONS] <PAPER_ID>
 
@@ -844,7 +869,7 @@ Options:
 ## `ai4ld library refresh`
 
 ```text
-强制刷新全部或指定目标，包括已有可靠覆盖的目标
+仅用 API 强制刷新全部或指定目标，包括已有可靠覆盖的目标
 
 Usage: ai4ld library refresh [OPTIONS] <PAPER_ID>
 
@@ -1275,7 +1300,7 @@ Commands:
   guide        查看各提供方可用的查询条件、范围和限制
   session      管理本机跨项目的文献调查
   concept      在词表中发现词项或核实详情。用 search terms 读取，另发 search keyword 检索文献
-  keyword      按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
+  keyword      按原生条件检索 OpenAlex Works、arXiv、PubMed、Europe PMC 或 WoS Core Collection
   count        按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
   group        统计 OpenAlex Work 的原生分布，默认各层取计数最高的 25 组
   groups       分页查看 Group 的顶层分组及其下级组。拆分后若无可靠全局结果，用 --part 查看分项
@@ -1287,6 +1312,8 @@ Commands:
   related      查询 OpenAlex 相关 Works 或 PubMed 相似文献。仅表示相似性
   relations    按原始顺序读取关系、原始参考条目和未解析端点
   status       查看本次检索进度或最终结局
+  present      按研究者选择呈现本次 WoS 检索待介入的原页或弹窗
+  review       请 WoS 检索任务复核当前介入页
   wait         等待检索结束，中断等待不取消执行
   cancel       请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
   history      按发起顺序读取调查中的检索概要
@@ -1476,7 +1503,7 @@ Options:
 ## `ai4ld search keyword`
 
 ```text
-按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
+按原生条件检索 OpenAlex Works、arXiv、PubMed、Europe PMC 或 WoS Core Collection
 
 Usage: ai4ld search keyword [OPTIONS] --provider <PROVIDER> <SESSION_ID>
 
@@ -1491,10 +1518,10 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: openalex, arxiv, pubmed, europe-pmc]
+          [possible values: openalex, arxiv, pubmed, europe-pmc, wos]
 
       --scope <SCOPE>
-          OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 固定 journal
+          OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 和 WoS 固定 journal
 
           [possible values: journal, conference, preprint]
 
@@ -1518,13 +1545,13 @@ Options:
           仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
 
       --search <SEARCH>
-          Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
+          WoS 高级检索式（必填，整体分组后与 IS 相交，需 Web of Science CARSI 服务）、Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
 
       --search-exact <SEARCH_EXACT>
           仅 OpenAlex，保留词形，支持布尔式和通配符
 
       --from <YYYY-MM-DD>
-          出版日期下界（Europe PMC 用 FIRST_PDATE，PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
+          WoS 的 DOP 须同时提供起止日，含首尾，精度取决于原生记录。出版日期下界（Europe PMC 用 FIRST_PDATE，PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
 
       --to <YYYY-MM-DD>
           出版日期上界，arXiv 按 GMT 提交日期，含当日
@@ -1542,7 +1569,7 @@ Options:
           OpenAlex 原生排序，多键以逗号分隔
 
       --limit <LIMIT>
-          跨页、跨组原始行数上限，省略则持续翻页。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
+          跨页、跨组原始行数上限，省略则持续翻页。WoS 默认分批导出全部命中，重复、无效及范围不符的记录均占用限量。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
 
       --background
           执行服务接管后返回检索身份，默认同步等待
@@ -2008,6 +2035,60 @@ Options:
           Print help
 ```
 
+## `ai4ld search present`
+
+```text
+按研究者选择呈现本次 WoS 检索待介入的原页或弹窗
+
+Usage: ai4ld search present [OPTIONS] <SEARCH_ID> <REQUEST_ID> <REVISION>
+
+Arguments:
+  <SEARCH_ID>
+
+
+  <REQUEST_ID>
+
+
+  <REVISION>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search review`
+
+```text
+请 WoS 检索任务复核当前介入页
+
+Usage: ai4ld search review [OPTIONS] <SEARCH_ID> <REQUEST_ID> <REVISION>
+
+Arguments:
+  <SEARCH_ID>
+
+
+  <REQUEST_ID>
+
+
+  <REVISION>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld search wait`
 
 ```text
@@ -2227,6 +2308,8 @@ Options:
 ```text
 按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
 
+用回执中的 completion_id 查询或等待。自动补全在 API 查证后检查当前书目， 仍缺摘要且有可靠入口时访问文章页。无待查 API 目标时也可能接续。
+
 PMLR 会议文章与 arXiv 预印本有明确线索时，按需查证官方卷和同一次修订。 conference.status 为 unresolved 时仍可独立收录，日后可能发生 UUID 冲突。 预印本声明分别给出正式 DOI 和 PMID 时，按配对线索用 EFetch 核实正式记录自身的 DOI。 publication.status 为 unresolved 表示关系未决，保留各自独立成立的身份。
 
 Usage: ai4ld search select [OPTIONS] <SESSION_ID> <CANDIDATE_ID>...
@@ -2359,11 +2442,67 @@ Options:
 Usage: ai4ld completion [OPTIONS] <COMMAND>
 
 Commands:
+  present  研究者选择处理后，呈现这次网页补全的原页或验证弹窗
+  review   请网页补全重新核实当前页面，验证未通过时继续等待
   cancel   请求取消独立补全，最终结局通过 wait 或 status 查询
   history  按提交顺序读取指定 UUID 的补全记录
-  status   读取补全交付状态、目标进度与执行结局
-  wait     等待补全结算，中断等待不取消执行
+  status   读取补全交付状态、API 和网页阶段的进度与结局
+  wait     等待整次补全结算，包括自动接续的网页阶段。中断等待不取消执行
   help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion present`
+
+```text
+研究者选择处理后，呈现这次网页补全的原页或验证弹窗
+
+Usage: ai4ld completion present [OPTIONS] <COMPLETION_ID> <REQUEST_ID> <REVISION>
+
+Arguments:
+  <COMPLETION_ID>
+
+
+  <REQUEST_ID>
+
+
+  <REVISION>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion review`
+
+```text
+请网页补全重新核实当前页面，验证未通过时继续等待
+
+Usage: ai4ld completion review [OPTIONS] <COMPLETION_ID> <REQUEST_ID> <REVISION>
+
+Arguments:
+  <COMPLETION_ID>
+
+
+  <REQUEST_ID>
+
+
+  <REVISION>
+
 
 Options:
   -C, --directory <DIR>
@@ -2430,7 +2569,7 @@ Options:
 ## `ai4ld completion status`
 
 ```text
-读取补全交付状态、目标进度与执行结局
+读取补全交付状态、API 和网页阶段的进度与结局
 
 Usage: ai4ld completion status [OPTIONS] <COMPLETION_ID>
 
@@ -2451,7 +2590,7 @@ Options:
 ## `ai4ld completion wait`
 
 ```text
-等待补全结算，中断等待不取消执行
+等待整次补全结算，包括自动接续的网页阶段。中断等待不取消执行
 
 Usage: ai4ld completion wait [OPTIONS] <COMPLETION_ID>
 

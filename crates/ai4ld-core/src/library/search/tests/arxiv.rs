@@ -280,8 +280,16 @@ async fn arxiv_latest_book_is_not_a_mix_of_revisions() {
         .screen(session, Decision::Selected, &[old.candidate_id.unwrap()])
         .await
         .unwrap();
-    assert!(receipt.value[0].completion_id.is_none());
+    let obligation = lib
+        .completion_status(receipt.value[0].completion_id.unwrap())
+        .unwrap();
+    assert!(obligation.current.is_none());
+    assert_eq!(
+        obligation.delivery,
+        crate::library::completion::Delivery::Blocked
+    );
     let paper = lib.get(id).unwrap();
+    assert_eq!(obligation.paper_id, paper.paper_id);
     assert_eq!(paper.title, "Changed");
     assert!(paper.bibliography.abstract_text.is_none());
     assert!(paper.bibliography.authors.is_none());

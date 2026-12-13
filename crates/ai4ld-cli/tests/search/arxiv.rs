@@ -28,6 +28,11 @@ fn offline_arxiv_revision_select_refresh_and_history_across_processes() {
         ],
     );
     assert_cooled_completion(&auto);
+    assert_eq!(
+        auto["web"]["target"]["address"],
+        "https://arxiv.org/abs/1706.03762v1"
+    );
+    assert_eq!(auto["web"]["problem"], "host_unavailable");
 
     assert_eq!(auto["attempts"][0]["target"]["purpose"], "exact");
     let refresh = s.json(
@@ -42,6 +47,7 @@ fn offline_arxiv_revision_select_refresh_and_history_across_processes() {
         ],
     );
     assert_cooled_completion(&refresh);
+    assert!(refresh.get("web").is_none());
     assert_eq!(refresh["attempts"][0]["target"]["purpose"], "exact:v1");
     assert_eq!(
         refresh["attempts"][0]["problem"],

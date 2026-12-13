@@ -1,0 +1,207 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PdfCoverage {
+    Found,
+    Missing,
+    Partial,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PdfPlatform {
+    Pii(String),
+    Ieee(String),
+}
+
+impl PdfPlatform {
+    pub(super) fn from_url(raw: &str) -> Option<Self> {
+        let url = reqwest::Url::parse(raw).ok()?;
+        let path = url.path();
+        match url.host_str()? {
+            "www.sciencedirect.com" | "sciencedirect.com" => {
+                let id = path
+                    .strip_prefix("/science/article/pii/")?
+                    .split('/')
+                    .next()?;
+                (id.len() == 17
+                    && id.starts_with('S')
+                    && id[1..].bytes().all(|b| b.is_ascii_digit() || b == b'X'))
+                .then(|| Self::Pii(id.to_owned()))
+            }
+            "ieeexplore.ieee.org" => {
+                let id = path
+                    .strip_prefix("/document/")
+                    .map(|id| id.trim_end_matches('/').to_string())
+                    .or_else(|| {
+                        url.query_pairs()
+                            .find(|(k, _)| k == "arnumber")
+                            .map(|(_, v)| v.into_owned())
+                    })?;
+                ((1..=16).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
+                    .then_some(Self::Ieee(id))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The provider and native record_id identify where to repeat the observation.
+/// For the web this is the article entry, never the current browser context.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdfDiscoveryFacts {
+    pub platform: Option<PdfPlatform>,
+    pub source: Observation,
+    pub target: Identifier,
+    pub revision: Option<Revision>,
+    pub locations: Vec<Location>,
+    pub limitations: Vec<String>,
+    pub coverage: PdfCoverage,
+}
+
+impl Fact<Discovery> {
+    pub fn pdf_discovery(&self) -> Option<PdfDiscoveryFacts> {
+        let source = self.source.as_ref()?;
+        let target = match source.provider.as_str() {
+            "web" => return self.value.pdf.as_deref().cloned(),
+            "pmlr" => Identifier::Pmlr(source.record_id.clone()),
+            "crossref" => normalize_doi(&source.record_id)?,
+            "openalex" => {
+                let work = self.value.openalex.as_ref()?;
+                let position = work.positions.get(work.selected?)?;
+                if !position.conflicting_dois.is_empty() {
+                    return None;
+                }
+                Identifier::Doi(position.doi.clone()?)
+            }
+            _ => return None,
+        };
+        let mut limitations: Vec<_> = self
+            .value
+            .gaps
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s.as_str(),
+                    "locations"
+                        | "location_doi"
+                        | "landing_page_url"
+                        | "pdf_url"
+                        | "link"
+                        | "resource.primary.URL"
+                        | "URL"
+                        | "citation_pdf_url"
+                )
+            })
+            .cloned()
+            .collect();
+        let platform = self
+            .value
+            .locations
+            .iter()
+            .filter(|l| {
+                l.target.as_ref() == Some(&target)
+                    && l.kind == LinkKind::Landing
+                    && suitable(&target, &l.url, false)
+            })
+            .find_map(|l| PdfPlatform::from_url(&l.url));
+        let draft = matches!(
+            self.value.raw_type.as_deref(),
+            Some("preprint" | "posted-content")
+        ) || self.value.version.as_deref() == Some("submittedVersion");
+        let locations: Vec<_> = self
+            .value
+            .locations
+            .iter()
+            .filter(|l| l.target.as_ref() == Some(&target) && l.kind != LinkKind::Other)
+            .filter(|l| {
+                let version = match l.version.as_deref() {
+                    Some("vor" | "publishedVersion") => !draft,
+                    Some("submittedVersion" | "sm") => draft,
+                    None | Some("unspecified" | "unknown") => true,
+                    _ => false,
+                };
+                if version
+                    && suitable(&target, &l.url, draft)
+                    && PdfPlatform::from_url(&l.url)
+                        .is_none_or(|id| platform.as_ref().is_none_or(|p| *p == id))
+                {
+                    return true;
+                }
+                if !limitations.iter().any(|s| s == "excluded_location") {
+                    limitations.push("excluded_location".into());
+                }
+                false
+            })
+            .cloned()
+            .collect();
+        let coverage = if !limitations.is_empty() {
+            PdfCoverage::Partial
+        } else if locations.iter().any(|l| l.kind == LinkKind::Pdf) {
+            PdfCoverage::Found
+        } else {
+            PdfCoverage::Missing
+        };
+        Some(PdfDiscoveryFacts {
+            platform,
+            source: source.clone(),
+            target,
+            revision: None,
+            locations,
+            limitations,
+            coverage,
+        })
+    }
+}
+
+pub(super) fn suitable(target: &Identifier, raw: &str, draft: bool) -> bool {
+    static DOI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"10\.\d{4,9}/[^?#&]+").unwrap());
+    static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(suppl|appendix|supporting|additional[-_ ]?file|[._/-](esm|mmc|moesm)\d*)")
+            .unwrap()
+    });
+    let Some(url) = crate::provider::stable_url(raw) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default();
+    if let Identifier::Pmcid(id) = target {
+        let prefix = format!("/articles/{id}/");
+        if host != "pmc.ncbi.nlm.nih.gov" || !url.path().starts_with(&prefix) {
+            return false;
+        }
+    }
+    if host == "arxiv.org" || host.ends_with(".arxiv.org") {
+        let path = url.path();
+        let Some(key) = path
+            .strip_prefix("/pdf/")
+            .or_else(|| path.strip_prefix("/abs/"))
+        else {
+            return false;
+        };
+        let key = key.strip_suffix(".pdf").unwrap_or(key);
+        return draft
+            && arxiv_id(key).is_some()
+            && normalize_doi(&format!("10.48550/arxiv.{key}")).as_ref() == Some(target);
+    }
+    if !draft
+        && ["biorxiv.org", "medrxiv.org"]
+            .iter()
+            .any(|h| host == *h || host.ends_with(&format!(".{h}")))
+    {
+        return false;
+    }
+    let decoded = percent_encoding::percent_decode_str(raw)
+        .decode_utf8_lossy()
+        .to_ascii_lowercase();
+    if EXTRA.is_match(&decoded) {
+        return false;
+    }
+    DOI.find_iter(&decoded).all(|m| {
+        let id = m.as_str().trim_end_matches('/');
+        [id, id.strip_suffix(".pdf").unwrap_or(id)]
+            .iter()
+            .any(|id| normalize_doi(id).as_ref() == Some(target))
+    })
+}

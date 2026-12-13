@@ -18,7 +18,7 @@ pub(in crate::library) fn withdraw(db: &Connection, id: Uuid) -> rusqlite::Resul
     for key in &removed {
         db.execute("INSERT OR IGNORE INTO withdrawn_revisions
             SELECT search_id,?1 FROM searches
-            WHERE json_extract(summary,'$.state')='running' AND json_extract(summary,'$.provider')='crossref'",
+            WHERE json_extract(summary,'$.state')='running' AND json_extract(summary,'$.provider') IN ('crossref','wos')",
             [Sha256::digest(key).as_slice()])?;
     }
     // After executor loss only committed evidence can still be selected.
@@ -322,24 +322,12 @@ pub(super) fn conflict(
 ) -> rusqlite::Result<Option<IdentityConflict>> {
     let page = response.as_ref().map_or(&[][..], |r| r.page);
     let withdrawn = match &response {
-        Some(Response { search, .. }) => db
-            .prepare("SELECT doi_hash FROM withdrawn_revisions WHERE search_id=?1")?
-            .query_map([search], |r| r.get::<_, Vec<u8>>(0))?
-            .collect::<rusqlite::Result<HashSet<_>>>()?,
+        Some(response) => withdrawn(db, response.search)?,
         None => HashSet::new(),
     };
     let (related, _) = related_evidence(db, session, records, page)?;
-    if !withdrawn.is_empty() {
-        for e in &related {
-            for key in guarded_claims(db, e)? {
-                if withdrawn.contains(Sha256::digest(encode(&key)?).as_slice()) {
-                    return Ok(Some(IdentityConflict {
-                        reason: library::ConflictReason::TargetMismatch,
-                        owners: vec![(key.clone(), library::owner(db, &key)?)],
-                    }));
-                }
-            }
-        }
+    if let Some(issue) = withdrawn_conflict(db, &related, &withdrawn)? {
+        return Ok(Some(issue));
     }
     if related.len() > records.len()
         && let RecordMatch::Conflict(c) = screening::resolve_set(db, &related)?
@@ -423,4 +411,30 @@ pub(super) fn retained(
         });
     }
     Ok(())
+}
+
+pub(super) fn withdrawn(db: &Connection, search: Uuid) -> rusqlite::Result<HashSet<Vec<u8>>> {
+    db.prepare("SELECT doi_hash FROM withdrawn_revisions WHERE search_id=?1")?
+        .query_map([search], |r| r.get::<_, Vec<u8>>(0))?
+        .collect()
+}
+
+pub(super) fn withdrawn_conflict(
+    db: &Connection,
+    related: &[Evidence],
+    withdrawn: &HashSet<Vec<u8>>,
+) -> rusqlite::Result<Option<IdentityConflict>> {
+    if !withdrawn.is_empty() {
+        for e in related {
+            for key in guarded_claims(db, e)? {
+                if withdrawn.contains(Sha256::digest(encode(&key)?).as_slice()) {
+                    return Ok(Some(IdentityConflict {
+                        reason: library::ConflictReason::TargetMismatch,
+                        owners: vec![(key.clone(), library::owner(db, &key)?)],
+                    }));
+                }
+            }
+        }
+    }
+    Ok(None)
 }

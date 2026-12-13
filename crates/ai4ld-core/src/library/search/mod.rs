@@ -5,7 +5,7 @@ use crate::{
     Error, ErrorKind, Result,
     provider::{
         Coordinator, Wait, arxiv, concept, crossref, europe_pmc, openalex, opencitations, pages,
-        pmlr, pubmed, rxiv,
+        pmlr, pubmed, rxiv, wos,
     },
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -45,6 +45,7 @@ pub enum Query {
         direction: opencitations::Direction,
         limit: Option<u64>,
     },
+    WosKeyword(Box<wos::Keyword>),
     PubmedKeyword(Box<pubmed::Keyword>),
     EuropePmcDoiExact {
         doi: Vec<String>,
@@ -146,6 +147,8 @@ impl ExecutionProblem {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wos: Option<wos::Report>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aggregate: Option<openalex::Aggregate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_lookup: Option<SourceReport>,
@@ -223,6 +226,8 @@ pub enum MatchStatus {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Candidate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wos: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<pages::Problem>,
     pub match_status: MatchStatus,
@@ -247,6 +252,9 @@ pub struct RelationPosition {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SearchResult {
+    /// Jointly verified identities, distinct from this occurrence's own fields.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wos_identifiers: Vec<Identifier>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending_identity: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -272,6 +280,7 @@ impl SearchResult {
     // but cannot supply a link for conflict checks, merging or admission.
     fn can_bind(&self, evidence: &Evidence) -> bool {
         !self.pending_identity
+            && !(evidence.discovery.wos.is_some() && self.conflict.is_some())
             && !(evidence.source.provider == "crossref"
                 && matches!(
                     self.conflict.as_ref().map(|c| &c.reason),
@@ -365,6 +374,13 @@ impl Library {
             Query::EuropePmcKeyword(q) => {
                 Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
             }
+            Query::WosKeyword(q) => Some(
+                openalex::Scope::Journal {
+                    source_id: None,
+                    issn: q.issn.clone(),
+                }
+                .resolve(&self.path.with_file_name("config.toml"))?,
+            ),
             Query::PubmedKeyword(q) => Some(
                 openalex::Scope::Journal {
                     source_id: None,
@@ -386,6 +402,18 @@ impl Library {
         db.pragma_update(None, "foreign_keys", true)
             .map_err(|e| self.problem(e))?;
         let summary = Summary {
+            wos: match &plan {
+                Plan::WosKeyword(q) => Some(wos::Report {
+                    native: q.native.clone(),
+                    sort: None,
+                    batch: None,
+                    batches: vec![],
+                    intervention: None,
+                    total: None,
+                    limit: q.limit,
+                }),
+                _ => None,
+            },
             aggregate: match &plan {
                 Plan::Count(q) | Plan::Group(q, _) => Some(openalex::Aggregate {
                     planned: q.aggregate_requests().len(),
@@ -402,6 +430,7 @@ impl Library {
             provider: query.provider().into(),
             kind: query.kind().into(),
             empty_scope: matches!(&plan, Plan::Keyword(q) | Plan::Count(q) | Plan::Group(q,_) if q.empty())
+                || matches!(&plan, Plan::WosKeyword(q) if q.issn.is_empty())
                 || matches!(&plan, Plan::PubmedKeyword(q) if q.empty())
                 || matches!(&plan, Plan::EuropePmcKeyword(q) if q.empty()),
             limited: false,
@@ -530,7 +559,9 @@ impl Library {
             ],
         )
         .map_err(|e| self.problem(e))?;
-        if summary.provider == "crossref" && summary.state != State::Running {
+        if matches!(summary.provider.as_str(), "crossref" | "wos")
+            && summary.state != State::Running
+        {
             revisions::retire(db, summary.search_id).map_err(|e| self.problem(e))?;
         }
         Ok(())
@@ -600,6 +631,9 @@ impl Library {
         let previous = summary.state.clone();
         *summary = self.read_summary(&tx, id)?;
         if summary.state == previous {
+            if let Some(wos) = &mut summary.wos {
+                wos.intervention = None;
+            }
             summary.state = if summary.has_results() {
                 State::Partial
             } else {
@@ -773,9 +807,15 @@ fn classify(
     evidence: &Evidence,
     conflict: Option<IdentityConflict>,
 ) -> rusqlite::Result<()> {
-    let ids = evidence.with_publication(|record| record.identifiers());
+    let ids = if evidence.discovery.wos.is_some() {
+        result.wos_identifiers.clone()
+    } else {
+        evidence.with_publication(|record| record.identifiers())
+    };
     let current = if let Some(conflict) = conflict {
         RecordMatch::Conflict(conflict)
+    } else if evidence.discovery.wos.is_some() {
+        evidence.with_publication(|record| super::resolve(db, ids.clone(), record, None, None))?
     } else {
         resolve(db, evidence)?
     };
@@ -803,10 +843,18 @@ fn classify(
         db,
         summary.session_id,
         result.result_id,
-        &ids,
+        if evidence.discovery.wos.is_some() && result.conflict.is_some() {
+            &[]
+        } else {
+            &ids
+        },
         paper.as_ref().map(|p| p.paper_id),
         result.conflict.is_none().then_some(evidence),
-        None,
+        if evidence.discovery.wos.is_some() && result.first {
+            result.candidate_id
+        } else {
+            None
+        },
     )?;
     result.conflict = result.conflict.take().or(conflict);
     if result.conflict.is_none() && !ids.is_empty() {
@@ -816,7 +864,14 @@ fn classify(
                 // A native key may already match. Don't install aliases while the DOI is disputed.
                 result.paper_id = Some(paper.paper_id);
             } else {
-                match evidence.apply_to(db, &paper)? {
+                let applied = if evidence.discovery.wos.is_some() {
+                    evidence.with_publication(|r| {
+                        super::admit_record(db, r, ids, Some(paper.paper_id))
+                    })?
+                } else {
+                    evidence.apply_to(db, &paper)?
+                };
+                match applied {
                     super::Admission::Conflict(c) => {
                         result.conflict = Some(c);
                         summary.confirmed -= 1;
@@ -829,6 +884,9 @@ fn classify(
                 }
             }
         }
+    }
+    if result.conflict.is_some() {
+        result.wos_identifiers.clear();
     }
     if result.can_bind(evidence) {
         revisions::index(
@@ -871,7 +929,7 @@ fn save_page(
     original: &HashMap<Identifier, Uuid>,
     relations: &mut [pages::RelationRow<'_>],
     mut revisions: Option<&mut interval::Revisions>,
-    crossref_batch: bool,
+    staged: bool,
 ) -> rusqlite::Result<HashMap<Uuid, super::Paper>> {
     let mut before = HashMap::new();
     let plain = relations.is_empty();
@@ -887,6 +945,7 @@ fn save_page(
         );
     for (index, (row, link)) in rows.enumerate() {
         let mut result = SearchResult {
+            wos_identifiers: vec![],
             pending_identity: false,
             relation: link.as_ref().map(|r| RelationPosition {
                 group: r.group,
@@ -923,11 +982,15 @@ fn save_page(
             }
         }
         if let Some(evidence) = &row.evidence {
-            summary.valid += 1;
             result.title = evidence.title.clone();
+        }
+        if let Some(evidence) = &row.evidence
+            && !(evidence.discovery.wos.is_some() && row.problem.is_some())
+        {
+            summary.valid += 1;
             if let Some(revisions) = revisions.as_deref_mut() {
                 revisions.retain(result.result_id, evidence);
-            } else if crossref_batch {
+            } else if staged {
                 batch::stage(db, summary, &mut result, evidence)?;
             } else {
                 let conflict = if evidence.discovery.rxiv.is_some() && page.rows.len() > 1 {
@@ -1206,6 +1269,9 @@ fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
         None => vec![],
     };
     Ok(Candidate {
+        wos: records
+            .iter()
+            .find_map(|e| e.discovery.wos.as_ref()?.accession.clone()),
         problems,
         match_status,
         session_id: row.get(0)?,
@@ -1250,6 +1316,7 @@ pub(crate) enum Plan {
     Pmlr(pmlr::Exact),
     PubmedRelations(pubmed::Relations),
     Pubmed(pubmed::Exact),
+    WosKeyword(wos::KeywordPlan),
     PubmedKeyword(pubmed::KeywordPlan),
     Crossref(crossref::Exact),
     OpenAlex(openalex::Exact),
@@ -1269,6 +1336,7 @@ impl Plan {
             | Self::SourceLookup(_)
             | Self::RxivInterval(_)
             | Self::PubmedRelations(_)
+            | Self::WosKeyword(_)
             | Self::PubmedKeyword(_)
             | Self::Count(_)
             | Self::Group(..)
@@ -1295,6 +1363,7 @@ impl Query {
             Self::OpenAlexKeyword(_)
             | Self::ArxivKeyword(_)
             | Self::EuropePmcKeyword(_)
+            | Self::WosKeyword(_)
             | Self::PubmedKeyword(_) => "keyword",
             Self::OpenAlexCitation { .. }
             | Self::OpenCitationsCitation { .. }
@@ -1307,6 +1376,7 @@ impl Query {
 
     fn provider(&self) -> &'static str {
         match self {
+            Self::WosKeyword(_) => "wos",
             Self::Concept(q) => q.vocabulary.provider(),
             Self::RxivInterval(q) => q.server.name(),
             Self::RxivExact { server, .. } => server.name(),
@@ -1355,6 +1425,7 @@ impl Query {
                 return q.plan(scope).map(Plan::Keyword);
             }
             Self::EuropePmcKeyword(q) => return q.plan(scope).map(Plan::EuropePmcKeyword),
+            Self::WosKeyword(q) => return q.plan(scope).map(Plan::WosKeyword),
             Self::PubmedKeyword(q) => return q.plan(scope).map(Plan::PubmedKeyword),
             Self::ArxivKeyword(q) => return q.plan().map(Plan::ArxivKeyword),
             Self::RxivInterval(q) => return q.checked().map(Plan::RxivInterval),
@@ -1490,6 +1561,9 @@ impl Execution<'_> {
             } else {
                 State::Failed
             };
+            if let Some(wos) = &mut saved.wos {
+                wos.intervention = None;
+            }
             saved.execution_problem = Some(ExecutionProblem::local(error));
             saved.first_delivery_problem = summary.first_delivery_problem;
             saved.preference_warning = summary.preference_warning.clone();
@@ -1569,39 +1643,49 @@ impl Execution<'_> {
                 }
                 Ok(())
             };
-        let crossref_batch =
-            matches!(&exact, Plan::Crossref(q) if q.groups().flatten().nth(1).is_some());
+        let staged = matches!(exact, Plan::WosKeyword(_))
+            || matches!(&exact, Plan::Crossref(q) if q.groups().flatten().nth(1).is_some());
         let mut revisions =
             matches!(exact, Plan::RxivInterval(_)).then(interval::Revisions::default);
-        let mut commit = |page: &pages::Page,
-                          group: &pages::Group,
-                          relations: &mut [pages::RelationRow<'_>]| {
-            let tx =
-                rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
-                    .map_err(|e| library.problem(e))?;
-            check(&tx)?;
-            if !relations.is_empty() || summary.included.is_some() {
-                summary.limited |= group.limited;
-            }
-            if !relations.is_empty() && summary.included.is_some() {
-                summary.retrieved = group.retrieved;
-            }
-            let before = save_page(
-                &tx,
-                summary,
-                page,
-                &original,
-                relations,
-                revisions.as_mut(),
-                crossref_batch,
-            )
-            .map_err(|e| library.problem(e))?;
-            save_group(&tx, search_id, page.group, group).map_err(|e| library.problem(e))?;
-            deliver(tx, before)
-        };
+        let wos_query = matches!(exact, Plan::WosKeyword(_));
+        let cancellation = wait.cancel.clone();
         let fetch = async {
+            if let Plan::WosKeyword(q) = exact {
+                return batch::export(library, db, summary, q, &original, &wait).await;
+            }
+            let mut commit =
+                |page: &pages::Page,
+                 group: &pages::Group,
+                 relations: &mut [pages::RelationRow<'_>]| {
+                    let tx = rusqlite::Transaction::new_unchecked(
+                        db,
+                        rusqlite::TransactionBehavior::Immediate,
+                    )
+                    .map_err(|e| library.problem(e))?;
+                    check(&tx)?;
+                    if !relations.is_empty() || summary.included.is_some() {
+                        summary.limited |= group.limited;
+                    }
+                    if !relations.is_empty() && summary.included.is_some() {
+                        summary.retrieved = group.retrieved;
+                    }
+                    let before = save_page(
+                        &tx,
+                        summary,
+                        page,
+                        &original,
+                        relations,
+                        revisions.as_mut(),
+                        staged,
+                    )
+                    .map_err(|e| library.problem(e))?;
+                    save_group(&tx, search_id, page.group, group)
+                        .map_err(|e| library.problem(e))?;
+                    deliver(tx, before)
+                };
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
+                Plan::WosKeyword(_) => unreachable!(),
                 Plan::Count(_) | Plan::Group(..) | Plan::Concept(_) | Plan::SourceLookup(_) => {
                     unreachable!("non-bibliographic result")
                 }
@@ -1623,9 +1707,18 @@ impl Execution<'_> {
                 Plan::Relations(q) => q.fetch(client, wait, &mut commit).await,
             }
         };
-        let mut groups = tokio::select! {
-            error = watch_deletion => Err(error),
-            fetched = fetch => fetched,
+        let mut groups = {
+            tokio::pin!(fetch);
+            tokio::select! {
+                error = watch_deletion => {
+                    if wos_query {
+                        cancellation.cancel();
+                        let _ = fetch.await;
+                    }
+                    Err(error)
+                }
+                fetched = &mut fetch => fetched,
+            }
         };
         if let (Some(revisions), Ok(groups)) = (revisions, &mut groups) {
             let tx = db
@@ -1639,6 +1732,9 @@ impl Execution<'_> {
         }
         let finish =
             |tx: &Connection, summary: &mut Summary, groups: &[pages::Group]| -> Result<()> {
+                if let Some(wos) = &mut summary.wos {
+                    wos.total = groups.first().and_then(|g| g.total);
+                }
                 summary.limited = groups.iter().any(|g| g.limited);
                 summary.first_problem = groups.iter().flat_map(|g| &g.problems).next().copied();
                 summary.state = if groups.iter().any(|g| {
@@ -1681,7 +1777,7 @@ impl Execution<'_> {
                 }
                 Ok(())
             };
-        if crossref_batch && let Ok(groups) = &groups {
+        if staged && let Ok(groups) = &groups {
             let tx = db
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| library.problem(e))?;
@@ -1699,7 +1795,7 @@ impl Execution<'_> {
             }
         }
         let groups = groups?;
-        if crossref_batch
+        if staged
             && summary.first_delivery_problem.is_none()
             && summary.preference_warning.is_none()
         {
@@ -1709,7 +1805,7 @@ impl Execution<'_> {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| library.problem(e))?;
         check(&tx)?;
-        if crossref_batch {
+        if staged {
             library.update_summary(&tx, summary)?;
         } else {
             finish(&tx, summary, &groups)?;
@@ -1717,4 +1813,41 @@ impl Execution<'_> {
         tx.commit().map_err(|e| library.problem(e))?;
         Ok(())
     }
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn respond(
+    lib: &Library,
+    search: Uuid,
+    request: crate::browser::task::InterventionId,
+    revision: crate::browser::task::InterventionRevision,
+    action: crate::browser::task::InterventionAction,
+) -> Result<crate::browser::task::InterventionId> {
+    let status = lib.search_status(search)?;
+    if status.state != State::Running
+        || !status
+            .wos
+            .and_then(|r| r.intervention)
+            .is_some_and(|p| p.id == request && p.revision == revision)
+    {
+        return Err(Error::new(
+            ErrorKind::AccessConflict,
+            "介入请求已更新或结束，请重新查看检索状态",
+            &lib.path,
+        ));
+    }
+    let client = crate::browser::BrowserClient::existing()
+        .await
+        .map_err(|_| Error::new(ErrorKind::Runtime, "无法连接原桌面宿主", &lib.path))?;
+    client
+        .respond_at(request, revision, action)
+        .await
+        .map_err(|_| {
+            Error::new(
+                ErrorKind::Runtime,
+                "无法确认介入操作，请查看检索状态与反馈",
+                &lib.path,
+            )
+        })?;
+    Ok(request)
 }

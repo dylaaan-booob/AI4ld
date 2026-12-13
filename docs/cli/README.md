@@ -40,6 +40,8 @@ ai4ld access remove "$ID" --revision "$NEW_REV"
 ai4ld access institution --clear --revision "$SCHOOL_REV"
 ```
 
+每个 CARSI 产品只配置一个服务，以目录中的完整 `production` 区分。同一网址的不同产品可以分别配置。需要补充机构参数时，用 `access update` 修改原服务，保留 UUID 和来源映射。换校会清除原校的专用参数。
+
 若收到 `access_conflict`，重新查看当前配置再决定是否修改。保存机构专用参数需核对机构版本。服务 UUID 在修改入口后保持不变。更换机构会更新 CARSI 服务的版本。更新或移除入口会释放失效的保留页。相关服务正在准备或页面被占用时，先等待或取消并确认结算，再保存配置。单独修改映射不影响服务页。并发修改其他服务或其他设置会合并。
 
 只提供稳定、公开的 HTTP(S) 入口和公开机构标识。不要在命令行或配置中输入账号、密码、临时票据、含签名的链接或回调信息。离线校验会拒绝用户信息、片段、明显的临时参数及本地和私有地址字面量，无法核实 DNS 结果或识别任意私密字符串。配置服务不表示取得订阅权限。
@@ -133,7 +135,7 @@ ai4ld access discover --issn 2698-6752 --source-id S7407053284
 
 检查 `candidates` 中的产品全名、目录 Host、已核实的路由目标和匹配依据。按 `evidence[].platform_uuid` 对照 `platforms` 与 `tipps`，再按 `journal_uuid` 查 `journals`。每条 Current TIPP 保留资源包名称和 UUID。Host 冲突、电子书及停用产品不能作为可靠建议。联网失败、分页不完整或关联矛盾时命令失败，stdout 为空。所有查询均不更改配置，也不证明订阅权限。
 
-研究者决定采用产品后，可在下一步用已有服务 UUID 指定映射。要同时新建服务并保存映射，执行 `ai4ld access map --issn 0028-0836 --carsi NATURE`。如已有映射，需传入原映射的 `--revision`。版本冲突时不会额外创建服务。
+研究者决定采用产品后，可在下一步用已有服务 UUID 指定映射。也可以执行 `ai4ld access map --issn 0028-0836 --carsi NATURE`，复用已有服务及参数，尚未配置时一并新建服务。如已有映射，需传入原映射的 `--revision`。版本冲突时不会额外创建服务。
 
 ### 按来源指定默认服务
 
@@ -530,6 +532,29 @@ arXiv 只检索预印本，使用[公开 Atom API](https://info.arxiv.org/help/a
 
 用 `search result` 回读当时的修订、类别和声明，按编号在同一调查中发起 Exact 可继续核实。Keyword 的有效条目只确认实际返回的修订。选入后，尚未覆盖最新版时会按裸号补查。补全不增加调查历史。
 
+## Web of Science Core Collection 期刊检索
+
+先用 `access show` 核对所选机构和服务。缺少服务时执行 `ai4ld access add --carsi "Web of Science"`。无须预先准备或逐刊建立来源映射。非空范围会按需启动后台桌面宿主并访问机构服务。
+
+```sh
+ai4ld search keyword "$SESSION" --provider wos --search 'TS=(deep NEAR/3 learn*) OR TI=(model?)' --issn 0028-0836 1476-4687 --from 2024-02-29 --to 2024-03-01 --background
+ai4ld search status "$SEARCH"
+ai4ld search wait "$SEARCH"
+ai4ld search show "$SEARCH"
+```
+
+省略 `--issn` 使用提交时的默认期刊号码，显式列表替换默认值，空列表仅记录 `empty_scope`。查询保留字段、布尔、邻近和通配符语义，完整分组后与 `IS` 取交集。可同时指定起止日，按 `DOP` 包含首尾，同日使用单日条件。原生记录可能只有年月甚至年份，日期过滤不能保证逐日精度。
+
+用 `query.search`、`effective_scope` 和 `wos.native` 对照原表达式、实际范围和高级检索条件。`wos.total` 是本次确认的命中数，未知时为 null。仅本次提交后原检索页仍显示本次表达式且出现明确无结果提示才记 0。正命中在同一结果文档上导出 Plain Text，`wos.batch` 记录本批的起止位置 `first`、`last`（从 1 起，含首尾）和区间控件说明给出的 `capacity`。显式 `--limit` 小于命中数时返回 `limited`，重复、无效、期刊范围外记录都计入限量。省略限量时按每批重新核实的上限连续导出至全部命中。`wos.batches` 保留已结算各批的区间、容量、取得量、有效量和问题。
+
+若旧配置中存在多个 Web of Science 服务，检索报告 `wos_service_ambiguous`。请先核对各服务 UUID 和来源映射。正命中时，`wos.sort` 记录结果页确认的排序。提交回执缺失、结果页无法核实本次检索式或排序、导出期间排序改变时，检索报告 `wos_result_unconfirmed`。
+
+同步检索和独立等待期间，stderr 会报告介入请求。后台用 `search status` 查看 `wos.intervention`，按研究者选择将其 `id` 和 `revision` 传给 `ai4ld search present "$SEARCH" "$REQUEST" "$REVISION"`。处理原页或弹窗后由任务复核，也可以使用最新状态中的参数执行 `search review` 请求复核。中断同步检索请求取消，中断 `search wait` 只停止等待。
+
+每批核实后即可排除或恢复待定。在途新增候选的选入返回 `search_in_progress`，不排队，已有候选沿用此前确认的证据。检索完成、后批失败或取消时统一核对已取得的 UT、DOI 和可用 PMID，冲突限制关联组。执行器失联时读取历史保留已提交的事实，明确选入再按当前归属核对。
+
+`retrieved` 按原始记录计，`valid`、`confirmed`、`distinct_candidates` 分别反映有效记录、身份确认和去重候选数量。文件结构损坏或区间数量不符时只报告闭合记录数和 `wos_export` 原因，整批不进入筛选。用 `search results` 查看逐次出现，再用 `search result` 查看 `evidence.discovery.wos` 的位置和原生字段。结果文档被替换、字段或区间无法核实、下载来源或终态不明时停止。可用 `search cancel` 请求取消，再用 `search wait` 核实结局。
+
 ## PubMed 期刊检索
 
 ```sh
@@ -690,7 +715,7 @@ ai4ld search candidate "$first"
 
 批量筛选遇到本地存储故障时，命令退出 1，stdout 为空。stderr 保留此前的交付警告，错误诊断含 `session_id`。若在逐项处理期间失败，`failed_id` 标明失败的请求 ID，`settled` 列出此前已结算的回执。
 
-首次收录或后续选入、检索带来新增适用目标时，文献变更和补全责任同时保存。选入回执中的 `completion_id` 和 `delivery` 表示本次补全和交付情况，无新增责任时为空。若同批晋升归并前后分别产生了补全责任，后续交付列在同一回执的 `additional_deliveries` 中。接管成功后即可取得文献 UUID，无需等补全结束。交付受阻或无法确认时保留已收录结果并给出警告。检索概要的 `first_delivery_problem` 给出首项交付问题的补全 ID。用 `completion history "$paper_id"` 查看各次结局，必要时用 `library complete "$paper_id"` 接续。单纯重选和其他联网操作不会重放遗留任务。整体删除调查会停止后续筛选和在途查证，已经提交的文献、笔记和补全继续保留。
+首次收录或后续选入、检索带来新增适用目标时，文献变更和补全责任同时保存。选入回执中的 `completion_id` 和 `delivery` 表示本次补全和交付情况，无新增责任时为空。若同批晋升归并前后分别产生了补全责任，后续交付列在同一回执的 `additional_deliveries` 中。接管成功后即可取得文献 UUID，无需等补全结束。交付受阻或无法确认时保留已收录结果并给出警告。检索概要的 `first_delivery_problem` 给出首项交付问题的补全 ID。用 `completion history "$paper_id"` 查看各次结局，必要时用 `library complete "$paper_id"` 补查 API，或用 `library web-complete "$paper_id"` 单独访问文章页。单纯重选和其他联网操作不会重放遗留任务。整体删除调查会停止后续筛选和在途查证，已经提交的文献、笔记和补全继续保留。
 
 ### 用 PubMed 追踪引用与相似文献
 
@@ -880,6 +905,40 @@ ai4ld search select "$session" "$article_candidate" "$preprint_candidate"
 `conference.status` 为 `unresolved` 时，本次明确选入的合格记录仍可独立收录。`reason` 区分原生查询不可用（`arxiv_unavailable`）、证据不足（`insufficient_evidence`）、卷访问失败（`volume_unavailable`）、卷内容无法确认（`volume_not_confirmed`）及核验未完成（`verification_incomplete`）。`uuid_conflict_possible` 提醒双方独立收录后可能发生 UUID 冲突。可重新选入以查证未决关系。相互竞争的正式目标或多个已有 UUID 导致 `outcome.conflict`，保留原归属和笔记。
 
 题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
+
+## 自动补全
+
+首次收录、书目换版（包括晋升）或首次获得适用的文章入口时，即使 API 已有覆盖，也检查当前书目的摘要。每轮新增 API 目标查证结束后，执行服务重新读取文献。即使部分查证失败，只要当前书目仍缺摘要且有可靠 DOI 或适用的原生文章入口，就在同一 `completion_id` 下接续[网页补全](#网页补全)。例如，arXiv 新版缺少摘要时访问新版，旧版的摘要不填入新版。
+
+`completion status` 和 `completion wait` 的 `state` 描述整次任务。用 `api_state` 和 `web_state` 分别查看各阶段。API 已有覆盖时可以没有任何 `attempts`，未发起网页阶段时没有 `web_state`。一阶段取得成果而另一阶段失败时，整体为 `partial`。用 `attempts` 查 API 目标、查询覆盖和问题，用 `web` 查网页入口、介入需求和各项结果。执行器失联时查看 `execution_problem`，已经取得的证据仍可回读。
+
+同一 Paper、版本和入口的并发自动访问共用一次采集，`shared_web_with` 指向负责采集的补全。取消一项不会撤销其他需求。等待包括适用的网页阶段，中断等待保留任务。`completion cancel` 受理后阻止后续阶段，实际结局以 `completion wait` 为准。下一轮即使只增加期刊号，仍缺摘要时也可重访。普通读取、无新证据的重选和重启不会触发重访。
+
+## 网页补全
+
+`library web-complete` 按 Paper UUID 单独访问当前出版记录的文章页。即使已有摘要也可查证日期和 PDF 线索。它不下载正文，不执行 API 补全。`library complete` 和 `library refresh` 仍只调用 API。
+
+```sh
+ai4ld library web-complete "$paper_id" --wait
+ai4ld completion status "$completion_id"
+ai4ld completion present "$completion_id" "$request_id" "$revision"
+ai4ld completion review "$completion_id" "$request_id" "$revision"
+ai4ld completion cancel "$completion_id"
+ai4ld completion wait "$completion_id"
+ai4ld library show "$paper_id" --abstract
+```
+
+省略 `--wait` 时，执行服务接管后即返回 `completion_id`。等待期间可从 stderr 的 `intervention_required` 或状态中的 `web.intervention` 读取请求标识与当前修订。研究者选择处理后才使用 `present`，在原页面或弹窗上完成验证。页面自动通过核实时会继续原任务，也可用最新修订请求 `review`。隐藏窗口不结束等待。网页操作期限为 10 分钟。Ctrl-C 只结束等待，`cancel` 的 `accepted` 表示已受理，最终结局看 `wait`。
+
+`web.target` 保留网页阶段开始时确定的出版记录、修订及所用入口。优先采用可定位的 arXiv、bioRxiv、medRxiv 或 PMLR 文章页，其他记录按可靠 DOI 或适用的医学文献原生入口访问。没有入口时报告 `no_entry`，无法连接配套应用时报告 `host_unavailable`。网页身份不符、目标换版或原 UUID 已删除时拒绝写入。
+
+临时文章页先使用现有文献浏览数据。仅确认登录阻断时，才按该出版记录的映射尝试一次服务准备。`no_default_service` 表示没有可用的默认映射，`choose_service` 列出需要研究者选择的服务，`shared_session_expired` 表示 CARSI 资源访问会话已失效。处理后可重新发起。普通 403 保留 HTTP 状态。取消单次补全不会撤回其他调用方的准备需求。
+
+`web.abstract_result` 与 `web.dates_result` 分别说明各项结果。`already_present` 表示保留原摘要，`missing` 表示未采集到对应字段，`ambiguous` 表示有竞争内容，`invalid` 表示存在不合格字段。即使部分日期无效，合格的年、月或日仍保存在 `web.dates` 和相应书目中。用 `library show` 的 `timeline` 查看每项事件的采用依据。
+
+同一次文章访问的 PDF 发现证据见 `web.pdf`，也可从 `library show` 中对应书目的 `discovery[].value.pdf` 回读。`target` 和 `revision` 标明出版记录和适用修订，`source` 记录入口和观测时间（Unix 毫秒）。`locations` 区分文章地址与 PDF 地址，`platform` 可提供已识别的 ScienceDirect PII 或 IEEE 文章号。
+
+`coverage` 为 `found` 时已取得稳定的 PDF 线索，`missing` 表示所检查的字段中未发现，`partial` 表示仅取得部分证据，`failed` 表示 PDF 采集失败。没有 `web.pdf` 时未取得这项观测。查看 `limitations` 和实际保留的地址判断哪些线索可以复用。`refresh_document` 表示需要重新访问文章页。临时签名链接或表单不会保存为可直接访问的地址。发现线索不代表已获访问权限或已取得正文。
 
 ## 补全和刷新元数据
 

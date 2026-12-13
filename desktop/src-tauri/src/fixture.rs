@@ -237,6 +237,12 @@ mod popup {
 pub use popup::hold_chooser;
 
 pub fn loopback_entry(mut url: tauri::Url) -> tauri::Url {
+    if url.as_str() == "https://doi.org/10.1234/recovery"
+        && let Ok(port) = std::env::var("AI4LD_TEST_ARTICLE_PORT")
+        && let Ok(port) = port.parse::<u16>()
+    {
+        return tauri::Url::parse(&format!("http://127.0.0.1:{port}/article")).unwrap();
+    }
     if url.host_str() == Some("entry.test") && url.scheme() == "http" && url.port().is_some() {
         url.set_host(Some("127.0.0.1")).unwrap();
     }

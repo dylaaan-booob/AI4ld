@@ -236,3 +236,38 @@ async fn install_registry(app: &std::path::Path, manifest: Vec<u8>, database: Ve
     });
     done.unwrap();
 }
+
+/// The execution service and all of its automatic API follow-ups use the same wire.
+#[tokio::main(flavor = "current_thread")]
+pub async fn serve_completion_sample(
+    mut response: impl FnMut(&str) -> (u16, Vec<u8>),
+) -> std::io::Result<()> {
+    let (client, mut wire) = fixture::controlled(&crate::app_dir()?);
+    assert!(super::LOCAL.set(client).is_ok());
+    let service = crate::run::serve_inner();
+    tokio::pin!(service);
+    loop {
+        let (request, reply) = tokio::select! {
+            done = &mut service => return done,
+            event = wire.recv() => event.unwrap(),
+        };
+        let (status, body) = response(request.url().as_str());
+        let _ = reply.send(Ok(fixture::response(status, &body)));
+    }
+}
+
+pub fn serve_article_sample(
+    handle: impl Fn(crate::browser::BrowserCommand) -> Result<crate::browser::BrowserReply, String>
+    + Clone
+    + Send
+    + 'static,
+) -> std::io::Result<()> {
+    let host = crate::browser::DesktopHost::claim()?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(host.service()?.run(
+            || async { true },
+            move |cmd| std::future::ready(handle(cmd)),
+        ))
+}

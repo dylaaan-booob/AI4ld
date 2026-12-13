@@ -97,6 +97,20 @@ pub struct LocationMatch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Problem {
+    WosServiceMissing,
+    WosServiceAmbiguous,
+    WosServiceError,
+    WosAuthenticationRequired,
+    WosHostUnavailable,
+    WosPageBusy,
+    WosResultUnconfirmed,
+    WosNotExported,
+    WosExportControls,
+    WosExportRange,
+    WosDownloadUnconfirmed,
+    WosDownloadCleanup,
+    WosStaleResults,
+    WosExport(super::wos::records::Problem),
     Transport(Failure),
     InvalidResponse,
     InvalidRegistry,
@@ -133,6 +147,8 @@ pub enum Problem {
     PossibleOverlap,
     UnconfirmedRanking,
     OutOfScope,
+    MissingIssn,
+    MissingIdentity,
     RevisionMismatch {
         target: usize,
         returned: Option<u32>,

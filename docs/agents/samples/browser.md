@@ -30,6 +30,8 @@ scripts/review-desktop HEAD --all
 
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
+| wos | 正式 Keyword 调用、连续导出、在途筛选、介入、取消、失联与自动补全 | 呈现失败反馈、原页与验证弹窗 |
+| web | 正式 CLI 查证文章、隐藏验证、服务恢复、共享与取消 | 原页验证、弹窗与自动复核 |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
 | prepare | Direct 跨站跳转、页面关联、等待介入、同址复核、取消和保留旧页 | 首次打开、回到原页、关闭再开、原页与弹窗介入 |
 | authentication | 合成厦大登录、拒绝、人工接手、Shibboleth、凭据变更和存储失败 | 仅截取未输入账号密码的桌面设置 |
@@ -79,15 +81,55 @@ scripts/review-desktop HEAD --all
 
 保留驱动改动时，`scripts/review-desktop 8ff50c9 --case task` 从独立归档冷构建并运行，用时 271.56 秒，日志没有工作树标记。持有桌面锁时，`--lock-timeout 1` 在制品安装后超时退出，未运行样本。另一次在安装后释放锁，等待中的后台样本通过。
 
+## 网页补全
+
+元数据字段与文章身份核实参考 Allfold 固定提交的 [document-preload.cjs](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/preload/document-preload.cjs)。本模块在 CEF 实际文档中读取 citation 元标签、可见摘要和有明确事件标签的日期，按原生文章入口或自身 DOI 核实。环回样本不代表所有出版平台都具备这些字段。
+
+`scripts/review-desktop --worktree --case web` 使用正式 CLI、隔离宿主和两条期刊号码。仅在 desktop-test 包中，将指定的合成 DOI 导航至环回站点。按服务器收到的文章与入口路径检查首次访问、隐藏介入后同址换文档、无默认服务、普通 403、按需恢复、反复登录受阻、可选登录、多个候选和共享 Prepare 时只取消文章需求。对照实际关闭的页面、服务页、摘要、日期精度、部分无效日期和错误 DOI。集中前台验收时加 `--foreground`，查看 `web-intervention.png` 和 `web-popup.png`，核对原页按钮、弹窗和同一补全的最终状态。
+
+`scripts/test-offline -p ai4ld-cli --test completion web_` 核对显式提交、已有摘要的原生修订、无宿主、过期介入及执行器失联。`scripts/test-offline -p ai4ld-core --test browser web_completion::` 用受控桌面响应在文章访问期间修改文献，检查日期写入、并发摘要和笔记、晋升、换版及删除重收录。
+
+### PDF 发现证据
+
+`web_completion::pmc_discovery_keeps_only_the_current_article_pdf` 在 PMC123 文章中同时提供 PMC123 和 PMC456 的 PDF，核对只保留前者并记录部分覆盖。
+
+对照 Allfold 固定提交的 [PDF 发现事实](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/src/allfold/pdf_facts.py)、[文章元数据样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_document_metadata.py) 和 [PDF 线索样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/pdf-clues.fixture.cjs)，在 Rust 和 CEF 中分别核实以下行为。
+
+- `scripts/test-offline -p ai4ld-core --lib -- arxiv_location_and_journal_record_have_distinct_histories_and_pdf_targets pdf_facts_filter_signed_links_versions_supplements_and_foreign_dois exact_key_and_url_reach_one_doi_free_publisher_record` 在 OpenAlex、Crossref 与 PMLR 结果上用 `Fact<Discovery>::pdf_discovery` 核对具体目标、链接版本、字段和位置。API 保留原始位置证据，复用时按归属过滤。`source.provider` 和 `source.record_id` 定位待刷新记录，OpenAlex 仍需按选中位置核对 DOI。缺少可确认目标时不提供可复用事实。
+- 受控 `web_completion::` 样本中，`pdf_discovery_is_bound_to_the_native_revision` 对照同一预印本的不同修订和另一篇预印本。`platform_identity_and_refresh_survive_without_signed_or_other_article_links` 检查同平台不同 PII 及签名入口。`failed_article_fields_leave_other_facts_intact` 逐项令摘要、日期、PDF 采集失败，复查留下的两类结果。
+- 上述 `web` 环回样本用一次文章请求取得摘要、日期和 PDF 线索。通过另一 CLI 进程回读稳定地址和限制，核对临时签名、一次性表单及补充材料没有进入事实。`article_pdf_only` 在调用方持有的实际 Document 上单独运行 `Article::collect_pdf`，复核身份、结果与书目未变，检查服务端未收到 PDF 请求或表单提交。样本没有追踪 Reader、访问真实出版平台或下载正文。
+
+## Web of Science 原生检索
+
+`scripts/test-offline -p ai4ld-cli --test search wos_` 运行 `wos_records_native_scope_and_dates_before_requiring_a_service` 和 `wos_rejects_incomplete_dop_or_unsafe_grouping_without_recording_a_search`，核对默认范围、显式空范围、表达式分组、日期、未配置服务与跨进程历史。
+
+`scripts/review-desktop --worktree --case wos` 在隐藏宿主中使用独立的 `ai4ld-loopback`，命令与常规 CLI 一致，Core 启用 `test-support`，仅接受带端口的 HTTP localhost 代替 WoS 来源。其他桌面样本仍使用普通 CLI。合成 CARSI 入口、查询和结果页只访问环回站点。核对站点实收表达式、入口次数、页面切换、焦点、取消和跨进程回读。实站机构访问与导出不在本样本内。
+
+[合成结果页](../../../desktop/tests/wos-export.html)按 [Allfold 自定义控件样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/wos-custom.test.cjs)建立 28 个叶子。首批在同文档导出浮层上配置，核对站点收到的八个字段、两次保存、区间和文件请求。核对 CEF 下载请求、主 Frame、原生编号、文件长度和实际终态。以多个 CLI 进程回读原始位置、排除、选入。CLI 和执行服务禁止 IP 外连，独立后台 CEF 访问环回站点。
+
+- 完整命中使用同步下载链接。限量样本从本次按钮触发的请求异步取得 Blob，核对链接来源及导出位置。WoS 真实导出的链接类型在 [Allfold 历史观察](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/wos-export.md)中没有披露。仅接受同源原始链接和有本次请求依据的异步 Blob，无法归属的链接、非锚点下载和重定向不交付。
+- 核对查询回执、可见检索式、排序控件与路径。对照提交异常后换页、返回其他查询、介入期间切换查询、缺少排序路径、同址改排序。合成页面使用 `search-info` 中的完整表达式和 `Sort by` 组合框。真实站点的表达式回显、排序文案及路径格式仍待核实。
+- 分别撤掉未选字段、重复或禁用字段、重开后调换等量字段、仅留 max、换排序、同址换文档、换来源、延迟无关点击和重复下载。查看 `first_problem`、站点实收请求和空结果。另测缺失 EF 的文件及容量小于命中数的区间。
+- 慢下载在独占目录已有文件时取消，核对实际取消、服务端连接断开、临时目录清理及空结果。每次操作的 URL 片段仅供浏览器识别，服务端不接收。下载不予重放。
+
+- 在同一结果页连续下载。后批重新读取容量（3 变 4），按原始行限量 6，核对两次保存、字段、首尾、缺号和重复。第二批暂缓返回，另起 CLI 核对在途排除、恢复待定、逐项选入以及原文献未提前取得摘要。分别检查竞争 DOI、竞争 PMID、后批损坏、验证后同址换文档、取消和未受影响的候选。
+- 每次派发在受控页面内通过 CDP 发送 F24 按下与松开，随即恢复输入限制，复核导出控件后由脚本点击一次。隐藏 CEF 中仅设置 `Runtime.evaluate.userGesture` 会在第二次下载时超时。宿主不再写共享 Profile 的多文件下载权限，遇到明确禁止时拒绝下载。用 `download setting at dispatch` 核对隔离 Profile 各次派发均为询问值 3，并对照站点实收的请求数与区间。
+- 通过 stderr 核对同步检索及独立等待的同一介入请求。中断等待后再中断同步调用。结果页另测隐藏介入后继续、重载与取消。以独立启动的执行服务模拟失联，核对读取不补写，重新选入后原 UUID 才取得新 PMID。
+- 选入缺摘要且带合成 DOI 的 WoS 结果。CLI 和执行服务禁止 IP 外连，沿用 `web` 样本专属的 DOI 环回导航。通过 `completion wait` 与 `library show` 核对一次文章访问取得的摘要、在线日期和 PDF 证据，删除调查后再核对 UUID。
+- 集中前台验收时加 `--foreground`。测试宿主第一次呈现时模拟窗口不可用，查看反馈，再呈现并请求复核。查看 `wos-intervention.png` 中的原页按钮、未通过反馈和 `wos-popup.png` 中的验证页。放行后同一次查询取得两批。
+
+查询语义和控件参考 Allfold 固定提交 [wos.py](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/src/allfold/providers/wos.py) 和 [page-actions.cjs](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/workflows/page-actions.cjs)。CEF 用原生主文档响应和独占页面的实际运行上下文核实目标。
+
 ## 机构与访问服务配置
 
-用 `scripts/test-offline -p ai4ld-cli --test access` 核对本机目录、服务和配置。目录构建与可复查例外见[维护说明](../../../tools/carsi/README.md)。
+用 `scripts/test-offline -p ai4ld-cli --test access` 核对本机目录、服务和配置。`legacy_duplicate_products_remain_readable_but_cannot_be_selected_implicitly` 在两个不同映射保留同一产品的旧配置上，核对更新任一服务、按产品映射和 WoS 检索的歧义诊断及原文件不变。目录构建与可复查例外见[维护说明](../../../tools/carsi/README.md)。
 
 | 样本 | 判据 |
 | --- | --- |
 | institutions_are_searchable_offline_in_both_languages、fixed_products_keep_complete_names_and_only_runtime_evidence | 中英文、Entity ID、全量计数、五字段、完整产品名、无协议地址与停止服务原因 |
 | direct_service_edits_are_shared_across_worktrees_and_keep_identity、changing_institution_keeps_services_and_drops_only_school_parameters | 跨工作树重读、服务 UUID、过期写入、换校后专用参数和文献 Profile |
 | only_applicable_public_parameters_can_be_saved_for_a_catalog_product、direct_entries_reject_private_and_transient_addresses_without_echoing_secrets、public_search_terms_are_distinct_from_authorization_parameters、direct_and_carsi_inputs_cannot_be_mixed | 模板参数、合法公开查询、编码后的敏感参数、本地地址和诊断脱敏 |
+| concurrent_carsi_adds_share_one_product_and_reject_duplicate_edits、journal_mappings_reuse_the_product_and_its_institution_parameters、separate_products_can_share_a_catalog_url | 同产品并发添加与重复更新、并发期刊映射、保留专用参数、共用网址的不同产品 |
 | concurrent_writers_merge_independent_changes_and_reject_stale_edits、failed_publication_preserves_the_original_configuration、malformed_access_settings_do_not_echo_form_values_or_get_overwritten | 两个 CLI 争改同一服务时只接受一个版本，保留并发新增服务和关注偏好。阻止建立临时文件后原配置仍可用 |
 
 `scripts/review-desktop HEAD --case access` 在隔离宿主中操作受信任设置，按英文选校后从 CLI 读取 IdP，搜索 VIP-CSTJ 并保存。CLI 更新服务后，旧编辑应收到冲突。刷新设置后核对 Direct 入口，移除并通过 CLI 复核。集中前台验收时加 `--foreground`，查看 `access-product.png` 和 `access-settings.png`。再为共用号码的两个来源分别配置环回服务，在文献查询结果中选择第二项并准备。核对实际到站请求，确认配置保持不变。
@@ -102,7 +144,7 @@ scripts/review-desktop HEAD --all
 
 同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。两个 CLI 调用共享一次介入时，第一次点击取消必须说明会影响所有等待方，确认后两次调用均应收到实际取消结果。前台对照 `prepare-cancel-all.png`。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
 
-`scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 Web of Science 跳转、GALE、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。检查错误主机、未跳离的发起页、入口 404、410 和 403，缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
+`scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 Web of Science 跳转、GALE 缺参转入门户后在原服务补参、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。检查错误主机、未跳离的发起页、入口 404、410 和 403，缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
 
 `scripts/review-desktop HEAD --case portal` 使用隐藏宿主、桌面设置和 CLI。合成门户通过原生 XHR 模拟页面自身的筛选和查询，检查延迟控件、遮罩、隐藏模板、误回 HTML 的脚本、无关请求、混合数组、缺少 res、尾随空格、多 ID、资源与详情 ID 不一致及详情重定向。核对首次选校及介入后接续、查询期间原页重新加载、迟到登录跳转、相似地址、详情页失效、原页换文档、空白弹窗后跳转、即时竞争、验证期间原页后到的竞争目标和未抵达目标。用站点收到的点击信号和最终服务页编号核实结果。测试包将控件等待缩至 3 秒。配合 `wayfless` 核对转入门户前的入口次数。两个样本均只访问环回站点。
 

@@ -93,6 +93,20 @@ pub enum TaskAction {
         from_document: Option<String>,
         deadline: std::time::SystemTime,
     },
+    /// One native download from the identified main document. The action
+    /// returns the tagged anchor URL. The host owns the file until the next action.
+    Download {
+        document: String,
+        expression: String,
+        token: Uuid,
+        return_address: String,
+    },
+    /// Only the completed "submitted" receipt survives navigation. The caller
+    /// must independently verify the new document and its query.
+    SubmitQuery {
+        document: String,
+        expression: String,
+    },
     Evaluate {
         document: String,
         expression: String,

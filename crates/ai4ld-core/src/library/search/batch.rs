@@ -9,11 +9,21 @@ pub(super) fn stage(
     result: &mut SearchResult,
     evidence: &Evidence,
 ) -> rusqlite::Result<()> {
-    let key = Identifier::Doi(evidence.source.record_id.clone());
-    let existing = db.query_row(
+    let keys = if evidence.discovery.wos.is_some() {
+        evidence.with_publication(|r| r.identifiers())
+    } else {
+        vec![Identifier::Doi(evidence.source.record_id.clone())]
+    };
+    let mut existing = None;
+    for key in keys {
+        existing = db.query_row(
         "SELECT current_id FROM candidate_identities JOIN candidates USING(session_id,candidate_id)
          WHERE session_id=?1 AND identity=?2",params![summary.session_id,key],|r|r.get(0)
     ).optional()?;
+        if existing.is_some() {
+            break;
+        }
+    }
     if let Some(id) = existing {
         result.candidate_id = Some(id);
     } else {
@@ -64,7 +74,15 @@ pub(super) fn recheck(db: &Connection, search: Search, id: Uuid) -> rusqlite::Re
     let mut selected = HashSet::from([id]);
     let edges = items
         .iter()
-        .map(|(_, e)| revisions::connected(db, session, e))
+        .map(|(_, e)| {
+            if e.discovery.wos.is_some() {
+                Ok(e.with_publication(|r| r.identifiers())
+                    .into_iter()
+                    .collect())
+            } else {
+                revisions::connected(db, session, e)
+            }
+        })
         .collect::<rusqlite::Result<Vec<_>>>()?;
     loop {
         let size = keys.len();
@@ -85,6 +103,7 @@ pub(super) fn recheck(db: &Connection, search: Search, id: Uuid) -> rusqlite::Re
             .iter()
             .filter_map(|d| super::super::normalize_doi(d))
             .collect(),
+        Query::WosKeyword(_) => HashSet::new(),
         _ => unreachable!(),
     };
     for target in search.groups.iter().flat_map(|g| &g.targets) {
@@ -106,16 +125,34 @@ pub(super) fn recheck(db: &Connection, search: Search, id: Uuid) -> rusqlite::Re
             )?;
             continue;
         }
-        let ids = evidence.with_publication(|r| r.identifiers());
-        let (candidate, _, _) = discover(
+        let wos = evidence.discovery.wos.is_some();
+        let ids = if wos {
+            result.wos_identifiers.clone()
+        } else {
+            evidence.with_publication(|r| r.identifiers())
+        };
+        let (candidate, _, conflict) = discover(
             db,
             session,
             result.result_id,
             &ids,
             None,
             Some(&evidence),
-            None,
+            if wos && result.first {
+                result.candidate_id
+            } else {
+                None
+            },
         )?;
+        if wos {
+            result.conflict = conflict;
+            result.first &= result.candidate_id == Some(candidate);
+            result.candidate_id = Some(candidate);
+            db.execute(
+                "UPDATE search_results SET summary=?2,first=?3 WHERE result_id=?1",
+                params![result.result_id, encode(&result)?, result.first],
+            )?;
+        }
         revisions::index(db, session, candidate, &evidence, false)?;
     }
     revisions::retire(db, search.summary.search_id)
@@ -139,6 +176,24 @@ fn check(
     mut items: Vec<(SearchResult, Evidence)>,
     missing: &HashSet<Identifier>,
 ) -> rusqlite::Result<Vec<Checked>> {
+    if summary.wos.is_some() {
+        let mut bindings = wos_bindings(db, summary, &items)?;
+        return Ok(items
+            .into_iter()
+            .enumerate()
+            .map(|(i, (mut result, evidence))| {
+                result.pending_identity = false;
+                let conflict = match bindings.remove(&i).unwrap() {
+                    Ok(ids) => {
+                        result.wos_identifiers = ids;
+                        None
+                    }
+                    Err(c) => Some(c),
+                };
+                (result, evidence, conflict)
+            })
+            .collect());
+    }
     // Make all edges visible to conflict checks before accepting any of them.
     // Only classify can make a disputed declaration eligible for merging.
     for (result, evidence) in &mut items {
@@ -240,6 +295,18 @@ pub(super) fn settle(
                 &evidence,
                 conflict,
             )?;
+            if evidence.discovery.wos.is_some() {
+                let candidate = result.candidate_id.unwrap();
+                // A disputed link to a prior candidate must stay separate.
+                if !first && result.conflict.is_some() {
+                    db.execute(
+                        "UPDATE search_results SET candidate_id=?2 WHERE result_id=?1",
+                        params![result.result_id, candidate],
+                    )?;
+                    classified.push((candidate, true, result));
+                    continue;
+                }
+            }
             classified.push((initial, first, result));
         }
         seek_owner = deferred.len() < count;
@@ -266,4 +333,216 @@ pub(super) fn settle(
         "SELECT count(DISTINCT paper_id),count(DISTINCT json_extract(summary,'$.candidate_id')),count(*) FILTER (WHERE first)
          FROM search_results WHERE search_id=?1",[summary.search_id], |r|Ok((r.get(0)?,r.get(1)?,r.get::<_,i64>(2)? as u64)))?;
     Ok(before)
+}
+
+// Check every connected set of direct identifiers against the same owners
+// before any of its occurrences can supplement an existing publication.
+type Binding = std::result::Result<Vec<Identifier>, IdentityConflict>;
+
+fn wos_bindings(
+    db: &Connection,
+    summary: &Summary,
+    rows: &[(SearchResult, Evidence)],
+) -> rusqlite::Result<HashMap<usize, Binding>> {
+    let session = summary.session_id;
+    let withdrawn = revisions::withdrawn(db, summary.search_id)?;
+    let mut adjacency: HashMap<Identifier, Vec<usize>> = HashMap::new();
+    let mut keys = HashMap::new();
+    for (i, (_, e)) in rows.iter().enumerate() {
+        let ids = e.with_publication(|r| r.identifiers());
+        for id in &ids {
+            adjacency.entry(id.clone()).or_default().push(i);
+        }
+        keys.insert(i, ids);
+    }
+    let mut candidates = db.prepare(
+        "SELECT current_id FROM candidate_identities JOIN candidates USING(candidate_id,session_id)
+        WHERE session_id=?1 AND identity=?2",
+    )?;
+    let mut bindings = HashMap::new();
+    for i in 0..rows.len() {
+        if !keys.contains_key(&i) {
+            continue;
+        }
+        let mut pending = vec![i];
+        let mut members = vec![];
+        let mut ids = vec![];
+        while let Some(j) = pending.pop() {
+            let Some(neighbors) = keys.remove(&j) else {
+                continue;
+            };
+            members.push(j);
+            for key in neighbors {
+                if let Some(adjacent) = adjacency.remove(&key) {
+                    pending.extend(adjacent);
+                    ids.push(key);
+                }
+            }
+        }
+        let conflict = if super::super::inconsistent(&ids) {
+            Some(IdentityConflict {
+                reason: super::super::ConflictReason::IncompatibleIdentifier,
+                owners: ids
+                    .iter()
+                    .map(|key| Ok((key.clone(), super::super::owner(db, key)?)))
+                    .collect::<rusqlite::Result<_>>()?,
+            })
+        } else {
+            let mut existing = HashSet::new();
+            for key in &ids {
+                if let Some(candidate) = candidates
+                    .query_row(params![session, key], |r| r.get::<_, Uuid>(0))
+                    .optional()?
+                {
+                    existing.insert(candidate);
+                }
+            }
+            let mut observations = members
+                .iter()
+                .map(|&j| rows[j].1.clone())
+                .collect::<Vec<_>>();
+            for candidate in existing {
+                observations.extend(screening::evidence(db, candidate)?);
+            }
+            if let Some(issue) = revisions::withdrawn_conflict(db, &observations, &withdrawn)? {
+                Some(issue)
+            } else {
+                match screening::resolve_set(db, &observations)? {
+                    RecordMatch::Conflict(c) => Some(c),
+                    _ => None,
+                }
+            }
+        };
+        let binding = match conflict {
+            Some(c) => Err(c),
+            None => Ok(ids),
+        };
+        for j in members {
+            bindings.insert(j, binding.clone());
+        }
+    }
+    Ok(bindings)
+}
+
+pub(super) async fn export(
+    library: &Library,
+    db: &Connection,
+    summary: &mut Summary,
+    q: wos::KeywordPlan,
+    original: &HashMap<Identifier, Uuid>,
+    wait: &Wait,
+) -> Result<Vec<pages::Group>> {
+    let Some(native) = q.native else {
+        return Ok(vec![]);
+    };
+    let mut report = summary.wos.clone().unwrap();
+    let mut group = pages::Group {
+        provider: "wos".into(),
+        total: None,
+        retrieved: 0,
+        observed_at: 0,
+        limited: false,
+        targets: vec![],
+        filter: None,
+        problems: vec![],
+        relevance_paging_risk: false,
+    };
+    let mut store_error = None;
+    let mut commit = |report: &mut wos::Report, file: Option<wos::records::Export>| {
+        let save = || -> Result<Option<pages::Problem>> {
+            let tx =
+                rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| library.problem(e))?;
+            library.read_summary(&tx, summary.search_id)?;
+            if let Some(file) = file {
+                group.observed_at = now();
+                group.total = Some(file.total);
+                group.limited = q.limit.is_some_and(|n| n < file.total);
+                let index = report.batches.len();
+                let (rows, retrieved, problem) =
+                    match wos::records::parse_batch(&file.bytes, file.first, file.last) {
+                        Ok(batch) => (
+                            batch.rows(&q.issn, group.observed_at),
+                            file.last - file.first + 1,
+                            None,
+                        ),
+                        Err(error) => (
+                            vec![],
+                            error.closed,
+                            Some(pages::Problem::WosExport(error.problem)),
+                        ),
+                    };
+                group.retrieved += retrieved;
+                report.batches.push(wos::Batch {
+                    range: report.batch.clone().unwrap(),
+                    retrieved,
+                    valid: rows
+                        .iter()
+                        .filter(|r| r.problem.is_none() && r.evidence.is_some())
+                        .count() as u64,
+                    problem,
+                });
+                if let Some(reason) = problem {
+                    return Ok(Some(reason));
+                }
+                let page = pages::Page {
+                    group: 0,
+                    index,
+                    total: file.total,
+                    observed_at: group.observed_at,
+                    targets: vec![],
+                    rows,
+                };
+                save_page(&tx, summary, &page, original, &mut [], None, true)
+                    .map_err(|e| library.problem(e))?;
+                save_group(&tx, summary.search_id, 0, &group).map_err(|e| library.problem(e))?;
+            }
+            summary.wos = Some(report.clone());
+            library.update_summary(&tx, summary)?;
+            tx.commit().map_err(|e| library.problem(e))?;
+            Ok(None)
+        };
+        match save() {
+            Ok(None) => Ok(()),
+            Ok(Some(problem)) => Err(problem),
+            Err(error) => {
+                store_error = Some(error);
+                Err(pages::Problem::IncompleteWork)
+            }
+        }
+    };
+    let outcome = if let Some(file) = q.export {
+        report.total = Some(file.total);
+        report.batch = Some(wos::Range {
+            first: file.first,
+            last: file.last,
+            capacity: file.last,
+        });
+        commit(&mut report, Some(file))
+    } else {
+        wos::query::search(&native, wait, &mut report, commit).await
+    };
+    if let Some(error) = store_error {
+        return Err(error);
+    }
+    group.total = report.total;
+    if let Err(problem) = outcome {
+        group.problems.push(problem);
+        if let Some(range) = &report.batch
+            && report
+                .batches
+                .last()
+                .is_none_or(|b| b.range.first != range.first)
+        {
+            report.batches.push(wos::Batch {
+                range: range.clone(),
+                retrieved: 0,
+                valid: 0,
+                problem: Some(problem),
+            });
+        }
+    }
+    report.intervention = None;
+    summary.wos = Some(report);
+    Ok(vec![group])
 }

@@ -580,8 +580,18 @@ fn search_error(id: Uuid, kind: ErrorKind, message: &str) -> Error {
     }
 }
 
+pub fn search(session_id: Uuid, query: Query, background: bool) -> Result<Report<Summary>> {
+    search_with_progress(session_id, query, background, |_| {})
+}
+
 #[tokio::main(flavor = "current_thread")]
-pub async fn search(session_id: Uuid, query: Query, background: bool) -> Result<Report<Summary>> {
+pub async fn search_with_progress(
+    session_id: Uuid,
+    query: Query,
+    background: bool,
+    mut progress: impl FnMut(&Summary),
+) -> Result<Report<Summary>> {
+    let observe = !background && matches!(query, Query::WosKeyword(_));
     let lib = Library::local()?;
     let search_id = Uuid::new_v4();
     let runtime = |e: io::Error| {
@@ -601,7 +611,16 @@ pub async fn search(session_id: Uuid, query: Query, background: bool) -> Result<
             background,
         })
         .await?;
-        receive_interruptible::<Result<Summary>>(&mut socket, &mut interrupt).await
+        let reply = receive_interruptible::<Result<Summary>>(&mut socket, &mut interrupt);
+        tokio::pin!(reply);
+        loop {
+            tokio::select! {
+                result=&mut reply=>break result,
+                _=sleep(Duration::from_millis(100)), if observe=>{
+                    if let Ok(status)=lib.search_status(search_id){progress(&status);}
+                }
+            }
+        }
     }
     .await;
     drop(recording);
@@ -637,7 +656,16 @@ pub async fn search(session_id: Uuid, query: Query, background: bool) -> Result<
         let mut error = search_error(
             search_id,
             ErrorKind::SearchFailed,
-            "检索未完成，请按检索 ID 查看分组和已保存结果",
+            if matches!(problem, crate::provider::pages::Problem::WosServiceMissing) {
+                "请先添加 Web of Science CARSI 访问服务"
+            } else if matches!(
+                problem,
+                crate::provider::pages::Problem::WosServiceAmbiguous
+            ) {
+                "存在多个 Web of Science CARSI 访问服务，请先核对服务及来源映射"
+            } else {
+                "检索未完成，请按检索 ID 查看分组和已保存结果"
+            },
         );
         error.cause = Some(serde_json::to_string(&problem).unwrap());
         if matches!(value.state, SearchState::Failed | SearchState::Cancelled) {
@@ -684,12 +712,20 @@ fn search_preference_warning(summary: &Summary) -> Option<Error> {
     Some(warning)
 }
 
+pub fn wait_search(id: Uuid) -> Result<Report<Summary>> {
+    wait_search_with_progress(id, |_| {})
+}
+
 #[tokio::main(flavor = "current_thread")]
-pub async fn wait_search(id: Uuid) -> Result<Report<Summary>> {
+pub async fn wait_search_with_progress(
+    id: Uuid,
+    mut progress: impl FnMut(&Summary),
+) -> Result<Report<Summary>> {
     let lib = Library::local()?;
     let value = wait_until_settled(
         || {
             let status = lib.search_status(id)?;
+            progress(&status);
             Ok((status.state.clone(), status))
         },
         search_error(
@@ -744,7 +780,7 @@ pub async fn complete(
     let pending = Library::local()?.record_completion(paper, mode)?;
     let summary = deliver_completion(pending).await?;
     if wait {
-        await_completion(summary.completion_id).await
+        await_completion(summary.completion_id, |_| {}).await
     } else {
         Ok(completion_report(summary))
     }
@@ -811,14 +847,28 @@ fn completion_error(id: Uuid, kind: ErrorKind, message: &str) -> Error {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn wait_completion(id: Uuid) -> Result<Report<completion::Summary>> {
-    await_completion(id).await
+    await_completion(id, |_| {}).await
 }
 
-async fn await_completion(id: Uuid) -> Result<Report<completion::Summary>> {
+#[tokio::main(flavor = "current_thread")]
+pub async fn wait_completion_with_progress(
+    id: Uuid,
+    progress: impl FnMut(&completion::Summary),
+) -> Result<Report<completion::Summary>> {
+    await_completion(id, progress).await
+}
+
+async fn await_completion(
+    id: Uuid,
+    mut progress: impl FnMut(&completion::Summary),
+) -> Result<Report<completion::Summary>> {
     let lib = Library::local()?;
     wait_until_settled(
         || {
             let status = lib.completion_status(id)?;
+            if status.state == SearchState::Running {
+                progress(&status);
+            }
             Ok((status.state.clone(), status))
         },
         completion_error(

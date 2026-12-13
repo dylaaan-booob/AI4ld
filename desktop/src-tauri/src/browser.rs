@@ -430,6 +430,7 @@ wrap_resource_request_handler! {
 wrap_client! {
     struct LiteratureClient { app: AppHandle, occupied: bool, origin: Option<PopupOrigin> }
     impl Client {
+        fn download_handler(&self)->Option<DownloadHandler>{ self.occupied.then(||task::download::Receiver::new(self.app.clone())) }
         fn request_handler(&self)->Option<RequestHandler> { self.occupied.then(||InstitutionNavigation::new(self.app.clone())) }
         fn dialog_handler(&self) -> Option<DialogHandler> {
             self.occupied.then(BackgroundDialogs::new)

@@ -173,9 +173,16 @@ def research(home, env, caller):
                    env={**env, "AI4LD_SAMPLE_SESSION": session}, check=True, timeout=15)
     candidate = query("search", "candidates", session)[0]["candidate_id"]
     (home / "Library/Application Support/AI4ld/private").write_text("blocked")
-    selected = query("search", "select", session, candidate)[0]
-    paper = selected["paper_id"]
-    query("completion", "wait", selected["completion_id"])
+    # The actual test host starts later. Never launch an installed app during setup.
+    guard = home / "Library/Application Support/AI4ld/browser.lock"
+    guard.mkdir()
+    try:
+        selected = query("search", "select", session, candidate)[0]
+        paper = selected["paper_id"]
+        done = query("completion", "wait", selected["completion_id"])
+        assert done["web"]["problem"] == "host_unavailable"
+    finally:
+        guard.rmdir()
     start = ["-C", "Research/study/main", "run", "start", "--"]
     saved = query(*start, "/bin/echo", "saved")["run_id"]
     query("run", "wait", saved)

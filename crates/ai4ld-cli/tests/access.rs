@@ -587,3 +587,155 @@ fn prepare_checks_the_whole_selection_before_starting_the_desktop() {
         "access_conflict",
     );
 }
+
+#[test]
+fn concurrent_carsi_adds_share_one_product_and_reject_duplicate_edits() {
+    let s = Sandbox::new();
+    let add = || {
+        s.command(env!("CARGO_BIN_EXE_ai4ld"), ".")
+            .args(["access", "add", "--carsi", "Web of Science"])
+            .output()
+            .unwrap()
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(add);
+        (add(), a.join().unwrap())
+    });
+    let (ok, err) = if a.status.success() { (a, b) } else { (b, a) };
+    assert!(ok.status.success());
+    Sandbox::failure_output(err, "access_conflict");
+    let before = s.json(".", &["access", "add", "--direct", "https://example.org"]);
+    assert_eq!(before["services"].as_array().unwrap().len(), 2);
+    let other = &before["services"][1];
+    s.failure(
+        ".",
+        &[
+            "access",
+            "update",
+            other["id"].as_str().unwrap(),
+            "--revision",
+            other["revision"].as_str().unwrap(),
+            "--carsi",
+            "Web of Science",
+        ],
+        "access_conflict",
+    );
+    assert_eq!(s.json(".", SHOW), before);
+}
+
+#[test]
+fn journal_mappings_reuse_the_product_and_its_institution_parameters() {
+    let s = Sandbox::new();
+    let school = s.json(".", &["access", "institution", XMU]);
+    let map = |issn: &str| {
+        s.json(
+            ".",
+            &["access", "map", "--carsi", "GALE数据库", "--issn", issn],
+        )
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| map("0028-0836"));
+        map("0036-8075");
+    });
+    let settings = s.json(".", SHOW);
+    assert_eq!(settings["services"].as_array().unwrap().len(), 1);
+    let gale = &settings["services"][0];
+    let updated = s.json(
+        ".",
+        &[
+            "access",
+            "update",
+            gale["id"].as_str().unwrap(),
+            "--revision",
+            gale["revision"].as_str().unwrap(),
+            "--carsi",
+            "GALE数据库",
+            "--gale-location-id",
+            "example",
+            "--institution-revision",
+            school["institution_revision"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(updated["mappings"], settings["mappings"]);
+    let third = map("1476-4687");
+    assert_eq!(third["services"], updated["services"]);
+    assert_eq!(third["mappings"].as_array().unwrap().len(), 3);
+    assert!(
+        third["mappings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["service_id"] == gale["id"])
+    );
+}
+
+#[test]
+fn separate_products_can_share_a_catalog_url() {
+    let s = Sandbox::new();
+    s.cli(".", &["access", "add", "--carsi", "ASCE专业期刊"]);
+    let all = s.json(".", &["access", "add", "--carsi", "ASCE会议录"]);
+    assert_eq!(all["services"].as_array().unwrap().len(), 2);
+    assert_ne!(all["services"][0]["id"], all["services"][1]["id"]);
+}
+
+#[test]
+fn legacy_duplicate_products_remain_readable_but_cannot_be_selected_implicitly() {
+    let s = Sandbox::new();
+    let product = "Web of Science";
+    for (name, issn) in [(product, "0028-0836"), ("GALE数据库", "0036-8075")] {
+        s.cli(".", &["access", "map", "--carsi", name, "--issn", issn]);
+    }
+    let path = s.path("Library/Application Support/AI4ld/config.toml");
+    let legacy = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("GALE数据库", product);
+    std::fs::write(&path, &legacy).unwrap();
+    let before = s.json(".", SHOW);
+    assert_eq!(before["mappings"].as_array().unwrap().len(), 2);
+    for service in before["services"].as_array().unwrap() {
+        assert_eq!(service["entry"]["production"], product);
+        s.failure(
+            ".",
+            &[
+                "access",
+                "update",
+                service["id"].as_str().unwrap(),
+                "--revision",
+                service["revision"].as_str().unwrap(),
+                "--carsi",
+                product,
+            ],
+            "access_conflict",
+        );
+    }
+    s.failure(
+        ".",
+        &["access", "map", "--carsi", product, "--issn", "1476-4687"],
+        "access_conflict",
+    );
+    assert_eq!(s.json(".", SHOW), before);
+    let session = s.json(".", &["search", "session", "create"]);
+    let failure = s.failure(
+        ".",
+        &[
+            "search",
+            "keyword",
+            session["session_id"].as_str().unwrap(),
+            "--provider",
+            "wos",
+            "--search",
+            "TS=(news)",
+            "--issn",
+            "0028-0836",
+        ],
+        "search_failed",
+    );
+    assert_eq!(
+        s.json(
+            ".",
+            &["search", "show", failure["search_id"].as_str().unwrap()]
+        )["first_problem"],
+        "wos_service_ambiguous"
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
+}
