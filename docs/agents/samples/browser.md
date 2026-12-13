@@ -1,0 +1,31 @@
+# 文献浏览
+
+## 构建桌面应用
+
+在 Apple Silicon macOS 的图形会话下构建。普通 CLI、执行服务与 Core 仍由根工作区构建和离线验证。桌面应用单独锁定 Cargo 和 npm 依赖，直接引用同一份 Core 源码。首次构建需要联网准备依赖和 CEF 发行包，或提供已核实的缓存。
+
+本次实测采用 macOS 27.2.1、Xcode 27.2、Rust 1.100.1、Node 24.21、npm 12.2 和 Python 3.9。Tauri 3.0.0-alpha.6、tauri-runtime-cef 3.0.0-alpha.7 及 Tauri CLI 3.0.0-alpha.6 搭配 cef 154.5.0、CEF 154.0.34（Chromium 154.0.8037.98）。在仓库根目录执行
+
+```sh
+cd desktop
+export CEF_PATH="$PWD/cef"
+npm ci
+npm run bundle -- --debug
+```
+
+使用完整的 `src-tauri/target/debug/bundle/macos/AI4ld.app`。原生沙箱要求 Framework 与 Helper 位于应用包内。正常构建会使用当前用户的应用数据。不要用日常环境运行验收样本。
+
+## 隔离桌面验收
+
+以下命令在同一 `desktop/` 目录执行。测试构建会覆盖上一步的调试应用。需要能通过 `screencapture` 按窗口截图。脚本使用 Python 默认断言，勿加 `-O`。
+
+```sh
+npm run bundle -- --debug --features desktop-test && python3 tests/browser.py
+```
+
+`desktop-test` 只为受控样本启用。它通过标准输入接收固定步骤，驱动受信任页面的表单和按钮，并输出原生事件。脚本为两次启动分配同一临时 HOME、CFFIXED_USER_HOME、TMPDIR 与独立应用数据。测试使用 Mock 密钥存储，限制外部域名解析，关闭后台联网，仅加载 127.0.0.1 的合成页面。此检查需要环回 HTTP，不能加入默认离线脚本，也不能据此声称完全阻断了外网。
+
+- 等待受信任页面加载和业务 Request Context 初始化。核对请求、子 Frame、存储共享关系、原生浏览器标识及各 Helper 的 macOS 沙箱状态。截图保存在 `src-tauri/target/browser/`。
+- Tauri 的 macOS Renderer Helper 仍会暴露 `window.ipc`。文献页由单独的 CEF Client 管理，不注册 Tauri 协议或命令处理器。样本核对主文档与子 Frame 都没有 Tauri API，并确认两者发出的传输消息在原生边界被丢弃。此阶段拒绝未托管的弹窗。
+- 对照 `page.png` 与 `closed.png`。关闭页面要有对应的 OnBeforeClose，宿主仍能处理退出。重启时检查旧页没有自动加载，重新输入地址后服务器收到原持久 Cookie。核对 `reopened.png` 和 `failure.png` 中的受控访问结果与错误原因。退出时等待进程返回 0，并核实已观察到的子进程全部结束。
+- 测试范围不含真实机构、外网认证、系统钥匙串或正式签名发布。默认离线测试与普通构建另按[工作区离线检查](../cli-review.md#工作区离线检查)执行。可用 `cargo tree --locked --offline -p ai4ld-cli` 和 `otool -L target/debug/ai4ld` 核对普通 CLI 依赖和链接。

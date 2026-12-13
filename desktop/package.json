@@ -1,0 +1,16 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit --strict --target esnext --moduleResolution bundler --module esnext ui/browser.ts && vite build ui",
+    "bundle": "npm run build && tauri build --bundles app"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "3.0.0-alpha.3"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "3.0.0-alpha.6",
+    "typescript": "5.9.3",
+    "vite": "7.3.1"
+  }
+}

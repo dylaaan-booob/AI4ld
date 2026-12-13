@@ -1,0 +1,53 @@
+:root {
+  font: 14px -apple-system, system-ui, sans-serif;
+  color: #203034;
+  background: #f8faf9;
+}
+body { margin: 0; }
+form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 56px;
+  padding: 0 14px;
+  border-bottom: 1px solid #dce4e1;
+  background: #edf3f0;
+}
+input, button {
+  font: inherit;
+  color: inherit;
+  height: 34px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+input {
+  flex: 1;
+  min-width: 90px;
+  padding: 0 12px;
+  border-color: #c7d4d0;
+}
+input:focus, button:focus-visible {
+  outline: 2px solid #258276;
+  outline-offset: 1px;
+}
+button {
+  background: transparent;
+  padding: 0 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:disabled { color: #758582; cursor: default; }
+button:enabled:hover { background: #dce8e4; }
+button[type="submit"] { color: white; background: #126456; }
+button[type="submit"]:hover { background: #0d5045; }
+output {
+  color: #962f16;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 35vw;
+}
+output:empty { display: none; }

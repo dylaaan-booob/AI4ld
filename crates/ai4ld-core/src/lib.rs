@@ -15,6 +15,7 @@ pub use config::*;
 pub use create::*;
 pub use index::list_projects;
 pub use register::*;
+pub use storage::app_dir;
 pub use workspace::*;
 pub use worktree_create::*;
 
