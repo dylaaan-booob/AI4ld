@@ -1,0 +1,51 @@
+测量,位置,墙钟秒,用户秒,系统秒,退出码,命令或测量对象
+cold,独立工作树,22.4372,105.514,15.474,0,scripts/test-offline --workspace --no-run --timings
+enum,独立工作树,14.894,0.542,0.269,0,scripts/test-offline --workspace -- --list
+ignored,独立工作树,0.5469,0.411,0.115,0,scripts/test-offline --workspace -- --ignored --list
+raceopen,临时目录,0.0328,0.021,0.008,0,/usr/bin/python3 race.py open
+raceearly,临时目录,0.0307,0.019,0.008,0,/usr/bin/python3 race.py early
+hot0,独立工作树,51.5634,34.478,31.801,0,scripts/test-offline --workspace --no-fail-fast
+hot1,独立工作树,51.1622,34.687,31.74,0,scripts/test-offline --workspace --no-fail-fast
+hot2,独立工作树,51.149,35.076,32.252,0,scripts/test-offline --workspace --no-fail-fast
+onlineList,独立工作树,22.3672,36.996,6.778,0,scripts/test-offline -p ai4ld-cli -- --ignored --list online_
+stress,独立工作树,8.921,1.965,1.662,0,scripts/test-offline -p ai4ld-cli --test run_id -- --ignored --exact repeated_concurrent_submissions
+full0fmt,归档副本,0.4576,0.393,0.026,0,cargo fmt --all --check
+full0lint,归档副本,12.0881,44.839,6.619,0,cargo clippy --workspace --all-targets --locked -- -D warnings
+full0test,归档副本,86.8326,137.761,47.356,0,scripts/test-offline --workspace
+full0build,归档副本,9.3406,16.244,1.113,0,cargo build --workspace --locked
+full1fmt,归档副本,0.4424,0.398,0.026,0,cargo fmt --all --check
+full1lint,归档副本,0.224,0.11,0.062,0,cargo clippy --workspace --all-targets --locked -- -D warnings
+full1test,归档副本,51.1216,35.034,31.886,0,scripts/test-offline --workspace
+full1build,归档副本,0.0861,0.042,0.039,0,cargo build --workspace --locked
+archive,独立工作树,79.2992,109.632,41.24,2,scripts/review-cli 6f794bef68e2afbc5fe304fb85fbefb4c2772f23 --offline --case invalid_clients_are_disconnected_without_interrupting_an_active_run --case no_such_review_case
+python,归档副本,8.823,6.805,1.918,0,python3.12 -B tools/registry/test_build.py -v
+rebuild,归档副本,4.3744,3.34,0.986,0,python3.12 -B tools/registry/build.py $tmp/inputs --output $tmp/rebuilt.sqlite
+real,独立工作树,19.022,19.33,1.436,0,scripts/test-offline --workspace --no-fail-fast -- --ignored rebuilt_
+noop,归档副本,0.0971,0.047,0.043,0,scripts/test-offline --workspace --no-run
+incrcli,归档副本,0.621,0.57,0.423,0,scripts/test-offline --workspace --no-run --timings
+restorecli,归档副本,0.4595,0.585,0.394,0,scripts/test-offline --workspace --no-run
+incrcore,归档副本,4.3504,14.916,9.289,0,scripts/test-offline --workspace --no-run --timings
+restorecore,归档副本,3.8362,15.527,9.684,0,scripts/test-offline --workspace --no-run
+late,归档副本,3.2993,4.057,0.678,101,scripts/test-offline --workspace --no-fail-fast -p ai4ld-core --lib -- --nocapture late_crossref_publication control_group_cursor group_cursor_unknown
+delayed,归档副本,16.5244,0.315,0.432,101,scripts/test-offline --workspace -p ai4ld-cli --test runtime -- --exact a_replaced_endpoint_does_not_allow_takeover_or_cleanup_of_the_replacement
+reasons,归档副本,3.5373,0.658,0.345,0,scripts/test-offline --workspace -p ai4ld-cli --test crossref_revisions -- --nocapture offline_crossref_revision_completion
+missingcool,归档副本,3.5663,0.652,0.354,0,scripts/test-offline --workspace -p ai4ld-cli --test crossref_revisions -- --nocapture offline_crossref_revision_completion
+missingprivate,归档副本,9.7534,0.682,0.359,0,scripts/test-offline --workspace -p ai4ld-cli --test crossref_revisions -- --nocapture offline_crossref_revision_completion
+synthetic,归档副本,0.1408,0.076,0.031,0,python3.12 -B $archive/tools/registry/test_build.py Rebuild.test_project_checks_real_partition_bytes_and_keeps_unnumbered_sources
+samefile,归档副本,0.5897,0.377,0.186,0,scripts/test-offline --workspace -p ai4ld-core --test registry -- --exact python_candidate
+pages,归档副本,6.0204,5.471,0.696,101,scripts/test-offline --workspace --lib -- --nocapture measured_revision_page_order only_an_intact_exact late_crossref_publication
+scoped,独立工作树,3.0525,0.171,0.172,0,scripts/test-offline -p ai4ld-cli --test search -- --exact offline_select_shares_uuid_and_completion_across_processes
+list_again,独立工作树,0.262,0.085,0.083,0,scripts/test-offline -p ai4ld-cli -- --list
+warm_full_list,独立工作树,0.65,0.411,0.13,0,scripts/test-offline --workspace -- --list
+features,独立工作树,0.0675,0.038,0.024,0,cargo tree --locked --workspace -e features -i tokio
+featurescli,独立工作树,0.063,0.038,0.02,0,cargo tree --locked -p ai4ld-cli -e features -i tokio
+featuresprod,独立工作树,0.064,0.038,0.02,0,"cargo tree --locked --workspace -e features,no-dev -i tokio"
+micro,归档副本,19.4696,13.36,1.708,0,scripts/test-offline -p ai4ld-cli --test tv_probe -- --nocapture
+empty,独立工作树,5.45,20.543,2.887,0,scripts/review-cli 848148d --stress
+corelist,独立工作树,11.0031,16.628,0.88,0,scripts/test-offline -p ai4ld-core --lib -- --list
+linktest,独立工作树,1.44,2.147,0.415,0,cargo rustc --offline --locked -p ai4ld-cli --test search --profile test -- -C linker=$tmp/ldtime
+pair0runtime,独立工作树,5.792,1.183,1.346,0,并发执行 runtime 测试二进制
+pair0search,独立工作树,12.9771,9.229,8.819,0,并发执行 search 测试二进制
+pair1runtime,独立工作树,5.4211,1.177,1.303,0,并发执行 runtime 测试二进制
+pair1search,独立工作树,12.6659,9.243,8.756,0,并发执行 search 测试二进制
+onlyprobes,归档副本,5.3218,3.909,0.658,101,scripts/test-offline --workspace --lib -- --test-threads=1 --nocapture measured_revision_page_order late_crossref_publication
