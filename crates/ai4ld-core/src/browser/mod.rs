@@ -1,4 +1,8 @@
 //! Private desktop IPC shared by the GUI and local Rust callers.
+mod get;
+pub mod task;
+pub use get::*;
+
 use crate::{local_ipc as ipc, storage};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,8 +19,6 @@ use tokio::{
     time::{sleep, timeout},
 };
 use uuid::Uuid;
-
-pub mod task;
 
 const VERSION: u8 = 2;
 const STARTUP: Duration = Duration::from_secs(20);
@@ -107,12 +109,14 @@ pub struct DesktopService {
 pub enum BrowserCommand {
     Reopen,
     Task(task::TaskCommand),
+    Get(GetCommand),
 }
 
 #[derive(Serialize, Deserialize)]
 pub enum BrowserReply {
     Reopened,
     Task(task::TaskReply),
+    Get(GetReply),
 }
 
 type Response = Result<BrowserReply, String>;

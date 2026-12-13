@@ -475,3 +475,108 @@ async fn immediate_task_navigation() {
         client.wait_task_end(task).await.unwrap();
     }
 }
+
+// Launched by desktop/tests/get.py with a loopback origin in an isolated HOME.
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn native_get() {
+    use ai4ld_core::browser::{BrowserClient, GetCancellation, GetOutcome};
+    let home = std::env::home_dir().unwrap();
+    assert!(home.join("AI4LD_DESKTOP_SAMPLE").is_file());
+    let base = env::var("GET_ORIGIN").unwrap();
+    assert!(base.starts_with("http://127.0.0.1:"));
+    let client = BrowserClient::connect().await.unwrap();
+    println!("host {} {}", client.pid(), client.instance());
+    let get = async |path: &str| {
+        client
+            .start_get(format!("{base}/{path}"), 3)
+            .await
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+    };
+    if env::var_os("GET_PROFILE").is_some() {
+        assert!(matches!(get("seed").await, GetOutcome::Response(_)));
+        println!("seeded");
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+        let GetOutcome::Response(asset) = get("asset").await else {
+            panic!("asset")
+        };
+        assert_eq!(asset.body, b"abc");
+        assert!(matches!(get("verify").await, GetOutcome::Response(_)));
+        return;
+    }
+    let GetOutcome::Response(reply) = get("first").await else {
+        panic!("expected HTTP response")
+    };
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.url, format!("{base}/first"));
+    assert_eq!(reply.body, [0, 1, 255]);
+    let response = get("redirect").await;
+    let GetOutcome::Redirect { status, location } = response else {
+        panic!("redirect: {response:?}")
+    };
+    assert_eq!(status, 302);
+    assert_eq!(location, format!("{base}/destination"));
+    let GetOutcome::Response(error) = get("busy").await else {
+        panic!("missing 503")
+    };
+    assert_eq!(error.status, 503);
+    assert_eq!(error.body, [0, 1, 255]);
+    let missing = get("missing").await;
+    assert!(
+        matches!(missing, GetOutcome::Response(ref response) if response.status == 302),
+        "{missing:?}"
+    );
+    assert!(matches!(get("large").await, GetOutcome::TooLarge));
+    let partial = get("partial").await;
+    assert!(
+        matches!(&partial, GetOutcome::Failed(error) if error.contains("CONTENT_LENGTH_MISMATCH")),
+        "{partial:?}"
+    );
+    let full = client
+        .start_get(format!("{base}/full"), 512 * 1024)
+        .await
+        .unwrap();
+    let GetOutcome::Response(full) = full.wait().await.unwrap() else {
+        panic!("expected the exact upper bound")
+    };
+    assert_eq!(full.body.len(), 512 * 1024);
+    assert!(full.body.iter().all(|b| *b == 255));
+    assert!(
+        client
+            .start_get(format!("{base}/invalid"), 512 * 1024 + 1)
+            .await
+            .is_err()
+    );
+    let elapsed = std::time::Instant::now();
+    let slow = client.start_get(format!("{base}/slow"), 3).await.unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(150), slow.wait())
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        slow.wait().await.unwrap(),
+        GetOutcome::Response(_)
+    ));
+    println!("slow GET completed after {:?}", elapsed.elapsed());
+    assert!(elapsed.elapsed().as_secs() >= 5);
+    let pending = client.start_get(format!("{base}/cancel"), 5).await.unwrap();
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    assert_eq!(pending.cancel().await.unwrap(), GetCancellation::Accepted);
+    let ended = pending.wait().await.unwrap();
+    assert!(matches!(ended, GetOutcome::Cancelled), "{ended:?}");
+    assert_eq!(
+        pending.cancel().await.unwrap(),
+        GetCancellation::AlreadyFinished
+    );
+    println!("redirect {status} {location}, truncated {partial:?}, cancelled {ended:?}");
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let crash = client.start_get(format!("{base}/crash"), 3).await.unwrap();
+    println!("pending");
+    let unknown = crash.wait().await.unwrap_err();
+    println!("host lost: {unknown}");
+    assert!(unknown.to_string().contains("无法确认"));
+}

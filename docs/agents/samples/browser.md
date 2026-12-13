@@ -62,3 +62,12 @@ python3 desktop/tests/host.py
 - `start_page_action` 提交导航或指定 Document 的脚本操作。用返回的操作标识查询 `page_result`，仅保留页面最近一次操作的结果，文档替换会使旧引用失效。检查 302 最终地址、页面内随机值、同 URL 新文档、脚本等待中重新加载和跨任务冲突。对照 `task-background.png`、`task-held.png` 检查焦点、选页和只读状态，再隐藏窗口继续操作。用被阻止的端口制造辅助页失败，通过 `close_task_page` 单独关闭并核对主页面仍在。
 - `wait_page_action` 收到 SIGINT 时请求取消当前任务，独立托管工作使用 `wait_managed_page_action`，中断只撤回等待。让页面脚本等待本地响应，托管样本等待超过 5 秒后中断，再显式调用 `cancel_task`。仅此调试样本延后原生关闭，使脚本成功回执在接受取消后抵达。对照 `cancel`、`late`、`closed` 和实际任务状态。
 - 业务在成功或失败后使用 `finish_task`，有在途页面操作时拒绝提前结束。取消或正常结束后，用 `wait_task_end` 核实所有临时页面的实际关闭。宿主在内存中另存最近 16 项任务终态。浏览器任务结束只说明页面资源的处理结果，科研结果仍由相应业务结算。
+
+## 不依赖页面的 GET
+
+从仓库根目录执行 `python3 desktop/tests/get.py`，使用上述 `desktop-test` 调试包和环回 HTTP。脚本调用 Core 的忽略样本 `native_get`，另用测试端直接发送一帧请求，模拟丢失回执。
+
+- Rust 调用方用 `BrowserClient::start_get(url, limit)` 发起单次 HTTP(S) GET。原生请求使用文献 Request Context。遇到重定向时返回状态码和 CEF 解析的目标，由调用方决定是否继续。核对目标没有自动访问、503 未重试、缺少 Location 的 302 不误报为重定向。
+- 核对二进制正文、512 KiB 上限、实际超限和正文短于声明长度。上限针对 CEF 交付的字节，给 4 MiB 本地消息中的 JSON 编码和元数据留出空间。超限或中途断开都不交付部分正文。
+- `BrowserGet::wait()` 可以撤回等待后继续调用。慢响应超过 5 秒，仍只收到一次请求。`cancel()` 返回取消是否已受理，最终结局以 OnRequestComplete 为准。用服务端连接关闭和再次取消核实。宿主另存最近 16 项 GET 完成结果，超出保留范围或失去原实例时报告无法确认。
+- 在无可见窗口时冷启动，丢弃发起回执后向原实例查询。再让宿主在另一请求到达后异常退出，核对每项均只到达一次。重启后先用 GET 写入合成 Cookie，核对标签页仍为空。打开文献页，核对双向 Cookie、缓存资源实际请求次数、受信任 UI 与业务 Context 隔离，以及 GET 前后的当前选页。截图为 `src-tauri/target/browser/native-get.png`。

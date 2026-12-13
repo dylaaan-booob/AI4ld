@@ -1,3 +1,4 @@
+mod get;
 mod task;
 use ai4ld_core::browser::task::TaskId;
 use cef::*;
@@ -45,6 +46,7 @@ pub enum PageAction {
 pub struct BrowserSession {
     context: Option<RequestContext>,
     pages: Vec<Page>,
+    gets: get::Requests,
     selected: Option<i32>,
     tasks: task::Tasks,
     exiting: bool,

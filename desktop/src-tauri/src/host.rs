@@ -81,6 +81,14 @@ pub fn serve(app: &AppHandle, service: DesktopService) {
                         .map_err(|e| e.to_string())?
                         .map(BrowserReply::Task)
                     }
+                    BrowserCommand::Get(action) => {
+                        let handle = app.clone();
+                        app.run_on_main_thread_blocking(move || {
+                            BrowserSession::get(&handle, action)
+                        })
+                        .map_err(|e| e.to_string())?
+                        .map(BrowserReply::Get)
+                    }
                     BrowserCommand::Reopen => {
                         let handle = app.clone();
                         app.run_on_main_thread_blocking(move || reopen(&handle))
