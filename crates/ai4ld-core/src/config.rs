@@ -16,7 +16,7 @@ struct Settings {
     other: toml::Table,
 }
 
-fn config_path() -> Result<PathBuf> {
+pub(crate) fn config_path() -> Result<PathBuf> {
     storage::app_dir()
         .map(|app| app.join("config.toml"))
         .map_err(|e| Error {

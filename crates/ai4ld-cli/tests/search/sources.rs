@@ -2313,3 +2313,387 @@ fn lost_executor_preserves_the_completed_source_check_without_replaying_selectio
     );
     assert_eq!(s.json(PROJECT, SHOW)["issn"], json!([]));
 }
+
+#[test]
+fn shared_number_offers_distinct_services_until_the_record_identifies_its_journal() {
+    use ai4ld_core::library::{Library, Metadata, Observation, Publication, PublicationType};
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let lib = Library::in_app_dir(&app);
+    let session = lib.create_session(None).unwrap().session_id.to_string();
+    let doi = "10.1234/shared";
+    lib.admit(Publication {
+        title: Some("Shared"),
+        doi: Some(doi),
+        source: Some(&Observation {
+            provider: "crossref".into(),
+            record_id: doi.into(),
+            observed_at: 1,
+        }),
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Journal),
+            issns: &["2698-6752"],
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let resolve = || s.json(PROJECT, &["access", "resolve", doi])[0].clone();
+    assert_eq!(resolve()["service_ids"], json!([]));
+    let left = "S7407053284";
+    let right = "S7407061930";
+    for id in [left, right] {
+        observe_source(
+            &s,
+            &session,
+            json!({"id":id,"display_name":"ZGD","type":"journal","issn":["2698-6752"]}),
+        );
+    }
+    let paper = lib.get(doi).unwrap();
+    let history = s.json(".", &["search", "history", &session]);
+    s.cli(".", &["access", "add", "--carsi", "Web of Science"]);
+    let services = s.json(
+        ".",
+        &["access", "add", "--direct", "https://other.example/"],
+    );
+    let a = services["services"][0]["id"].as_str().unwrap();
+    let b = services["services"][1]["id"].as_str().unwrap();
+    s.failure(
+        ".",
+        &["access", "map", a, "--issn", "2698-6752"],
+        "config_error",
+    );
+    let map = |id, source| {
+        s.json(
+            ".",
+            &[
+                "access",
+                "map",
+                id,
+                "--issn",
+                "2698-6752",
+                "--source-id",
+                source,
+            ],
+        )
+    };
+    map(a, left);
+    let one = resolve();
+    assert_eq!(one["default_service_id"], a);
+    assert_eq!(one["service_ids"], json!([a]));
+    assert!(one["source_id"].is_null());
+    let both = map(a, right);
+    assert_eq!(resolve()["service_ids"], json!([a]));
+    let rev = both["mappings"][1]["revision"].as_str().unwrap();
+    s.cli(
+        ".",
+        &[
+            "access",
+            "map",
+            b,
+            "--issn",
+            "2698-6752",
+            "--source-id",
+            right,
+            "--revision",
+            rev,
+        ],
+    );
+    let choices = resolve();
+    assert_eq!(choices["service_ids"], json!([a, b]));
+    assert!(choices["default_service_id"].is_null());
+    assert_eq!(lib.get(doi).unwrap(), paper);
+    assert_eq!(s.json(".", &["search", "history", &session]), history);
+    journal_article(
+        &app,
+        &session,
+        "W12",
+        doi,
+        json!({"id":right,"display_name":"ZGD","type":"journal","issn":["2698-6752"]}),
+    );
+    let known = resolve();
+    assert_eq!(known["source_id"], right);
+    assert_eq!(known["default_service_id"], b);
+    assert_eq!(known["service_ids"], json!([b]));
+    assert!(!s.path(".ai4ld/browser.sock").exists());
+}
+
+#[test]
+fn a_later_verified_eissn_shares_the_print_mapping_without_expanding_search_scope() {
+    use ai4ld_core::library::{Library, Metadata, Observation, Publication, PublicationType};
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let lib = Library::in_app_dir(&app);
+    let session = lib.create_session(None).unwrap().session_id.to_string();
+    let doi = "10.1234/eonly";
+    lib.admit(Publication {
+        title: Some("Online only"),
+        doi: Some(doi),
+        source: Some(&Observation {
+            provider: "crossref".into(),
+            record_id: doi.into(),
+            observed_at: 1,
+        }),
+        metadata: Metadata {
+            publication_type: Some(PublicationType::Journal),
+            issns: &["1476-4687"],
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let resolve = || s.json(PROJECT, &["access", "resolve", doi])[0].clone();
+    let added = s.json(
+        ".",
+        &["access", "add", "--direct", "https://library.example/"],
+    );
+    let id = added["services"][0]["id"].as_str().unwrap();
+    let saved = s.json(".", &["access", "map", id, "--issn", "0028-0836"]);
+    let rev = saved["mappings"][0]["revision"].as_str().unwrap();
+    observe_source(
+        &s,
+        &session,
+        json!({"id":NATURE_ID,"display_name":"Nature","type":"journal","issn_l":"1476-4687","issn":["0028-0836"]}),
+    );
+    assert_eq!(resolve()["service_ids"], json!([]));
+    nature(&s, &session);
+    assert_eq!(resolve()["default_service_id"], id);
+    let map = ["access", "map", id, "--issn", "1476-4687"];
+    s.failure(".", &map, "access_conflict");
+    let changed = s.json(".", &[&map[..], &["--revision", rev]].concat());
+    assert_eq!(changed["mappings"].as_array().unwrap().len(), 1);
+    s.cli(
+        ".",
+        &[
+            "config",
+            "sources",
+            "follow",
+            "--source-id",
+            NATURE_ID,
+            "--issn",
+            "0028-0836",
+        ],
+    );
+    assert_eq!(s.json(".", SHOW)["issn"], json!(["0028-0836"]));
+    s.cli(
+        ".",
+        &["config", "sources", "unfollow", "--source-id", NATURE_ID],
+    );
+    assert_eq!(resolve()["default_service_id"], id);
+    assert_eq!(s.json(".", SHOW)["issn"], json!([]));
+}
+
+#[test]
+fn conference_service_applies_only_to_the_published_record_and_requires_compatible_evidence() {
+    use ai4ld_core::library::{Library, NativePreprint, Publication};
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let lib = Library::in_app_dir(&app);
+    let session = lib.create_session(None).unwrap().session_id.to_string();
+    let doi = "10.1234/proceedings";
+    lib.admit(Publication {
+        title: Some("Draft"),
+        preprint: Some(NativePreprint::Arxiv("2401.01001v2")),
+        doi: Some("10.48550/arxiv.2401.01001"),
+        published_dois: &[doi],
+        ..Default::default()
+    })
+    .unwrap();
+    lib.admit(Publication {
+        title: Some("Proceedings"),
+        doi: Some(doi),
+        ..Default::default()
+    })
+    .unwrap();
+    journal_article(
+        &app,
+        &session,
+        "W13",
+        doi,
+        json!({"id":"S83","display_name":"Event","type":"conference","issn":["0028-0836"]}),
+    );
+    let before = s.json(".", &["library", "show", doi]);
+    assert_eq!(before["source_scopes"][0]["source"], "S83");
+    assert_eq!(before["source_scopes"][1]["source"], "arxiv");
+    let added = s.json(
+        ".",
+        &["access", "add", "--direct", "https://library.example/"],
+    );
+    let id = added["services"][0]["id"].as_str().unwrap();
+    s.cli(
+        ".",
+        &[
+            "access",
+            "map",
+            id,
+            "--conference",
+            "https://openalex.org/S83",
+        ],
+    );
+    let resolve = || s.json(".", &["access", "resolve", "arxiv:2401.01001"]);
+    let records = resolve();
+    assert_eq!(records.as_array().unwrap().len(), 2);
+    assert_eq!(records[0]["default_service_id"], id);
+    assert_eq!(records[1]["service_ids"], json!([]));
+    assert_eq!(records[1]["version"], before["source_scopes"][1]["version"]);
+    s.failure(
+        ".",
+        &["access", "map", id, "--issn", "0028-0836"],
+        "config_error",
+    );
+    observe_source(
+        &s,
+        &session,
+        json!({"id":"S83","display_name":"Event","type":"journal","issn":["0028-0836"]}),
+    );
+    assert_eq!(resolve()[0]["service_ids"], json!([]));
+    for (source, kind) in [("S83", "conference"), ("S84", "repository")] {
+        observe_source(
+            &s,
+            &session,
+            json!({"id":source,"display_name":"Example","type":kind}),
+        );
+        s.failure(
+            ".",
+            &["access", "map", id, "--conference", source],
+            "config_error",
+        );
+    }
+    s.failure(
+        ".",
+        &["access", "map", id, "--conference", "arxiv"],
+        "config_error",
+    );
+    s.expect_exit(
+        ".",
+        &[
+            "access",
+            "map",
+            id,
+            "--conference",
+            "S83",
+            "--issn",
+            "0028-0836",
+        ],
+        2,
+    );
+    assert_eq!(s.json(".", &["library", "show", doi]), before);
+}
+
+#[test]
+fn a_native_print_electronic_pair_applies_without_an_openalex_identity() {
+    use ai4ld_core::library::{
+        Discovery, IssnRole, Library, Metadata, Observation, Publication, PublicationType,
+        SourceNumber,
+    };
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let lib = Library::in_app_dir(&app);
+    let add = |doi: &str, print: bool| {
+        let mut discovery = Discovery::default();
+        discovery.issn_roles.push(SourceNumber {
+            value: "1476-4687".into(),
+            role: IssnRole::Electronic,
+        });
+        if print {
+            discovery.issn_roles.push(SourceNumber {
+                value: "0028-0836".into(),
+                role: IssnRole::Print,
+            });
+        }
+        discovery.issn_roles.push(SourceNumber {
+            value: "0036-8075".into(),
+            role: IssnRole::Linking,
+        });
+        lib.admit(Publication {
+            title: Some("Entry"),
+            doi: Some(doi),
+            source: Some(&Observation {
+                provider: "crossref".into(),
+                record_id: doi.into(),
+                observed_at: 1,
+            }),
+            metadata: Metadata {
+                publication_type: Some(PublicationType::Journal),
+                discovery: Some(&discovery),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    };
+    add("10.1234/online", false);
+    let resolve = || s.json(PROJECT, &["access", "resolve", "10.1234/online"])[0].clone();
+    let added = s.json(
+        ".",
+        &["access", "add", "--direct", "https://library.example/"],
+    );
+    let id = added["services"][0]["id"].as_str().unwrap();
+    s.cli(".", &["access", "map", id, "--issn", "0028-0836"]);
+    assert_eq!(resolve()["service_ids"], json!([]));
+    add("10.1234/paired", true);
+    assert_eq!(resolve()["issns"], json!(["1476-4687"]));
+    assert_eq!(resolve()["default_service_id"], id);
+    s.failure(
+        ".",
+        &["access", "map", id, "--issn", "1476-4687"],
+        "access_conflict",
+    );
+    let second = s.json(
+        ".",
+        &["access", "add", "--direct", "https://other.example/"],
+    );
+    s.cli(
+        ".",
+        &[
+            "access",
+            "map",
+            second["services"][1]["id"].as_str().unwrap(),
+            "--issn",
+            "0036-8075",
+        ],
+    );
+    assert_eq!(resolve()["service_ids"], json!([id]));
+}
+
+#[test]
+fn service_resolution_rejects_a_secondary_hosted_location() {
+    use ai4ld_core::library::{Library, Publication};
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    let lib = Library::in_app_dir(&app);
+    let session = lib.create_session(None).unwrap().session_id;
+    let doi = "10.1234/locations";
+    lib.admit(Publication {
+        title: Some("Article"),
+        doi: Some(doi),
+        ..Default::default()
+    })
+    .unwrap();
+    let primary = json!({"id":"doi:10.1234/locations","doi":doi,"version":"publishedVersion","source":{"type":"journal","id":NATURE_ID,"issn":["0028-0836"]}});
+    let hosted = json!({"id":"pmh:copy","doi":doi,"version":"submittedVersion","source":{"type":"journal","id":"S85","issn":["0036-8075"]}});
+    let work = json!({"id":"https://openalex.org/W234","title":"Article","doi":"https://doi.org/10.1234/locations","type":"article","primary_location":primary,"locations_count":2,"locations":[primary,hosted]});
+    ai4ld_core::provider::delayed_sample(
+        &app,
+        session,
+        ai4ld_core::library::search::Query::OpenAlexExact {
+            work_id: vec![],
+            doi: vec![doi.into()],
+        },
+        json!({"meta":{"count":1},"results":[work]})
+            .to_string()
+            .as_bytes(),
+        || {},
+    )
+    .unwrap();
+    let added = s.json(
+        ".",
+        &["access", "add", "--direct", "https://library.example/"],
+    );
+    let id = added["services"][0]["id"].as_str().unwrap();
+    s.cli(".", &["access", "map", id, "--issn", "0036-8075"]);
+    let result = s.json(".", &["access", "resolve", doi]);
+    assert_eq!(result[0]["source_id"], NATURE_ID);
+    assert_eq!(result[0]["issns"], json!(["0028-0836"]));
+    assert_eq!(result[0]["service_ids"], json!([]));
+}

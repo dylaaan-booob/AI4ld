@@ -1,4 +1,6 @@
+mod mapping;
 pub mod prepare;
+pub use mapping::*;
 mod url;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -84,11 +86,21 @@ pub struct AccessSettings {
     pub idp_entity_id: Option<String>,
     pub institution_revision: Uuid,
     pub services: Vec<AccessService>,
+    #[serde(default)]
+    pub mappings: Vec<Mapping>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
+    Map {
+        service_id: Uuid,
+        target: MappingTarget,
+        revision: Option<Uuid>,
+    },
+    Unmap {
+        revision: Uuid,
+    },
     Institution {
         idp_entity_id: Option<String>,
         revision: Uuid,
@@ -104,6 +116,8 @@ pub enum Change {
         institution_revision: Option<Uuid>,
     },
     Remove {
+        #[serde(default)]
+        unlink: Vec<Uuid>,
         id: Uuid,
         revision: Uuid,
     },
@@ -210,7 +224,7 @@ impl AccessSettings {
                 return Err(Error::new(ErrorKind::Config, "访问服务 UUID 重复", path));
             }
         }
-        Ok(())
+        self.validate_mappings(path)
     }
 
     pub(crate) fn apply(&mut self, change: Change, path: &Path) -> Result<()> {
@@ -237,6 +251,12 @@ impl AccessSettings {
             Ok(())
         };
         match change {
+            Change::Map {
+                service_id,
+                target,
+                revision,
+            } => self.map(target, service_id, revision, path)?,
+            Change::Unmap { revision } => self.unmap(revision, path)?,
             Change::Institution {
                 idp_entity_id,
                 revision,
@@ -294,8 +314,13 @@ impl AccessSettings {
                     };
                 }
             }
-            Change::Remove { id, revision } => {
+            Change::Remove {
+                id,
+                revision,
+                unlink,
+            } => {
                 let i = index(id, revision)?;
+                self.unlink(id, unlink, path)?;
                 self.services.remove(i);
             }
         }

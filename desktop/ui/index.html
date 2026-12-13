@@ -54,6 +54,30 @@
           <h3>访问服务</h3><button id="new-service" class="primary">添加服务</button>
         </div>
         <div id="service-list"></div>
+        <div class="row">
+          <h3>来源默认服务</h3><button id="new-mapping">指定服务</button>
+        </div>
+        <div id="mapping-list"></div>
+        <div class="row">
+          <input id="lookup-paper" type="search" placeholder="文献 UUID、DOI 或其他直接标识" aria-label="文献标识">
+          <button id="resolve-paper">查适用服务</button>
+        </div>
+        <div id="paper-services" aria-live="polite"></div>
+      </div>
+      <div id="mapping-editor" hidden>
+        <div class="row">
+          <h3>指定默认服务</h3>
+          <select id="mapping-kind" aria-label="来源类型">
+            <option value="journal">期刊</option><option value="conference">会议</option>
+          </select>
+        </div>
+        <label id="mapping-number">ISSN 或 eISSN<input id="mapping-issn" placeholder="0028-0836"></label>
+        <label><span id="mapping-id-label"></span><input id="mapping-id" placeholder="S137773608"></label>
+        <label>访问服务<select id="mapping-service"></select></label>
+        <div class="row">
+          <button class="cancel-access">取消</button>
+          <button id="save-mapping" class="primary">保存映射</button>
+        </div>
       </div>
       <div id="school-editor" hidden>
         <h3>选择机构</h3>

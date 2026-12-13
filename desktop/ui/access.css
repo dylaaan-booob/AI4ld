@@ -11,7 +11,7 @@ body:has(#session:not([hidden])) #access-panel { display: none; }
 .settings p, .settings label, .settings .summary div { line-height: 1.55; color: #526965; font-size: 13px; }
 .settings strong { display: block; font-weight: 550; margin-bottom: 4px; }
 #access-overview > .row:first-child { border-block: 1px solid #dce4e1; margin: 8px 0 18px; padding: 18px 0; }
-#service-list .row { border-bottom: 1px solid #dce4e1; }
+#service-list .row, #mapping-list .row { border-bottom: 1px solid #dce4e1; }
 .settings button.primary { background: #126456; color: white; }
 .settings button.primary:hover { background: #0d5045; }
 .settings button.primary:disabled { background: #dce4e1; color: #627571; }
@@ -20,5 +20,8 @@ body:has(#session:not([hidden])) #access-panel { display: none; }
 .settings select { border-radius: 8px; border: 1px solid #c7d4d0; padding: 4px; color: inherit; font: inherit; }
 .settings select:focus-visible { outline: 2px solid #258276; outline-offset: 1px; }
 .settings option { padding: 6px 8px; border-radius: 4px; }
-#entry-kind { width: auto; }
+#entry-kind, #mapping-kind { width: auto; }
 #clear-school { flex: none; }
+
+#mapping-service { box-sizing: border-box; }
+#paper-services .summary { padding: 8px 0; }

@@ -22,3 +22,8 @@ pub async fn access_service(
 ) -> Result<access::prepare::Status, String> {
     request.run(|_| {}).await.map_err(|error| error.message)
 }
+
+#[tauri::command]
+pub async fn access_resolve(paper: String) -> Result<Vec<access::RecordAccess>, String> {
+    access::resolve(&paper).map_err(|error| error.message)
+}

@@ -140,10 +140,16 @@ pub fn drive(app: &AppHandle) {
                     selected: document.querySelector('.selected .title')?.textContent,
                 }})"#.into(),
                 "access" | "choose-school" | "save-school" | "new-service" | "save-service" |
+                "new-mapping" | "save-mapping" | "resolve-paper" |
                 "open-service" | "prepare-service" | "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>
                     format!("document.querySelector('#{step},.{step}')?.click()"),
-                "find-school" | "find-product" => {
-                    let (id, query) = if step == "find-school" { ("school-search", "Xiamen University") } else { ("product-search", "VIP-CSTJ") };
+                "find-school" | "find-product" | "enter-journal" | "enter-paper" => {
+                    let (id, query) = match step.as_str() {
+                        "find-school" => ("school-search", "Xiamen University"),
+                        "find-product" => ("product-search", "VIP-CSTJ"),
+                        "enter-journal" => ("mapping-issn", "0028-0836"),
+                        _ => ("lookup-paper", "10.1234/example"),
+                    };
                     format!("{{const input = document.getElementById('{id}');input.value='{query}';input.dispatchEvent(new Event('input'));}}")
                 }
                 "cancel_request" => "document.querySelector('.cancel-request')?.click()".into(),
