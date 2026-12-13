@@ -133,6 +133,8 @@ pub enum Problem {
     PossibleOverlap,
     UnconfirmedRanking,
     OutOfScope,
+    MissingIssn,
+    MissingIdentity,
     RevisionMismatch {
         target: usize,
         returned: Option<u32>,
