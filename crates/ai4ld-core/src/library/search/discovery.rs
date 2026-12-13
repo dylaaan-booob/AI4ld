@@ -102,20 +102,25 @@ impl Library {
         summary.valid = result.sources.len() as u64;
         self.record_sources(&tx, &lookup, &mut result)?;
         save_rows(&tx, summary.search_id, &result.sources).map_err(|e| self.problem(e))?;
-        let report = result.report.clone();
-        summary.retrieved = report.retrieved;
-        summary.limited = report.limited;
-        settle(summary, &report.problems);
-        summary.confirmed = u64::from(report.status == SourceStatus::Confirmed);
-        summary.source_lookup = Some(report);
+        let numbers = result.journal_numbers();
+        summary.retrieved = result.report.retrieved;
+        summary.limited = result.report.limited;
+        summary.confirmed = u64::from(result.report.status == SourceStatus::Confirmed);
+        summary.source_lookup = Some(result.report.clone());
+        if numbers.is_empty() {
+            settle(summary, &result.report.problems);
+            self.update_summary(&tx, summary)?;
+            return tx.commit().map_err(|e| self.problem(e));
+        }
+        // Preserve the rows on executor loss, but keep waiters attached through adoption.
         self.update_summary(&tx, summary)?;
         tx.commit().map_err(|e| self.problem(e))?;
-        if let Err(error) = self.adopt_lookup(&result) {
+        if let Err(error) = self.adopt_journal_numbers(numbers) {
             summary.preference_warning =
                 Some(Box::new(crate::library::sources::preference_warning(error)));
-            self.update_summary(db, summary)?;
         }
-        Ok(())
+        settle(summary, &result.report.problems);
+        self.update_summary(db, summary)
     }
 }
 
