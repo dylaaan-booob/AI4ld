@@ -798,8 +798,8 @@ Usage: ai4ld library [OPTIONS] <COMMAND>
 
 Commands:
   web-complete    访问当前出版记录的文章页查证摘要、出版时间线和 PDF 线索，已有摘要也可执行。默认接管后返回
-  complete        查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
-  refresh         强制刷新全部或指定目标，包括已有可靠覆盖的目标
+  complete        仅用 API 查证缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
+  refresh         仅用 API 强制刷新全部或指定目标，包括已有可靠覆盖的目标
   sources         按当前书目的出版来源统计文献，未决文献单列为 unresolved。将 source 值传给 library list --source 可列出对应文献
   list            列出文献 UUID、题名和主要身份
   show            按 UUID、正式版或预印本的直接标识查看当前书目、各出版记录的来源、关注与默认号码、版本证据及出版时间线
@@ -845,7 +845,7 @@ Options:
 ## `ai4ld library complete`
 
 ```text
-查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
+仅用 API 查证缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
 
 Usage: ai4ld library complete [OPTIONS] <PAPER_ID>
 
@@ -869,7 +869,7 @@ Options:
 ## `ai4ld library refresh`
 
 ```text
-强制刷新全部或指定目标，包括已有可靠覆盖的目标
+仅用 API 强制刷新全部或指定目标，包括已有可靠覆盖的目标
 
 Usage: ai4ld library refresh [OPTIONS] <PAPER_ID>
 
@@ -2252,6 +2252,8 @@ Options:
 ```text
 按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
 
+用回执中的 completion_id 查询或等待。自动补全在 API 查证后检查当前书目， 仍缺摘要且有可靠入口时访问文章页。无待查 API 目标时也可能接续。
+
 PMLR 会议文章与 arXiv 预印本有明确线索时，按需查证官方卷和同一次修订。 conference.status 为 unresolved 时仍可独立收录，日后可能发生 UUID 冲突。 预印本声明分别给出正式 DOI 和 PMID 时，按配对线索用 EFetch 核实正式记录自身的 DOI。 publication.status 为 unresolved 表示关系未决，保留各自独立成立的身份。
 
 Usage: ai4ld search select [OPTIONS] <SESSION_ID> <CANDIDATE_ID>...
@@ -2388,8 +2390,8 @@ Commands:
   review   请网页补全重新核实当前页面，验证未通过时继续等待
   cancel   请求取消独立补全，最终结局通过 wait 或 status 查询
   history  按提交顺序读取指定 UUID 的补全记录
-  status   读取补全交付状态、目标进度与执行结局
-  wait     等待补全结算，中断等待不取消执行
+  status   读取补全交付状态、API 和网页阶段的进度与结局
+  wait     等待整次补全结算，包括自动接续的网页阶段。中断等待不取消执行
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2511,7 +2513,7 @@ Options:
 ## `ai4ld completion status`
 
 ```text
-读取补全交付状态、目标进度与执行结局
+读取补全交付状态、API 和网页阶段的进度与结局
 
 Usage: ai4ld completion status [OPTIONS] <COMPLETION_ID>
 
@@ -2532,7 +2534,7 @@ Options:
 ## `ai4ld completion wait`
 
 ```text
-等待补全结算，中断等待不取消执行
+等待整次补全结算，包括自动接续的网页阶段。中断等待不取消执行
 
 Usage: ai4ld completion wait [OPTIONS] <COMPLETION_ID>
 

@@ -709,7 +709,7 @@ ai4ld search candidate "$first"
 
 批量筛选遇到本地存储故障时，命令退出 1，stdout 为空。stderr 保留此前的交付警告，错误诊断含 `session_id`。若在逐项处理期间失败，`failed_id` 标明失败的请求 ID，`settled` 列出此前已结算的回执。
 
-首次收录或后续选入、检索带来新增适用目标时，文献变更和补全责任同时保存。选入回执中的 `completion_id` 和 `delivery` 表示本次补全和交付情况，无新增责任时为空。若同批晋升归并前后分别产生了补全责任，后续交付列在同一回执的 `additional_deliveries` 中。接管成功后即可取得文献 UUID，无需等补全结束。交付受阻或无法确认时保留已收录结果并给出警告。检索概要的 `first_delivery_problem` 给出首项交付问题的补全 ID。用 `completion history "$paper_id"` 查看各次结局，必要时用 `library complete "$paper_id"` 接续。单纯重选和其他联网操作不会重放遗留任务。整体删除调查会停止后续筛选和在途查证，已经提交的文献、笔记和补全继续保留。
+首次收录或后续选入、检索带来新增适用目标时，文献变更和补全责任同时保存。选入回执中的 `completion_id` 和 `delivery` 表示本次补全和交付情况，无新增责任时为空。若同批晋升归并前后分别产生了补全责任，后续交付列在同一回执的 `additional_deliveries` 中。接管成功后即可取得文献 UUID，无需等补全结束。交付受阻或无法确认时保留已收录结果并给出警告。检索概要的 `first_delivery_problem` 给出首项交付问题的补全 ID。用 `completion history "$paper_id"` 查看各次结局，必要时用 `library complete "$paper_id"` 补查 API，或用 `library web-complete "$paper_id"` 单独访问文章页。单纯重选和其他联网操作不会重放遗留任务。整体删除调查会停止后续筛选和在途查证，已经提交的文献、笔记和补全继续保留。
 
 ### 用 PubMed 追踪引用与相似文献
 
@@ -900,6 +900,14 @@ ai4ld search select "$session" "$article_candidate" "$preprint_candidate"
 
 题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
 
+## 自动补全
+
+首次收录、书目换版（包括晋升）或首次获得适用的文章入口时，即使 API 已有覆盖，也检查当前书目的摘要。每轮新增 API 目标查证结束后，执行服务重新读取文献。即使部分查证失败，只要当前书目仍缺摘要且有可靠 DOI 或适用的原生文章入口，就在同一 `completion_id` 下接续[网页补全](#网页补全)。例如，arXiv 新版缺少摘要时访问新版，旧版的摘要不填入新版。
+
+`completion status` 和 `completion wait` 的 `state` 描述整次任务。用 `api_state` 和 `web_state` 分别查看各阶段。API 已有覆盖时可以没有任何 `attempts`，未发起网页阶段时没有 `web_state`。一阶段取得成果而另一阶段失败时，整体为 `partial`。用 `attempts` 查 API 目标、查询覆盖和问题，用 `web` 查网页入口、介入需求和各项结果。执行器失联时查看 `execution_problem`，已经取得的证据仍可回读。
+
+同一 Paper、版本和入口的并发自动访问共用一次采集，`shared_web_with` 指向负责采集的补全。取消一项不会撤销其他需求。等待包括适用的网页阶段，中断等待保留任务。`completion cancel` 受理后阻止后续阶段，实际结局以 `completion wait` 为准。下一轮即使只增加期刊号，仍缺摘要时也可重访。普通读取、无新证据的重选和重启不会触发重访。
+
 ## 网页补全
 
 `library web-complete` 按 Paper UUID 单独访问当前出版记录的文章页。即使已有摘要也可查证日期和 PDF 线索。它不下载正文，不执行 API 补全。`library complete` 和 `library refresh` 仍只调用 API。
@@ -916,7 +924,7 @@ ai4ld library show "$paper_id" --abstract
 
 省略 `--wait` 时，执行服务接管后即返回 `completion_id`。等待期间可从 stderr 的 `intervention_required` 或状态中的 `web.intervention` 读取请求标识与当前修订。研究者选择处理后才使用 `present`，在原页面或弹窗上完成验证。页面自动通过核实时会继续原任务，也可用最新修订请求 `review`。隐藏窗口不结束等待。网页操作期限为 10 分钟。Ctrl-C 只结束等待，`cancel` 的 `accepted` 表示已受理，最终结局看 `wait`。
 
-`web.target` 保留提交时的出版记录、修订及所用入口。优先采用可定位的 arXiv、bioRxiv、medRxiv 或 PMLR 文章页，其他记录按可靠 DOI 或适用的医学文献原生入口访问。没有入口时报告 `no_entry`，无法连接配套应用时报告 `host_unavailable`。网页身份不符、目标换版或原 UUID 已删除时拒绝写入。
+`web.target` 保留网页阶段开始时确定的出版记录、修订及所用入口。优先采用可定位的 arXiv、bioRxiv、medRxiv 或 PMLR 文章页，其他记录按可靠 DOI 或适用的医学文献原生入口访问。没有入口时报告 `no_entry`，无法连接配套应用时报告 `host_unavailable`。网页身份不符、目标换版或原 UUID 已删除时拒绝写入。
 
 临时文章页先使用现有文献浏览数据。仅确认登录阻断时，才按该出版记录的映射尝试一次服务准备。`no_default_service` 表示没有可用的默认映射，`choose_service` 列出需要研究者选择的服务，`shared_session_expired` 表示 CARSI 资源访问会话已失效。处理后可重新发起。普通 403 保留 HTTP 状态。取消单次补全不会撤回其他调用方的准备需求。
 

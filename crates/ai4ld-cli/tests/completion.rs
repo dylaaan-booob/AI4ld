@@ -326,7 +326,7 @@ fn web_completion_pins_the_native_revision_even_with_an_abstract() {
 
 #[test]
 fn lost_web_executor_settles_without_reopening_the_target() {
-    let s = RunSandbox::new();
+    let s = RunSandbox::with_browser_endpoint();
     let paper = seed(&s);
     let lock = fs::File::create(s.path(APP).join("browser-start.lock")).unwrap();
     lock.lock().unwrap();
@@ -346,3 +346,6 @@ fn lost_web_executor_settles_without_reopening_the_target() {
     assert!(successor.wait().unwrap().success());
     assert!(!s.path(APP).join("browser.lock").exists());
 }
+
+#[path = "completion/automatic.rs"]
+mod automatic;

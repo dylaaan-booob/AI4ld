@@ -66,6 +66,10 @@ pub enum Field {
     Ambiguous,
 }
 
+pub(super) fn eligible(paper: &Paper) -> bool {
+    paper.bibliography.abstract_text.is_none() && Article::current(paper).address.is_some()
+}
+
 impl Article {
     pub fn current(paper: &Paper) -> Self {
         let version = paper.primary_identity.clone();
@@ -624,6 +628,7 @@ impl Library {
         db: &Connection,
         summary: &mut Summary,
         wait: Wait,
+        caller: &tokio_util::sync::CancellationToken,
     ) -> Result<()> {
         let id = summary.paper_id;
         let target = summary.web.as_ref().unwrap().target.clone();
@@ -654,7 +659,7 @@ impl Library {
                     .map_err(|e| self.problem(e))?,
             },
         }
-        summary.state =
+        let state =
             if wait.cancel.is_cancelled() || matches!(web.problem, Some(Failure::Cancelled)) {
                 State::Cancelled
             } else if web.problem.is_some() {
@@ -682,9 +687,23 @@ impl Library {
             } else {
                 State::Failed
             };
-        summary.finished_at_ms = Some(now());
+        summary.finish_web(state, caller.is_cancelled());
         self.save_completion(&tx, summary)?;
         tx.commit().map_err(|e| self.problem(e))
+    }
+}
+
+impl Summary {
+    pub(super) fn finish_web(&mut self, state: State, cancelled: bool) {
+        self.state = if cancelled || state == State::Cancelled {
+            State::Cancelled
+        } else if !self.attempts.is_empty() && self.api_state.as_ref() != Some(&state) {
+            State::Partial
+        } else {
+            state.clone()
+        };
+        self.web_state = Some(state);
+        self.finished_at_ms = Some(now());
     }
 }
 

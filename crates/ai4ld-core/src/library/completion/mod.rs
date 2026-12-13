@@ -1,6 +1,7 @@
 //! Each target is checked against the original Paper at commit time.
 //! The same transaction fixes the next target or the end of the plan.
 //! Any journal preference update follows the commit and precedes settlement.
+mod automatic;
 mod medical;
 mod source;
 #[cfg(test)]
@@ -272,6 +273,12 @@ pub struct Summary {
     pub attempts: Vec<Attempt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<web::Report>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_state: Option<State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_state: Option<State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_web_with: Option<Uuid>,
 }
 
 fn independent_id(paper: &Paper, version: &Identifier, key: &Identifier) -> bool {
@@ -599,12 +606,26 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
 }
 
 impl Summary {
+    fn interrupt(&mut self) {
+        self.state = self.interrupted_state();
+        if self.api_state == Some(State::Running) {
+            self.api_state = Some(self.state.clone());
+        }
+        if self.web_state == Some(State::Running) {
+            self.web_state = Some(State::Failed);
+            if let Some(report) = &mut self.web {
+                report.intervention = None;
+            }
+        }
+    }
+
     fn interrupted_state(&self) -> State {
-        if self
-            .attempts
-            .iter()
-            .any(|a| matches!(a.status, LookupStatus::Matched | LookupStatus::Empty))
-        {
+        if self.attempts.iter().any(|a| {
+            matches!(
+                a.status,
+                LookupStatus::Matched | LookupStatus::Empty | LookupStatus::Partial
+            )
+        }) {
             State::Partial
         } else {
             State::Failed
@@ -612,13 +633,21 @@ impl Summary {
     }
 
     fn settle(&mut self, cancelled: bool) {
-        self.finished_at_ms = Some(now());
+        let state = self.api_outcome(cancelled);
+        self.api_state = Some(state.clone());
+        if !matches!(self.mode, Mode::Automatic { .. }) || state == State::Cancelled {
+            self.state = state;
+            self.finished_at_ms = Some(now());
+        }
+    }
+
+    fn api_outcome(&self, cancelled: bool) -> State {
         let good = self
             .attempts
             .iter()
             .filter(|a| matches!(a.status, LookupStatus::Matched | LookupStatus::Empty))
             .count();
-        self.state = if cancelled
+        if cancelled
             || self
                 .attempts
                 .iter()
@@ -636,7 +665,7 @@ impl Summary {
             State::Failed
         } else {
             State::Partial
-        };
+        }
     }
 
     fn next(&self, p: &Paper, initial: Option<&[Target]>) -> Option<Target> {
@@ -708,7 +737,14 @@ impl Library {
     }
 
     pub fn completion_status(&self, id: Uuid) -> Result<Summary> {
-        self.reconcile_completion(id, None)
+        let mut summary = self.reconcile_completion(id, None)?;
+        if summary.state == State::Running
+            && let Some(owner) = summary.shared_web_with
+        {
+            let db = self.reader()?.ok_or_else(|| self.missing_completion(id))?;
+            summary.web = self.read_completion(&db, owner)?.web;
+        }
+        Ok(summary)
     }
 
     pub(crate) fn reconcile_completion(
@@ -735,7 +771,7 @@ impl Library {
             .map_err(|e| self.problem(e))?;
         let mut latest = self.read_completion(&tx, id)?;
         if latest.state == summary.state {
-            latest.state = latest.interrupted_state();
+            latest.interrupt();
             latest.execution_problem = Some(if recorded {
                 let (delivery, cause) = handoff
                     .unwrap_or_else(|| (Delivery::Unconfirmed, "提交者已失联，未确认接管".into()));
@@ -789,9 +825,16 @@ impl Library {
         after: &Paper,
     ) -> Result<Option<Pending>> {
         let excluded: Vec<_> = before.into_iter().flat_map(plan).map(|(t, _)| t).collect();
-        if !plan(after)
-            .iter()
-            .any(|(t, covered)| !*covered && t.automatic(after) && !t.was_planned(after, &excluded))
+        let new_article = web::eligible(after)
+            && before.is_none_or(|prior| {
+                let old = web::Article::current(prior);
+                let new = web::Article::current(after);
+                old.address.is_none() || old.version != new.version || old.revision != new.revision
+            });
+        if !new_article
+            && !plan(after).iter().any(|(t, covered)| {
+                !*covered && t.automatic(after) && !t.was_planned(after, &excluded)
+            })
         {
             return Ok(None);
         }
@@ -842,6 +885,9 @@ impl Library {
             state: State::Recorded,
             attempts: vec![],
             web: None,
+            api_state: None,
+            web_state: None,
+            shared_web_with: None,
             recorded_at_ms: now(),
             finished_at_ms: None,
         };
@@ -904,6 +950,11 @@ impl Library {
         summary.state = State::Running;
         let initial = matches!(&summary.mode, Mode::Refresh(_))
             .then(|| plan(&paper).into_iter().map(|(t, _)| t).collect::<Vec<_>>());
+        if summary.web.is_none() {
+            summary.api_state = Some(State::Running);
+        } else {
+            summary.web_state = Some(State::Running);
+        }
         let next = summary.next(&paper, None);
         if next.is_none() && summary.web.is_none() {
             summary.settle(false);
@@ -912,17 +963,25 @@ impl Library {
         self.save_completion(&tx, &summary)?;
         tx.commit().map_err(|e| self.problem(e))?;
         accepted();
-        let result = if summary.web.is_some() {
-            self.complete_web(&db, &mut summary, wait).await
-        } else {
-            self.complete_targets(&db, &mut summary, initial.as_deref(), client, wait)
-                .await
-        };
+        let result = async {
+            if summary.web.is_some() {
+                return self
+                    .complete_web(&db, &mut summary, wait.clone(), &wait.cancel)
+                    .await;
+            }
+            self.complete_targets(&db, &mut summary, initial.as_deref(), client, wait.clone())
+                .await?;
+            if summary.state == State::Running {
+                self.automatic_web(&db, &mut summary, wait).await?;
+            }
+            Ok(())
+        }
+        .await;
         if let Err(error) = &result {
             let mut saved = self.read_completion(&db, id)?;
             // The attempt may have rolled back. Only the warning arose outside SQLite.
             saved.preference_warning = summary.preference_warning.take();
-            saved.state = saved.interrupted_state();
+            saved.interrupt();
             saved.execution_problem = Some(ExecutionProblem::local(error));
             saved.finished_at_ms = Some(now());
             self.save_completion(&db, &saved)?;

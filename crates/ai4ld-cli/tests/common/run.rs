@@ -27,6 +27,13 @@ pub fn until(mut condition: impl FnMut() -> bool) {
 
 impl RunSandbox {
     pub fn new() -> Self {
+        let s = Self::with_browser_endpoint();
+        // Also applies to public API samples. Never launch an installed desktop.
+        fs::create_dir_all(s.path("Library/Application Support/AI4ld/browser.lock")).unwrap();
+        s
+    }
+
+    pub fn with_browser_endpoint() -> Self {
         let s = Self(Sandbox::new());
         s.json(".", &["project", "create", "study"]);
         s
