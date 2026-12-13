@@ -288,13 +288,14 @@ def visit(home, server):
         assert ui.app.wait(timeout=10) == 0
 
 
-with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as folder:
-    site.paths = []
-    site.mode = "same"
-    site.release = threading.Event()
-    threading.Thread(target=site.serve_forever, daemon=True).start()
-    try:
-        visit(Path(folder), site)
-    finally:
-        site.shutdown()
-print("PASS", EVIDENCE)
+if __name__ == "__main__":
+    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as folder:
+        site.paths = []
+        site.mode = "same"
+        site.release = threading.Event()
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        try:
+            visit(Path(folder), site)
+        finally:
+            site.shutdown()
+    print("PASS", EVIDENCE)

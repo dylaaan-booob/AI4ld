@@ -112,7 +112,7 @@ function render() {
           unlink: linked.map(m => m.revision) })));
     });
     row.append(summary);
-    if (entry.kind === "direct") row.prepend(choice(service));
+    if (!product?.unavailable_reason) row.prepend(choice(service));
     if (!product?.unavailable_reason) serviceControls(service, summary, row);
     row.append(edit, remove);
     return row;
@@ -220,6 +220,8 @@ type ServiceStatus = {
 const guiCalls = new Map<string, string>();
 
 function prepareError(message?: string) {
+  if (message === "未发起 CARSI 访问（carsi_session_expired）") return "CARSI 资源访问会话已失效，未发起访问";
+  if (message === "未发起 CARSI 访问（institution_credentials_rejected）") return "机构拒绝了登录凭据，未发起访问";
   return message === "carsi_session_expired" ? "CARSI 资源访问会话已失效" : message;
 }
 

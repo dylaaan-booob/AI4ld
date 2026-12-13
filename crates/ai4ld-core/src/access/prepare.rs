@@ -325,8 +325,17 @@ struct State {
     calls: HashMap<Uuid, (Uuid, Attempt)>,
     batches: Vec<batch::Record>,
     queue: std::collections::VecDeque<Uuid>,
+    // The selected institution cannot change while any CARSI work is active.
+    school: School,
     histories: HashMap<Uuid, History>,
     active: HashMap<Uuid, Work>,
+}
+
+#[derive(Default)]
+struct School {
+    active: Vec<Uuid>,
+    opened: bool,
+    stopped: Option<&'static str>,
 }
 
 struct History {
@@ -340,6 +349,8 @@ struct Work {
     task: Option<TaskId>,
     executing: bool,
     calls: Vec<Uuid>,
+    deadlines: Vec<(Uuid, SystemTime)>,
+    skipped: Option<&'static str>,
     stop: CancellationToken,
     committing: bool,
 }
@@ -407,8 +418,37 @@ impl State {
         Ok(())
     }
 
+    fn stop_school(&mut self, reason: &'static str) {
+        let reason = *self.school.stopped.get_or_insert(reason);
+        for id in &self.school.active {
+            let work = self.active.get_mut(id).unwrap();
+            if !work.executing && !work.stop.is_cancelled() {
+                work.skipped = Some(reason);
+                work.stop.cancel();
+            }
+        }
+    }
+
+    fn started(&mut self, id: Uuid) {
+        let work = self.active.get_mut(&id).unwrap();
+        work.executing = true;
+        if !work.stop.is_cancelled() {
+            for call in &work.calls {
+                self.calls.get_mut(call).unwrap().1.result = Outcome::Preparing;
+            }
+        }
+    }
+
     fn settle(&mut self, id: Uuid, result: std::result::Result<Target, Failure>) {
         self.queue.retain(|s| *s != id);
+        if self.school.active.contains(&id) {
+            self.school.active.retain(|s| *s != id);
+            if self.school.active.is_empty() {
+                self.school = School::default();
+            } else if result.is_ok() && !self.ending {
+                self.school.opened = true;
+            }
+        }
         let work = self.active.remove(&id).unwrap();
         let result = if self.ending {
             Err("浏览器会话已结束".into())
@@ -427,6 +467,9 @@ impl State {
                     target_page_id: *target,
                 },
                 Err(_) if matches!(item.result, Outcome::TimingOut) => Outcome::TimedOut,
+                Err(_) if let Some(reason) = work.skipped => Outcome::Failed {
+                    error: format!("未发起 CARSI 访问（{reason}）"),
+                },
                 Err(_) if work.stop.is_cancelled() => Outcome::Cancelled,
                 Err(Failure::Known(reason)) => Outcome::Failed {
                     error: reason.clone(),
@@ -445,6 +488,74 @@ impl State {
 }
 
 impl Session {
+    /// On the CEF UI thread, after checking page ownership and site cooldown.
+    /// No await between the last applicability check and native dispatch.
+    pub fn dispatch_carsi(
+        &self,
+        task: TaskId,
+        deadline: SystemTime,
+        send: impl FnOnce() -> bool,
+    ) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let Some(&id) = state
+            .school
+            .active
+            .iter()
+            .find(|id| state.active[id].task == Some(task))
+        else {
+            return false;
+        };
+        if !matches!(service(id), Ok(s) if s.revision == state.histories[&id].revision) {
+            return false;
+        }
+        let now = SystemTime::now();
+        for (call, until) in state.active[&id].deadlines.clone() {
+            if now >= until {
+                let _ = state.cancel(call, true);
+            }
+        }
+        let work = &state.active[&id];
+        if now >= deadline || state.ending || work.executing || work.stop.is_cancelled() || !send()
+        {
+            return false;
+        }
+        #[cfg(feature = "test-support")]
+        println!(
+            "carsi-entry {id} {}",
+            now.duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        state.started(id);
+        true
+    }
+
+    async fn wait_for_school(&self, id: Uuid) {
+        let parallel = loop {
+            {
+                let state = self.0.lock().unwrap();
+                // Before Opened even a dispatched predecessor holds the turn
+                // until native settlement. Afterwards only unsent entries wait.
+                if state
+                    .school
+                    .active
+                    .iter()
+                    .find(|s| !state.school.opened || !state.active[s].executing)
+                    == Some(&id)
+                {
+                    break state.school.opened;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        };
+        if parallel {
+            let delay = Duration::from_secs_f64(fastrand::f64());
+            #[cfg(feature = "test-support")]
+            println!("carsi-delay {id} {}", delay.as_nanos());
+            tokio::time::sleep(delay).await;
+        }
+    }
+
     /// The host holds its page ownership lock until the invalidated pages
     /// are marked closing. Configuration publication can still fail safely.
     pub fn change(
@@ -563,6 +674,9 @@ impl Session {
         let start = !state.active.contains_key(&id);
         let work = state.active.entry(id).or_default();
         work.calls.push(call);
+        if let Some(deadline) = deadline {
+            work.deadlines.push((call, deadline));
+        }
         let stop = work.stop.clone();
         let phase = if work.executing {
             Outcome::Preparing
@@ -601,6 +715,12 @@ impl Session {
         history.latest = call;
         if start {
             state.queue.push_back(id);
+            if matches!(current.entry, Entry::Carsi { .. }) {
+                state.school.active.push(id);
+                if let Some(reason) = state.school.stopped {
+                    state.stop_school(reason);
+                }
+            }
             let session = self.clone();
             tokio::spawn(async move {
                 let done = stop.clone();
@@ -718,7 +838,8 @@ async fn prepare(
     session: &Session,
     stop: CancellationToken,
 ) -> std::result::Result<Target, Failure> {
-    // Serialize admission through dispatch, not navigation or verification.
+    // Reserve the available slots in selection order. A CARSI service
+    // waiting for school login must not block an admitted Direct service.
     loop {
         if stop.is_cancelled() {
             return Err("准备已取消".into());
@@ -772,25 +893,26 @@ async fn prepare(
             .prepare_page(task, previous)
             .await
             .map_err(|e| e.to_string())?;
-        if !matches!(self::service(service.id),Ok(s) if s==*service) {
-            return Err("服务配置已变更".into());
-        }
-        let op = client
-            .start_page_action(page, action)
-            .await
-            .map_err(|_| "无法访问入口")?;
-        {
+        let op = if route.is_some() {
+            session.0.lock().unwrap().queue.pop_front();
+            session.wait_for_school(service.id).await;
+            client
+                .start_carsi_entry(page, action, deadline)
+                .await
+                .map_err(|_| "无法访问入口")?
+        } else {
+            if !matches!(self::service(service.id),Ok(s) if s==*service) {
+                return Err("服务配置已变更".into());
+            }
+            let op = client
+                .start_page_action(page, action)
+                .await
+                .map_err(|_| "无法访问入口")?;
             let mut state = session.0.lock().unwrap();
             state.queue.pop_front();
-            let State { calls, active, .. } = &mut *state;
-            let work = active.get_mut(&service.id).unwrap();
-            work.executing = true;
-            if !stop.is_cancelled() {
-                for call in &work.calls {
-                    calls.get_mut(call).unwrap().1.result = Outcome::Preparing;
-                }
-            }
-        }
+            state.started(service.id);
+            op
+        };
         let result = client
             .wait_managed_page_action(op)
             .await
@@ -816,6 +938,19 @@ async fn prepare(
         },
         result=visit=>result,
     };
+    // Stop pending dispatches at detection, before waiting for native closure.
+    if matches!(service.entry, Entry::Carsi { .. })
+        && let Err(reason) = &result
+    {
+        let reason = match reason.as_str() {
+            "carsi_session_expired" => Some("carsi_session_expired"),
+            "institution_credentials_rejected" => Some("institution_credentials_rejected"),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            session.0.lock().unwrap().stop_school(reason);
+        }
+    }
     // Once retention is dispatched its receipt must be collected. Never
     // discard an in-flight replacement on a timeout or cancellation.
     let result = async {

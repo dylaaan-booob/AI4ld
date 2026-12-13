@@ -66,7 +66,7 @@ pub enum TaskStatus {
     Cancelled,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum TaskAction {
     Navigate(String),
     /// Trigger one native popup with a transient user gesture. The script
@@ -170,6 +170,7 @@ pub enum TaskCommand {
     Pages(TaskId),
     Close(TaskPage),
     Start(TaskPage, TaskAction),
+    StartCarsi(TaskPage, TaskAction, std::time::SystemTime),
     Poll(PageOperation),
     Begin,
     NewPage(TaskId),
@@ -193,6 +194,7 @@ pub enum TaskReply {
     Pages(Vec<TaskPageState>),
     Closing,
     Accepted(PageOperation),
+    CoolingUntil(std::time::SystemTime),
     Result(Option<PageResult>),
     Started(TaskId),
     Created(TaskPage),
@@ -314,6 +316,33 @@ impl BrowserClient {
         match self.task(TaskCommand::Close(page)).await? {
             TaskReply::Closing => Ok(()),
             _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn start_carsi_entry(
+        &self,
+        page: TaskPage,
+        action: TaskAction,
+        deadline: std::time::SystemTime,
+    ) -> io::Result<PageOperation> {
+        loop {
+            match self
+                .task(TaskCommand::StartCarsi(page, action.clone(), deadline))
+                .await?
+            {
+                TaskReply::Accepted(operation) => return Ok(operation),
+                // The host has not started a navigation. Keep the same turn
+                // until dispatch, even when a later response extends cooldown.
+                TaskReply::CoolingUntil(until) => {
+                    tokio::time::sleep(
+                        until
+                            .duration_since(std::time::SystemTime::now())
+                            .unwrap_or_default(),
+                    )
+                    .await;
+                }
+                _ => return Err(unexpected()),
+            }
         }
     }
 

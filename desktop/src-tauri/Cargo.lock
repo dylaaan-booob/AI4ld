@@ -24,6 +24,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "caseless",
+ "fastrand",
  "form_urlencoded",
  "httpdate",
  "libc",

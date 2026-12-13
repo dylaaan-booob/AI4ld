@@ -10,7 +10,7 @@ use uuid::Uuid;
 pub enum Access {
     /// 查看本机共享的机构和访问服务配置及其版本
     Show,
-    /// 重新准备一个 CARSI 或 Direct 服务，也可按顺序批量准备 Direct 服务，保留成功页
+    /// 按顺序重新准备一个或多个服务，可混选 CARSI 和 Direct，保留成功页
     Prepare {
         #[arg(required=true, num_args=1..)]
         id: Vec<Uuid>,

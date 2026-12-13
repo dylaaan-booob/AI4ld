@@ -194,9 +194,6 @@ impl Session {
                             .iter()
                             .find(|s| s.id == id && s.revision == revision)
                             .ok_or_else(conflict)?;
-                        if !matches!(s.entry, Entry::Direct { .. }) {
-                            return Err(error(ErrorKind::Config, "当前仅支持准备 Direct 服务"));
-                        }
                         state.check_work(id)?;
                         selection.push(s.clone());
                     }

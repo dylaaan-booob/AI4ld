@@ -44,7 +44,7 @@ Usage: ai4ld access [OPTIONS] <COMMAND>
 
 Commands:
   show          查看本机共享的机构和访问服务配置及其版本
-  prepare       重新准备一个 CARSI 或 Direct 服务，也可按顺序批量准备 Direct 服务，保留成功页
+  prepare       按顺序重新准备一个或多个服务，可混选 CARSI 和 Direct，保留成功页
   retry         释放页面后按原顺序重试已结算批次中未打开的服务
   progress      按准备标识或批次标识读取进度或结局，不会启动新宿主
   wait          等待指定准备或批次结算，Ctrl-C 只停止本次等待
@@ -95,7 +95,7 @@ Options:
 ## `ai4ld access prepare`
 
 ```text
-重新准备一个 CARSI 或 Direct 服务，也可按顺序批量准备 Direct 服务，保留成功页
+按顺序重新准备一个或多个服务，可混选 CARSI 和 Direct，保留成功页
 
 Usage: ai4ld access prepare [OPTIONS] <ID>...
 

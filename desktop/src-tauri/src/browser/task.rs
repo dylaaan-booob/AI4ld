@@ -197,6 +197,15 @@ impl BrowserSession {
         if !session.ready() {
             return Err("浏览器尚未就绪或正在退出".into());
         }
+        let entry = match &command {
+            TaskCommand::StartCarsi(page, _, deadline) => {
+                if session.tasks.status(page.task)? != TaskStatus::Active {
+                    return Err("准备任务已结束".into());
+                }
+                Some(*deadline)
+            }
+            _ => None,
+        };
         match command {
             TaskCommand::RequestIntervention(page, document, step, reason) => {
                 let (_, control) = session.held(page)?;
@@ -586,7 +595,7 @@ impl BrowserSession {
                 host.close_browser(1);
                 Ok(TaskReply::Closing)
             }
-            TaskCommand::Start(page, action) => {
+            TaskCommand::Start(page, action) | TaskCommand::StartCarsi(page, action, _) => {
                 if session.has_intervention(page) && !matches!(action, TaskAction::Evaluate { .. })
                 {
                     return Err("正在等待人工介入".into());
@@ -597,17 +606,23 @@ impl BrowserSession {
                     return Err("弹窗容量不足，请先关闭不再使用的页面".into());
                 }
                 let cooldown = match &action {
-                    TaskAction::Navigate(address) => {
+                    TaskAction::Navigate(address) if entry.is_none() => {
                         if session.tasks.cooldown(address).is_some() {
                             return Err("站点冷却中，未发起导航".into());
                         }
                         None
                     }
-                    TaskAction::RepeatableNavigation { address, .. } => {
+                    TaskAction::Navigate(address)
+                    | TaskAction::RepeatableNavigation { address, .. } => {
                         session.tasks.cooldown(address)
                     }
                     _ => None,
                 };
+                if entry.is_some()
+                    && let Some(until) = cooldown
+                {
+                    return Ok(TaskReply::CoolingUntil(until));
+                }
                 let (browser, control) = session.held(page)?;
                 let host = browser.host().ok_or("页面不可用")?;
                 let (sequence, message) = control.start(action)?;
@@ -635,7 +650,14 @@ impl BrowserSession {
                     return Ok(TaskReply::Accepted(operation));
                 }
                 drop(session);
-                if host.send_dev_tools_message(Some(&message)) == 0 {
+                let send = || host.send_dev_tools_message(Some(&message)) != 0;
+                let sent = match entry {
+                    Some(deadline) => app
+                        .state::<ai4ld_core::access::prepare::Session>()
+                        .dispatch_carsi(page.task, deadline, send),
+                    None => send(),
+                };
+                if !sent {
                     state.lock().unwrap().held(page)?.1.result =
                         Some(Err("浏览器拒绝页面操作".into()));
                     return Err("浏览器拒绝页面操作".into());
