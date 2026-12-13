@@ -613,7 +613,7 @@ pub mod rxiv;
 mod tests;
 pub mod wos;
 
-fn stable_url(raw: &str) -> Option<reqwest::Url> {
+pub(crate) fn stable_url(raw: &str) -> Option<reqwest::Url> {
     let url = reqwest::Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
@@ -622,8 +622,27 @@ fn stable_url(raw: &str) -> Option<reqwest::Url> {
     {
         return None;
     }
+    let path = percent_encoding::percent_decode_str(url.path())
+        .decode_utf8()
+        .ok()?
+        .to_ascii_lowercase();
+    if path.contains(";jsessionid=") || path.contains(";sessionid=") {
+        return None;
+    }
     for (key, _) in url.query_pairs() {
-        let key = key.to_ascii_lowercase();
+        let key: String = key
+            .to_ascii_lowercase()
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        if matches!(
+            key.as_str(),
+            "sig" | "expiry" | "jwt" | "hmac" | "policy" | "md5" | "sid" | "ticket"
+        ) || key.starts_with("xamz")
+            || key.starts_with("xgoog")
+        {
+            return None;
+        }
         if [
             "token",
             "key",

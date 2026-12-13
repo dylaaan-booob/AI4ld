@@ -63,6 +63,17 @@ async fn exact_key_and_url_reach_one_doi_free_publisher_record() {
         "Testing & estimation"
     );
     let links = &bib.discovery[0].value.locations;
+    let pdf = bib.discovery[0].pdf_discovery().unwrap();
+    assert_eq!(pdf.target, paper.primary_identity);
+    assert_eq!(pdf.source.provider, "pmlr");
+    assert_eq!(pdf.source.record_id, KEY);
+    assert!(pdf.source.observed_at > 0);
+    assert_eq!(pdf.locations, *links);
+    assert_eq!(
+        pdf.locations[1].version.as_deref(),
+        Some("publishedVersion")
+    );
+    assert_eq!(pdf.coverage, crate::library::PdfCoverage::Found);
     assert_eq!(links[0].url, URL);
     assert_eq!(links[1].kind, LinkKind::Pdf);
     assert!(

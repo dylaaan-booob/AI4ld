@@ -247,21 +247,13 @@ fn article(html: &Html, key: &str, observed_at: u64) -> Option<Evidence> {
         doi = Some(value);
     }
     let target = Identifier::Pmlr(key.to_owned());
-    let slug = key.splitn(3, '-').nth(2)?;
-    let pdf = format!("proceedings.mlr.press/v{volume}/{slug}/{slug}.pdf");
-    let repository = format!(
-        "https://raw.githubusercontent.com/mlresearch/v{volume}/main/assets/{slug}/{slug}.pdf"
-    );
     for (field, kind) in [
         ("citation_abstract_html_url", LinkKind::Landing),
         ("citation_pdf_url", LinkKind::Pdf),
     ] {
         if let Some(url) = one(field) {
-            if kind == LinkKind::Pdf
-                && url != repository
-                && url != format!("https://{pdf}")
-                && url != format!("http://{pdf}")
-            {
+            if kind == LinkKind::Pdf && !pdf_matches(key, url) {
+                discovery.gaps.push(field.into());
                 continue;
             }
 
@@ -504,4 +496,16 @@ fn proceedings(
         entries: &entries,
     }
     .confirm(article, draft)
+}
+
+pub(crate) fn pdf_matches(key: &str, url: &str) -> bool {
+    let Some(volume) = library::pmlr::volume(key) else {
+        return false;
+    };
+    let slug = key.splitn(3, '-').nth(2).unwrap();
+    let pdf = format!("proceedings.mlr.press/v{volume}/{slug}/{slug}.pdf");
+    url == format!(
+        "https://raw.githubusercontent.com/mlresearch/v{volume}/main/assets/{slug}/{slug}.pdf"
+    ) || url == format!("https://{pdf}")
+        || url == format!("http://{pdf}")
 }

@@ -261,3 +261,88 @@ fn refresh_selects_provider_and_purpose_on_the_same_doi() {
         "invalid_query",
     );
 }
+
+#[test]
+fn explicit_web_completion_keeps_its_target_and_reports_unavailable_host() {
+    let s = RunSandbox::new();
+    let paper = seed(&s);
+    // An unusable local endpoint also prevents launching any installed bundle.
+    fs::create_dir_all(s.path(APP).join("browser.lock")).unwrap();
+    let receipt = s.json(".", &["library", "web-complete", &paper]);
+    let id = receipt["completion_id"].as_str().unwrap();
+    let result = s.json("Research/study/main", &["completion", "wait", id]);
+    assert_eq!(result["delivery"], "accepted");
+    assert_eq!(result["state"], "failed");
+    assert_eq!(result["mode"], "web");
+    assert_eq!(result["web"]["target"]["version"]["doi"], DOI);
+    assert_eq!(result["web"]["problem"], "host_unavailable");
+    for action in ["present", "review"] {
+        s.failure(".", &["completion", action, id, id, id], "access_conflict");
+    }
+    assert_eq!(result["attempts"], json!([]));
+    assert_eq!(s.json(".", &["completion", "status", id]), result);
+    assert_eq!(
+        s.json(".", &["completion", "history", &paper]),
+        json!([result])
+    );
+}
+
+#[test]
+fn web_completion_pins_the_native_revision_even_with_an_abstract() {
+    use ai4ld_core::library::{Metadata, NativePreprint};
+    let s = RunSandbox::new();
+    let lib = Library::in_app_dir(&s.path(APP));
+    let Admission::Created(paper) = lib
+        .admit(Publication {
+            title: Some("Version two"),
+            preprint: Some(NativePreprint::Arxiv("2401.12345v2")),
+            metadata: Metadata {
+                abstract_text: Some("Already known"),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    fs::create_dir_all(s.path(APP).join("browser.lock")).unwrap();
+    let report = s.json(
+        ".",
+        &[
+            "library",
+            "web-complete",
+            &paper.paper_id.to_string(),
+            "--wait",
+        ],
+    );
+    assert_eq!(
+        report["web"]["target"]["address"],
+        "https://arxiv.org/abs/2401.12345v2"
+    );
+    assert_eq!(report["web"]["target"]["revision"]["version"], "v2");
+    assert_eq!(report["web"]["problem"], "host_unavailable");
+}
+
+#[test]
+fn lost_web_executor_settles_without_reopening_the_target() {
+    let s = RunSandbox::new();
+    let paper = seed(&s);
+    let lock = fs::File::create(s.path(APP).join("browser-start.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut executor = service(&s);
+    let receipt = s.json(".", &["library", "web-complete", &paper]);
+    assert_eq!(receipt["state"], "running");
+    let id = receipt["completion_id"].as_str().unwrap();
+    executor.kill().unwrap();
+    executor.wait().unwrap();
+    let mut successor = service(&s);
+    let status = s.json(".", &["completion", "wait", id]);
+    assert_eq!(status["state"], "failed");
+    assert_eq!(status["execution_problem"], "executor_lost");
+    // Actual finish time is unknown after loss of the executing process.
+    assert!(status["finished_at_ms"].is_null());
+    assert_eq!(s.json(".", &["completion", "status", id]), status);
+    assert!(successor.wait().unwrap().success());
+    assert!(!s.path(APP).join("browser.lock").exists());
+}

@@ -31,6 +31,7 @@ scripts/review-desktop HEAD --all
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
 | wos | 正式 Keyword 调用、服务页独占、旧提示、零命中、原生下载、选入和取消 | 仅后台 |
+| web | 正式 CLI 查证文章、隐藏验证、服务恢复、共享与取消 | 原页验证、弹窗与自动复核 |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
 | prepare | Direct 跨站跳转、页面关联、等待介入、同址复核、取消和保留旧页 | 首次打开、回到原页、关闭再开、原页与弹窗介入 |
 | authentication | 合成厦大登录、拒绝、人工接手、Shibboleth、凭据变更和存储失败 | 仅截取未输入账号密码的桌面设置 |
@@ -79,6 +80,22 @@ scripts/review-desktop HEAD --all
 第一轮冷构建与其他 Rust 实验重叠，第二轮启动时 1 分钟平均负载为 6.85，冷构建结束时为 18.34。桌面宿主配置保持不变，编译耗时也从 106 秒降至 58.57 秒。各条件仅测一次，不能把耗时变化归因于行表。第一轮另给 `fixture::drive` 加一行日志并恢复原 mtime，26.33 秒后样本通过，日志同时出现宿主和驱动标记。
 
 保留驱动改动时，`scripts/review-desktop 8ff50c9 --case task` 从独立归档冷构建并运行，用时 271.56 秒，日志没有工作树标记。持有桌面锁时，`--lock-timeout 1` 在制品安装后超时退出，未运行样本。另一次在安装后释放锁，等待中的后台样本通过。
+
+## 网页补全
+
+元数据字段与文章身份核实参考 Allfold 固定提交的 [document-preload.cjs](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/preload/document-preload.cjs)。本模块在 CEF 实际文档中读取 citation 元标签、可见摘要和有明确事件标签的日期，按原生文章入口或自身 DOI 核实。环回样本不代表所有出版平台都具备这些字段。
+
+`scripts/review-desktop --worktree --case web` 使用正式 CLI、隔离宿主和两条期刊号码。仅在 desktop-test 包中，将指定的合成 DOI 导航至环回站点。按服务器收到的文章与入口路径检查首次访问、隐藏介入后同址换文档、无默认服务、普通 403、按需恢复、反复登录受阻、可选登录、多个候选和共享 Prepare 时只取消文章需求。对照实际关闭的页面、服务页、摘要、日期精度、部分无效日期和错误 DOI。集中前台验收时加 `--foreground`，查看 `web-intervention.png` 和 `web-popup.png`，核对原页按钮、弹窗和同一补全的最终状态。
+
+`scripts/test-offline -p ai4ld-cli --test completion web_` 核对显式提交、已有摘要的原生修订、无宿主、过期介入及执行器失联。`scripts/test-offline -p ai4ld-core --test browser web_completion::` 用受控桌面响应在文章访问期间修改文献，检查日期写入、并发摘要和笔记、晋升、换版及删除重收录。
+
+### PDF 发现证据
+
+对照 Allfold 固定提交的 [PDF 发现事实](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/src/allfold/pdf_facts.py)、[文章元数据样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_document_metadata.py) 和 [PDF 线索样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/pdf-clues.fixture.cjs)，在 Rust 和 CEF 中分别核实以下行为。
+
+- `scripts/test-offline -p ai4ld-core --lib -- arxiv_location_and_journal_record_have_distinct_histories_and_pdf_targets pdf_facts_filter_signed_links_versions_supplements_and_foreign_dois exact_key_and_url_reach_one_doi_free_publisher_record` 在 OpenAlex、Crossref 与 PMLR 结果上用 `Fact<Discovery>::pdf_discovery` 核对具体目标、链接版本、字段和位置。API 保留原始位置证据，复用时按归属过滤。`source.provider` 和 `source.record_id` 定位待刷新记录，OpenAlex 仍需按选中位置核对 DOI。缺少可确认目标时不提供可复用事实。
+- 受控 `web_completion::` 样本中，`pdf_discovery_is_bound_to_the_native_revision` 对照同一预印本的不同修订和另一篇预印本。`platform_identity_and_refresh_survive_without_signed_or_other_article_links` 检查同平台不同 PII 及签名入口。`failed_article_fields_leave_other_facts_intact` 逐项令摘要、日期、PDF 采集失败，复查留下的两类结果。
+- 上述 `web` 环回样本用一次文章请求取得摘要、日期和 PDF 线索。通过另一 CLI 进程回读稳定地址和限制，核对临时签名、一次性表单及补充材料没有进入事实。`article_pdf_only` 在调用方持有的实际 Document 上单独运行 `Article::collect_pdf`，复核身份、结果与书目未变，检查服务端未收到 PDF 请求或表单提交。样本没有追踪 Reader、访问真实出版平台或下载正文。
 
 ## Web of Science 原生检索
 

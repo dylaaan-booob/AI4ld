@@ -797,6 +797,7 @@ Options:
 Usage: ai4ld library [OPTIONS] <COMMAND>
 
 Commands:
+  web-complete    访问当前出版记录的文章页查证摘要、出版时间线和 PDF 线索，已有摘要也可执行。默认接管后返回
   complete        查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
   refresh         强制刷新全部或指定目标，包括已有可靠覆盖的目标
   sources         按当前书目的出版来源统计文献，未决文献单列为 unresolved。将 source 值传给 library list --source 可列出对应文献
@@ -812,6 +813,30 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld library web-complete`
+
+```text
+访问当前出版记录的文章页查证摘要、出版时间线和 PDF 线索，已有摘要也可执行。默认接管后返回
+
+Usage: ai4ld library web-complete [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --wait
+          等到临时页关闭与补全结算，中断等待不取消任务
 
   -h, --help
           Print help
@@ -2359,11 +2384,67 @@ Options:
 Usage: ai4ld completion [OPTIONS] <COMMAND>
 
 Commands:
+  present  研究者选择处理后，呈现这次网页补全的原页或验证弹窗
+  review   请网页补全重新核实当前页面，验证未通过时继续等待
   cancel   请求取消独立补全，最终结局通过 wait 或 status 查询
   history  按提交顺序读取指定 UUID 的补全记录
   status   读取补全交付状态、目标进度与执行结局
   wait     等待补全结算，中断等待不取消执行
   help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion present`
+
+```text
+研究者选择处理后，呈现这次网页补全的原页或验证弹窗
+
+Usage: ai4ld completion present [OPTIONS] <COMPLETION_ID> <REQUEST_ID> <REVISION>
+
+Arguments:
+  <COMPLETION_ID>
+
+
+  <REQUEST_ID>
+
+
+  <REVISION>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld completion review`
+
+```text
+请网页补全重新核实当前页面，验证未通过时继续等待
+
+Usage: ai4ld completion review [OPTIONS] <COMPLETION_ID> <REQUEST_ID> <REVISION>
+
+Arguments:
+  <COMPLETION_ID>
+
+
+  <REQUEST_ID>
+
+
+  <REVISION>
+
 
 Options:
   -C, --directory <DIR>

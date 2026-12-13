@@ -748,7 +748,7 @@ pub async fn complete(
     let pending = Library::local()?.record_completion(paper, mode)?;
     let summary = deliver_completion(pending).await?;
     if wait {
-        await_completion(summary.completion_id).await
+        await_completion(summary.completion_id, |_| {}).await
     } else {
         Ok(completion_report(summary))
     }
@@ -815,14 +815,28 @@ fn completion_error(id: Uuid, kind: ErrorKind, message: &str) -> Error {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn wait_completion(id: Uuid) -> Result<Report<completion::Summary>> {
-    await_completion(id).await
+    await_completion(id, |_| {}).await
 }
 
-async fn await_completion(id: Uuid) -> Result<Report<completion::Summary>> {
+#[tokio::main(flavor = "current_thread")]
+pub async fn wait_completion_with_progress(
+    id: Uuid,
+    progress: impl FnMut(&completion::Summary),
+) -> Result<Report<completion::Summary>> {
+    await_completion(id, progress).await
+}
+
+async fn await_completion(
+    id: Uuid,
+    mut progress: impl FnMut(&completion::Summary),
+) -> Result<Report<completion::Summary>> {
     let lib = Library::local()?;
     wait_until_settled(
         || {
             let status = lib.completion_status(id)?;
+            if status.state == SearchState::Running {
+                progress(&status);
+            }
             Ok((status.state.clone(), status))
         },
         completion_error(
