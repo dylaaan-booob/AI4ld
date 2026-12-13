@@ -140,7 +140,7 @@ pub fn drive(app: &AppHandle) {
                     selected: document.querySelector('.selected .title')?.textContent,
                 }})"#.into(),
                 "access" | "choose-school" | "save-school" | "new-service" | "save-service" |
-                "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>
+                "open-service" | "prepare-service" | "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>
                     format!("document.querySelector('#{step},.{step}')?.click()"),
                 "find-school" | "find-product" => {
                     let (id, query) = if step == "find-school" { ("school-search", "Xiamen University") } else { ("product-search", "VIP-CSTJ") };
@@ -207,3 +207,10 @@ mod popup {
     }
 }
 pub use popup::hold_chooser;
+
+pub fn loopback_entry(mut url: tauri::Url) -> tauri::Url {
+    if url.host_str() == Some("entry.test") && url.scheme() == "http" && url.port().is_some() {
+        url.set_host(Some("127.0.0.1")).unwrap();
+    }
+    url
+}

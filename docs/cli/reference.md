@@ -44,6 +44,9 @@ Usage: ai4ld access [OPTIONS] <COMMAND>
 
 Commands:
   show          查看本机共享的机构和访问服务配置及其版本
+  prepare       重新访问 Direct 入口并同步等待验证结果，后台保留成功页
+  open          呈现现有 Direct 服务页，无保留页时先准备。任务占用期间仅可查看
+  status        查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
   institution   选择机构或清除选择，换校时清除原校专用参数并保留服务
   add           添加独立访问服务，返回最新配置
   update        替换指定服务的完整入口，保留服务 UUID
@@ -68,6 +71,69 @@ Options:
 查看本机共享的机构和访问服务配置及其版本
 
 Usage: ai4ld access show [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access prepare`
+
+```text
+重新访问 Direct 入口并同步等待验证结果，后台保留成功页
+
+Usage: ai4ld access prepare [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access open`
+
+```text
+呈现现有 Direct 服务页，无保留页时先准备。任务占用期间仅可查看
+
+Usage: ai4ld access open [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access status`
+
+```text
+查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
+
+Usage: ai4ld access status [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+
 
 Options:
   -C, --directory <DIR>

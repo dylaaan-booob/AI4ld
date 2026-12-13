@@ -50,6 +50,7 @@ fn start() -> std::io::Result<()> {
         .command_line_arg("disable-background-networking", None::<String>);
     tauri::Builder::default()
         .runtime(runtime)
+        .manage(ai4ld_core::access::prepare::Session::default())
         .setup(move |app| {
             BrowserSession::initialize(app.handle(), &profile)?;
             let builder =
@@ -88,6 +89,7 @@ fn start() -> std::io::Result<()> {
             page,
             access::access_catalog,
             access::access_settings,
+            access::access_service,
             browser::sync_pages,
             browser::resize_page,
             browser::session::end_session,

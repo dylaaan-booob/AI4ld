@@ -9,15 +9,10 @@ use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use std::{path::Path, sync::Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
-#[derive(serde::Serialize)]
 struct Page {
-    #[serde(skip)]
     browser: Browser,
-    #[serde(rename = "occupied", serialize_with = "occupied")]
     owner: Option<TaskId>,
-    #[serde(skip)]
     service: Option<ServicePage>,
-    #[serde(skip)]
     control: Option<task::Control>,
     id: i32,
     address: String,
@@ -28,11 +23,26 @@ struct Page {
     closing: bool,
 }
 
-fn occupied<S: serde::Serializer>(
-    owner: &Option<TaskId>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_bool(owner.is_some())
+impl Page {
+    fn view(&self) -> serde_json::Value {
+        let managed = self.control.is_some() || self.owner.is_some();
+        let address = if managed {
+            ai4ld_core::access::display_address(&self.address)
+        } else {
+            self.address.clone()
+        };
+        // Chromium may use the destination itself as a provisional title.
+        let title =
+            if managed && (self.title.contains("://") || self.title.contains(['?', '#', '='])) {
+                ""
+            } else {
+                &self.title
+            };
+        serde_json::json!({
+            "id":self.id, "address":address, "title":title, "occupied":self.owner.is_some(),
+            "error":self.error, "back":self.back, "forward":self.forward, "closing":self.closing
+        })
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -300,7 +310,7 @@ fn layout(session: std::sync::MutexGuard<'_, BrowserSession>) {
 fn publish(app: &AppHandle) {
     let state = app.state::<Mutex<BrowserSession>>();
     let session = state.lock().unwrap();
-    let detail = serde_json::json!({"pages": session.pages, "selected": session.selected,
+    let detail = serde_json::json!({"pages": session.pages.iter().map(Page::view).collect::<Vec<_>>(), "selected": session.selected,
         "requests": session.interventions, "ending": session.ending,
         "manual": session.selected.is_some_and(|id| session.manual_request(id).is_some())
     });

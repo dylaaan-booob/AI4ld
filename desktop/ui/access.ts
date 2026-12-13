@@ -60,6 +60,10 @@ function toggle() {
     void load();
   }
 }
+window.addEventListener("service-presented", () => {
+  panel.hidden = true;
+  button("access").setAttribute("aria-expanded", "false");
+});
 button("access").onclick = toggle;
 button("close-access").onclick = toggle;
 button("refresh-access").onclick = () => load();
@@ -96,7 +100,9 @@ function render() {
       row.replaceChildren(summary, action("cancel-access", "取消", render),
         action("delete-service danger", "确认移除", () => load({ action: "remove", id, revision })));
     });
-    row.append(summary, edit, remove);
+    row.append(summary);
+    if (entry.kind === "direct") serviceControls(service, summary, row);
+    row.append(edit, remove);
     return row;
   }));
   show(overview);
@@ -179,3 +185,53 @@ button("save-service").onclick = () => {
   const change = editing ? { action: "update", id: editing.id, revision: editing.revision } : { action: "add" };
   void load({ ...change, entry, institution_revision: settings.institution_revision });
 };
+
+type ServiceStatus = {
+  latest: { outcome: "Preparing" | "Opened" | "Failed", error?: string } | null,
+  prepared: boolean,
+  page: { original_document: boolean, occupied: boolean, closing: boolean, error?: string } | null
+};
+
+function serviceControls(service: Service, summary: HTMLElement, row: HTMLElement) {
+  const state = document.createElement("div");
+  state.setAttribute("role", "status");
+  summary.append(state);
+  const prepare = action("prepare-service", "准备", () => run("prepare"));
+  const open = action("open-service primary", "打开", () => run("open"));
+  row.append(open, prepare);
+  let running = false;
+  async function run(action: "open" | "prepare" | "status") {
+    if (running) return;
+    running = true;
+    open.disabled = prepare.disabled = true;
+    if (action !== "status") {
+      state.textContent = "正在准备…";
+    }
+    try {
+      const request = { id: service.id, revision: service.revision, action };
+      const { latest, prepared, page } = await invoke<ServiceStatus>("access_service", { request });
+      const parts: string[] = [];
+      if (latest?.outcome === "Preparing") parts.push("正在准备…");
+      if (latest?.outcome === "Failed") parts.push("最近准备失败 · " + latest.error);
+      if (latest?.outcome === "Opened") parts.push("目标已打开");
+      parts.push(prepared ? "本会话已准备" : "尚未准备");
+      if (page) {
+        parts.push(page.closing ? "正在关闭" : page.original_document ? "保留原文档" : "文档已变化");
+        if (page.occupied) parts.push("占用中，仅可查看");
+        if (page.error) parts.push(page.error);
+      } else if (prepared) parts.push("服务页已关闭");
+      state.textContent = parts.join(" · ");
+      prepare.disabled = !!page?.occupied || !!page?.closing || latest?.outcome === "Preparing";
+      if (latest?.outcome === "Preparing") {
+        setTimeout(() => { if (row.isConnected && !panel.hidden) void run("status"); }, 500);
+      }
+    } catch (reason) {
+      state.textContent = String(reason);
+      prepare.disabled = false;
+    } finally {
+      open.disabled = false;
+      running = false;
+    }
+  }
+  void run("status");
+}

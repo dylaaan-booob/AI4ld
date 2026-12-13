@@ -18,6 +18,7 @@ from pathlib import Path
 # Exact libtest invocations per Python scenario, including separate callers.
 BACKGROUND = {
     "access": [],
+    "prepare": ["use_prepared_service"],
     "host": ["desktop_caller"] * 8,
     "get": ["native_get"],
     "task": ["immediate_task_navigation", "task_interrupt", "task_interrupt"],
@@ -28,6 +29,7 @@ BACKGROUND = {
 }
 FOREGROUND = {
     "access": [],
+    "prepare": ["use_prepared_service"],
     "host": ["desktop_caller"] * 2,
     "get": ["native_get"],
     "task": ["task_caller"],
