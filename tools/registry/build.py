@@ -1,4 +1,4 @@
-"""Build the OpenAlex Sources SQLite artifact. Requires only Python 3.12's standard library."""
+"""Build the OpenAlex Sources SQLite artifact. Uses only Python 3.9+ standard library modules."""
 import argparse
 from contextlib import closing
 from datetime import date
@@ -18,8 +18,11 @@ ROOT = Path(__file__).resolve().parent
 
 
 def fingerprint(path):
+    digest = hashlib.sha256()
     with path.open("rb") as stream:
-        return {"bytes": path.stat().st_size, "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+        while block := stream.read(256 * 1024):
+            digest.update(block)
+    return {"bytes": path.stat().st_size, "sha256": digest.hexdigest()}
 
 
 def valid_issn(number):
