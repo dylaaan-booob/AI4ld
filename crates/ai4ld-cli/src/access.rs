@@ -1,5 +1,5 @@
 use crate::print_value;
-use ai4ld_core::access::prepare::{self, Action};
+use ai4ld_core::access::prepare::{self, Action, batch::Command};
 use ai4ld_core::access::{self, Change, Entry, MappingTarget};
 use ai4ld_core::browser::task::{InterventionAction, InterventionId, InterventionRevision};
 use clap::Subcommand;
@@ -10,21 +10,32 @@ use uuid::Uuid;
 pub enum Access {
     /// 查看本机共享的机构和访问服务配置及其版本
     Show,
-    /// 重新访问 CARSI 或 Direct 入口并同步等待验证结果，后台保留成功页
+    /// 重新准备一个 CARSI 或 Direct 服务，也可按顺序批量准备 Direct 服务，保留成功页
     Prepare {
-        id: Uuid,
-        /// 提交后立即返回，用 latest.id 查询、等待或取消
+        #[arg(required=true, num_args=1..)]
+        id: Vec<Uuid>,
+        /// 提交后立即返回，用 latest.id 或 batch_id 查询、等待或取消
         #[arg(long)]
         background: bool,
         /// 缩短本次调用期限，单位秒。单服务执行最长 600 秒，含人工等待
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=600))]
         timeout: Option<u64>,
     },
-    /// 按准备标识读取进度或结局，不会启动新宿主
+    /// 释放页面后按原顺序重试已结算批次中未打开的服务
+    Retry {
+        batch: Uuid,
+        /// 提交新批次后立即返回
+        #[arg(long)]
+        background: bool,
+        /// 缩短此次调用期限，单位秒，包含排队时间
+        #[arg(long,value_parser=clap::value_parser!(u64).range(1..=600))]
+        timeout: Option<u64>,
+    },
+    /// 按准备标识或批次标识读取进度或结局，不会启动新宿主
     Progress { attempt: Uuid },
-    /// 等待指定准备结算，Ctrl-C 只停止本次等待
+    /// 等待指定准备或批次结算，Ctrl-C 只停止本次等待
     Wait { attempt: Uuid },
-    /// 请求取消指定准备，仍需用 wait 确认实际结束
+    /// 请求取消指定准备或整批未完成需求，仍需用 wait 确认实际结束
     Cancel { attempt: Uuid },
     /// 呈现现有服务页，无保留页时先准备。任务占用期间仅可查看
     Open { id: Uuid },
@@ -196,16 +207,33 @@ impl Access {
                 idp_entity_id,
                 revision: revision.unwrap_or_default(),
             })),
-            Self::Progress { attempt } => service(attempt, Action::Progress, None),
-            Self::Wait { attempt } => service(attempt, Action::Wait, None),
-            Self::Cancel { attempt } => service(attempt, Action::Cancel, None),
+            Self::Retry {
+                batch: id,
+                background,
+                timeout,
+            } => batch(
+                Ok(Command::Retry {
+                    id,
+                    deadline: timeout
+                        .map(|s| std::time::SystemTime::now() + std::time::Duration::from_secs(s)),
+                }),
+                !background,
+            ),
+            Self::Progress { attempt } => batch(Ok(Command::Progress { id: attempt }), false),
+            Self::Wait { attempt } => batch(Ok(Command::Progress { id: attempt }), true),
+            Self::Cancel { attempt } => batch(Ok(Command::Cancel { id: attempt }), false),
             Self::Status { id } => service(id, Action::Status, None),
             Self::Prepare {
                 id,
                 background,
                 timeout,
-            } => service(
+            } if id.len() != 1 => batch(Command::submit(id, timeout), !background),
+            Self::Prepare {
                 id,
+                background,
+                timeout,
+            } => service(
+                id[0],
                 if background {
                     Action::Submit
                 } else {
@@ -286,18 +314,41 @@ impl Access {
 }
 
 fn service(id: Uuid, action: Action, timeout: Option<u64>) -> ExitCode {
-    let result = prepare::execute_with_timeout(id, action, timeout, |state| {
-        if intervention_progress(state) {
-            return;
-        }
-        eprintln!(
-            "{}",
-            serde_json::json!({"level":"info","code":"preparing","message":"服务准备进度","service_id":state.service_id,"attempt_id":state.latest.as_ref().map(|a|a.id),"attempt":state.latest})
-        );
-    });
+    let result = prepare::execute_with_timeout(id, action, timeout, |state| progress(None, state));
     if !matches!(action, Action::Status)
         && let Ok(state) = &result
-        && !state.presented
+    {
+        report_failure(state);
+    }
+    print_value(result)
+}
+
+fn batch(command: ai4ld_core::Result<Command>, wait: bool) -> ExitCode {
+    let result = prepare::batch::execute(command, wait, progress);
+    if let Ok(report) = &result {
+        for item in &report.items {
+            report_failure(item);
+        }
+        if report.batch_id.is_none() {
+            return print_value(Ok(&report.items[0]));
+        }
+    }
+    print_value(result)
+}
+
+fn progress(batch_id: Option<Uuid>, state: &prepare::Status) {
+    if intervention_progress(state) {
+        return;
+    }
+    let mut message = serde_json::json!({"level":"info","code":"preparing","message":"服务准备进度","service_id":state.service_id,"attempt_id":state.latest.as_ref().map(|a|a.id),"attempt":state.latest});
+    if let Some(id) = batch_id {
+        message["batch_id"] = id.to_string().into();
+    }
+    eprintln!("{message}");
+}
+
+fn report_failure(state: &prepare::Status) {
+    if !state.presented
         && let Some(prepare::Attempt {
             result: prepare::Outcome::Failed { error },
             ..
@@ -308,7 +359,6 @@ fn service(id: Uuid, action: Action, timeout: Option<u64>) -> ExitCode {
             serde_json::json!({"level":"warning","code":"prepare_failed","message":error,"service_id":state.service_id})
         );
     }
-    print_value(result)
 }
 
 fn intervention_progress(state: &prepare::Status) -> bool {

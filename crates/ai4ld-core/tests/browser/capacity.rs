@@ -471,3 +471,51 @@ async fn reset_profile() {
     );
     assert!(restarted.release_service_page(held).await.is_err());
 }
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn batch_competition() {
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let client = BrowserClient::existing().await.unwrap();
+    let service = Uuid::parse_str(&env::var("AI4LD_TEST_HELD").unwrap()).unwrap();
+    let target = client.service_page(service).await.unwrap().unwrap();
+    let (opener, document) = navigate(&client, "/opener").await;
+    let task = opener.task;
+    client
+        .acquire_service_page(task, target.page)
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        client.new_task_page(task).await.unwrap();
+    }
+    let action = client
+        .start_page_action(
+            opener,
+            TaskAction::OpenPopup {
+                document,
+                expression: "window.open('/popup')".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let popup = client
+        .wait_page_action(action)
+        .await
+        .unwrap()
+        .popup
+        .unwrap();
+    assert!(
+        client
+            .task_pages(task)
+            .await
+            .unwrap()
+            .iter()
+            .any(|p| p.page == popup)
+    );
+    pause("occupied");
+    client.finish_task(task).await.unwrap();
+    assert_eq!(
+        client.wait_task_end(task).await.unwrap(),
+        TaskStatus::Finished
+    );
+}

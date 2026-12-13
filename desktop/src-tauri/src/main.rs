@@ -96,6 +96,8 @@ fn start() -> std::io::Result<()> {
             access::access_catalog,
             access::access_settings,
             access::access_service,
+            access::access_batches,
+            access::access_batch,
             access::access_resolve,
             access::access_discover,
             access::cancel_discovery,

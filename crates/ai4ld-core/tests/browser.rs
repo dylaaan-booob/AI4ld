@@ -1984,7 +1984,7 @@ fn managed_preparation_settles_only_after_native_closure() {
                                     Ok(BrowserReply::Task(match command {
                                         TaskCommand::Service(_) => TaskReply::Service(None),
                                         TaskCommand::Begin => TaskReply::Started(TaskId::new_v4()),
-                                        TaskCommand::NewPage(task) => {
+                                        TaskCommand::NewServicePage(task, None) => {
                                             TaskReply::Created(TaskPage { task, id: 2 })
                                         }
                                         TaskCommand::Ready(_)

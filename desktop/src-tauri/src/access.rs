@@ -24,6 +24,21 @@ pub async fn access_service(
 }
 
 #[tauri::command]
+pub fn access_batches(session: tauri::State<'_, access::prepare::Session>) -> Vec<String> {
+    session.batch_ids()
+}
+
+#[tauri::command]
+pub async fn access_batch(
+    request: access::prepare::batch::Command,
+) -> Result<access::prepare::batch::Report, String> {
+    request
+        .run(false, |_, _| {})
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
 pub async fn access_resolve(paper: String) -> Result<Vec<access::RecordAccess>, String> {
     access::resolve(&paper).map_err(|error| error.message)
 }

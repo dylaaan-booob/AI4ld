@@ -1,6 +1,4 @@
-use super::{
-    AccessService, BrowserClient, Entry, TaskAction, TaskId, TaskPage, intervention, settings,
-};
+use super::{AccessService, Entry, settings};
 use crate::access::{PRODUCTS, Product};
 use base64::prelude::*;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -166,11 +164,7 @@ impl Route {
     }
 }
 
-pub(super) async fn visit(
-    client: &BrowserClient,
-    task: TaskId,
-    service: &AccessService,
-) -> Result<(TaskPage, String), String> {
+pub(super) fn route(service: &AccessService) -> Result<Route, VisitError> {
     let Entry::Carsi { production, .. } = &service.entry else {
         unreachable!()
     };
@@ -183,25 +177,10 @@ pub(super) async fn visit(
         return Err("服务配置已变更".into());
     }
     if let Some(reason) = &product.unavailable_reason {
-        return Err(reason.clone());
+        return Err(reason.clone().into());
     }
     let idp = settings.idp_entity_id.ok_or("请先选择机构")?;
-    let route = Route::new(product, idp, &service.entry).map_err(VisitError::message)?;
-    let page = client
-        .new_task_page(task)
-        .await
-        .map_err(|_| "无法创建任务页")?;
-    let op = client
-        .start_page_action(page, TaskAction::Navigate(route.address.to_string()))
-        .await
-        .map_err(|_| "无法访问入口")?;
-    let result = client
-        .wait_managed_page_action(op)
-        .await
-        .map_err(|_| "主文档导航失败")?;
-    intervention::verify(client, page, result, service, Some(&route))
-        .await
-        .map_err(VisitError::message)
+    Route::new(product, idp, &service.entry)
 }
 
 #[cfg(feature = "test-support")]

@@ -141,6 +141,11 @@ pub fn drive(app: &AppHandle) {
                     selected: document.querySelector('.selected .title')?.textContent,
                 }})"#.into(),
                 "expand-evidence" => "document.querySelector('#discovery-result details summary')?.click()".into(),
+                "choose-batch" => r#"{
+                    const choices=[...document.querySelectorAll('.choose-service')];
+                    for(const tail of ["/journal/0","/journal/1"]) choices.find(b=>b.title.endsWith(tail)).click();
+                }"#.into(),
+                "prepare-batch" | "cancel-batch" | "retry-batch" |
                 "access" | "choose-school" | "save-school" | "new-service" | "save-service" |
                 "discover" | "new-mapping" | "save-mapping" | "resolve-paper" |
                 "cancel-prepare" | "open-service" | "prepare-service" | "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>

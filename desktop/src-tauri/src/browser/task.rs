@@ -12,6 +12,7 @@ use tauri::{AppHandle, Manager};
 #[derive(Default)]
 pub(super) struct Tasks {
     pub(super) live: HashMap<TaskId, TaskStatus>,
+    reservations: HashSet<TaskId>,
     // A client can drop its polling future without notifying the host.
     // Only report its last capacity check, never infer a live waiter.
     pub(super) capacity_denied: HashSet<TaskId>,
@@ -57,6 +58,7 @@ impl BrowserSession {
             .iter()
             .filter(|p| p.owner.is_none() || p.service.is_some())
             .count()
+            + self.tasks.reservations.len()
             >= RETAINED_LIMIT
         {
             return Err("页面容量不足，请先关闭不用的用户页和服务页".into());
@@ -180,6 +182,7 @@ impl BrowserSession {
         };
         if !self.pages.iter().any(|p| p.owner == Some(id)) {
             self.tasks.live.remove(&id);
+            self.tasks.reservations.remove(&id);
             self.tasks.capacity_denied.remove(&id);
             if self.tasks.recent.len() == 16 {
                 self.tasks.recent.pop_front();
@@ -405,7 +408,9 @@ impl BrowserSession {
                     old.service = None;
                     Some(host)
                 } else {
-                    session.check_retention()?;
+                    if !session.tasks.reservations.remove(&page.task) {
+                        session.check_retention()?;
+                    }
                     None
                 };
                 let retained = ServicePage {
@@ -492,8 +497,29 @@ impl BrowserSession {
                 session.tasks.live.insert(id, TaskStatus::Active);
                 Ok(TaskReply::Started(id))
             }
-            TaskCommand::PageCapacity(task) | TaskCommand::NewPage(task) => {
-                let available = session.task_capacity(task)?;
+            TaskCommand::PageCapacity(task)
+            | TaskCommand::NewPage(task)
+            | TaskCommand::NewServicePage(task, _) => {
+                let mut available = session.task_capacity(task)?;
+                if let TaskCommand::NewServicePage(_, previous) = command {
+                    if let Some(old) = previous {
+                        session.idle_service(old)?;
+                    } else if let Err(error) = session.check_retention() {
+                        // An admitted service may fail, or a closing browser
+                        // may release its slot. Never evict a retained page.
+                        if session.tasks.reservations.is_empty()
+                            && !session
+                                .pages
+                                .iter()
+                                .any(|p| p.closing && (p.owner.is_none() || p.service.is_some()))
+                        {
+                            return Err(error);
+                        }
+                        available = false;
+                    } else if available {
+                        session.tasks.reservations.insert(task);
+                    }
+                }
                 if available {
                     session.tasks.capacity_denied.remove(&task);
                 } else {
