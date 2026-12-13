@@ -40,6 +40,8 @@ ai4ld access remove "$ID" --revision "$NEW_REV"
 ai4ld access institution --clear --revision "$SCHOOL_REV"
 ```
 
+每个 CARSI 产品只配置一个服务，以目录中的完整 `production` 区分。同一网址的不同产品可以分别配置。需要补充机构参数时，用 `access update` 修改原服务，保留 UUID 和来源映射。换校会清除原校的专用参数。
+
 若收到 `access_conflict`，重新查看当前配置再决定是否修改。保存机构专用参数需核对机构版本。服务 UUID 在修改入口后保持不变。更换机构会更新 CARSI 服务的版本。更新或移除入口会释放失效的保留页。相关服务正在准备或页面被占用时，先等待或取消并确认结算，再保存配置。单独修改映射不影响服务页。并发修改其他服务或其他设置会合并。
 
 只提供稳定、公开的 HTTP(S) 入口和公开机构标识。不要在命令行或配置中输入账号、密码、临时票据、含签名的链接或回调信息。离线校验会拒绝用户信息、片段、明显的临时参数及本地和私有地址字面量，无法核实 DNS 结果或识别任意私密字符串。配置服务不表示取得订阅权限。
@@ -133,7 +135,7 @@ ai4ld access discover --issn 2698-6752 --source-id S7407053284
 
 检查 `candidates` 中的产品全名、目录 Host、已核实的路由目标和匹配依据。按 `evidence[].platform_uuid` 对照 `platforms` 与 `tipps`，再按 `journal_uuid` 查 `journals`。每条 Current TIPP 保留资源包名称和 UUID。Host 冲突、电子书及停用产品不能作为可靠建议。联网失败、分页不完整或关联矛盾时命令失败，stdout 为空。所有查询均不更改配置，也不证明订阅权限。
 
-研究者决定采用产品后，可在下一步用已有服务 UUID 指定映射。要同时新建服务并保存映射，执行 `ai4ld access map --issn 0028-0836 --carsi NATURE`。如已有映射，需传入原映射的 `--revision`。版本冲突时不会额外创建服务。
+研究者决定采用产品后，可在下一步用已有服务 UUID 指定映射。也可以执行 `ai4ld access map --issn 0028-0836 --carsi NATURE`，复用已有服务及参数，尚未配置时一并新建服务。如已有映射，需传入原映射的 `--revision`。版本冲突时不会额外创建服务。
 
 ### 按来源指定默认服务
 
@@ -529,6 +531,21 @@ arXiv 只检索预印本，使用[公开 Atom API](https://info.arxiv.org/help/a
 用户限量提前停止时返回 `limited: true`。未设限量时持续翻页，直至取完或遇到限制。超出 30000 条的原生窗口会报告 `native_window`。遇到重复页、空页无进展、起点不符或总量变化时，检查 `groups[].problems` 和已保存的结果。总量变化后 `total` 为 null。分页元数据矛盾的响应仍计入原始取得量，该页不生成候选。
 
 用 `search result` 回读当时的修订、类别和声明，按编号在同一调查中发起 Exact 可继续核实。Keyword 的有效条目只确认实际返回的修订。选入后，尚未覆盖最新版时会按裸号补查。补全不增加调查历史。
+
+## Web of Science Core Collection 期刊检索
+
+先用 `access show` 核对所选机构和服务。缺少服务时执行 `ai4ld access add --carsi "Web of Science"`。无须预先准备或逐刊建立来源映射。非空范围会按需启动后台桌面宿主并访问机构服务。
+
+```sh
+ai4ld search keyword "$SESSION" --provider wos --search 'TS=(deep NEAR/3 learn*) OR TI=(model?)' --issn 0028-0836 1476-4687 --from 2024-02-29 --to 2024-03-01 --background
+ai4ld search status "$SEARCH"
+ai4ld search wait "$SEARCH"
+ai4ld search show "$SEARCH"
+```
+
+省略 `--issn` 使用提交时的默认期刊号码，显式列表替换默认值，空列表仅记录 `empty_scope`。查询保留字段、布尔、邻近和通配符语义，完整分组后与 `IS` 取交集。可同时指定起止日，按 `DOP` 包含首尾，同日使用单日条件。原生记录可能只有年月甚至年份，日期过滤不能保证逐日精度。
+
+用 `query.search`、`effective_scope` 和 `wos.native` 对照原表达式、实际范围和高级检索条件。`wos.total` 是本次确认的命中数，未知时为 null。仅本次提交后出现明确无结果提示才记 0。命中但尚未导出时状态为 `partial`，`first_problem` 为 `wos_not_exported`，`retrieved` 仍为 0。可用 `search cancel` 请求取消，再用 `search wait` 核实结局。
 
 ## PubMed 期刊检索
 

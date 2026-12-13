@@ -30,6 +30,7 @@ scripts/review-desktop HEAD --all
 
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
+| wos | 正式 Keyword 调用、服务页独占、旧提示、零命中、跳转、后台等待与取消 | 仅后台 |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
 | prepare | Direct 跨站跳转、页面关联、等待介入、同址复核、取消和保留旧页 | 首次打开、回到原页、关闭再开、原页与弹窗介入 |
 | authentication | 合成厦大登录、拒绝、人工接手、Shibboleth、凭据变更和存储失败 | 仅截取未输入账号密码的桌面设置 |
@@ -79,6 +80,14 @@ scripts/review-desktop HEAD --all
 
 保留驱动改动时，`scripts/review-desktop 8ff50c9 --case task` 从独立归档冷构建并运行，用时 271.56 秒，日志没有工作树标记。持有桌面锁时，`--lock-timeout 1` 在制品安装后超时退出，未运行样本。另一次在安装后释放锁，等待中的后台样本通过。
 
+## Web of Science 原生检索
+
+`scripts/test-offline -p ai4ld-cli --test search wos_` 运行 `wos_records_native_scope_and_dates_before_requiring_a_service` 和 `wos_rejects_incomplete_dop_or_unsafe_grouping_without_recording_a_search`，核对默认范围、显式空范围、表达式分组、日期、未配置服务与跨进程历史。
+
+`scripts/review-desktop --worktree --case wos` 在隐藏宿主中使用独立的 `ai4ld-loopback`，命令与常规 CLI 一致，Core 启用 `test-support`，仅接受带端口的 HTTP localhost 代替 WoS 来源。其他桌面样本仍使用普通 CLI。合成 CARSI 入口、查询和结果页只访问环回站点。核对站点实收表达式、入口次数、页面切换、焦点、取消和跨进程回读。实站机构访问与导出不在本样本内。
+
+查询语义和控件参考 Allfold 固定提交 [wos.py](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/src/allfold/providers/wos.py) 和 [page-actions.cjs](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/workflows/page-actions.cjs)。CEF 用原生主文档响应和独占页面的实际运行上下文核实目标。
+
 ## 机构与访问服务配置
 
 用 `scripts/test-offline -p ai4ld-cli --test access` 核对本机目录、服务和配置。目录构建与可复查例外见[维护说明](../../../tools/carsi/README.md)。
@@ -88,6 +97,7 @@ scripts/review-desktop HEAD --all
 | institutions_are_searchable_offline_in_both_languages、fixed_products_keep_complete_names_and_only_runtime_evidence | 中英文、Entity ID、全量计数、五字段、完整产品名、无协议地址与停止服务原因 |
 | direct_service_edits_are_shared_across_worktrees_and_keep_identity、changing_institution_keeps_services_and_drops_only_school_parameters | 跨工作树重读、服务 UUID、过期写入、换校后专用参数和文献 Profile |
 | only_applicable_public_parameters_can_be_saved_for_a_catalog_product、direct_entries_reject_private_and_transient_addresses_without_echoing_secrets、public_search_terms_are_distinct_from_authorization_parameters、direct_and_carsi_inputs_cannot_be_mixed | 模板参数、合法公开查询、编码后的敏感参数、本地地址和诊断脱敏 |
+| concurrent_carsi_adds_share_one_product_and_reject_duplicate_edits、journal_mappings_reuse_the_product_and_its_institution_parameters、separate_products_can_share_a_catalog_url | 同产品并发添加与重复更新、并发期刊映射、保留专用参数、共用网址的不同产品 |
 | concurrent_writers_merge_independent_changes_and_reject_stale_edits、failed_publication_preserves_the_original_configuration、malformed_access_settings_do_not_echo_form_values_or_get_overwritten | 两个 CLI 争改同一服务时只接受一个版本，保留并发新增服务和关注偏好。阻止建立临时文件后原配置仍可用 |
 
 `scripts/review-desktop HEAD --case access` 在隔离宿主中操作受信任设置，按英文选校后从 CLI 读取 IdP，搜索 VIP-CSTJ 并保存。CLI 更新服务后，旧编辑应收到冲突。刷新设置后核对 Direct 入口，移除并通过 CLI 复核。集中前台验收时加 `--foreground`，查看 `access-product.png` 和 `access-settings.png`。再为共用号码的两个来源分别配置环回服务，在文献查询结果中选择第二项并准备。核对实际到站请求，确认配置保持不变。
@@ -102,7 +112,7 @@ scripts/review-desktop HEAD --all
 
 同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。两个 CLI 调用共享一次介入时，第一次点击取消必须说明会影响所有等待方，确认后两次调用均应收到实际取消结果。前台对照 `prepare-cancel-all.png`。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
 
-`scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 Web of Science 跳转、GALE、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。检查错误主机、未跳离的发起页、入口 404、410 和 403，缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
+`scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 Web of Science 跳转、GALE 缺参转入门户后在原服务补参、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。检查错误主机、未跳离的发起页、入口 404、410 和 403，缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
 
 `scripts/review-desktop HEAD --case portal` 使用隐藏宿主、桌面设置和 CLI。合成门户通过原生 XHR 模拟页面自身的筛选和查询，检查延迟控件、遮罩、隐藏模板、误回 HTML 的脚本、无关请求、混合数组、缺少 res、尾随空格、多 ID、资源与详情 ID 不一致及详情重定向。核对首次选校及介入后接续、查询期间原页重新加载、迟到登录跳转、相似地址、详情页失效、原页换文档、空白弹窗后跳转、即时竞争、验证期间原页后到的竞争目标和未抵达目标。用站点收到的点击信号和最终服务页编号核实结果。测试包将控件等待缩至 3 秒。配合 `wayfless` 核对转入门户前的入口次数。两个样本均只访问环回站点。
 

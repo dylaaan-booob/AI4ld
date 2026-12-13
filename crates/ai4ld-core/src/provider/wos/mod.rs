@@ -1,4 +1,5 @@
 //! Web of Science Core Collection advanced search.
+pub(crate) mod query;
 use super::{invalid, openalex::Scope, valid_date};
 use serde::{Deserialize, Serialize};
 

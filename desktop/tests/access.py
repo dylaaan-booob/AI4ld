@@ -71,6 +71,13 @@ def visit(home, site):
             wait_for(lambda: len(access("show")["services"]) == 1)
             service, = access("show")["services"]
             assert service["entry"]["production"] == "维普中文期刊服务平台"
+            ui.step("new-service")
+            ui.step("find-product")
+            sees("维普中文期刊服务平台")
+            ui.step("save-service")
+            sees("该产品已有访问服务")
+            assert access("show")["services"] == [service]
+            ui.step("refresh-access")
             ui.step("edit-service")
             access("update", service["id"], "--revision", service["revision"],
                    "--direct", "https://library.example/books")

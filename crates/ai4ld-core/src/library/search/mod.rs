@@ -1471,12 +1471,48 @@ impl Execution<'_> {
         } = self;
         let result = match exact {
             Plan::WosKeyword(q) => {
-                summary.state = if q.native.is_none() {
-                    State::Completed
+                if let Some(native) = q.native {
+                    let watch = async {
+                        loop {
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            if let Err(error) = library.read_summary(&db, summary.search_id) {
+                                break error;
+                            }
+                        }
+                    };
+                    let query = wos::query::search(&native, &wait);
+                    tokio::pin!(query);
+                    let result = tokio::select! {
+                        error = watch => {
+                            // Let the provider settle its owned task before returning.
+                            wait.cancel.cancel();
+                            let _ = query.await;
+                            return Err(error);
+                        }
+                        result = &mut query => result,
+                    };
+                    match result {
+                        Ok(total) => {
+                            summary.wos.as_mut().unwrap().total = Some(total);
+                            if total == 0 {
+                                summary.state = State::Completed;
+                            } else {
+                                summary.first_problem = Some(pages::Problem::WosNotExported);
+                                summary.state = State::Partial;
+                            }
+                        }
+                        Err(problem) => {
+                            summary.first_problem = Some(problem);
+                            summary.state = if wait.cancel.is_cancelled() {
+                                State::Cancelled
+                            } else {
+                                State::Failed
+                            };
+                        }
+                    }
                 } else {
-                    summary.first_problem = Some(pages::Problem::WosServiceMissing);
-                    State::Failed
-                };
+                    summary.state = State::Completed;
+                }
                 summary.finished_at_ms = Some(now());
                 library.update_summary(&db, &summary)
             }

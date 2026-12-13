@@ -367,7 +367,7 @@ Options:
           公开 HTTP(S) 入口，不得含账号、密钥或一次性信息
 
       --carsi <PRODUCTION>
-          目录中的完整 production。模板缺参时使用 Portal
+          目录中的完整 production，每个产品限一个服务。模板缺参时使用 Portal
 
       --product-tenant-id <PRODUCT_TENANT_ID>
           智通达纸电全链一体化平台的公开 tenant ID
@@ -409,7 +409,7 @@ Options:
           公开 HTTP(S) 入口，不得含账号、密钥或一次性信息
 
       --carsi <PRODUCTION>
-          目录中的完整 production。模板缺参时使用 Portal
+          目录中的完整 production，每个产品限一个服务。模板缺参时使用 Portal
 
       --product-tenant-id <PRODUCT_TENANT_ID>
           智通达纸电全链一体化平台的公开 tenant ID
@@ -468,7 +468,7 @@ Options:
           [default: .]
 
       --carsi <PRODUCTION>
-          明确为期刊新建 CARSI 服务并保存映射，使用目录中的完整 production
+          按完整 production 复用 CARSI 服务并保存期刊映射，尚未配置时新建服务
 
       --issn <ISSN>
           期刊 ISSN 或 eISSN
@@ -1275,7 +1275,7 @@ Commands:
   guide        查看各提供方可用的查询条件、范围和限制
   session      管理本机跨项目的文献调查
   concept      在词表中发现词项或核实详情。用 search terms 读取，另发 search keyword 检索文献
-  keyword      按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
+  keyword      按原生条件检索 OpenAlex Works、arXiv、PubMed、Europe PMC 或 WoS Core Collection
   count        按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
   group        统计 OpenAlex Work 的原生分布，默认各层取计数最高的 25 组
   groups       分页查看 Group 的顶层分组及其下级组。拆分后若无可靠全局结果，用 --part 查看分项
@@ -1476,7 +1476,7 @@ Options:
 ## `ai4ld search keyword`
 
 ```text
-按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
+按原生条件检索 OpenAlex Works、arXiv、PubMed、Europe PMC 或 WoS Core Collection
 
 Usage: ai4ld search keyword [OPTIONS] --provider <PROVIDER> <SESSION_ID>
 
@@ -1491,10 +1491,10 @@ Options:
           [default: .]
 
       --provider <PROVIDER>
-          [possible values: openalex, arxiv, pubmed, europe-pmc]
+          [possible values: openalex, arxiv, pubmed, europe-pmc, wos]
 
       --scope <SCOPE>
-          OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 固定 journal
+          OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 和 WoS 固定 journal
 
           [possible values: journal, conference, preprint]
 
@@ -1518,13 +1518,13 @@ Options:
           仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
 
       --search <SEARCH>
-          Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
+          WoS 高级检索式（必填，整体分组后与 IS 相交，需 Web of Science CARSI 服务）、Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
 
       --search-exact <SEARCH_EXACT>
           仅 OpenAlex，保留词形，支持布尔式和通配符
 
       --from <YYYY-MM-DD>
-          出版日期下界（Europe PMC 用 FIRST_PDATE，PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
+          WoS 的 DOP 须同时提供起止日，含首尾，精度取决于原生记录。出版日期下界（Europe PMC 用 FIRST_PDATE，PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
 
       --to <YYYY-MM-DD>
           出版日期上界，arXiv 按 GMT 提交日期，含当日

@@ -201,7 +201,7 @@ impl Request {
             deadline: None,
         })
     }
-    async fn send(self, client: &BrowserClient) -> Result<Status> {
+    pub(crate) async fn send(self, client: &BrowserClient) -> Result<Status> {
         match client.execute(BrowserCommand::Prepare(self)).await {
             Ok(BrowserReply::Prepared(report)) => *report,
             _ => Err(error(
@@ -228,7 +228,7 @@ impl Request {
         self.run_on(&client, progress, interrupt.recv()).await
     }
 
-    async fn run_on(
+    pub(crate) async fn run_on(
         self,
         client: &BrowserClient,
         mut progress: impl FnMut(&Status),
