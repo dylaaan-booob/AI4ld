@@ -405,6 +405,7 @@ impl Library {
             wos: match &plan {
                 Plan::WosKeyword(q) => Some(wos::Report {
                     native: q.native.clone(),
+                    batch: None,
                     total: None,
                     limit: q.limit,
                 }),
@@ -1517,8 +1518,8 @@ impl Execution<'_> {
             original,
         } = self;
         let result = match exact {
-            Plan::WosKeyword(q) if q.export.is_none() => {
-                if let Some(native) = q.native {
+            Plan::WosKeyword(mut q) if q.export.is_none() => {
+                if let Some(native) = &q.native {
                     let watch = async {
                         loop {
                             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -1527,7 +1528,7 @@ impl Execution<'_> {
                             }
                         }
                     };
-                    let query = wos::query::search(&native, &wait);
+                    let query = wos::query::search(native, &wait, summary.wos.as_mut().unwrap());
                     tokio::pin!(query);
                     let result = tokio::select! {
                         error = watch => {
@@ -1539,15 +1540,10 @@ impl Execution<'_> {
                         result = &mut query => result,
                     };
                     match result {
-                        Ok(total) => {
-                            summary.wos.as_mut().unwrap().total = Some(total);
-                            if total == 0 {
-                                summary.state = State::Completed;
-                            } else {
-                                summary.first_problem = Some(pages::Problem::WosNotExported);
-                                summary.state = State::Partial;
-                            }
+                        Ok(Some(export)) => {
+                            q.export = Some(export);
                         }
+                        Ok(None) => summary.state = State::Completed,
                         Err(problem) => {
                             summary.first_problem = Some(problem);
                             summary.state = if wait.cancel.is_cancelled() {
@@ -1560,8 +1556,21 @@ impl Execution<'_> {
                 } else {
                     summary.state = State::Completed;
                 }
-                summary.finished_at_ms = Some(now());
-                library.update_summary(&db, &summary)
+                if q.export.is_some() {
+                    Self::execute_pages(
+                        library,
+                        &mut db,
+                        &mut summary,
+                        Plan::WosKeyword(q),
+                        original,
+                        client,
+                        wait,
+                    )
+                    .await
+                } else {
+                    summary.finished_at_ms = Some(now());
+                    library.update_summary(&db, &summary)
+                }
             }
             Plan::Group(q, grouping) => {
                 library

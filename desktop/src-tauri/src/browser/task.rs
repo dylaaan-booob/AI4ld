@@ -1,3 +1,4 @@
+pub(super) mod download;
 use super::BrowserSession;
 use ai4ld_core::browser::task::*;
 use cef::*;
@@ -695,6 +696,18 @@ impl BrowserSession {
                     return Err("原文档已失效".into());
                 }
                 if let Some(completed) = &mut result
+                    && let Some(d) = &mut control.download
+                {
+                    if let Some((callback, path)) = d.destination(completed) {
+                        drop(session);
+                        callback.cont(Some(&CefString::from(path.as_str())), 0);
+                        return Ok(TaskReply::Result(None));
+                    }
+                    if !d.result(completed)? {
+                        return Ok(TaskReply::Result(None));
+                    }
+                }
+                if let Some(completed) = &mut result
                     && let Some(Opening::Created(page)) = control.opening
                 {
                     if let Ok((_, popup)) = session.held(page)
@@ -777,7 +790,9 @@ impl BrowserSession {
                 }
                 super::publish(app);
                 for browser in closing {
-                    super::session::close(browser, next == TaskStatus::Cancelling);
+                    if !download::stop(app, &browser) {
+                        super::session::close(browser, next == TaskStatus::Cancelling);
+                    }
                 }
                 Ok(TaskReply::Status(status))
             }
@@ -952,6 +967,7 @@ impl BrowserSession {
             sequence: 10,
             context: None,
             evaluating: false,
+            download: None,
             recovery: None,
             prior_failure: None,
             result: None,
@@ -1024,6 +1040,7 @@ pub(super) struct Control {
     sequence: i32,
     context: Option<String>,
     evaluating: bool,
+    download: Option<download::Download>,
     recovery: Option<Recovery>,
     prior_failure: Option<String>,
     result: Option<Result<PageResult, String>>,
@@ -1136,7 +1153,8 @@ impl Control {
     }
 
     fn busy(&self) -> bool {
-        !self.manual_popups.is_empty()
+        self.download.is_some()
+            || !self.manual_popups.is_empty()
             || self.sequence != 10
                 && (self.result.is_none() || matches!(self.opening, Some(Opening::Creating(_))))
     }
@@ -1144,6 +1162,12 @@ impl Control {
     fn start(&mut self, action: TaskAction) -> Result<(i32, Vec<u8>), String> {
         if !self.ready()? {
             return Err("任务页尚未就绪".into());
+        }
+        if let Some(d) = &self.download
+            && !d.pending()
+            && self.result.is_some()
+        {
+            self.download = None;
         }
         if self.busy() {
             return Err("页面操作尚未结束".into());
@@ -1164,11 +1188,29 @@ impl Control {
             }
             _ => None,
         };
+        let download = if let TaskAction::Download {
+            document,
+            token,
+            return_address,
+            ..
+        } = &action
+        {
+            Some(download::Download::new(
+                document.clone(),
+                token.to_string(),
+                return_address.clone(),
+                &self.frame,
+            )?)
+        } else {
+            None
+        };
         let popup = matches!(action, TaskAction::OpenPopup { .. });
         let evaluating = popup
             || matches!(
                 action,
-                TaskAction::Evaluate { .. } | TaskAction::Institution { .. }
+                TaskAction::Evaluate { .. }
+                    | TaskAction::Download { .. }
+                    | TaskAction::Institution { .. }
             );
         let message = match action {
             TaskAction::Institution {
@@ -1194,6 +1236,11 @@ impl Control {
             TaskAction::OpenPopup {
                 document,
                 expression,
+            }
+            | TaskAction::Download {
+                document,
+                expression,
+                ..
             }
             | TaskAction::Evaluate {
                 document,
@@ -1234,6 +1281,7 @@ impl Control {
                 navigate(id, url.as_str())
             }
         };
+        self.download = download;
         self.sequence = id;
         self.evaluating = evaluating;
         self.opening = popup.then_some(Opening::Requested);
@@ -1255,6 +1303,9 @@ impl Control {
                 *count += 1;
             }
             return;
+        }
+        if let Some(d) = &mut self.download {
+            d.observe(message);
         }
         let params = &message["params"];
         if self.busy()

@@ -196,7 +196,9 @@ impl BrowserSession {
             get.cancel();
         }
         for (browser, occupied) in pages {
-            close(browser, occupied);
+            if !super::task::download::stop(app, &browser) {
+                close(browser, occupied);
+            }
         }
         if impact.preparations.is_empty() {
             Self::settled(app);

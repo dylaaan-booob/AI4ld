@@ -17,7 +17,16 @@ pub struct Keyword {
 pub struct Report {
     pub native: Option<String>,
     pub total: Option<u64>,
+    #[serde(default)]
+    pub batch: Option<Range>,
     pub limit: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Range {
+    pub first: u64,
+    pub last: u64,
+    pub capacity: u64,
 }
 
 pub(crate) struct KeywordPlan {

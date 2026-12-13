@@ -545,7 +545,9 @@ ai4ld search show "$SEARCH"
 
 省略 `--issn` 使用提交时的默认期刊号码，显式列表替换默认值，空列表仅记录 `empty_scope`。查询保留字段、布尔、邻近和通配符语义，完整分组后与 `IS` 取交集。可同时指定起止日，按 `DOP` 包含首尾，同日使用单日条件。原生记录可能只有年月甚至年份，日期过滤不能保证逐日精度。
 
-用 `query.search`、`effective_scope` 和 `wos.native` 对照原表达式、实际范围和高级检索条件。`wos.total` 是本次确认的命中数，未知时为 null。仅本次提交后出现明确无结果提示才记 0。命中但尚未导出时状态为 `partial`，`first_problem` 为 `wos_not_exported`，`retrieved` 仍为 0。可用 `search cancel` 请求取消，再用 `search wait` 核实结局。
+用 `query.search`、`effective_scope` 和 `wos.native` 对照原表达式、实际范围和高级检索条件。`wos.total` 是本次确认的命中数，未知时为 null。仅本次提交后出现明确无结果提示才记 0。正命中在同一结果文档上导出 Plain Text，`wos.batch` 记录本批的起止位置 `first`、`last`（从 1 起，含首尾）和区间控件说明给出的 `capacity`。显式 `--limit` 小于命中数时返回 `limited`，重复、无效、期刊范围外记录都计入限量。当前最多取一批，目标超过容量时报告 `partial` 和 `possibly_truncated`。
+
+`retrieved` 按原始记录计，`valid`、`confirmed`、`distinct_candidates` 分别反映有效记录、身份确认和去重候选数量。文件结构损坏或区间数量不符时只报告闭合记录数和 `wos_export` 原因，整批不进入筛选。用 `search results` 查看逐次出现，再用 `search result` 查看 `evidence.discovery.wos` 的位置和原生字段。结果文档被替换、字段或区间无法核实、下载来源或终态不明时停止。可用 `search cancel` 请求取消，再用 `search wait` 核实结局。
 
 ## PubMed 期刊检索
 

@@ -1,3 +1,4 @@
+use super::{Range, Report, records::Export};
 use crate::{
     access::{
         self,
@@ -19,7 +20,11 @@ use tokio::time::{sleep, timeout};
 const ADVANCED: &str = "/wos/woscc/advanced-search";
 type QueryResult<T> = Result<T, Problem>;
 
-pub(crate) async fn search(native: &str, wait: &Wait) -> QueryResult<u64> {
+pub(crate) async fn search(
+    native: &str,
+    wait: &Wait,
+    report: &mut Report,
+) -> QueryResult<Option<Export>> {
     let settings = access::settings().map_err(|_| WosServiceError)?;
     let service = settings
         .carsi_service("Web of Science")
@@ -100,7 +105,12 @@ pub(crate) async fn search(native: &str, wait: &Wait) -> QueryResult<u64> {
         }) {
             return Err(WosResultUnconfirmed);
         }
-        submit(&client, page, native).await
+        let (result, total) = submit(&client, page, native).await?;
+        report.total = Some(total);
+        if total == 0 {
+            return Ok(None);
+        }
+        export(&client, result, total, report).await.map(Some)
     };
     let result = tokio::select! {
         _ = wait.cancel.cancelled() => Err(Transport(Failure::Cancelled)),
@@ -112,9 +122,9 @@ pub(crate) async fn search(native: &str, wait: &Wait) -> QueryResult<u64> {
             .await
             .map_err(|_| WosHostUnavailable)?;
     }
-    client
-        .wait_task_end(task)
+    timeout(Duration::from_secs(30), client.wait_task_end(task))
         .await
+        .map_err(|_| WosDownloadUnconfirmed)?
         .map_err(|_| WosHostUnavailable)?;
     result
 }
@@ -157,7 +167,11 @@ fn origin(url: &Url) -> QueryResult<String> {
     Ok(url.origin().ascii_serialization())
 }
 
-async fn submit(client: &BrowserClient, page: TaskPage, native: &str) -> QueryResult<u64> {
+async fn submit(
+    client: &BrowserClient,
+    page: TaskPage,
+    native: &str,
+) -> QueryResult<(TaskPageState, u64)> {
     let entry = current(client, page).await?;
     let url = Url::parse(&entry.address).map_err(|_| WosResultUnconfirmed)?;
     let base = origin(&url)?;
@@ -216,7 +230,7 @@ async fn submit(client: &BrowserClient, page: TaskPage, native: &str) -> QueryRe
                     if live.document != state.document || live.address != state.address || !route {
                         return Err(WosResultUnconfirmed);
                     }
-                    return Ok(total);
+                    return Ok((live, total));
                 }
                 _ => return Err(WosResultUnconfirmed),
             },
@@ -227,4 +241,89 @@ async fn submit(client: &BrowserClient, page: TaskPage, native: &str) -> QueryRe
         }
         sleep(Duration::from_millis(75)).await;
     }
+}
+
+async fn export(
+    client: &BrowserClient,
+    state: TaskPageState,
+    total: u64,
+    report: &mut Report,
+) -> QueryResult<Export> {
+    let token = uuid::Uuid::new_v4();
+    let document = state.document.ok_or(WosResultUnconfirmed)?;
+    let first = 1;
+    let target = report.limit.unwrap_or(total).min(total);
+    let step = async |phase: &str, last: u64| {
+        let args = serde_json::json!({"phase":phase,"address":state.address,"total":total,
+            "first":first,"last":last,"token":token});
+        let expression = format!("({})({args})", include_str!("export.js"));
+        let action = if phase == "dispatch" {
+            TaskAction::Download {
+                document: document.clone(),
+                expression,
+                token,
+                return_address: state.address.clone(),
+            }
+        } else {
+            TaskAction::Evaluate {
+                document: document.clone(),
+                expression,
+            }
+        };
+        let op = client
+            .start_page_action(state.page, action)
+            .await
+            .map_err(|_| WosResultUnconfirmed)?;
+        let value = client
+            .wait_managed_page_action(op)
+            .await
+            .map_err(|_| {
+                if phase == "dispatch" {
+                    WosDownloadUnconfirmed
+                } else {
+                    WosResultUnconfirmed
+                }
+            })?
+            .value;
+        match value.as_str() {
+            Some("controls") => Err(WosExportControls),
+            Some("range") => Err(WosExportRange),
+            Some("results") => Err(WosResultUnconfirmed),
+            _ => Ok(value),
+        }
+    };
+    let capacity = step("configure", target)
+        .await?
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or(WosExportRange)?;
+    let last = target.min(capacity);
+    report.batch = Some(Range {
+        first,
+        last,
+        capacity,
+    });
+    let result = step("dispatch", last).await?;
+    let path = result["path"].as_str().ok_or(WosDownloadUnconfirmed)?;
+    let bytes = std::fs::read(path).map_err(|_| WosDownloadUnconfirmed)?;
+    if result["bytes"].as_u64() != Some(bytes.len() as u64) {
+        return Err(WosDownloadUnconfirmed);
+    }
+    if step("verify", last).await? != true
+        || current(client, state.page).await?.document.as_ref() != Some(&document)
+    {
+        return Err(WosResultUnconfirmed);
+    }
+    if !std::path::Path::new(path)
+        .parent()
+        .is_some_and(|dir| matches!(dir.try_exists(), Ok(false)))
+    {
+        return Err(WosDownloadCleanup);
+    }
+    Ok(Export {
+        first,
+        last,
+        total,
+        bytes,
+    })
 }

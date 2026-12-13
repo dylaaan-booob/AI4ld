@@ -1,0 +1,86 @@
+<div data-ta="search-info" data-ta-search-info-count="2">Results</div>
+<button id="export-trigger-btn" onclick="exportToFieldTaggedButton.hidden=false">Export</button>
+<button hidden id="exportToFieldTaggedButton" onclick="openDialog()">Plain Text</button>
+<app-export-out-details hidden>
+  <input type="radio" name="outputMethodType" value="fromRange">
+  <input name="markFrom"><input name="markTo" aria-label="maximum of 3 records">
+  <wos-select><button role="combobox" id="preset" onclick="options.hidden=false">Full Record</button></wos-select>
+  <div id="options" hidden>
+    <div id="option-customFieldSelection"><button class="custom-field-selection" onclick="editor()">Edit</button></div>
+  </div>
+  <button id="exportButton" onclick="send()">Export</button>
+</app-export-out-details>
+<script>
+const mode = "__CASE__";
+const dialog = document.querySelector("app-export-out-details");
+const fields = ["authorTitleSource_AUTHORS","authorTitleSource_TITLE","authorTitleSource_SOURCE",
+  "authorTitleSource_ISSN","authorTitleSource_PMID","abstractKeywordAddress_ABSTRACT",
+  "abstractKeywordAddress_DOCTYPE","abstractKeywordAddress_KEYWORDS","fundingOther_LANG",
+  "authorTitleSource_CONFERENCE_INFO","authorTitleSource_CITTIMES","authorTitleSource_AUTHORSIDENTIFIERS",
+  "abstractKeywordAddress_ADDRS","abstractKeywordAddress_AFFILIATIONS","abstractKeywordAddress_JCR_CATEGORY",
+  "abstractKeywordAddress_SUBJECT_CATEGORY","abstractKeywordAddress_WOS_EDITIONS",
+  "citedRefUse_CITREF","citedRefUse_CITREFC","citedRefUse_USAGEIND","citedRefUse_HOT_PAPER","citedRefUse_HIGHLY_CITED",
+  "fundingOther_FUNDING","fundingOther_PUBINFO","fundingOther_OPEN_ACCESS","fundingOther_PAGEC",
+  "fundingOther_SABBR","fundingOther_IDS"];
+if (mode === "missing") fields.pop();
+if (mode === "duplicate") fields.push(fields[1]);
+if (mode === "no-cap") {
+  const end = dialog.querySelector('[name="markTo"]');
+  end.removeAttribute('aria-label');
+  end.max = 5;
+}
+if (mode === "capacity") dialog.querySelector('[name="markTo"]').ariaLabel = "maximum of 1 records";
+let selected = ["fundingOther_LANG"], saves = 0;
+function openDialog() {
+  history.pushState({}, "", location.pathname + "(overlay:export/exp)");
+  dialog.hidden = false;
+}
+function editor() {
+  options.hidden = true;
+  const root = document.createElement('app-custom-field-selection-dialog');
+  root.innerHTML = fields.map(name => '<input type="checkbox" aria-label="'+name+'" '+
+    (selected.includes(name) ? 'checked' : '')+'>').join('') + '<button>Save selections</button>';
+  document.body.append(root);
+  if (mode === "disabled") root.querySelector("input").disabled = true;
+  if (mode === "wrong-fields" && saves) {
+    root.querySelector("input").checked = false;
+    root.querySelector('[aria-label="fundingOther_LANG"]').checked = true;
+  }
+  root.querySelector('button').onclick = () => {
+    selected = [...root.querySelectorAll(':checked')].map(el=>el.getAttribute('aria-label'));
+    saves++;
+    preset.innerText = 'Custom selection ('+selected.length+')';
+    root.remove();
+    if (mode === "sort") history.replaceState({}, "", location.pathname.replace("relevance","date"));
+    if (mode === "replacement") location.reload();
+  };
+}
+async function send() {
+  const a = document.createElement('a');
+  const value = name => dialog.querySelector('[name="'+name+'"]').value;
+  const query = new URLSearchParams({first:value('markFrom'),last:value('markTo'),
+    range:dialog.querySelector('input').checked, fields:selected, saves});
+  a.href = '/file?' + query;
+  a.download = 'savedrecs.txt';
+  if (mode === "unrelated") {
+    // An unrelated deferred same-site download. No result was issued by Export.
+    setTimeout(()=>a.click(),20);
+    return;
+  }
+  if (mode === "wrong-site") a.href = a.href.replace("localhost", "127.0.0.1");
+  if (mode === "double") a.click();
+  if (mode === "blob") {
+    const response = await fetch(a.href);
+    a.href = URL.createObjectURL(await response.blob());
+    document.body.append(a);
+    a.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true}));
+    a.remove();
+  } else a.click();
+  if (mode === "reverted") {
+    const original = location.href;
+    history.replaceState({}, "", location.pathname.replace("relevance","date"));
+    history.replaceState({}, "", original);
+  }
+  history.back();
+}
+</script>

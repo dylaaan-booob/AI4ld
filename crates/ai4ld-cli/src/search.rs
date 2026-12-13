@@ -534,7 +534,7 @@ pub struct KeywordArgs {
     /// OpenAlex 原生排序，多键以逗号分隔
     #[arg(long)]
     sort: Option<String>,
-    /// 跨页、跨组原始行数上限，省略则持续翻页。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
+    /// 跨页、跨组原始行数上限，省略则持续翻页。WoS 按原始记录计，当前最多导出一个原生批次，超出时报告未取完。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
     limit: Option<u64>,
     /// 执行服务接管后返回检索身份，默认同步等待
@@ -677,8 +677,8 @@ impl Search {
                     "provider":"wos","kind":"keyword","required":["search"],
                     "usage":"search keyword <SESSION_ID> --provider wos --search EXPR [--scope journal] [--issn [ISSN...]] [--from YYYY-MM-DD --to YYYY-MM-DD] [--limit N] [--background]",
                     "scope":"Web of Science Core Collection 原生高级检索式整体分组后与 IS 相交。默认采用提交时的期刊号码，--issn 替换为指定列表，空范围不访问",
-                    "execution":"按需使用 Web of Science CARSI 服务，独立于期刊映射。search show 核对 wos.native、wos.total 和 retrieved",
-                    "limitations":"DOP 起止日须成对提供，含首尾，同日用单日。原生日期可能只有年或月。命中总量不表示已导出，--limit 按原始记录计"
+                    "execution":"按需使用 Web of Science CARSI 服务，独立于期刊映射。search show 核对 wos.native、wos.total、wos.batch 区间与容量和 retrieved，search results 逐条回读",
+                    "limitations":"DOP 起止日须成对提供，含首尾，同日用单日。原生日期可能只有年或月。命中总量不表示已导出，--limit 按原始记录计。当前单批容量取自区间控件，超出容量报告 possibly_truncated，损坏批次仅计闭合记录数"
                 },{
                     "provider":"openalex","kind":"keyword",
                     "usage":"search keyword <SESSION_ID> --provider openalex --scope journal|conference|preprint [--issn [ISSN...] | --source-id ID...] [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--sort KEYS] [--limit N] [--background]",

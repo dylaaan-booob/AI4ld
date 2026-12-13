@@ -64,6 +64,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-runtime-cef",
+ "tempfile",
 ]
 
 [[package]]
