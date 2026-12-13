@@ -222,73 +222,287 @@ async fn declaration_cannot_relabel_an_existing_article_or_merge_owners() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AdmissionTiming {
+    AlreadySelected,
+    FirstSelection,
+    Replaced,
+}
+
+async fn delayed_response(first: Value, delayed: Value, timing: AdmissionTiming) {
+    let known = first["DOI"].as_str().unwrap();
+    let requested = delayed["DOI"].as_str().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let original = search(&lib, s, std::slice::from_ref(&first)).await[0]
+        .candidate_id
+        .unwrap();
+    let old = if timing == AdmissionTiming::FirstSelection {
+        None
+    } else {
+        Some(select(&lib, s, original).await.paper_id.unwrap())
+    };
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, before) = tokio::join!(
+        lib.execute_search(
+            session,
+            id,
+            Query::CrossrefExact {
+                doi: vec![requested.into()]
+            },
+            &client,
+            Wait::default()
+        ),
+        async {
+            let (req, reply) = wire.recv().await.unwrap();
+            assert_eq!(
+                req.url().path(),
+                format!("/works/{}", requested.replace('/', "%2F"))
+            );
+            let lib = Library::in_app_dir(tmp.path());
+            if timing == AdmissionTiming::Replaced {
+                let old = old.unwrap();
+                lib.delete(old, lib.delete_preview(old).unwrap().revision)
+                    .unwrap();
+            }
+            if timing != AdmissionTiming::AlreadySelected {
+                let new = select(&lib, s, original).await.paper_id.unwrap();
+                assert_ne!(old, Some(new));
+            }
+            let current = lib.get(known).unwrap().paper_id;
+            assert!(lib.lookup(requested).unwrap().is_none());
+            lib.save_note(current, &lib.read_note(current).unwrap(), "Current")
+                .unwrap();
+            let before = lib.get(known).unwrap();
+            assert_eq!(
+                lib.completion_history(current, Page::default())
+                    .unwrap()
+                    .len(),
+                1
+            );
+            let body = json!({"status":"ok","message-type":"work","message":delayed});
+            reply
+                .send(Ok(response(200, body.to_string().as_bytes())))
+                .unwrap();
+            before
+        }
+    );
+    done.unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let row = lib
+        .search_results(id, false, Page::default())
+        .unwrap()
+        .remove(0);
+    let evidence = lib.search_result(row.result_id).unwrap().evidence.unwrap();
+    assert_eq!(evidence.source.record_id, requested);
+    for (kind, links) in delayed["relation"].as_object().into_iter().flatten() {
+        assert!(
+            evidence
+                .relations
+                .iter()
+                .any(|e| e.kind == *kind && e.target == links[0]["id"])
+        );
+    }
+    let current = before.paper_id;
+    assert_eq!(lib.get(known).unwrap().paper_id, current);
+    assert_eq!(lib.read_note(current).unwrap().markdown, "Current");
+    if timing == AdmissionTiming::Replaced {
+        assert_eq!(
+            row.conflict.as_ref().map(|c| &c.reason),
+            Some(&ConflictReason::TargetMismatch)
+        );
+        assert_eq!(row.paper_id, None);
+        assert!(
+            row.conflict
+                .unwrap()
+                .owners
+                .contains(&(Identifier::Doi(known.into()), Some(current)))
+        );
+        assert!(lib.lookup(requested).unwrap().is_none());
+        assert_eq!(lib.get(known).unwrap(), before);
+        assert_eq!(
+            lib.completion_history(current, Page::default())
+                .unwrap()
+                .len(),
+            1
+        );
+        let history = lib.decision_history(original).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].paper_id, old);
+        assert!(!history[0].paper_exists);
+        assert_eq!(history[1].paper_id, Some(current));
+        assert!(history[1].paper_exists);
+        let candidate = row.candidate_id.unwrap();
+        let receipt = select(&lib, session, candidate).await;
+        assert!(
+            matches!(receipt.outcome, Outcome::Conflict(c) if c.reason == ConflictReason::TargetMismatch)
+        );
+        assert!(receipt.completion_id.is_none());
+        assert_eq!(
+            lib.candidate(candidate).unwrap().match_status,
+            MatchStatus::Conflict
+        );
+        assert_eq!(lib.get(known).unwrap(), before);
+        assert!(lib.lookup(requested).unwrap().is_none());
+        // A fresh request can supply the same declaration without reviving the stale occurrence.
+        let fresh = search(&lib, session, &[delayed]).await;
+        assert_eq!(fresh[0].paper_id, Some(current));
+        assert_eq!(lib.candidate(candidate).unwrap().paper_id, Some(current));
+        assert_eq!(
+            select(&lib, session, candidate).await.paper_id,
+            Some(current)
+        );
+        assert!(
+            lib.search_result(row.result_id)
+                .unwrap()
+                .result
+                .conflict
+                .is_some()
+        );
+    } else {
+        assert_eq!(row.conflict, None);
+        assert_eq!(row.paper_id, Some(current));
+        assert_eq!(lib.get(requested).unwrap().paper_id, current);
+    }
+}
+
 #[tokio::test]
 async fn delayed_response_cannot_follow_a_declaration_to_a_replacement_uuid() {
-    for (first, delayed, replaced) in [
-        (late(), early(), true),
-        (early(), late(), true),
-        (early(), late(), false),
-    ] {
-        let known = first["DOI"].as_str().unwrap().to_owned();
-        let requested = delayed["DOI"].as_str().unwrap().to_owned();
-        let tmp = tempfile::tempdir().unwrap();
-        let lib = Library::in_app_dir(tmp.path());
-        let s = lib.create_session(None).unwrap().session_id;
-        let original = search(&lib, s, &[first])
-            .await
-            .remove(0)
-            .candidate_id
-            .unwrap();
-        let old = if replaced {
-            select(&lib, s, original).await.paper_id
-        } else {
-            None
-        };
-        let session = lib.create_session(None).unwrap().session_id;
-        let id = Uuid::new_v4();
-        let (client, mut wire) = controlled(tmp.path());
-        let (done, replacement) = tokio::join!(
-            lib.execute_search(
-                session,
-                id,
-                Query::CrossrefExact {
-                    doi: vec![requested.clone()]
-                },
-                &client,
-                Wait::default()
-            ),
-            async {
-                let (_, reply) = wire.recv().await.unwrap();
-                if let Some(old) = old {
-                    lib.delete(old, lib.delete_preview(old).unwrap().revision)
-                        .unwrap();
-                }
-                let replacement = select(&lib, s, original).await.paper_id.unwrap();
-                assert_ne!(old, Some(replacement));
-                let body = json!({"status":"ok","message-type":"work","message":delayed});
-                reply
-                    .send(Ok(response(200, body.to_string().as_bytes())))
-                    .unwrap();
-                replacement
-            }
-        );
-        done.unwrap();
-        let row = lib
-            .search_results(id, false, Page::default())
-            .unwrap()
-            .remove(0);
-        if replaced {
-            assert_eq!(
-                row.conflict.map(|c| c.reason),
-                Some(ConflictReason::TargetMismatch)
-            );
-            assert!(lib.lookup(&requested).unwrap().is_none());
-        } else {
-            assert_eq!(row.paper_id, Some(replacement));
-            assert_eq!(lib.get(&requested).unwrap().paper_id, replacement);
-        }
-        assert_eq!(lib.get(&known).unwrap().paper_id, replacement);
+    use AdmissionTiming::*;
+    delayed_response(late(), early(), Replaced).await;
+    delayed_response(early(), late(), Replaced).await;
+    delayed_response(early(), late(), FirstSelection).await;
+}
+
+#[tokio::test]
+async fn delayed_publication_checks_the_owner_without_blocking_a_first_selection() {
+    const ARTICLE: &str = "10.1234/formal";
+    let article = json!({"DOI": ARTICLE, "type":"journal-article","title":["Article"]});
+    let mut draft = early();
+    draft["relation"] = json!({"is-preprint-of":[{"id-type":"doi","id":ARTICLE}]});
+    let mut reverse = article.clone();
+    reverse["relation"] = json!({"has-preprint":[{"id-type":"doi","id":EARLY}]});
+    use AdmissionTiming::*;
+    for timing in [AlreadySelected, FirstSelection, Replaced] {
+        delayed_response(article.clone(), draft.clone(), timing).await;
+        delayed_response(early(), reverse.clone(), timing).await;
+        // The incoming record can also be silent, or share only the unbound article DOI.
+        delayed_response(reverse.clone(), early(), timing).await;
+        delayed_response(draft.clone(), article.clone(), timing).await;
+        let mut sibling = draft.clone();
+        sibling["DOI"] = json!("10.1234/sibling");
+        delayed_response(sibling, draft.clone(), timing).await;
     }
+}
+
+#[tokio::test]
+async fn a_replacement_newly_declaring_the_requested_preprint_cannot_receive_a_late_reply() {
+    const ARTICLE: &str = "10.1234/formal";
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let mut article = json!({"DOI": ARTICLE, "type":"journal-article","title":["Article"]});
+    let original = search(&lib, s, std::slice::from_ref(&article)).await[0]
+        .candidate_id
+        .unwrap();
+    let old = select(&lib, s, original).await.paper_id.unwrap();
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let (client, mut wire) = controlled(tmp.path());
+    let query = Query::CrossrefExact {
+        doi: vec![EARLY.into()],
+    };
+    let (done, before) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            lib.delete(old, lib.delete_preview(old).unwrap().revision)
+                .unwrap();
+            let replacement = select(&lib, s, original).await.paper_id.unwrap();
+            assert_ne!(old, replacement);
+            article["relation"] = json!({"has-preprint":[{"id-type":"doi","id":EARLY}]});
+            assert_eq!(
+                search(&lib, s, &[article]).await[0].paper_id,
+                Some(replacement)
+            );
+            let before = lib.get(ARTICLE).unwrap();
+            assert!(lib.lookup(EARLY).unwrap().is_none());
+            let body = json!({"status":"ok","message-type":"work","message":early()});
+            reply
+                .send(Ok(response(200, body.to_string().as_bytes())))
+                .unwrap();
+            before
+        }
+    );
+    done.unwrap();
+    let row = lib
+        .search_results(id, false, Page::default())
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        row.conflict.map(|c| c.reason),
+        Some(ConflictReason::TargetMismatch)
+    );
+    assert!(lib.lookup(EARLY).unwrap().is_none());
+    assert_eq!(lib.get(ARTICLE).unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_late_has_preprint_doi_cannot_promote_a_replaced_native_arxiv_record() {
+    use crate::library::{Admission, NativePreprint, Publication};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let draft = Publication {
+        preprint: Some(NativePreprint::Arxiv("1706.03762")),
+        title: Some("Draft"),
+        ..Default::default()
+    };
+    let Admission::Created(old) = lib.admit(draft).unwrap() else {
+        panic!()
+    };
+    let id = Uuid::new_v4();
+    let (client, mut wire) = controlled(tmp.path());
+    let query = Query::CrossrefExact {
+        doi: vec!["10.1234/formal".into()],
+    };
+    let (done, before) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            lib.delete(
+                old.paper_id,
+                lib.delete_preview(old.paper_id).unwrap().revision,
+            )
+            .unwrap();
+            let Admission::Created(new) = lib.admit(draft).unwrap() else {
+                panic!()
+            };
+            assert_ne!(old.paper_id, new.paper_id);
+            let body = json!({"status":"ok","message-type":"work","message":{
+                "DOI":"10.1234/formal","type":"journal-article","title":["Article"],
+                "relation":{"has-preprint":[{"id-type":"doi","id":"10.48550/arXiv.1706.03762"}]}
+            }});
+            reply
+                .send(Ok(response(200, body.to_string().as_bytes())))
+                .unwrap();
+            new
+        }
+    );
+    done.unwrap();
+    assert!(lib.lookup("10.1234/formal").unwrap().is_none());
+    assert_eq!(lib.get("1706.03762").unwrap(), before);
+    let row = lib
+        .search_results(id, false, Page::default())
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        row.conflict.map(|c| c.reason),
+        Some(ConflictReason::TargetMismatch)
+    );
 }
 
 #[tokio::test]

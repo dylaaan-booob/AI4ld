@@ -448,11 +448,18 @@ pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Eviden
             "SELECT coalesce(v.evidence,r.evidence) FROM candidates c
          JOIN search_results r USING(candidate_id)
          LEFT JOIN candidate_verifications v USING(result_id)
-                WHERE c.current_id=?1 AND json_extract(r.summary,'$.pending_identity') IS NOT TRUE
+                WHERE c.current_id=?1
+                  AND json_extract(r.summary,'$.pending_identity') IS NOT TRUE
+                  AND NOT (json_extract(r.summary,'$.conflict.reason') IS 'target_mismatch'
+                       AND json_extract(r.evidence,'$.source.provider') IS 'crossref')
                 ORDER BY r.rowid",
         )?
         .query_map([id], |r| decode(r, 0))?
         .collect::<rusqlite::Result<Vec<Evidence>>>()?;
+    // A withdrawn occurrence remains in history but cannot supply a binding.
+    if records.is_empty() {
+        return Ok(records);
+    }
     // Use only the verified link for matching and admission. The original
     // SearchResult and the latest provider observation remain unchanged.
     let mut stmt = db.prepare(
@@ -606,14 +613,23 @@ fn admit(
     before: &mut Option<library::Paper>,
 ) -> rusqlite::Result<Outcome> {
     let mut records = evidence(db, current)?;
+    if records.is_empty() {
+        let result: SearchResult = db.query_row(
+            "SELECT summary FROM candidates JOIN search_results ON latest_result=result_id WHERE candidates.candidate_id=?1",
+            [current], |r| decode(r, 0)
+        )?;
+        if result.pending_identity {
+            return Ok(Outcome::SearchInProgress);
+        }
+        return Ok(result
+            .conflict
+            .map_or(Outcome::InsufficientEvidence, Outcome::Conflict));
+    }
     let session = db.query_row(
         "SELECT session_id FROM candidates WHERE candidate_id=?1",
         [current],
         |r| r.get(0),
     )?;
-    if batch::pending(db, session, current)? {
-        return Ok(Outcome::SearchInProgress);
-    }
     if let Some(c) = revisions::conflict(db, session, &records, None)? {
         return Ok(Outcome::Conflict(c));
     }
