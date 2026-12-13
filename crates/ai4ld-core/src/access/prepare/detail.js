@@ -1,6 +1,6 @@
 // CARSI Visit control, based on Allfold 336f47f2 page-actions.cjs.
-(origin, click) => {
-  if (self !== top || location.origin !== origin || location.pathname !== "/resource/resourceDetail.php")
+(address, click) => {
+  if (self !== top || location.href !== address)
     return false;
   const visible = el => el.checkVisibility({opacityProperty:true, visibilityProperty:true});
   if ([...document.querySelectorAll(".x-container.shade,.loading-unit")].some(visible)) return false;

@@ -61,17 +61,23 @@ async ({origin, production, timeout}) => {
         if (!request) return;
         try {
           if (!Array.isArray(data)) throw Error();
+          let found = false;
           for (const item of data) {
             if (!item || typeof item !== "object" || !Object.hasOwn(item, "res")) continue;
             if (!Array.isArray(item.res)) throw Error();
+            found = true;
             for (const encoded of item.res) {
               if (typeof encoded !== "string") throw Error();
               const record = JSON.parse(encoded);
-              if (!record || typeof record.id !== "string" || !record.id ||
+              if (!record || typeof record.id !== "string" || !record.id.trim() ||
                   typeof record.name !== "string") throw Error();
-              if (search && record.name === production) matches.set(record.id, record.wayfless);
+              if (search && record.name === production) {
+                if (matches.has(record.id) && matches.get(record.id) !== record.wayfless) throw Error();
+                matches.set(record.id, record.wayfless);
+              }
             }
           }
+          if (!found) throw Error();
           request.success = true;
         } catch { error = "damaged" }
       });
@@ -111,5 +117,10 @@ async ({origin, production, timeout}) => {
   if (error) return {error};
   if (!matches.size) return {error:"missing"};
   if (matches.size > 1) return {error:"ambiguous"};
-  return {detail: matches.values().next().value};
+  const [id, detail] = matches.entries().next().value;
+  if (typeof detail !== "string" || !URL.canParse(detail, location.href)) return {error:"invalid_detail"};
+  const url = new URL(detail, location.href);
+  const ids = url.searchParams.getAll("id");
+  if (ids.length !== 1 || ids[0] !== id) return {error:"invalid_detail"};
+  return {id, detail:url.href};
 }

@@ -295,6 +295,7 @@ async fn search(
         if let Some(code) = code {
             return Err(match code {
                 "ambiguous" => "多个资源 ID 与该产品匹配 (ambiguous_resource)",
+                "invalid_detail" => "无法确认官方资源详情地址 (invalid_detail)",
                 "missing" => "未找到匹配产品 (resource_not_found)",
                 "uninitialized" => "门户资源控件未就绪 (resource_uninitialized)",
                 "damaged" => "门户资源响应损坏 (resource_response_damaged)",
@@ -303,12 +304,18 @@ async fn search(
             }
             .into());
         }
-        return result?["detail"]
+        let selected = result?;
+        return selected["detail"]
             .as_str()
             .and_then(|s| route.address.join(s).ok())
             .filter(|url| {
                 official(route, url.as_str(), "/resource/resourceDetail.php")
                     && url.fragment().is_none()
+                    && url
+                        .query_pairs()
+                        .filter(|(key, _)| key == "id")
+                        .map(|(_, value)| value)
+                        .eq(selected["id"].as_str())
             })
             .ok_or_else(|| "无法确认官方资源详情地址 (invalid_detail)".into());
     }
@@ -331,7 +338,6 @@ async fn enter(
     {
         return Err("无法确认资源页".into());
     }
-    let origin = route.address.origin().ascii_serialization();
     let url = search(client, page, &result.document, &route, production).await?;
     client
         .wait_for_page_capacity(page.task)
@@ -345,7 +351,7 @@ async fn enter(
         .start_page_action(
             detail,
             TaskAction::RepeatableNavigation {
-                address: url.into(),
+                address: url.to_string(),
                 from_document: None,
                 deadline,
             },
@@ -355,12 +361,16 @@ async fn enter(
     let source = client.wait_managed_page_action(op).await;
     checked_pages(client, page, Some(detail), &route).await?;
     let source = source.map_err(|_| "资源详情导航失败")?;
-    if !official(&route, &source.address, "/resource/resourceDetail.php")
-        || super::http_error(&source.main_document).is_some()
-    {
-        return Err("无法确认官方资源详情页".into());
+    if source.address != url.as_str() || super::http_error(&source.main_document).is_some() {
+        return Err("无法确认官方资源详情页 (invalid_detail)".into());
     }
-    let control = |click| format!("({})({},{click})", include_str!("detail.js"), json!(origin));
+    let control = |click| {
+        format!(
+            "({})({},{click})",
+            include_str!("detail.js"),
+            json!(url.as_str())
+        )
+    };
     let until = Instant::now()
         + Duration::from_secs(if cfg!(feature = "test-support") {
             3
@@ -400,9 +410,8 @@ async fn enter(
     // Only page identities, never the receipt or a URL match, can select it.
     let _ = client.wait_managed_page_action(op).await;
     let mut selected = None;
-    loop {
-        let pages = checked_pages(client, page, Some(detail), &route).await?;
-        for p in &pages {
+    let mut observe = |pages: &[TaskPageState]| -> Result<Option<TaskPage>, String> {
+        for p in pages {
             let new_document = p.page == detail
                 && p.document
                     .as_ref()
@@ -421,6 +430,11 @@ async fn enter(
                 return Err("多个访问目标，无法确认服务页".into());
             }
         }
+        Ok(selected)
+    };
+    loop {
+        let pages = checked_pages(client, page, Some(detail), &route).await?;
+        let selected = observe(&pages)?;
         if let Some(target) = pages.iter().find(|p| Some(p.page) == selected)
             && let Some(result) = loaded(target)
         {
@@ -434,11 +448,11 @@ async fn enter(
                 tokio::select! {
                     result = &mut verify => break result,
                     _ = sleep(Duration::from_millis(150)) => {
-                        checked_pages(client,page,Some(detail),&route).await?;
+                        observe(&checked_pages(client,page,Some(detail),&route).await?)?;
                     }
                 }
             };
-            checked_pages(client, page, Some(detail), &route).await?;
+            observe(&checked_pages(client, page, Some(detail), &route).await?)?;
             return outcome.map_err(|err| match err {
                 VisitError::Portal(_) => "无法确认访问目标".into(),
                 VisitError::Failed(reason) => reason,
