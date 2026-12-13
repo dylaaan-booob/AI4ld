@@ -17,13 +17,13 @@
 
 并行工单复用同一段已验证实现时，优先共享原提交及其祖先关系，避免重复 cherry-pick 产生相同补丁的独立提交。若原提交或其祖先包含尚未就绪的其他改动，等所需能力合入集成分支后再同步。
 
-在工单分支上先提交已验证的修改，再合入最新集成分支。用 `&&` 连接合并和依赖合并结果的检查。例如，`integration` 为本次集成分支名时，执行
+在工单分支上先提交已验证的修改，再合入最新集成分支。用 `&&` 连接合并和依赖合并结果的检查。按照实际差异和调用方选择验证范围。例如，`integration` 为本次集成分支名且需核对整个工作区时，执行
 
 ```sh
-git merge --no-edit "$integration" && cargo test --workspace --locked
+git merge --no-edit "$integration" && scripts/test-offline --workspace
 ```
 
-合并失败时停止后续验证。处理冲突时先合并源码和测试，若涉及 CLI 语法或参考文档，从合并后的 clap 定义[重新生成命令参考](../cli/reference.md)。完成合并后，用 `git merge-base --is-ancestor "$integration" HEAD` 确认包含集成分支最新提交，验证通过后再交给合并代理。
+合并失败时停止后续验证。保留原命令的输出和退出码。若外层脚本赋值或日志管道出错，单独报告包装错误，不能据此判断测试结果。处理冲突时先合并源码和测试，若涉及 CLI 语法或参考文档，从合并后的 clap 定义[重新生成命令参考](../cli/reference.md)。完成合并后，用 `git merge-base --is-ancestor "$integration" HEAD` 确认包含集成分支最新提交，验证通过后再交给合并代理。
 
 ## Pull requests as a triage surface
 

@@ -1,76 +1,114 @@
-#!/bin/sh
-set -eu
-unset CDPATH
+#!/usr/bin/env python3
+"""Run CLI tests from a single clean Git archive, retaining native Cargo output."""
 
-usage() {
-    echo "Usage: scripts/review-cli <revision> [probe.rs | --offline | --online | --stress | --case <exact-name>] ..." >&2
-    exit 2
-}
-[ "$#" -ge 1 ] || usage
+from functools import cache
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
 
-repo=$(git rev-parse --show-toplevel)
-commit=$(git rev-parse --verify --end-of-options "$1^{commit}")
-echo "Reviewing ai4ld at $commit" >&2
-# Leave room for macOS Unix socket paths under the sample HOME.
-tmp=$(mktemp -d /tmp/ai4ld-review.XXXXXXXX)
-cleanup() {
-    # A failed probe can leave a non-empty, read-only sample. Skip symlinks.
-    if [ -d "$tmp/samples" ]; then
-        find -P "$tmp/samples" -type d ! -perm -0700 -exec chmod u+rwx {} \;
-    fi
-    rm -rf "$tmp"
-}
-trap cleanup EXIT
-mkdir "$tmp/src" "$tmp/samples"
-git -C "$repo" archive --format=tar -o "$tmp/source.tar" "$commit"
-tar -xf "$tmp/source.tar" -C "$tmp/src"
+from test_env import CARGO, SANDBOX, environment, run_tests
 
-shift
-if [ "$#" -eq 1 ] && [ -f "$1" ]; then
-    cp "$1" "$tmp/src/crates/ai4ld-cli/tests/review_probe.rs"
-    set -- --probe
-fi
-[ "$#" -gt 0 ] || set -- --offline
 
-cd "$tmp"
-unset AI4LD_UPDATE_REFERENCE
-export TMPDIR="$PWD/samples" CARGO_TARGET_DIR="$PWD/target"
-cd ./src
-offline_tests() {
-    "$repo/scripts/test-offline" -p ai4ld-cli --no-fail-fast "$@"
-}
-cli_tests() {
-    cargo test --locked -p ai4ld-cli --no-fail-fast "$@"
-}
+def log(message):
+    print(message, file=sys.stderr, flush=True)
 
-# Native libtest output records executed, ignored and filtered tests. A typo
-# must not be reported as a passing zero-test run.
-failed=0
-while [ "$#" -gt 0 ]; do
-    mode=$1
-    shift
-    echo "Review group $mode" >&2
-    case "$mode" in
-        --offline) offline_tests || failed=1 ;;
-        --online) cli_tests -- --ignored --test-threads=1 online_ || failed=1 ;;
-        --stress) offline_tests --test run_id -- --ignored --exact repeated_concurrent_submissions || failed=1 ;;
-        --case)
-            [ "$#" -gt 0 ] || usage
-            if [ ! -f "$tmp/cases" ]; then
-                offline_tests -- --list > "$tmp/cases.tmp"
-                mv "$tmp/cases.tmp" "$tmp/cases"
-            fi
-            if ! grep -Fqx -- "$1: test" "$tmp/cases"; then
-                echo "Unknown CLI test $1" >&2
-                exit 2
-            fi
-            case "${1##*::}" in
-                online_*) cli_tests -- --include-ignored --exact "$1" || failed=1 ;;
-                *) offline_tests -- --include-ignored --exact "$1" || failed=1 ;;
-            esac
-            shift ;;
-        --probe) offline_tests --test review_probe -- --nocapture || failed=1 ;;
-        *) usage ;;
-    esac
-done
-exit "$failed"
+
+USAGE = ("Usage: scripts/review-cli <revision> [probe.rs | "
+         "--offline | --online | --registry | --stress | --case <exact-name> ...]")
+
+
+def review(revision, groups):
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        env = environment(directory)
+        env["CARGO_TARGET_DIR"] = str(root / "target")
+        git = ["git", "--no-replace-objects", "-C", Path(__file__).resolve().parent.parent]
+        commit = subprocess.check_output(
+            [*git, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}"],
+            env=env, text=True).strip()
+        log(f"Reviewing ai4ld at {commit}")
+        source = root / "src"
+        source.mkdir()
+        archive = root / "source.tar"
+        subprocess.run([*git, "archive", "-o", archive, commit], env=env, check=True)
+        subprocess.run(["tar", "-xf", archive, "-C", source], env=env, check=True)
+        target = []
+        if len(groups) == 1 and Path(groups[0]).is_file():
+            probe = source / "crates/ai4ld-cli/tests/review_probe.rs"
+            probe.parent.mkdir(exist_ok=True)
+            with probe.open("xb") as output, open(groups[0], "rb") as original:
+                shutil.copyfileobj(original, output)
+            target = ["--test", "review_probe"]
+            groups = []
+        return run_groups(source, env, groups or ["--offline"], target)
+
+
+def run_groups(source, env, groups, target):
+    online = [*CARGO, "-p", "ai4ld-cli", "--no-fail-fast", *target]
+    offline = [*SANDBOX, *online]
+
+    @cache
+    def names(*args):
+        output = subprocess.check_output([*offline, *args, "--list"], cwd=source, env=env, text=True)
+        return [line.removesuffix(": test") for line in output.splitlines() if line.endswith(": test")]
+
+    @cache
+    def ignored(prefix):
+        return [name for name in names("--", "--ignored")
+                if name.rsplit("::", 1)[-1].startswith(prefix)]
+
+    result = 0
+    while groups:
+        mode = groups.pop(0)
+        command = offline
+        label = mode
+        if mode == "--offline":
+            expected = len(names("--")) - len(names("--", "--ignored"))
+            args = ["--", "--nocapture"] if target else []
+        elif mode == "--stress":
+            name = "repeated_concurrent_submissions"
+            args = ["--test", "run_id", "--", "--ignored", "--exact", name]
+            expected = len(names(*args))
+        elif mode in ("--online", "--registry"):
+            selected = ignored("online_" if mode == "--online" else "rebuilt_")
+            expected = len(selected)
+            if mode == "--online":
+                command = online
+            args = ["--", "--ignored", "--test-threads=1", "--exact", *selected]
+        elif mode == "--case" and groups:
+            name = groups.pop(0)
+            label += " " + name
+            expected = 1 if names("--").count(name) == 1 else 0
+            if name in ignored("online_"):
+                command = online
+            args = ["--", "--include-ignored", "--exact", name]
+        else:
+            log(USAGE)
+            return result or 2
+        log(f"Review group {label}")
+        if not expected:
+            log(f"No tests selected for {label}")
+            return result or 2
+        code, passed = run_tests([*command, *args], cwd=source, env=env)
+        log(f"Review group {label}: cargo exit {code}")
+        if code:
+            result = 1
+        elif passed != expected:
+            log(f"Review error: incomplete result for {label}, {passed} passed of {expected}")
+            return 3
+    return result
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        log(USAGE)
+        sys.exit(2)
+    try:
+        sys.exit(review(sys.argv[1], sys.argv[2:]))
+    except (OSError, subprocess.CalledProcessError) as error:
+        if isinstance(error, subprocess.CalledProcessError) and error.stdout:
+            sys.stdout.write(error.stdout)
+        log(f"Review error: {error}")
+        sys.exit(3)
