@@ -1,13 +1,13 @@
 mod common;
 #[path = "common/network.rs"]
 mod network;
-use network::{child, hold_for_cancel};
+use network::{child, hold_for_cancel, service};
 #[path = "common/providers.rs"]
 mod providers;
 use providers::{assert_cooled_completion, assert_private_blocked_completion, block_services};
 #[path = "common/run.rs"]
 mod run;
-use run::{RunSandbox, process::Process};
+use run::RunSandbox;
 use serde_json::json;
 use std::fs;
 
@@ -340,12 +340,12 @@ fn failed_handoff_preserves_the_query_without_claiming_acceptance() {
 fn lost_runtime_is_detected_even_when_another_runtime_has_started() {
     let s = RunSandbox::new();
     let session = cooling(&s);
-    let mut runtime = Process::service(&s);
+    let mut runtime = service(&s);
     let search = background(&s, &session);
     let wait = child(&s, &["search", "wait", &search]);
     runtime.kill().unwrap();
     runtime.wait().unwrap();
-    let mut successor = Process::service(&s);
+    let mut successor = service(&s);
     let output = wait.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let done: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -415,7 +415,7 @@ fn lost_background_receipt_is_recovered_from_the_record_even_if_execution_failed
         "inaccessible",
     )
     .unwrap();
-    let mut runtime = Process::service(&s);
+    let mut runtime = service(&s);
     let mut pending = serde_json::Value::Null;
     let (client, incoming) = network::intercept(
         &s,

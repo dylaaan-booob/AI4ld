@@ -15,6 +15,10 @@ pub fn child(s: &RunSandbox, args: &[&str]) -> Process {
     Process::cli(s, ".", args)
 }
 
+pub fn service(s: &RunSandbox) -> Process {
+    Process::service(s)
+}
+
 // Forward one real request. Read the first reply byte to establish that
 // the service handled it, then let the test drop the receipt.
 pub fn intercept(

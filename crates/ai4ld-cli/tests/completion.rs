@@ -4,12 +4,12 @@ mod network;
 #[allow(dead_code)]
 #[path = "common/providers.rs"]
 mod providers;
-use network::{child, hold_for_cancel};
+use network::{child, hold_for_cancel, service};
 #[path = "common/run.rs"]
 mod run;
 
 use ai4ld_core::library::{Admission, Library, Publication};
-use run::{RunSandbox, process::Process};
+use run::RunSandbox;
 use serde_json::json;
 use std::fs;
 
@@ -138,12 +138,12 @@ fn interrupting_a_wait_preserves_the_owner_until_explicit_cancellation() {
 fn a_new_runtime_cannot_claim_a_lost_completion() {
     let s = RunSandbox::new();
     let paper = cooling(&s);
-    let mut original = Process::service(&s);
+    let mut original = service(&s);
     let receipt = s.json(".", &["library", "complete", &paper]);
     let id = receipt["completion_id"].as_str().unwrap();
     original.kill().unwrap();
     original.wait().unwrap();
-    let mut successor = Process::service(&s);
+    let mut successor = service(&s);
     let status = s.json(".", &["completion", "status", id]);
     assert!(successor.wait().unwrap().success());
     assert_eq!(status["state"], "failed");
@@ -182,7 +182,7 @@ fn lost_receipt_uses_the_committed_owner_instead_of_replaying_the_submission() {
     let s = RunSandbox::new();
     let paper = seed(&s);
     fs::write(s.path(APP).join("private"), "no access").unwrap();
-    let mut runtime = Process::service(&s);
+    let mut runtime = service(&s);
     let mut pending = serde_json::Value::Null;
     let (client, incoming) = network::intercept(&s, &["library", "complete", &paper], || {
         pending = s.json(".", &["completion", "history", &paper]);
