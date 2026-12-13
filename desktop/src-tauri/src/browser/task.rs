@@ -31,6 +31,14 @@ impl Tasks {
 }
 
 impl BrowserSession {
+    pub(super) fn can_focus(&self, id: i32) -> bool {
+        self.selected == Some(id)
+            && self
+                .pages
+                .iter()
+                .any(|p| p.id == id && !p.closing && p.owner.is_none())
+    }
+
     pub(super) fn settle_task(&mut self, id: TaskId) {
         let ended = match self.tasks.live.get(&id) {
             Some(TaskStatus::Finishing) => TaskStatus::Finished,
@@ -53,6 +61,101 @@ impl BrowserSession {
             return Err("浏览器尚未就绪或正在退出".into());
         }
         match command {
+            TaskCommand::Retain {
+                service,
+                previous,
+                page,
+                document,
+            } => {
+                let (_, control) = session.held(page)?;
+                if !control.ready()? || control.context.as_ref() != Some(&document) {
+                    return Err("原文档已失效".into());
+                }
+                if control.busy() {
+                    return Err("页面操作尚未结束".into());
+                }
+                let index = session
+                    .pages
+                    .iter()
+                    .position(|p| p.id == page.id && p.service.is_none())
+                    .ok_or("页面已归属其他服务")?;
+                let current = session
+                    .pages
+                    .iter()
+                    .find_map(|p| p.service.filter(|s| s.service == service));
+                if current != previous {
+                    return Err("服务页已变更".into());
+                }
+                // Replace under the same lock as the ownership check. The old
+                // browser stays in pages until its own OnBeforeClose.
+                let closing = if let Some(old) = previous {
+                    let old = session.idle_service(old)?;
+                    let host = old.browser.host().ok_or("页面不可用")?;
+                    old.closing = true;
+                    old.service = None;
+                    Some(host)
+                } else {
+                    None
+                };
+                let retained = ServicePage {
+                    service,
+                    generation: TaskId::new_v4(),
+                };
+                session.pages[index].service = Some(retained);
+                drop(session);
+                super::publish(app);
+                if let Some(host) = closing {
+                    host.close_browser(1);
+                }
+                Ok(TaskReply::Retained(retained))
+            }
+            TaskCommand::Service(service) => {
+                let current = session.pages.iter().find_map(|p| {
+                    let page = p.service.filter(|s| s.service == service)?;
+                    let control = p.control.as_ref()?;
+                    Some(ServicePageState {
+                        page,
+                        address: p.address.clone(),
+                        document: control.context.clone(),
+                        occupied: p.owner.is_some(),
+                        closing: p.closing,
+                        last_operation: control.outcome().map(|value| value.map(|_| ())),
+                        error: control
+                            .subscriptions
+                            .as_ref()
+                            .err()
+                            .unwrap_or(&p.error)
+                            .clone(),
+                    })
+                });
+                Ok(TaskReply::Service(current))
+            }
+            TaskCommand::Acquire(task, target) => {
+                if session.tasks.status(task)? != TaskStatus::Active {
+                    return Err("任务已结束或正在结束".into());
+                }
+                let page = session.idle_service(target)?;
+                page.control.as_ref().ok_or("页面不可用")?.ready()?;
+                let browser = page.browser.clone();
+                drop(session);
+                super::input(&browser, false)?;
+                let mut session = state.lock().unwrap();
+                let page = session.idle_service(target)?;
+                page.owner = Some(task);
+                let id = page.id;
+                drop(session);
+                super::publish(app);
+                Ok(TaskReply::Created(TaskPage { task, id }))
+            }
+            TaskCommand::Release(target) => {
+                let page = session.idle_service(target)?;
+                let host = page.browser.host().ok_or("页面不可用")?;
+                page.closing = true;
+                drop(session);
+                super::publish(app);
+                host.close_browser(1);
+                Ok(TaskReply::Closing)
+            }
             TaskCommand::Begin => {
                 let id = TaskId::new_v4();
                 session.tasks.live.insert(id, TaskStatus::Active);
@@ -100,6 +203,9 @@ impl BrowserSession {
                     .iter_mut()
                     .find(|p| p.id == page.id && !p.closing && p.owner == Some(page.task))
                     .ok_or("任务没有该页面的使用权或页面已关闭")?;
+                if target.service.is_some() {
+                    return Err("服务页正由任务占用".into());
+                }
                 if target.control.as_ref().is_some_and(Control::busy) {
                     return Err("页面操作尚未结束".into());
                 }
@@ -145,22 +251,16 @@ impl BrowserSession {
                 if control.sequence != operation.sequence {
                     return Err("操作已失效".into());
                 }
-                let mut result = control.result.clone().transpose()?;
-                if let Some(completed) = &mut result {
-                    match control.opening {
-                        Some(Opening::Created(page)) => {
-                            if let Ok((_, popup)) = session.held(page)
-                                && !popup.ready()?
-                            {
-                                return Ok(TaskReply::Result(None));
-                            }
-                            completed.popup = Some(page)
-                        }
-                        Some(Opening::Creating(_)) => return Ok(TaskReply::Result(None)),
-                        Some(Opening::Aborted) => return Err("弹窗创建中止".into()),
-                        Some(Opening::Requested) => return Err("未发起弹窗".into()),
-                        None => {}
+                let mut result = control.outcome().transpose()?.cloned();
+                if let Some(completed) = &mut result
+                    && let Some(Opening::Created(page)) = control.opening
+                {
+                    if let Ok((_, popup)) = session.held(page)
+                        && !popup.ready()?
+                    {
+                        return Ok(TaskReply::Result(None));
                     }
+                    completed.popup = Some(page);
                 }
                 Ok(TaskReply::Result(result))
             }
@@ -192,6 +292,17 @@ impl BrowserSession {
                     TaskStatus::Finishing
                 };
                 session.tasks.live.insert(task, next);
+                let mut released = Vec::new();
+                for page in session
+                    .pages
+                    .iter_mut()
+                    .filter(|p| p.owner == Some(task) && p.service.is_some() && !p.closing)
+                {
+                    if !page.control.as_ref().is_some_and(Control::busy) {
+                        page.owner = None;
+                        released.push(page.browser.clone());
+                    }
+                }
                 let closing: Vec<_> = session
                     .pages
                     .iter_mut()
@@ -204,6 +315,12 @@ impl BrowserSession {
                 session.settle_task(task);
                 let status = session.tasks.status(task)?;
                 drop(session);
+                for browser in released {
+                    if let Err(error) = super::input(&browser, true) {
+                        super::update(app, Some(&browser), |p| p.error = error);
+                    }
+                }
+                super::publish(app);
                 for browser in closing {
                     #[cfg(feature = "desktop-test")]
                     if next == TaskStatus::Cancelling
@@ -356,6 +473,18 @@ impl BrowserSession {
         Ok(())
     }
 
+    fn idle_service(&mut self, target: ServicePage) -> Result<&mut super::Page, String> {
+        let page = self
+            .pages
+            .iter_mut()
+            .find(|p| p.service == Some(target) && !p.closing)
+            .ok_or("服务页引用已失效")?;
+        if page.owner.is_some() {
+            return Err("服务页正由任务占用".into());
+        }
+        Ok(page)
+    }
+
     fn held(&mut self, page: TaskPage) -> Result<(&Browser, &mut Control), String> {
         let current = self
             .pages
@@ -399,6 +528,18 @@ pub(super) struct Control {
 impl Control {
     fn ready(&self) -> Result<bool, String> {
         self.subscriptions.clone().map(|count| count == 6)
+    }
+
+    fn outcome(&self) -> Option<Result<&PageResult, String>> {
+        Some(match self.result.as_ref()? {
+            Err(error) => Err(error.clone()),
+            Ok(result) => match self.opening {
+                Some(Opening::Creating(_)) => return None,
+                Some(Opening::Aborted) => Err("弹窗创建中止".into()),
+                Some(Opening::Requested) => Err("未发起弹窗".into()),
+                _ => Ok(result),
+            },
+        })
     }
 
     fn busy(&self) -> bool {
@@ -482,7 +623,7 @@ impl Control {
         Ok((id, message.to_string().into_bytes()))
     }
 
-    fn observe(&mut self, message: &Value, app: &AppHandle, page: TaskPage) {
+    fn observe(&mut self, message: &Value, app: &AppHandle, page: Option<TaskPage>) {
         if let Some(1..=6) = message["id"].as_i64() {
             if message["id"] == 6 && self.frame.is_null() {
                 self.frame = message["result"]["frameTree"]["frame"].clone();
@@ -550,6 +691,7 @@ impl Control {
                     if let Some(recovery) = &mut self.recovery
                         && !recovery.waiting
                         && recovery.confirmed(reply, error)
+                        && let Some(page) = page
                     {
                         recovery.waiting = true;
                         let operation = PageOperation {
@@ -650,8 +792,13 @@ wrap_dev_tools_message_observer! {
                     println!("late {}", self.page.id);
                 }
                 let state = self.app.state::<Mutex<BrowserSession>>();
-                if let Ok((_, control)) = state.lock().unwrap().held(self.page) {
-                    control.observe(&message, &self.app, self.page);
+                // The observer follows the native page, including idle time and
+                // subsequent tasks. CDP sequence numbers never reset on handoff.
+                if let Some(current) = state.lock().unwrap().pages.iter_mut().find(|p| p.id == self.page.id && !p.closing)
+                    && let Some(control) = &mut current.control
+                {
+                    let holder = current.owner.map(|task| TaskPage {task, id: current.id});
+                    control.observe(&message, &self.app, holder);
                 }
             }
             1
@@ -812,7 +959,7 @@ wrap_task! {
             let mut session = state.lock().unwrap();
             let loader = &self.message["result"]["loaderId"];
             if let Ok((_, control)) = session.held(self.page) {
-                control.observe(&self.message, &self.app, self.page);
+                control.observe(&self.message, &self.app, Some(self.page));
                 if loader != &control.frame["loaderId"] {
                     println!("late error after replacement {loader}");
                 }

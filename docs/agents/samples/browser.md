@@ -89,3 +89,13 @@ python3 desktop/tests/host.py
 - 检查原生 `window.open`、链接默认的 `noopener`、先开空白页再跳转、子 Frame 表单 POST 和 303 重定向。核对实际发起 Frame、操作编号、请求次数、表单正文和 Cookie。检查弹窗及其子 Frame 均无 Tauri API，原生层丢弃两者的 IPC 消息。核实 Helper 沙箱、后台弹窗与用户页的选择及焦点，截图见 `src-tauri/target/browser/popup.png`。
 - 让测试包暂缓取消文件选择回调，触发 [CEF 的真实创建中止路径](https://github.com/chromiumembedded/cef/blob/14c5a08/libcef/browser/browser_info_manager.cc#L239-L260)，不打开系统选择器或读取文件。检查 OnBeforePopupAborted、调用方错误、未访问目标及原页后续操作。正常创建后单独关闭发起页，核对弹窗的原 Document 仍可操作。
 - 在测试包的 OnBeforePopup 中安排任务取消，延后发起页的原生关闭，检查实际迟到的 OnAfterCreated 和两页各自的 OnBeforeClose。普通构建不注入这一时序。检查任务终态、用户页存续及宿主退出。
+
+## 服务页
+
+从仓库根目录执行 `python3 desktop/tests/service.py`。使用上述 `desktop-test` 应用、隔离 HOME 与环回 HTTP。业务以 UUID 区分访问服务，自行核实目标后调用 `retain_service_page`，传入实际任务页和 Document。首次保留传 `None`，替换传先前取得的 `ServicePage`。本接口不判断 Prepare 是否成功，也不推导访问权限。
+
+- `service_page` 检查普通目标在任务结束后仍可通过 `acquire_service_page` 借用。使用原 Document 执行操作，最后通过 `release_service_page` 请求关闭，核对 OnBeforeClose。请求关闭后、原生销毁前，查询仍可见 `closing`。
+- `service_popup` 核对入口和辅助页确已关闭，弹窗原 Document 中的随机值仍可读取，目标只访问一次。占用期间其他任务不能取得、释放或替换目标。结束后替换，检查旧引用、迟到的保留决定和其他服务。
+- `service_control` 通过原生鼠标事件、按钮和服务端请求检查任务占用期间的只读状态。比较 `service-held.png` 和 `service-idle.png`。任务完成或在操作间隙取消时归还使用权，之后可刷新、关闭。空闲期也跟踪实际 Document 的变化。
+- `service_cancel` 用同网址新文档拒绝过期的保留决定。让页面脚本等待本地响应，接受取消后才放行。取消有在途操作的页面会关闭它，以免把仍有副作用的文档交给后续任务。核对迟到回执、真实关闭、任务终态及服务页消失。
+- `service_restart` 检查脚本失败后服务页仍在，区分 `last_operation` 与当前加载错误。重启相同 Profile 后，合成持久 Cookie 仍可发送，服务页不会恢复。为同一服务重新保留页面，旧引用不能释放新目标。

@@ -1,6 +1,6 @@
 mod get;
 mod task;
-use ai4ld_core::browser::task::{PopupOrigin, TaskId};
+use ai4ld_core::browser::task::{PopupOrigin, ServicePage, TaskId};
 use cef::*;
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use std::{path::Path, sync::Mutex};
@@ -12,6 +12,8 @@ struct Page {
     browser: Browser,
     #[serde(rename = "occupied", serialize_with = "occupied")]
     owner: Option<TaskId>,
+    #[serde(skip)]
+    service: Option<ServicePage>,
     #[serde(skip)]
     control: Option<task::Control>,
     id: i32,
@@ -283,9 +285,12 @@ wrap_display_handler! {
 }
 
 wrap_focus_handler! {
-    struct ReadOnly;
+    struct ReadOnly {app: AppHandle}
     impl FocusHandler {
-        fn on_set_focus(&self, _browser: Option<&mut Browser>, _source: FocusSource) -> i32 { 1 }
+        fn on_set_focus(&self, browser: Option<&mut Browser>, _source: FocusSource) -> i32 {
+            let state=self.app.state::<Mutex<BrowserSession>>();
+            i32::from(!browser.is_some_and(|b|state.try_lock().is_ok_and(|s|s.can_focus(b.identifier()))))
+        }
     }
 }
 
@@ -296,7 +301,7 @@ wrap_client! {
         fn dialog_handler(&self) -> Option<DialogHandler> {
             self.occupied.then(BackgroundDialogs::new)
         }
-        fn focus_handler(&self) -> Option<FocusHandler> { self.occupied.then(ReadOnly::new) }
+        fn focus_handler(&self) -> Option<FocusHandler> { self.occupied.then(|| ReadOnly::new(self.app.clone())) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(PageLoad::new(self.app.clone())) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(Location::new(self.app.clone())) }
         fn permission_handler(&self) -> Option<PermissionHandler> {
@@ -547,6 +552,7 @@ impl BrowserSession {
         };
         session.pages.push(Page {
             owner,
+            service: None,
             control: None,
             browser: browser.clone(),
             id,
@@ -566,4 +572,16 @@ impl BrowserSession {
         }
         id
     }
+}
+
+fn input(browser: &Browser, enabled: bool) -> Result<(), String> {
+    let host = browser.host().ok_or("页面不可用")?;
+    if !enabled {
+        host.set_focus(0);
+    }
+    let message = serde_json::json!({"id":7,"method":"Input.setIgnoreInputEvents","params":{"ignore":!enabled}});
+    if host.send_dev_tools_message(Some(message.to_string().as_bytes())) == 0 {
+        return Err("浏览器拒绝切换页面输入".into());
+    }
+    Ok(())
 }
