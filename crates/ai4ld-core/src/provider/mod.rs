@@ -611,6 +611,7 @@ pub mod pubmed;
 pub mod rxiv;
 #[cfg(test)]
 mod tests;
+pub mod wos;
 
 fn stable_url(raw: &str) -> Option<reqwest::Url> {
     let url = reqwest::Url::parse(raw).ok()?;

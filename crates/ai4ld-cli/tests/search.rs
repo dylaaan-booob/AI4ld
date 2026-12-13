@@ -1174,3 +1174,74 @@ mod mesh;
 
 #[path = "search/lcsh.rs"]
 mod lcsh;
+
+#[test]
+fn wos_records_native_scope_and_dates_before_requiring_a_service() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let expr = "TS=(deep NEAR/3 learn*) OR TI=(model?)";
+    let args = [
+        "search",
+        "keyword",
+        id,
+        "--provider",
+        "wos",
+        "--search",
+        expr,
+        "--from",
+        "2024-02-29",
+        "--to",
+        "2024-02-29",
+    ];
+    s.json(".", &["config", "sources", "set", "--issn", "1476-4687"]);
+    let empty = s.json(".", &[&args[..], &["--issn"]].concat());
+    assert_eq!(empty["empty_scope"], true);
+    assert!(empty["wos"]["total"].is_null());
+    let failure = s.failure(".", &args, "search_failed");
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("Web of Science")
+    );
+    s.json(".", &["config", "sources", "set", "--issn", "0028-0836"]);
+    let show = s.json(
+        ".",
+        &["search", "show", failure["search_id"].as_str().unwrap()],
+    );
+    assert_eq!(show["query"]["search"], expr);
+    assert_eq!(show["effective_scope"]["issn"], json!(["1476-4687"]));
+    assert_eq!(
+        show["wos"]["native"],
+        "(TS=(deep NEAR/3 learn*) OR TI=(model?)) AND IS=(1476-4687) AND DOP=2024-02-29"
+    );
+    assert_eq!(show["first_problem"], "wos_service_missing");
+    assert_eq!(
+        s.json(".", &["search", "history", id])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn wos_rejects_incomplete_dop_or_unsafe_grouping_without_recording_a_search() {
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let id = session["session_id"].as_str().unwrap();
+    let args = ["search", "keyword", id, "--provider", "wos", "--search"];
+    for extra in [
+        &["TS=x", "--from", "2024-01-01"][..],
+        &["TS=x", "--from", "2025-02-29", "--to", "2025-03-01"],
+        &["TS=x", "--from", "2025-04-01", "--to", "2025-03-01"],
+        &["x) OR (y"],
+        &["x；y"],
+        &["TS=\"unclosed"],
+        &["  "],
+    ] {
+        s.failure(".", &[&args[..], extra].concat(), "invalid_query");
+    }
+    assert_eq!(s.json(".", &["search", "history", id]), json!([]));
+}
