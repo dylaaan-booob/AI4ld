@@ -50,6 +50,8 @@ version = "0.1.0"
 dependencies = [
  "ai4ld-core",
  "cef",
+ "fastrand",
+ "httpdate",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

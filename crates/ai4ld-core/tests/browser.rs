@@ -609,6 +609,114 @@ async fn native_get() {
 
 #[tokio::test]
 #[ignore = "isolated Apple Silicon desktop fixture"]
+async fn main_document() {
+    use ai4ld_core::browser::{BrowserClient, task::*};
+    use std::time::Duration;
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let base = env::var("AI4LD_TEST_URL").unwrap();
+    assert!(base.starts_with("http://127.0.0.1:"));
+    let client = BrowserClient::existing().await.unwrap();
+    let task = client.begin_task().await.unwrap();
+    let page = client.new_task_page(task).await.unwrap();
+    let run = async |page, action| {
+        let op = client.start_page_action(page, action).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), client.wait_page_action(op))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let wait = async |page, path: &str, previous: Option<&String>| {
+        for _ in 0..100 {
+            let pages = client.task_pages(task).await.unwrap();
+            let state = pages.into_iter().find(|p| p.page == page).unwrap();
+            if state.address.ends_with(path)
+                && state.document.as_ref() != previous
+                && state.main_document.committed
+                && state.main_document.loaded
+            {
+                assert_eq!(state.main_document.error, None);
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "unconfirmed load {path}: {:?}",
+            client.task_pages(task).await.unwrap()
+        );
+    };
+    let original = run(page, TaskAction::Navigate(format!("{base}/study"))).await;
+    assert_eq!(original.main_document.status, Some(201));
+    let popup = async |expression: &str| {
+        run(
+            page,
+            TaskAction::OpenPopup {
+                document: original.document.clone(),
+                expression: expression.into(),
+            },
+        )
+        .await
+        .popup
+        .unwrap()
+    };
+    let direct = popup("window.open('/article')").await;
+    let article = wait(direct, "/article", None).await;
+    assert_eq!(article.main_document.status, Some(202), "{article:?}");
+    let blank = popup("window.pending = window.open('about:blank')").await;
+    let empty = client
+        .task_pages(task)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.page == blank)
+        .unwrap();
+    assert_eq!(empty.main_document.status, None);
+    run(
+        page,
+        TaskAction::Evaluate {
+            document: original.document.clone(),
+            expression: "window.pending.location.replace(location.origin + '/first-hop')".into(),
+        },
+    )
+    .await;
+    let redirected = wait(blank, "/destination", None).await;
+    assert_eq!(redirected.main_document.status, Some(403), "{redirected:?}");
+    let moved = run(
+        page,
+        TaskAction::Evaluate {
+            document: original.document.clone(),
+            expression: "history.pushState(null, '', '/updated'); location.href".into(),
+        },
+    )
+    .await;
+    assert_eq!(moved.document, original.document);
+    assert_eq!(moved.main_document, original.main_document);
+    assert_eq!(moved.address, format!("{base}/updated"));
+    run(
+        page,
+        TaskAction::Evaluate {
+            document: moved.document,
+            expression: "setTimeout(() => location.reload(), 150)".into(),
+        },
+    )
+    .await;
+    let changed = wait(page, "/updated", Some(&original.document)).await;
+    assert_ne!(changed.document.as_ref(), Some(&original.document));
+    assert_eq!(changed.main_document.status, Some(404));
+    // The fixture suppresses the original response and delivers it late,
+    // after the next navigation has loaded but before its commit is observed.
+    let missing = run(page, TaskAction::Navigate(format!("{base}/unobserved"))).await;
+    assert!(missing.main_document.loaded && missing.main_document.committed);
+    assert_eq!(missing.main_document.status, None);
+    let late = run(page, TaskAction::Navigate(format!("{base}/reordered"))).await;
+    assert_ne!(late.document, missing.document);
+    assert!(late.main_document.loaded && late.main_document.committed);
+    assert_eq!(late.main_document.status, Some(200));
+    client.finish_task(task).await.unwrap();
+    client.wait_task_end(task).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
 async fn navigation_recovery() {
     use ai4ld_core::browser::{BrowserClient, task::*};
     use std::time::{Duration, SystemTime};
@@ -635,6 +743,58 @@ async fn navigation_recovery() {
         let op = client.start_page_action(page, action).await?;
         client.wait_page_action(op).await
     };
+    let recovered = run(safe("empty")).await.unwrap();
+    assert_eq!(recovered.main_document.status, Some(200));
+    let callback = run(safe("one-use?code=sample")).await.unwrap_err();
+    assert!(callback.to_string().contains("ERR_EMPTY_RESPONSE"));
+    let invalid = run(safe("invalid")).await.unwrap_err();
+    assert!(
+        invalid.to_string().contains("ERR_INVALID_REDIRECT"),
+        "{invalid}"
+    );
+    let throttled = run(safe("limited")).await.unwrap();
+    assert_eq!(throttled.main_document.status, Some(429));
+    let blocked = run(TaskAction::Navigate(format!("{base}/limited-once")))
+        .await
+        .unwrap_err();
+    assert!(blocked.to_string().contains("冷却"));
+    let other = run(TaskAction::Navigate(format!(
+        "{}/other-site",
+        base.replace("127.0.0.1", "localhost")
+    )))
+    .await
+    .unwrap();
+    assert_eq!(other.main_document.status, Some(200));
+    let second = client.new_task_page(task).await.unwrap();
+    let cancelled = client.begin_task().await.unwrap();
+    let pending = client.new_task_page(cancelled).await.unwrap();
+    let queued = client
+        .start_page_action(pending, safe("cancel-cooldown"))
+        .await
+        .unwrap();
+    client.cancel_task(cancelled).await.unwrap();
+    assert_eq!(
+        client.wait_task_end(cancelled).await.unwrap(),
+        TaskStatus::Cancelled
+    );
+    assert!(client.page_result(queued).await.is_err());
+    let operation = client
+        .start_page_action(second, safe("busy"))
+        .await
+        .unwrap();
+    let busy = client.wait_page_action(operation).await.unwrap();
+    assert_eq!(busy.main_document.status, Some(503));
+    let limited_by_site = run(TaskAction::RepeatableNavigation {
+        address: format!("{base}/too-late"),
+        deadline: SystemTime::now() + Duration::from_millis(150),
+        from_document: None,
+    })
+    .await
+    .unwrap_err();
+    assert!(
+        limited_by_site.to_string().contains("冷却"),
+        "{limited_by_site}"
+    );
     let failure = run(safe("exhausted")).await.unwrap_err();
     println!("exhausted {failure}");
     assert!(failure.to_string().contains("ERR_CONNECTION_RESET"));
@@ -712,7 +872,14 @@ async fn navigation_recovery() {
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let pages = client.task_pages(task).await.unwrap();
-                if pages[0].error.contains(reason) {
+                if pages[0].error.contains(reason)
+                    && pages[0]
+                        .main_document
+                        .error
+                        .as_ref()
+                        .is_some_and(|error| error.contains(reason))
+                {
+                    assert_eq!(pages[0].main_document.status, None);
                     println!("post {}", pages[0].error);
                     break;
                 }
@@ -739,6 +906,22 @@ async fn navigation_recovery() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
+    // A second page can extend the origin cooldown during the first
+    // page's backoff. The old failed reply is redelivered during the wait.
+    let (cooling, _) = pending("backoff").await;
+    let limit = client
+        .start_page_action(second, safe("backoff-limit"))
+        .await
+        .unwrap();
+    let status = client
+        .wait_page_action(limit)
+        .await
+        .unwrap()
+        .main_document
+        .status;
+    assert_eq!(status, Some(429));
+    let recovered = client.wait_page_action(cooling).await.unwrap();
+    assert_eq!(recovered.main_document.status, Some(200));
     for path in ["replace-failed", "replace"] {
         let (old, document) = pending(path).await;
         println!("swap {} {path}", page.id);
@@ -1329,6 +1512,9 @@ async fn service_page() {
     );
     let state = client.service_page(service).await.unwrap().unwrap();
     assert_eq!(state.page, retained);
+    assert!(state.main_document.committed && state.main_document.loaded);
+    assert_eq!(state.main_document.status, Some(200));
+    assert_eq!(state.main_document.error, None);
     assert_eq!(state.document, Some(doc.clone()));
     assert!(!state.occupied);
     assert!(client.page_result(load).await.is_err());

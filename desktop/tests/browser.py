@@ -28,6 +28,23 @@ LAUNCH = [EXE, "--background"] if BACKGROUND else [EXE]
 SANDBOX = ctypes.CDLL("/usr/lib/libsandbox.dylib").sandbox_check
 
 
+def check_native_headers(kind, headers):
+    # Only the browser identification fields on synthetic loopback requests.
+    import re
+    agent = headers.get("User-Agent", "")
+    brands = headers.get("Sec-CH-UA")
+    platform = headers.get("Sec-CH-UA-Platform")
+    print("native", kind, agent, brands, platform)
+    version = re.search(r"Chrome/(\d+)\.", agent)
+    assert version and "Macintosh" in agent and "Electron" not in agent
+    if kind != "GET":
+        assert brands and platform
+    if brands is not None:
+        assert f'"Chromium";v="{version.group(1)}"' in brands
+    if platform is not None:
+        assert platform == '"macOS"'
+
+
 def wait_for(condition):
     for _ in range(150):
         if condition():

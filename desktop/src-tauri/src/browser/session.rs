@@ -182,6 +182,7 @@ impl BrowserSession {
             app.exit(0);
             return;
         }
+        session.tasks.cooldowns.clear();
         session.ending = None;
         drop(session);
         super::publish(app);
