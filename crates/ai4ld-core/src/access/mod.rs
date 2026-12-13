@@ -1,3 +1,5 @@
+pub(crate) mod gokb;
+pub use gokb::Discovery;
 mod mapping;
 pub mod prepare;
 pub use mapping::*;
@@ -93,6 +95,12 @@ pub struct AccessSettings {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
+    MapCarsi {
+        production: String,
+        issn: String,
+        source_id: Option<String>,
+        revision: Option<Uuid>,
+    },
     Map {
         service_id: Uuid,
         target: MappingTarget,
@@ -251,6 +259,30 @@ impl AccessSettings {
             Ok(())
         };
         match change {
+            Change::MapCarsi {
+                production,
+                issn,
+                source_id,
+                revision,
+            } => {
+                let service_id = Uuid::new_v4();
+                self.services.push(AccessService {
+                    id: service_id,
+                    revision: Uuid::new_v4(),
+                    entry: Entry::Carsi {
+                        production,
+                        product_tenant_id: None,
+                        gale_location_id: None,
+                        institution_resource_url: None,
+                    },
+                });
+                self.map(
+                    MappingTarget::Journal { issn, source_id },
+                    service_id,
+                    revision,
+                    path,
+                )?;
+            }
             Change::Map {
                 service_id,
                 target,

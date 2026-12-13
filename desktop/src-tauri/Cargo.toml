@@ -7,7 +7,7 @@ edition = "2024"
 publish = false
 
 [features]
-desktop-test = []
+desktop-test = ["ai4ld-core/test-support"]
 
 [dependencies]
 ai4ld-core = { path = "../../crates/ai4ld-core" }

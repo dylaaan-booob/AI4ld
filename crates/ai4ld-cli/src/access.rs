@@ -43,9 +43,28 @@ pub enum Access {
         #[command(flatten)]
         input: Input,
     },
-    /// 为来源指定已有的默认服务，无需先关注或选择机构
+    /// 按期刊已知 ISSN 和 eISSN 查询公开 GOKB，比较 CARSI 候选。不会保存或验证订阅
+    Discover {
+        /// 期刊 ISSN 或 eISSN，无需关注或选择机构
+        #[arg(long)]
+        issn: String,
+        /// 同号期刊须指定已核实的 OpenAlex Source ID
+        #[arg(long)]
+        source_id: Option<String>,
+    },
+    /// 为来源指定默认服务，无需先关注或选择机构
     Map {
-        service_id: Uuid,
+        /// 已有服务的 UUID
+        #[arg(required_unless_present = "carsi")]
+        service_id: Option<Uuid>,
+        /// 明确为期刊新建 CARSI 服务并保存映射，使用目录中的完整 production
+        #[arg(
+            long,
+            requires = "issn",
+            conflicts_with = "service_id",
+            value_name = "PRODUCTION"
+        )]
+        carsi: Option<String>,
         /// 期刊 ISSN 或 eISSN
         #[arg(
             long,
@@ -57,7 +76,7 @@ pub enum Access {
         #[arg(long, requires = "issn")]
         source_id: Option<String>,
         /// 手动指定会议 OpenAlex Source ID
-        #[arg(long)]
+        #[arg(long,conflicts_with_all=["source_id","carsi"])]
         conference: Option<String>,
         /// 修改已有映射时提供 show 中该映射的 revision
         #[arg(long)]
@@ -169,15 +188,31 @@ impl Access {
             Self::Prepare { id } => service(id, Action::Prepare),
             Self::Open { id } => service(id, Action::Open),
             Self::Unmap { revision } => print_value(access::change(Change::Unmap { revision })),
+            Self::Discover { issn, source_id } => {
+                print_value(ai4ld_core::run::discover(&issn, source_id.as_deref()))
+            }
             Self::Resolve { paper } => print_value(access::resolve(&paper)),
             Self::Map {
+                carsi: Some(production),
+                issn,
+                source_id,
+                revision,
+                ..
+            } => print_value(access::change(Change::MapCarsi {
+                production,
+                issn: issn.unwrap(),
+                source_id,
+                revision,
+            })),
+            Self::Map {
                 service_id,
+                carsi: None,
                 issn,
                 source_id,
                 conference,
                 revision,
             } => print_value(access::change(Change::Map {
-                service_id,
+                service_id: service_id.unwrap(),
                 revision,
                 target: match conference {
                     Some(source_id) => MappingTarget::Conference { source_id },

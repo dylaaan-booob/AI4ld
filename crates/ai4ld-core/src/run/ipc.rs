@@ -39,7 +39,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 11;
+const VERSION: u8 = 12;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 
@@ -79,6 +79,7 @@ enum Request {
     Search { search_id: Uuid, background: bool },
     CancelSearch(Uuid),
     LookupSources(SourceLookup),
+    Discover(Vec<String>),
     Registry(RegistryAction),
     Verify { session: Uuid, id: Uuid },
     Completion(Uuid),
@@ -128,6 +129,7 @@ async fn request_socket(request: Request) -> io::Result<UnixStream> {
         request,
         Request::Start(_)
             | Request::LookupSources(_)
+            | Request::Discover(_)
             | Request::Registry(_)
             | Request::Search { .. }
             | Request::Completion(_)
@@ -232,6 +234,24 @@ async fn handle(
                         RegistryAction::Update => registry.update(&client, wait).await,
                     }
                 })
+            });
+            let reply = tokio::select! {
+                done=&mut task=>done,
+                _=socket.read_u8()=>{cancel.cancel();task.await},
+            };
+            return timeout(HANDSHAKE, send(&mut socket, &reply?)).await?;
+        }
+        Request::Discover(issns) => {
+            let wait = Wait {
+                deadline: Some(tokio::time::Instant::now() + Duration::from_secs(60)),
+                ..Default::default()
+            };
+            let cancel = wait.cancel.clone();
+            let mut task = tokio::task::spawn_blocking(move || {
+                let client = Coordinator::local()
+                    .map_err(|_| source_error(ErrorKind::Runtime, "无法创建 GOKB 客户端"))?;
+                tokio::runtime::Handle::current()
+                    .block_on(crate::access::gokb::query(issns, &client, wait))
             });
             let reply = tokio::select! {
                 done=&mut task=>done,
@@ -381,6 +401,10 @@ async fn handle(
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve() -> io::Result<()> {
+    serve_inner().await
+}
+
+pub(crate) async fn serve_inner() -> io::Result<()> {
     // SAFETY: setsid has no pointer arguments. This is the dedicated service process.
     if unsafe { libc::setsid() } == -1 {
         return Err(io::Error::last_os_error());
@@ -434,6 +458,34 @@ fn source_error(kind: ErrorKind, message: &str) -> Error {
     }
 }
 
+#[tokio::main(flavor = "current_thread")]
+pub async fn discover(issn: &str, source_id: Option<&str>) -> Result<crate::access::Discovery> {
+    let mut interrupt =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+            .map_err(|e| source_error(ErrorKind::Runtime, "无法监听查询中断").because(e))?;
+    discover_until(issn, source_id, async {
+        interrupt.recv().await;
+    })
+    .await
+}
+
+pub async fn discover_until(
+    issn: &str,
+    source_id: Option<&str>,
+    cancel: impl Future<Output = ()>,
+) -> Result<crate::access::Discovery> {
+    let crate::access::MappingSource::Journal { issns, .. } =
+        crate::access::journal(issn, source_id)?
+    else {
+        unreachable!()
+    };
+    let runtime = |e| source_error(ErrorKind::Runtime, "无法确认 GOKB 查询结果").because(e);
+    let mut socket = request_socket(Request::Discover(issns))
+        .await
+        .map_err(runtime)?;
+    receive_until(&mut socket, cancel).await.map_err(runtime)?
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum RegistryAction {
     Check,
@@ -463,12 +515,19 @@ async fn receive_interruptible<T: DeserializeOwned>(
     socket: &mut UnixStream,
     interrupt: &mut Signal,
 ) -> io::Result<T> {
+    receive_until(socket, interrupt.recv()).await
+}
+
+async fn receive_until<T: DeserializeOwned>(
+    socket: &mut UnixStream,
+    cancel: impl Future,
+) -> io::Result<T> {
     let (mut read, mut write) = socket.split();
     let receive = receive::<T>(&mut read);
     tokio::pin!(receive);
     tokio::select! {
         result = &mut receive => result,
-        _ = interrupt.recv() => {
+        _ = cancel => {
             let _ = write.shutdown().await;
             receive.await
         }

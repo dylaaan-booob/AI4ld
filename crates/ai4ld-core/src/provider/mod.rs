@@ -31,11 +31,13 @@ pub enum Failure {
     Cancelled,
     Network,
     InvalidRequest,
+    InvalidResponse,
     Http(u16),
 }
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    Gokb(crate::access::gokb::Page),
     RegistryManifest,
     RegistryArtifact(String),
     RxivInterval(rxiv::Interval, u64),
@@ -104,10 +106,11 @@ pub(crate) struct Reply {
     headers: HeaderMap,
 }
 
+static LOCAL: OnceLock<Coordinator> = OnceLock::new();
+
 impl Coordinator {
     /// All users in one runtime share the same client and request state.
     pub fn local() -> Result<Self, Failure> {
-        static LOCAL: OnceLock<Coordinator> = OnceLock::new();
         if let Some(local) = LOCAL.get() {
             return Ok(local.clone());
         }
@@ -128,7 +131,8 @@ impl Coordinator {
             .try_acquire()
             .map_err(|_| Failure::LocalResource)?;
         let access = match request {
-            Request::RegistryManifest
+            Request::Gokb(_)
+            | Request::RegistryManifest
             | Request::RegistryArtifact(_)
             | Request::RxivInterval(..)
             | Request::RxivExact(..)
@@ -158,6 +162,17 @@ impl Coordinator {
             let outcome = self.0.send(wire.try_clone().unwrap()).await;
             if let Ok(reply) = &outcome {
                 self.0.limits.observe(scope, reply)?;
+                if wire.url().host_str() == Some("gokb.org")
+                    && reply.response.status == 200
+                    && !reply
+                        .headers
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.split(';').next())
+                        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+                {
+                    return Err(Failure::InvalidResponse);
+                }
             }
             drop(permit);
             let failure = match outcome {
@@ -250,6 +265,14 @@ impl Shared {
                     "https://api.biorxiv.org/details/{}/{doi}/na/json",
                     server.name()
                 ))
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
+        if let Request::Gokb(page) = request {
+            return self
+                .client
+                .get(page.url()?)
                 .header("accept", "application/json")
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
@@ -393,7 +416,8 @@ impl Shared {
         )
         .unwrap();
         match request {
-            Request::RegistryManifest
+            Request::Gokb(_)
+            | Request::RegistryManifest
             | Request::RegistryArtifact(_)
             | Request::RxivInterval(..)
             | Request::RxivExact(..)
@@ -478,14 +502,26 @@ impl Shared {
             tx.send((wire, reply)).unwrap();
             return rx.await.unwrap();
         }
-        let response = self
+        let gokb = wire.url().host_str() == Some("gokb.org");
+        let mut response = self
             .client
             .execute(wire)
             .await
             .map_err(|_| Failure::Network)?;
         let headers = response.headers().clone();
         let status = response.status().as_u16();
-        let body = response.bytes().await.map_err(|_| Failure::Network)?;
+        let body = if gokb {
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Network)? {
+                if body.len() + chunk.len() > 8 * 1024 * 1024 {
+                    return Err(Failure::InvalidResponse);
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Bytes::from(body)
+        } else {
+            response.bytes().await.map_err(|_| Failure::Network)?
+        };
         Ok(Reply {
             response: Response { status, body },
             headers,
