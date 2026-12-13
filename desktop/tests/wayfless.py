@@ -19,7 +19,9 @@ class Site(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         self.server.paths.append(self.path)
-        if path in ("/", "/saml/login") and self.server.mode in ("initiator", "404", "410", "403"):
+        if path == "/resource/resource.php":
+            self.send_response(400)
+        elif path in ("/", "/saml/login") and self.server.mode in ("initiator", "404", "410", "403"):
             self.send_response(200 if self.server.mode == "initiator" else int(self.server.mode))
         elif path in ("/", "/saml/login", "/Shibboleth.sso/Login", "/api/authorize", "/apps/menu"):
             self.send_response(302)
@@ -45,7 +47,7 @@ class Site(BaseHTTPRequestHandler):
                 self.wfile.write(b"<script>fetch('/release').then(() => location.replace('/results'))</script>")
             else:
                 self.wfile.write(paint_signal(button=True))
-        if path in ("/results", "/", "/saml/login"):
+        if path in ("/resource/resource.php", "/results", "/", "/saml/login"):
             self.wfile.write(b"<title>Citation index</title><main>Publications</main>")
 
 
@@ -95,6 +97,7 @@ def visit(home, server):
             assert failed["page"] == opened["page"]
             diagnostic = failed["latest"]["error"]
             assert reason in diagnostic and ("Portal" in diagnostic) == (mode != "403"), diagnostic
+            assert server.paths[before:].count("/resource/resource.php") == (mode != "403"), mode
             assert sum(path.startswith("/?") for path in server.paths[before:]) == 1
         server.mode = "normal"
         server.mode = "intervention"
@@ -140,7 +143,8 @@ def visit(home, server):
             before = len(server.paths)
             failure = access("prepare", other["id"])["latest"]
             assert failure["outcome"] == "Failed" and reason in failure["error"], failure
-            assert not any(p for p in server.paths[before:] if p != "/favicon.ico")
+            paths = [p for p in server.paths[before:] if p != "/favicon.ico"]
+            assert paths == ([] if "停止运行" in reason else ["/resource/resource.php"]), paths
         for product, params, expected in [
             ("GALE数据库", ["--gale-location-id", "A/B +中"], "/apps/menu?u=A%2FB%20%2B%E4%B8%AD"),
             ("智通达纸电全链一体化平台", ["--product-tenant-id", "A/B +"],

@@ -17,6 +17,7 @@ from pathlib import Path
 
 # Exact libtest invocations per Python scenario, including separate callers.
 BACKGROUND = {
+    "portal": [],
     "managed": ["concurrent_record_recovery"],
     "batch": ["capacity::batch_competition"],
     "prepare": ["use_prepared_service"],
@@ -60,9 +61,9 @@ def selection():
     for mode in (*MODES, "all"):
         modes.add_argument("--" + mode, action="store_const", const=mode, dest="mode")
     parser.set_defaults(mode="background")
-    parser.add_argument("--case", action="append", choices=sorted(FOREGROUND))
     parser.add_argument("--system-keychain", action="store_true",
                         help="use one temporary system item in the background authentication sample")
+    parser.add_argument("--case", action="append", choices=sorted(set(FOREGROUND) | set(BACKGROUND)))
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--reuse", type=Path, help="reuse matching successes from this evidence directory")
     parser.add_argument("--rebuild", action="store_true", help="discard the previous test build")
@@ -79,6 +80,8 @@ def selection():
         parser.error("cannot reuse previous evidence when rebuilding")
     if args.mode == "background" and set(args.case or []) - BACKGROUND.keys():
         parser.error("foreground only case selected; use --foreground or --all explicitly")
+    if args.mode == "foreground" and set(args.case or []) - FOREGROUND.keys():
+        parser.error("background only case selected; use --background or --all")
     return args, [(mode, name) for mode, cases in MODES.items() if args.mode in (mode, "all")
                   for name in cases if not args.case or name in args.case]
 

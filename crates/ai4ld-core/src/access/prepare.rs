@@ -5,6 +5,7 @@ pub mod batch;
 pub use auth::Authorization;
 mod carsi;
 mod intervention;
+mod portal;
 mod recovery;
 use super::{AccessService, Entry, settings};
 use crate::{
@@ -769,8 +770,13 @@ async fn prepare(
                 None,
             ),
             Entry::Carsi { .. } => {
-                let route = carsi::route(service).map_err(carsi::VisitError::message)?;
-                (TaskAction::Navigate(route.address.to_string()), Some(route))
+                let route = carsi::route(service, None).map_err(carsi::VisitError::message)?;
+                let action = if route.portal.is_some() {
+                    portal::navigation(&route, deadline)
+                } else {
+                    TaskAction::Navigate(route.address.to_string())
+                };
+                (action, Some(route))
             }
         };
         let page = client
@@ -800,10 +806,14 @@ async fn prepare(
             .wait_managed_page_action(op)
             .await
             .map_err(|_| "主文档导航失败")?;
-        let (page, document) =
-            intervention::verify(client, page, result, service, route.as_ref(), &mut flow)
+        let (page, document) = match route {
+            Some(route) => {
+                portal::visit(client, page, result, service, route, deadline, &mut flow).await?
+            }
+            None => intervention::verify(client, page, result, service, None, &mut flow)
                 .await
-                .map_err(carsi::VisitError::message)?;
+                .map_err(carsi::VisitError::message)?,
+        };
         if !matches!(self::service(service.id),Ok(s) if s==*service) {
             return Err("服务配置已变更".into());
         }

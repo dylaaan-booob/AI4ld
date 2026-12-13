@@ -82,12 +82,20 @@ fn blocked(
     if let Some(reason) = http_error(main) {
         if initial
             && let Some(route) = route
+            && route.portal.is_none()
             && let Some(status @ (404 | 410)) = main.status
             && Url::parse(&observed.address).is_ok_and(|u| u.origin() == route.address.origin())
         {
             return Err(VisitError::Portal(PortalReason::Refused(status)));
         }
         return Err(reason.into());
+    }
+    if let Some(route) = route
+        && route.portal.is_some()
+    {
+        return Ok(!["/resource/resource.php", "/wxds"]
+            .iter()
+            .any(|path| super::portal::official(route, &observed.address, path)));
     }
     if observed.value != "target" {
         return Err("无法确认目标页面内容".into());

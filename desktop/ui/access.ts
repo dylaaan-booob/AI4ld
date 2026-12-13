@@ -262,6 +262,11 @@ type ServiceStatus = {
 // Keep the settings panel's own receipt across refreshes until settlement.
 const guiCalls = new Map<string, string>();
 
+function prepareError(message?: string) {
+  if (message === "institution_credentials_rejected") return "机构拒绝了登录凭据，请核对账号和密码";
+  return message === "carsi_session_expired" ? "CARSI 资源访问会话已失效" : message;
+}
+
 function serviceControls(service: Service, summary: HTMLElement, row: HTMLElement) {
   const state = document.createElement("div");
   state.setAttribute("role", "status");
@@ -307,7 +312,7 @@ function serviceControls(service: Service, summary: HTMLElement, row: HTMLElemen
       if (latest?.outcome === "Cancelled") parts.push("已取消");
       if (latest?.outcome === "TimingOut") parts.push("已超时，正在关闭…");
       if (latest?.outcome === "TimedOut") parts.push("准备超时");
-      if (latest?.outcome === "Failed") parts.push("最近准备失败 · " + latest.error);
+      if (latest?.outcome === "Failed") parts.push("最近准备失败 · " + prepareError(latest.error));
       if (latest?.outcome === "Opened") parts.push("目标已打开");
       parts.push(prepared ? "本会话已准备" : "尚未准备");
       if (page) {
@@ -621,7 +626,7 @@ function showBatch(report: Batch) {
     const title = document.createElement("span");
     title.textContent = serviceName(service_id) + "　";
     const page = latest.target_page_id ? " · 页面 " + latest.target_page_id : "";
-    row.append(title, (latest.error ?? phases[latest.outcome] ?? latest.outcome) + page);
+    row.append(title, (prepareError(latest.error) ?? phases[latest.outcome] ?? latest.outcome) + page);
     return row;
   }));
   retryBatch.hidden = !report.settled || opened === report.items.length;
