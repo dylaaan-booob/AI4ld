@@ -162,11 +162,7 @@ def visit(home, server):
             wait_for(lambda: len(server.arrivals) > before)
             if mode == "clear":
                 ui.step("clear")
-                wait_for(lambda: "3 项服务准备" in ui.view()["prompt"])
-                preview = ui.view()["prompt"]
-                assert all(item["latest"]["id"][:8] in preview for item in batch["items"])
-                ui.step("confirm")
-                wait_for(lambda: "等待浏览器" in ui.view()["prompt"])
+                ui.confirm_preparations(batch["items"])
             phase = "TimingOut" if mode == "timeout" else "Cancelling"
             wait_for(lambda: access("progress", batch["batch_id"])["items"][0]["latest"]["outcome"] == phase)
             assert not access("progress", batch["batch_id"])["settled"]

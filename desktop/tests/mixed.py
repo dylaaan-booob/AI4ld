@@ -159,9 +159,7 @@ def visit(home, server):
                 wait_for(lambda: server.entries == ["WoS"])
                 assert access("status", nature)["latest"]["outcome"] == "Queued"
                 ui.step(action)
-                wait_for(lambda: "2 项服务准备" in ui.view()["prompt"])
-                ui.step("confirm")
-                wait_for(lambda: "等待浏览器" in ui.view()["prompt"])
+                ui.confirm_preparations(batch["items"])
                 assert not access("progress", batch["batch_id"])["settled"]
                 server.release.set()
                 ui.step("release_closes")

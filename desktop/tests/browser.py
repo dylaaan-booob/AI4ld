@@ -250,6 +250,22 @@ class Desktop:
         self.step("view")
         return self.views.get(timeout=5)
 
+    def confirm_preparations(self, items):
+        # A queued entry can acquire a task or reach the capacity limit
+        # between preview and confirmation. Recheck each changed preview.
+        summary = f"{len(items)} 项服务准备"
+        wait_for(lambda: summary in self.view()["prompt"])
+        preview = self.view()["prompt"]
+        while True:
+            assert summary in preview and all(item["latest"]["id"][:8] in preview for item in items), preview
+            self.step("confirm")
+            wait_for(lambda: self.view()["prompt"] != preview)
+            preview = self.view()["prompt"]
+            if "等待浏览器" in preview:
+                return
+            assert "占用已变化" in preview, preview
+            print("updated preview", preview)
+
     def screenshot(self, name):
         print("view", name, json.dumps(self.view(), ensure_ascii=False))
         capture(self.app.pid, name)
