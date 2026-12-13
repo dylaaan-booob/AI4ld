@@ -252,8 +252,12 @@ button("save-service").onclick = () => {
   void load({ ...change, entry, institution_revision: settings.institution_revision });
 };
 
+type Attempt = {
+  id:string, settled:boolean, outcome:string, error?:string, target_page_id?:number,
+  reason?: "carsi_session_expired" | "institution_credentials_rejected", dispatched?:boolean
+};
 type ServiceStatus = {
-  latest: { id:string, settled:boolean, outcome: string, error?: string } | null,
+  latest: Attempt | null,
   prepared: boolean,
   page: { original_document: boolean, occupied: boolean, closing: boolean, error?: string } | null
 };
@@ -262,11 +266,17 @@ type ServiceStatus = {
 // Keep the settings panel's own receipt across refreshes until settlement.
 const guiCalls = new Map<string, string>();
 
-function prepareError(message?: string) {
-  if (message === "未发起 CARSI 访问（carsi_session_expired）") return "CARSI 资源访问会话已失效，未发起访问";
-  if (message === "未发起 CARSI 访问（institution_credentials_rejected）") return "机构拒绝了登录凭据，未发起访问";
-  if (message === "institution_credentials_rejected") return "机构拒绝了登录凭据，请核对账号和密码";
-  return message === "carsi_session_expired" ? "CARSI 资源访问会话已失效" : message;
+const phases: Record<string,string> = {
+  Queued: "排队中", Preparing: "正在准备", Opened: "目标已打开", Cancelled: "已取消",
+  Cancelling: "正在取消", TimingOut: "已超时，正在关闭", TimedOut: "准备超时", Unconfirmed: "无法确认准备结局，请检查会话"
+};
+
+function attemptText(attempt: Attempt) {
+  if (attempt.reason === "carsi_session_expired")
+    return "CARSI 资源访问会话已失效" + (attempt.dispatched ? "" : "，未发起访问");
+  if (attempt.reason === "institution_credentials_rejected")
+    return "机构拒绝了登录凭据" + (attempt.dispatched ? "，请核对账号和密码" : "，未发起访问");
+  return attempt.error ?? phases[attempt.outcome] ?? attempt.outcome;
 }
 
 function serviceControls(service: Service, summary: HTMLElement, row: HTMLElement) {
@@ -306,16 +316,8 @@ function serviceControls(service: Service, summary: HTMLElement, row: HTMLElemen
       }
       attempt = latest?.id;
       const parts: string[] = [];
-      if (latest) parts.push(latest.id.slice(0,8));
-      if (latest?.outcome === "Unconfirmed") parts.push("无法确认准备结局，请检查会话");
-      if (latest?.outcome === "Queued") parts.push("排队中");
-      if (latest?.outcome === "Preparing") parts.push("正在准备…");
-      if (latest?.outcome === "Cancelling") parts.push("正在取消…");
-      if (latest?.outcome === "Cancelled") parts.push("已取消");
-      if (latest?.outcome === "TimingOut") parts.push("已超时，正在关闭…");
-      if (latest?.outcome === "TimedOut") parts.push("准备超时");
-      if (latest?.outcome === "Failed") parts.push("最近准备失败 · " + prepareError(latest.error));
-      if (latest?.outcome === "Opened") parts.push("目标已打开");
+      if (latest) parts.push(latest.id.slice(0,8),
+        (latest.outcome === "Failed" ? "最近准备失败 · " : "") + attemptText(latest));
       parts.push(prepared ? "本会话已准备" : "尚未准备");
       if (page) {
         parts.push(page.closing ? "正在关闭" : page.original_document ? "保留原文档" : "文档已变化");
@@ -347,7 +349,8 @@ function serviceControls(service: Service, summary: HTMLElement, row: HTMLElemen
 
 window.addEventListener("preparation", () => {
   if (!panel.hidden && !overview.hidden) {
-    for (const row of Array.from(list.children)) row.dispatchEvent(new Event("refresh-progress"));
+    for (const row of [...Array.from(list.children), ...Array.from(results.querySelectorAll(".row"))])
+      row.dispatchEvent(new Event("refresh-progress"));
     if (!submitting) void batches();
   }
 });
@@ -562,7 +565,24 @@ button("resolve-paper").onclick = async () => {
       choices.replaceChildren(new Option("请选择本次访问服务", ""),
         ...services.map((name, i) => new Option(name, record.service_ids[i])));
       const box = summary(title, []);
-      box.append(choices);
+      const controls = document.createElement("div");
+      choices.onchange = () => {
+        controls.replaceChildren();
+        const selected = settings.services.find(s => s.id === choices.value);
+        if (!selected) {
+          if (choices.value) controls.textContent = "服务已变更，请重新读取配置";
+          return;
+        }
+        const row = document.createElement("div");
+        row.className = "row";
+        const state = document.createElement("div");
+        state.className = "summary";
+        row.append(state);
+        serviceControls(selected, state, row);
+        controls.append(row);
+        row.scrollIntoView({block:"nearest"});
+      };
+      box.append(choices, controls);
       return box;
     }));
     results.scrollIntoView({ block: "nearest" });
@@ -613,13 +633,8 @@ function choice(service: Service) {
 
 type Batch = {
   batch_id: string, settled: boolean,
-  items: {service_id:string, latest:{outcome:string, error?:string, target_page_id?:number}}[]
+  items: {service_id:string, latest:Attempt}[]
 };
-const phases: Record<string,string> = {
-  Queued: "排队中", Preparing: "正在准备", Opened: "目标已打开", Cancelled: "已取消",
-  Cancelling: "正在取消", TimingOut: "已超时，正在关闭", TimedOut: "准备超时", Unconfirmed: "无法确认准备结局"
-};
-
 function showBatch(report: Batch) {
   const opened = report.items.filter(item => item.latest.outcome === "Opened").length;
   element("batch-progress").textContent = `已打开 ${opened} / ${report.items.length}`;
@@ -628,7 +643,7 @@ function showBatch(report: Batch) {
     const title = document.createElement("span");
     title.textContent = serviceName(service_id) + "　";
     const page = latest.target_page_id ? " · 页面 " + latest.target_page_id : "";
-    row.append(title, (prepareError(latest.error) ?? phases[latest.outcome] ?? latest.outcome) + page);
+    row.append(title, attemptText(latest) + page);
     return row;
   }));
   retryBatch.hidden = !report.settled || opened === report.items.length;

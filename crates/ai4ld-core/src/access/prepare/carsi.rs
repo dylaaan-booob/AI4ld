@@ -26,6 +26,7 @@ pub(super) enum PortalReason {
 
 pub(super) enum VisitError {
     Portal(PortalReason),
+    Stopped(super::SchoolStop),
     Failed(String),
 }
 
@@ -46,6 +47,7 @@ impl VisitError {
         use PortalReason::*;
         match self {
             Self::Failed(message) => message,
+            Self::Stopped(reason) => reason.code().into(),
             Self::Portal(reason) => {
                 let reason = match reason {
                     NoTemplate => "产品无 WAYFless 模板".into(),

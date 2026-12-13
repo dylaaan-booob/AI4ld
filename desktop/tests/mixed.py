@@ -95,6 +95,8 @@ def visit(home, server):
         assert items[0]["page"] == done["items"][2]["page"]
         assert items[1]["latest"]["outcome"] == "Preparing"
         assert items[2]["latest"]["error"] == "carsi_session_expired", items
+        assert items[2]["latest"]["reason"] == items[3]["latest"]["reason"] == "carsi_session_expired"
+        assert items[2]["latest"]["dispatched"] and not items[3]["latest"]["dispatched"]
         assert "未发起" in items[3]["latest"]["error"] and "carsi_session_expired" in items[3]["latest"]["error"]
         assert server.entries == ["WoS", "NATURE", "Statista", "Portal"], server.entries
         server.slow.set()

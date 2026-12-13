@@ -30,14 +30,14 @@ pub(super) async fn visit(
     mut route: Route,
     deadline: SystemTime,
     flow: &mut super::auth::Flow<'_>,
-) -> Result<(TaskPage, String), String> {
+) -> Result<(TaskPage, String), VisitError> {
     let reason = if let Some(reason) = route.portal {
         reason
     } else {
         let reason =
             match intervention::verify(client, page, result, service, Some(&route), flow).await {
                 Err(VisitError::Portal(reason)) => reason,
-                other => return other.map_err(VisitError::message),
+                other => return other,
             };
         // Retain only the task and its service reservation across entry changes.
         for old in client
@@ -81,12 +81,14 @@ pub(super) async fn visit(
     };
     let (page, result) = login(client, page, result, service, &route, deadline, flow)
         .await
-        .map_err(|failure| {
-            if failure.starts_with("主文档 HTTP") {
-                format!("{}，{failure}", VisitError::Portal(reason).message())
-            } else {
-                failure
+        .map_err(|failure| match failure {
+            VisitError::Failed(message) if message.starts_with("主文档 HTTP") => {
+                VisitError::Failed(format!(
+                    "{}，{message}",
+                    VisitError::Portal(reason).message()
+                ))
             }
+            other => other,
         })?;
     enter(client, page, result, service, route, deadline, flow).await
 }
@@ -123,7 +125,7 @@ pub(super) fn official(route: &Route, address: &str, path: &str) -> bool {
     })
 }
 
-const EXPIRED: &str = "carsi_session_expired";
+const EXPIRED: VisitError = VisitError::Stopped(super::SchoolStop::CarsiSessionExpired);
 const LOGIN: &str = "/login/index.html";
 
 fn loaded(page: &TaskPageState) -> Option<PageResult> {
@@ -153,7 +155,7 @@ async fn login(
     route: &Route,
     deadline: SystemTime,
     flow: &mut super::auth::Flow<'_>,
-) -> Result<(TaskPage, PageResult), String> {
+) -> Result<(TaskPage, PageResult), VisitError> {
     if official(route, &result.address, LOGIN) && result.main_document.status == Some(200) {
         let school = crate::access::INSTITUTIONS
             .iter()
@@ -195,9 +197,8 @@ async fn login(
         }
     }
     let document;
-    (page, document) = intervention::verify(client, page, result, service, Some(route), flow)
-        .await
-        .map_err(VisitError::message)?;
+    (page, document) =
+        intervention::verify(client, page, result, service, Some(route), flow).await?;
     let pages = client
         .task_pages(page.task)
         .await
@@ -233,7 +234,7 @@ async fn checked_pages(
     portal: TaskPage,
     detail: Option<TaskPage>,
     route: &Route,
-) -> Result<Vec<TaskPageState>, String> {
+) -> Result<Vec<TaskPageState>, VisitError> {
     let pages = client
         .task_pages(portal.task)
         .await
@@ -243,7 +244,7 @@ async fn checked_pages(
             && p.main_document.committed
             && official(route, &p.address, LOGIN)
     }) {
-        return Err(EXPIRED.into());
+        return Err(EXPIRED);
     }
     Ok(pages)
 }
@@ -254,7 +255,7 @@ async fn search(
     document: &str,
     route: &Route,
     production: &str,
-) -> Result<Url, String> {
+) -> Result<Url, VisitError> {
     let origin = route.address.origin().ascii_serialization();
     let args = json!({"origin":origin,"production":production,"timeout":CONTROL_MS});
     let expression = format!("({})({args})", include_str!("resource.js"));
@@ -265,7 +266,7 @@ async fn search(
             .as_ref()
             .map_or(Some("changed"), |search| search["error"].as_str());
         if code == Some("expired") {
-            return Err(EXPIRED.into());
+            return Err(EXPIRED);
         }
         // Only a failed read gets the short grace period. Keep the task's outer
         // deadline and cancellation active, never repeat an authentication step.
@@ -329,7 +330,7 @@ async fn enter(
     mut route: Route,
     deadline: SystemTime,
     flow: &mut super::auth::Flow<'_>,
-) -> Result<(TaskPage, String), String> {
+) -> Result<(TaskPage, String), VisitError> {
     let super::Entry::Carsi { production, .. } = &service.entry else {
         unreachable!()
     };
@@ -455,7 +456,7 @@ async fn enter(
             observe(&checked_pages(client, page, Some(detail), &route).await?)?;
             return outcome.map_err(|err| match err {
                 VisitError::Portal(_) => "无法确认访问目标".into(),
-                VisitError::Failed(reason) => reason,
+                other => other,
             });
         }
         if Instant::now() >= until {

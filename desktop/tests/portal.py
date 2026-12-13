@@ -341,6 +341,8 @@ def visit(home, server):
                 first, skipped, independent = batch["items"]
                 assert batch["settled"] and first["prepared"]
                 assert "未发起" in skipped["latest"]["error"] and "institution_credentials_rejected" in skipped["latest"]["error"]
+                assert first["latest"]["reason"] == skipped["latest"]["reason"] == "institution_credentials_rejected"
+                assert first["latest"]["dispatched"] and not skipped["latest"]["dispatched"]
                 assert not any(p.startswith("/saml/login") for p in server.paths)
                 assert independent["prepared"] and server.paths.count("/direct") == 1
                 result = first["latest"]

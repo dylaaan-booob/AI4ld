@@ -128,7 +128,26 @@ pub enum Outcome {
     },
     Failed {
         error: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<SchoolStop>,
+        dispatched: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SchoolStop {
+    CarsiSessionExpired,
+    InstitutionCredentialsRejected,
+}
+
+impl SchoolStop {
+    fn code(self) -> &'static str {
+        match self {
+            Self::CarsiSessionExpired => "carsi_session_expired",
+            Self::InstitutionCredentialsRejected => "institution_credentials_rejected",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -339,7 +358,7 @@ struct State {
 struct School {
     active: Vec<Uuid>,
     opened: bool,
-    stopped: Option<&'static str>,
+    stopped: Option<SchoolStop>,
 }
 
 struct History {
@@ -357,7 +376,7 @@ struct Work {
     executing: bool,
     calls: Vec<Uuid>,
     deadlines: Vec<(Uuid, SystemTime)>,
-    skipped: Option<&'static str>,
+    skipped: Option<SchoolStop>,
     stop: CancellationToken,
     committing: bool,
 }
@@ -425,7 +444,7 @@ impl State {
         Ok(())
     }
 
-    fn stop_school(&mut self, reason: &'static str) {
+    fn stop_school(&mut self, reason: SchoolStop) {
         let reason = *self.school.stopped.get_or_insert(reason);
         for id in &self.school.active {
             let work = self.active.get_mut(id).unwrap();
@@ -475,10 +494,19 @@ impl State {
                 },
                 Err(_) if matches!(item.result, Outcome::TimingOut) => Outcome::TimedOut,
                 Err(_) if let Some(reason) = work.skipped => Outcome::Failed {
-                    error: format!("未发起 CARSI 访问（{reason}）"),
+                    reason: Some(reason),
+                    dispatched: false,
+                    error: format!("未发起 CARSI 访问（{}）", reason.code()),
                 },
                 Err(_) if work.stop.is_cancelled() => Outcome::Cancelled,
+                Err(Failure::Stopped(reason)) => Outcome::Failed {
+                    reason: Some(*reason),
+                    dispatched: true,
+                    error: reason.code().into(),
+                },
                 Err(Failure::Known(reason)) => Outcome::Failed {
+                    reason: None,
+                    dispatched: work.executing,
                     error: reason.clone(),
                 },
             };
@@ -833,6 +861,7 @@ fn http_error(document: &MainDocument) -> Option<String> {
 type Target = (ServicePage, String, i32);
 enum Failure {
     Known(String),
+    Stopped(SchoolStop),
     Unconfirmed,
     Cancelled,
 }
@@ -947,9 +976,9 @@ async fn prepare(
                 Some(route) => {
                     portal::visit(client, page, result, service, route, deadline, &mut flow).await?
                 }
-                None => intervention::verify(client, page, result, service, None, &mut flow)
-                    .await
-                    .map_err(carsi::VisitError::message)?,
+                None => {
+                    intervention::verify(client, page, result, service, None, &mut flow).await?
+                }
             };
             if !matches!(self::service(service.id),Ok(s) if s==*service) {
                 return Err("服务配置已变更".into());
@@ -969,21 +998,12 @@ async fn prepare(
     };
     let result = tokio::select! {
         biased;
-        _=stop.cancelled()=>Err("准备已取消".to_string()),
+        _=stop.cancelled()=>Err(carsi::VisitError::from("准备已取消")),
         result=visit=>result,
     };
     // Stop pending dispatches at detection, before waiting for native closure.
-    if matches!(service.entry, Entry::Carsi { .. })
-        && let Err(reason) = &result
-    {
-        let reason = match reason.as_str() {
-            "carsi_session_expired" => Some("carsi_session_expired"),
-            "institution_credentials_rejected" => Some("institution_credentials_rejected"),
-            _ => None,
-        };
-        if let Some(reason) = reason {
-            session.0.lock().unwrap().stop_school(reason);
-        }
+    if let Err(carsi::VisitError::Stopped(reason)) = &result {
+        session.0.lock().unwrap().stop_school(*reason);
     }
     // Once retention is dispatched its receipt must be collected. Never
     // discard an in-flight replacement on a timeout or cancellation.
@@ -992,7 +1012,7 @@ async fn prepare(
         {
             let mut state = session.0.lock().unwrap();
             if stop.is_cancelled() {
-                return Err("准备已取消".to_string());
+                return Err(carsi::VisitError::from("准备已取消"));
             }
             state.active.get_mut(&service.id).unwrap().committing = true;
         }
@@ -1022,7 +1042,10 @@ async fn prepare(
     if cancelled || (result.is_ok() && terminal == TaskStatus::Cancelled) {
         return Err(Failure::Cancelled);
     }
-    result.map_err(Failure::Known)
+    result.map_err(|issue| match issue {
+        carsi::VisitError::Stopped(reason) => Failure::Stopped(reason),
+        other => Failure::Known(other.message()),
+    })
 }
 
 fn authentication_page(address: &str) -> bool {

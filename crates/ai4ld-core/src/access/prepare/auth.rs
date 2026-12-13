@@ -278,7 +278,9 @@ pub(super) async fn inspect(
         return Err("认证页面已变更".into());
     }
     if checked.value == "rejected" {
-        return Err("institution_credentials_rejected".into());
+        return Err(VisitError::Stopped(
+            super::SchoolStop::InstitutionCredentialsRejected,
+        ));
     }
     Ok(checked.value.as_str().unwrap_or_default().to_owned())
 }

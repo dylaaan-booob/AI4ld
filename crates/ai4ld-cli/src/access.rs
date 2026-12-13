@@ -353,7 +353,7 @@ fn progress(batch_id: Option<Uuid>, state: &prepare::Status) {
 fn report_failure(state: &prepare::Status) {
     if !state.presented
         && let Some(prepare::Attempt {
-            result: prepare::Outcome::Failed { error },
+            result: prepare::Outcome::Failed { error, .. },
             ..
         }) = &state.latest
     {
