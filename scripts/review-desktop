@@ -17,7 +17,7 @@ from pathlib import Path
 
 # Exact libtest invocations per Python scenario, including separate callers.
 BACKGROUND = {
-    "access": [],
+    "access": ["session_research"],
     "host": ["desktop_caller"] * 8,
     "get": ["native_get"],
     "task": ["immediate_task_navigation", "task_interrupt", "task_interrupt"],
@@ -27,7 +27,7 @@ BACKGROUND = {
     "reset": ["session_research", "capacity::reset_profile"],
 }
 FOREGROUND = {
-    "access": [],
+    "access": ["session_research"],
     "host": ["desktop_caller"] * 2,
     "get": ["native_get"],
     "task": ["task_caller"],
@@ -167,7 +167,7 @@ def sample_process(source, env, case, stream):
 def scenario(source, env, artifacts, dest, mode, case):
     dest.mkdir(parents=True)
     caller = dest / "caller"
-    binary = artifacts / ("research" if case in ("session", "reset") else "browser")
+    binary = artifacts / ("research" if case in ("session", "reset", "access") else "browser")
     # Use exec so SIGINT in the interruption samples reaches the actual Rust
     # process. Like review-cli, count only libtest's own completion records.
     caller.write_text(f"""#!{sys.executable}

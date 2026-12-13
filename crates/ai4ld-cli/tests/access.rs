@@ -406,3 +406,117 @@ fn direct_and_carsi_inputs_cannot_be_mixed() {
     }
     assert_eq!(s.json(".", SHOW)["services"], json!([]));
 }
+
+#[test]
+fn journal_service_needs_no_openalex_identity_school_or_follow() {
+    let s = Sandbox::new();
+    let added = s.json(
+        ".",
+        &["access", "add", "--direct", "https://library.example/"],
+    );
+    let id = added["services"][0]["id"].as_str().unwrap();
+    let saved = s.json(".", &["access", "map", id, "--issn", "14764687"]);
+    let mapping = &saved["mappings"][0];
+    assert_eq!(mapping["source"]["issns"], json!(["1476-4687"]));
+    assert_eq!(mapping["service_id"], id);
+    assert_eq!(s.json(".", SHOW), saved);
+    assert_eq!(
+        s.json(".", &["config", "sources", "show"])["issn"],
+        json!([])
+    );
+    s.failure(
+        ".",
+        &["access", "map", id, "--issn", "1476-4680"],
+        "config_error",
+    );
+    s.failure(
+        ".",
+        &[
+            "access",
+            "map",
+            &uuid::Uuid::new_v4().to_string(),
+            "--issn",
+            "0028-0836",
+        ],
+        "access_conflict",
+    );
+    assert!(!s.path(".ai4ld/browser.sock").exists());
+}
+
+#[test]
+fn concurrent_mapping_edits_and_service_removal_require_the_observed_associations() {
+    let s = Sandbox::new();
+    s.cli(".", &["access", "add", "--carsi", "Web of Science"]);
+    let initial = s.json(
+        ".",
+        &["access", "add", "--direct", "https://second.example/"],
+    );
+    let first = &initial["services"][0];
+    let a = first["id"].as_str().unwrap();
+    let b = initial["services"][1]["id"].as_str().unwrap();
+    let added = s.json(".", &["access", "map", a, "--issn", "0028-0836"]);
+    let revision = added["mappings"][0]["revision"].as_str().unwrap();
+    let edit = |id| {
+        s.command(env!("CARGO_BIN_EXE_ai4ld"), ".")
+            .args([
+                "access",
+                "map",
+                id,
+                "--issn",
+                "0028-0836",
+                "--revision",
+                revision,
+            ])
+            .output()
+            .unwrap()
+    };
+    std::thread::scope(|scope| {
+        let one = scope.spawn(|| edit(b));
+        scope.spawn(|| s.cli(".", &["access", "map", a, "--issn", "0036-8075"]));
+        scope.spawn(|| s.cli(".", &["config", "sources", "set", "--conference", "S13"]));
+        assert!(one.join().unwrap().status.success());
+    });
+    Sandbox::failure_output(edit(a), "access_conflict");
+    let switched = s.json(".", &["access", "institution", XMU]);
+    assert_eq!(switched["mappings"].as_array().unwrap().len(), 2);
+    let service = &switched["services"][0];
+    let remove = [
+        "access",
+        "remove",
+        a,
+        "--revision",
+        service["revision"].as_str().unwrap(),
+    ];
+    let problem = s.failure(".", &remove, "access_conflict");
+    assert!(problem["message"].as_str().unwrap().contains("0036-8075"));
+    assert_eq!(s.json(".", SHOW), switched);
+    let latest = switched["mappings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["service_id"] == a)
+        .unwrap();
+    let confirm = |rev| [&remove[..], &["--unlink", rev]].concat();
+    s.failure(".", &confirm(revision), "access_conflict");
+    let kept = s.json(".", &confirm(latest["revision"].as_str().unwrap()));
+    assert_eq!(kept["mappings"].as_array().unwrap().len(), 1);
+    assert_eq!(kept["mappings"][0]["service_id"], b);
+    assert_eq!(kept["services"], json!([initial["services"][1]]));
+    assert_eq!(
+        s.json(".", &["config", "sources", "show"])["conference"],
+        json!(["S13"])
+    );
+    let unmap = |rev| {
+        s.command(env!("CARGO_BIN_EXE_ai4ld"), ".")
+            .args(["access", "unmap", rev])
+            .output()
+            .unwrap()
+    };
+    Sandbox::failure_output(unmap(revision), "access_conflict");
+    assert!(
+        unmap(kept["mappings"][0]["revision"].as_str().unwrap())
+            .status
+            .success()
+    );
+    assert_eq!(s.json(".", SHOW)["mappings"], json!([]));
+}

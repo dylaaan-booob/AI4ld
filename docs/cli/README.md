@@ -44,6 +44,27 @@ ai4ld access institution --clear --revision "$SCHOOL_REV"
 
 只提供稳定、公开的 HTTP(S) 入口和公开机构标识。不要在命令行或配置中输入账号、密码、临时票据、含签名的链接或回调信息。离线校验会拒绝用户信息、片段、明显的临时参数及本地和私有地址字面量，无法核实 DNS 结果或识别任意私密字符串。配置服务不表示取得订阅权限。
 
+### 按来源指定默认服务
+
+`access show` 的 `mappings` 列出来源、服务 UUID 和映射版本。为期刊首次保存时，提供一个可靠的 ISSN 或 eISSN 即可，无需关注、选择机构或取得 OpenAlex 身份。本机已知多个来源共用号码时，用 `--source-id` 选择已核实的期刊。会议直接用 `--conference` 手动指定 OpenAlex Source ID。与已知类型冲突的 ID、预印本平台均不能作为会议使用。
+
+```sh
+ai4ld access map "$ID" --issn 0028-0836
+ai4ld access map "$ID" --issn 2698-6752 --source-id S7407053284
+ai4ld access map "$ID" --conference "$CONFERENCE_ID"
+ai4ld access resolve "$PAPER"
+```
+
+映射记录保存时确认的号码。解析文献时同时采用本机后来核实的号码，包括同一 OpenAlex 期刊身份下的其他 ISSN 和同一出版证据中明确配对的印刷号、电子号。单独的 ISSN-L 或共享号码不能用来合并期刊。修改映射使用已有映射的 `revision`，解除映射保留服务。每个来源至多一个默认服务。换校、取消关注均保留映射。移除服务前先核对它的全部映射，逐项通过 `--unlink` 确认一并解除。若其他进程改变了关联，重新读取后再决定。
+
+```sh
+ai4ld access map "$OTHER_ID" --issn 0028-0836 --revision "$MAPPING_REV"
+ai4ld access unmap "$NEW_MAPPING_REV"
+ai4ld access remove "$ID" --revision "$REV" --unlink "$REV_A" --unlink "$REV_B"
+```
+
+`resolve` 接受文献 UUID 或直接标识，先返回当前书目，再列其余出版记录。逐条按 `version` 核对实际来源，`source_id` 仍可未决，`issns` 仅列该记录观察到的期刊号码。排除明确冲突的来源后，`service_ids` 返回去重的服务 UUID。只有一个时 `default_service_id` 为该 UUID。多个时请研究者选择。空列表表示没有适用的默认服务。配置不影响出版事实、检索范围或调查历史，也不能证明有权访问某篇文献。公开访问无需配置。
+
 ## Provider 访问配置
 
 从任意有效目录运行以下命令。设置对本机当前用户的所有调查和补全生效。正在运行的执行服务为每次新请求读取当前配置，已发出的请求和它的重试沿用原访问条件。

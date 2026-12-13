@@ -11,7 +11,10 @@ const fields = {
 type Field = keyof typeof fields;
 type Carsi = { kind: "carsi", production: string } & Partial<Record<Field, string | null>>;
 type Service = { id: string, revision: string, entry: Carsi | { kind: "direct", url: string } };
-type Settings = { idp_entity_id: string | null, institution_revision: string, services: Service[] };
+type Source = {kind: "journal", issns: string[], source_id: string | null} | {kind: "conference", source_id: string};
+type Mapping = {service_id: string, revision: string, source: Source};
+type RecordAccess = {version: Record<string,string>, source_id: string | null, issns: string[], service_ids: string[]};
+type Settings = { mappings: Mapping[], idp_entity_id: string | null, institution_revision: string, services: Service[] };
 
 const element = (id: string) => document.getElementById(id)!;
 const input = (id: string) => element(id) as HTMLInputElement;
@@ -22,6 +25,8 @@ const error = element("access-error");
 const overview = element("access-overview");
 const schoolEditor = element("school-editor");
 const serviceEditor = element("service-editor");
+const mappingEditor = element("mapping-editor");
+const results = element("paper-services");
 const list = element("service-list");
 const kind = select("entry-kind");
 const parameter = input("parameter");
@@ -31,7 +36,7 @@ let busy = false;
 
 function show(view: HTMLElement) {
   error.textContent = "";
-  for (const part of [overview, schoolEditor, serviceEditor]) part.hidden = part !== view;
+  for (const part of [overview, schoolEditor, serviceEditor, mappingEditor]) part.hidden = part !== view;
   panel.scrollTop = 0;
 }
 
@@ -56,7 +61,7 @@ function toggle() {
   panel.hidden = !panel.hidden;
   button("access").setAttribute("aria-expanded", String(!panel.hidden));
   if (!panel.hidden) {
-    overview.hidden = schoolEditor.hidden = serviceEditor.hidden = true;
+    overview.hidden = schoolEditor.hidden = mappingEditor.hidden = serviceEditor.hidden = true;
     void load();
   }
 }
@@ -93,10 +98,23 @@ function render() {
     summary.append(name, detail);
     const edit = action("edit-service", "修改", () => editService(service));
     const remove = action("remove-service danger", "移除", () => {
+      const linked = settings.mappings.filter(m => m.service_id === id);
+      if (linked.length) detail.textContent = "一并解除 " + linked.map(m => sourceName(m.source)).join("、");
       row.replaceChildren(summary, action("cancel-access", "取消", render),
-        action("delete-service danger", "确认移除", () => load({ action: "remove", id, revision })));
+        action("delete-service danger", "确认移除", () => load({ action: "remove", id, revision,
+          unlink: linked.map(m => m.revision) })));
     });
     row.append(summary, edit, remove);
+    return row;
+  }));
+  results.replaceChildren();
+  button("new-mapping").disabled = !settings.services.length;
+  element("mapping-list").replaceChildren(...settings.mappings.map(mapping => {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.append(summary(sourceName(mapping.source), [serviceName(mapping.service_id)]),
+      action("edit-mapping", "修改", () => editMapping(mapping)),
+      action("unmap danger", "解除", () => load({action: "unmap", revision: mapping.revision})));
     return row;
   }));
   show(overview);
@@ -178,4 +196,92 @@ button("save-service").onclick = () => {
         ...(parameter.name && parameter.value.trim() ? { [parameter.name]: parameter.value.trim() } : {}) };
   const change = editing ? { action: "update", id: editing.id, revision: editing.revision } : { action: "add" };
   void load({ ...change, entry, institution_revision: settings.institution_revision });
+};
+
+function summary(title: string, details: string[]) {
+  const box = document.createElement("div");
+  box.className = "summary";
+  const name = document.createElement("strong");
+  name.textContent = title;
+  box.append(name);
+  for (const text of details) {
+    const detail = document.createElement("div");
+    detail.textContent = text;
+    box.append(detail);
+  }
+  return box;
+}
+
+function sourceName(source: Source) {
+  return source.kind === "conference" ? "会议 · " + source.source_id :
+    [...source.issns, source.source_id].filter(Boolean).join(" · ");
+}
+
+function serviceName(id: string) {
+  const entry = settings.services.find(service => service.id === id)?.entry;
+  if (!entry) return id;
+  return (entry.kind === "carsi" ? entry.production : entry.url) + " · " + id.slice(0, 8);
+}
+
+function editMapping(current?: Mapping) {
+  const type = select("mapping-kind");
+  const issn = input("mapping-issn");
+  const id = input("mapping-id");
+  const services = select("mapping-service");
+  show(mappingEditor);
+  type.value = current?.source.kind ?? "journal";
+  issn.value = current?.source.kind === "journal" ? current.source.issns[0] : "";
+  id.value = current?.source.source_id ?? "";
+  type.disabled = issn.disabled = id.disabled = Boolean(current);
+  services.replaceChildren(...settings.services.map(s => new Option(serviceName(s.id), s.id)));
+  if (current) services.value = current.service_id;
+  function update() {
+    const journal = type.value === "journal";
+    element("mapping-number").hidden = !journal;
+    element("mapping-id-label").textContent = journal ? "OpenAlex Source ID（同号期刊必填）" : "会议 OpenAlex Source ID";
+    button("save-mapping").disabled = !(journal ? issn : id).value.trim() || !services.value;
+  }
+  type.onchange = issn.oninput = id.oninput = update;
+  update();
+  (current ? services : issn).focus();
+  button("save-mapping").onclick = () => {
+    const target = type.value === "journal"
+      ? {kind: "journal", issn: issn.value, source_id: id.value.trim() || null}
+      : {kind: "conference", source_id: id.value};
+    void load({action: "map", service_id: services.value, target, revision: current?.revision});
+  };
+}
+button("new-mapping").onclick = () => editMapping();
+
+const paper = input("lookup-paper");
+paper.oninput = () => results.replaceChildren();
+paper.onkeydown = event => { if (event.key === "Enter") button("resolve-paper").click(); };
+button("resolve-paper").onclick = async () => {
+  if (busy) return;
+  panel.inert = busy = true;
+  results.replaceChildren();
+  error.textContent = "";
+  try {
+    const records = await invoke<RecordAccess[]>("access_resolve", { paper: paper.value.trim() });
+    results.replaceChildren(...records.map(record => {
+      const [kind, value] = Object.entries(record.version)[0];
+      const title = [kind.toUpperCase() + " " + value, record.source_id, ...record.issns].filter(Boolean).join(" · ");
+      const services = record.service_ids.map(serviceName);
+      if (!services.length) return summary(title, ["无默认服务，可直接访问公开文献"]);
+      if (services.length === 1) return summary(title, ["默认服务 · " + services[0]]);
+      const choices = document.createElement("select");
+      choices.setAttribute("aria-label", "本次访问服务");
+      choices.replaceChildren(new Option("请选择本次访问服务", ""),
+        ...services.map((name, i) => new Option(name, record.service_ids[i])));
+      const box = summary(title, []);
+      box.append(choices);
+      return box;
+    }));
+    results.scrollIntoView({ block: "nearest" });
+  } catch (reason) {
+    error.textContent = String(reason);
+    panel.scrollTop = 0;
+  } finally {
+    panel.inert = busy = false;
+  }
 };

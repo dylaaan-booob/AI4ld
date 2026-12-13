@@ -448,3 +448,43 @@ impl super::Library {
         Ok(scopes)
     }
 }
+
+impl super::Library {
+    // Only a single typed observation can pair the two media without a Source ID.
+    // Keep competing pairs separate. Two titles sharing one number do not make a chain.
+    pub(crate) fn journal_pairs(&self) -> crate::Result<Vec<(String, String)>> {
+        let Some(db) = self.reader()? else {
+            return Ok(vec![]);
+        };
+        let mut stmt = db
+            .prepare(
+                "SELECT DISTINCT json_extract(venue.value,'$.value.issns')
+             FROM bibliographies b, json_each(b.payload,'$.publication_sources') venue
+             WHERE json_extract(venue.value,'$.value.kind')='journal'
+             AND json_extract(venue.value,'$.source.provider') IS NOT NULL",
+            )
+            .map_err(|e| self.problem(e))?;
+        let observations = stmt
+            .query_map([], |r| super::search::decode::<Vec<SourceNumber>>(r, 0))
+            .map_err(|e| self.problem(e))?;
+        let mut pairs = vec![];
+        for row in observations {
+            let numbers = row.map_err(|e| self.problem(e))?;
+            let role = |role| {
+                numbers
+                    .iter()
+                    .filter(move |n| n.role == role)
+                    .map(|n| n.value.clone())
+                    .collect::<Vec<_>>()
+            };
+            if let ([print], [electronic]) = (
+                role(IssnRole::Print).as_slice(),
+                role(IssnRole::Electronic).as_slice(),
+            ) && print != electronic
+            {
+                pairs.push((print.clone(), electronic.clone()));
+            }
+        }
+        Ok(pairs)
+    }
+}

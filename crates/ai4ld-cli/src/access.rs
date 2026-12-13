@@ -1,5 +1,5 @@
 use crate::print_value;
-use ai4ld_core::access::{self, Change, Entry};
+use ai4ld_core::access::{self, Change, Entry, MappingTarget};
 use clap::Subcommand;
 use std::process::ExitCode;
 use uuid::Uuid;
@@ -31,9 +31,42 @@ pub enum Access {
         #[command(flatten)]
         input: Input,
     },
-    /// 移除指定访问服务
+    /// 为来源指定已有的默认服务，无需先关注或选择机构
+    Map {
+        service_id: Uuid,
+        /// 期刊 ISSN 或 eISSN
+        #[arg(
+            long,
+            required_unless_present = "conference",
+            conflicts_with = "conference"
+        )]
+        issn: Option<String>,
+        /// 同号期刊须指定已核实的 OpenAlex Source ID
+        #[arg(long, requires = "issn")]
+        source_id: Option<String>,
+        /// 手动指定会议 OpenAlex Source ID
+        #[arg(long)]
+        conference: Option<String>,
+        /// 修改已有映射时提供 show 中该映射的 revision
+        #[arg(long)]
+        revision: Option<Uuid>,
+    },
+    /// 按文献各条出版记录查适用服务。多个服务时请研究者选择，公开访问无需配置
+    Resolve {
+        /// 文献 UUID 或直接标识
+        paper: String,
+    },
+    /// 解除某一来源的服务映射，保留服务
+    Unmap {
+        /// show 中该映射的 revision
+        revision: Uuid,
+    },
+    /// 移除指定访问服务，同时解除确认过的来源映射
     Remove {
         id: Uuid,
+        /// 确认一并解除的映射版本，对该服务的每个 mapping 重复指定
+        #[arg(long, value_name = "MAPPING_REVISION")]
+        unlink: Vec<Uuid>,
         /// show 中该服务的 revision
         #[arg(long)]
         revision: Uuid,
@@ -97,6 +130,25 @@ impl Access {
                 idp_entity_id,
                 revision: revision.unwrap_or_default(),
             })),
+            Self::Unmap { revision } => print_value(access::change(Change::Unmap { revision })),
+            Self::Resolve { paper } => print_value(access::resolve(&paper)),
+            Self::Map {
+                service_id,
+                issn,
+                source_id,
+                conference,
+                revision,
+            } => print_value(access::change(Change::Map {
+                service_id,
+                revision,
+                target: match conference {
+                    Some(source_id) => MappingTarget::Conference { source_id },
+                    None => MappingTarget::Journal {
+                        issn: issn.unwrap(),
+                        source_id,
+                    },
+                },
+            })),
             Self::Show => print_value(access::settings()),
             Self::Add(input) => print_value(access::change(Change::Add {
                 institution_revision: input.institution_revision,
@@ -112,9 +164,15 @@ impl Access {
                 institution_revision: input.institution_revision,
                 entry: input.entry(),
             })),
-            Self::Remove { id, revision } => {
-                print_value(access::change(Change::Remove { id, revision }))
-            }
+            Self::Remove {
+                id,
+                revision,
+                unlink,
+            } => print_value(access::change(Change::Remove {
+                id,
+                revision,
+                unlink,
+            })),
             Self::Products { query } => {
                 print_value(Ok(access::products(&query.unwrap_or_default())))
             }

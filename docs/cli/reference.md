@@ -47,7 +47,10 @@ Commands:
   institution   选择机构或清除选择，换校时清除原校专用参数并保留服务
   add           添加独立访问服务，返回最新配置
   update        替换指定服务的完整入口，保留服务 UUID
-  remove        移除指定访问服务
+  map           为来源指定已有的默认服务，无需先关注或选择机构
+  resolve       按文献各条出版记录查适用服务。多个服务时请研究者选择，公开访问无需配置
+  unmap         解除某一来源的服务映射，保留服务
+  remove        移除指定访问服务，同时解除确认过的来源映射
   products      按正式产品名或 production 查找本机 CARSI 产品。url 仅作目录证据
   institutions  按中英文名称或 IdP Entity ID 查找机构，省略条件列出整个本机目录
   help          Print this message or the help of the given subcommand(s)
@@ -183,10 +186,85 @@ Options:
           Print help
 ```
 
+## `ai4ld access map`
+
+```text
+为来源指定已有的默认服务，无需先关注或选择机构
+
+Usage: ai4ld access map [OPTIONS] <SERVICE_ID>
+
+Arguments:
+  <SERVICE_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --issn <ISSN>
+          期刊 ISSN 或 eISSN
+
+      --source-id <SOURCE_ID>
+          同号期刊须指定已核实的 OpenAlex Source ID
+
+      --conference <CONFERENCE>
+          手动指定会议 OpenAlex Source ID
+
+      --revision <REVISION>
+          修改已有映射时提供 show 中该映射的 revision
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access resolve`
+
+```text
+按文献各条出版记录查适用服务。多个服务时请研究者选择，公开访问无需配置
+
+Usage: ai4ld access resolve [OPTIONS] <PAPER>
+
+Arguments:
+  <PAPER>
+          文献 UUID 或直接标识
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access unmap`
+
+```text
+解除某一来源的服务映射，保留服务
+
+Usage: ai4ld access unmap [OPTIONS] <REVISION>
+
+Arguments:
+  <REVISION>
+          show 中该映射的 revision
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld access remove`
 
 ```text
-移除指定访问服务
+移除指定访问服务，同时解除确认过的来源映射
 
 Usage: ai4ld access remove [OPTIONS] --revision <REVISION> <ID>
 
@@ -199,6 +277,9 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+      --unlink <MAPPING_REVISION>
+          确认一并解除的映射版本，对该服务的每个 mapping 重复指定
 
       --revision <REVISION>
           show 中该服务的 revision

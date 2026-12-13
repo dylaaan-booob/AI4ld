@@ -88,6 +88,7 @@ fn start() -> std::io::Result<()> {
             page,
             access::access_catalog,
             access::access_settings,
+            access::access_resolve,
             browser::sync_pages,
             browser::resize_page,
             browser::session::end_session,
