@@ -394,7 +394,7 @@ impl State {
 
     fn cancel(&mut self, id: Uuid, timeout: bool) -> Result<()> {
         let (service, attempt) = self.calls.get_mut(&id).ok_or_else(unknown)?;
-        if attempt.settled {
+        if attempt.settled || matches!(attempt.result, Outcome::Unconfirmed) {
             return Ok(());
         }
         let work = self

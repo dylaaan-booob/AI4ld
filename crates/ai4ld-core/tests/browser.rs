@@ -2408,3 +2408,120 @@ async fn concurrent_record_recovery() {
         serde_json::to_string(&left.1.generation).unwrap()
     );
 }
+
+#[test]
+fn unconfirmed_service_does_not_prevent_batch_cancellation_or_hide_other_results() {
+    isolated(|| {
+        use ai4ld_core::{
+            access::{
+                self,
+                prepare::{batch::Command, *},
+            },
+            browser::{BrowserCommand, BrowserReply, task::*},
+        };
+        use std::{sync::Arc, time::Duration};
+
+        let add = |url: &str| {
+            access::change(access::Change::Add {
+                entry: access::Entry::Direct { url: url.into() },
+                institution_revision: None,
+            })
+            .unwrap()
+        };
+        add("https://first.example/");
+        let settings = add("https://second.example/");
+        let ids = settings.services.iter().map(|s| s.id).collect();
+        let host = DesktopHost::claim().unwrap();
+        let server = host.service().unwrap();
+        let client = server.client();
+        let owner = Session::default();
+        let session = owner.clone();
+        let first = Arc::new(std::sync::OnceLock::new());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let _server = tokio::spawn(server.run(
+                    || std::future::ready(true),
+                    move |cmd| {
+                        let first = first.clone();
+                        let client = client.clone();
+                        let session = session.clone();
+                        async move {
+                            match cmd {
+                                BrowserCommand::Batch(req) => Ok(BrowserReply::Batch(Box::new(
+                                    session.batch(client, req).await,
+                                ))),
+                                BrowserCommand::Task(c) => Ok(BrowserReply::Task(match c {
+                                    TaskCommand::Service(_) => TaskReply::Service(None),
+                                    TaskCommand::Interventions(_) => {
+                                        TaskReply::Interventions(vec![])
+                                    }
+                                    TaskCommand::Begin => TaskReply::Started(TaskId::new_v4()),
+                                    TaskCommand::NewServicePage(task, None) => {
+                                        if first.set(task).is_ok() {
+                                            return Err("first page could not be confirmed".into());
+                                        }
+                                        TaskReply::Created(TaskPage { task, id: 2 })
+                                    }
+                                    TaskCommand::Ready(_) => TaskReply::Ready(false),
+                                    TaskCommand::Status(task) if first.get() == Some(&task) => {
+                                        return Err("任务引用已失效".into());
+                                    }
+                                    TaskCommand::Status(_) => {
+                                        TaskReply::Status(TaskStatus::Cancelled)
+                                    }
+                                    TaskCommand::Cancel(_) => {
+                                        TaskReply::Status(TaskStatus::Cancelling)
+                                    }
+                                    _ => return Err("Unexpected task".into()),
+                                })),
+                                _ => Err("Unexpected command".into()),
+                            }
+                        }
+                    },
+                ));
+                let req = Command::submit(ids, None)
+                    .unwrap()
+                    .run(false, |_, _| {})
+                    .await
+                    .unwrap();
+                let id = req.batch_id.unwrap();
+                let waiting = tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        let state = Command::Progress { id }
+                            .run(false, |_, _| {})
+                            .await
+                            .unwrap();
+                        if state.items[0].latest.as_ref().unwrap().result == Outcome::Unconfirmed {
+                            break state;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                assert_eq!(
+                    waiting.items[1].latest.as_ref().unwrap().result,
+                    Outcome::Queued
+                );
+                let cancelled = Command::Cancel { id }.run(false, |_, _| {}).await.unwrap();
+                assert!(!cancelled.settled);
+                let report = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    Command::Progress { id }.run(true, |_, _| {}),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert!(!report.settled);
+                let first = report.items[0].latest.as_ref().unwrap();
+                assert_eq!(first.result, Outcome::Unconfirmed);
+                assert!(!first.settled);
+                let second = report.items[1].latest.as_ref().unwrap();
+                assert_eq!(second.result, Outcome::Cancelled);
+                assert!(second.settled);
+            });
+    });
+}

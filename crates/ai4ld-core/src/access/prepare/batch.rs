@@ -118,15 +118,18 @@ impl Command {
         loop {
             for item in &report.items {
                 let attempt = item.latest.as_ref().ok_or_else(unknown)?;
-                if matches!(attempt.result, Outcome::Unconfirmed) {
-                    return Err(unknown());
-                }
                 if seen.get(&attempt.id) != Some(attempt) {
                     progress(report.batch_id, item);
                     seen.insert(attempt.id, attempt.clone());
                 }
             }
-            if report.settled {
+            // An unconfirmed native close cannot be retried or treated as
+            // settled, but further polling cannot resolve it either.
+            if report.items.iter().all(|item| {
+                item.latest
+                    .as_ref()
+                    .is_some_and(|a| a.settled || matches!(a.result, Outcome::Unconfirmed))
+            }) {
                 return Ok(report);
             }
             tokio::select! {
