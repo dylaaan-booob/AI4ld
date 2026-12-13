@@ -98,6 +98,7 @@ pub struct LocationMatch {
 #[serde(rename_all = "snake_case")]
 pub enum Problem {
     WosServiceMissing,
+    WosExport(super::wos::records::Problem),
     Transport(Failure),
     InvalidResponse,
     InvalidRegistry,

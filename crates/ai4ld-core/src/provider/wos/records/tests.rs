@@ -1,4 +1,3 @@
-
 use super::*;
 
 const ROW: &str = "PT J\nUT WOS:001\nSN 0006-341X\nER\n";

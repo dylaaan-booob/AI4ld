@@ -20,6 +20,7 @@ pub struct Report {
 }
 
 pub(crate) struct KeywordPlan {
+    pub export: Option<records::Export>,
     pub native: Option<String>,
     pub issn: Vec<String>,
     pub limit: Option<u64>,
@@ -94,6 +95,7 @@ impl Keyword {
             }
         }
         Ok(KeywordPlan {
+            export: None,
             native: (!issn.is_empty()).then_some(native),
             issn,
             limit: self.limit,

@@ -122,14 +122,14 @@ pub enum RecordMatch {
     Conflict(IdentityConflict),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentityConflict {
     pub reason: ConflictReason,
     /// Includes unbound claims. An absent UUID means no current owner.
     pub owners: Vec<(Identifier, Option<Uuid>)>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictReason {
     MultipleOwners,

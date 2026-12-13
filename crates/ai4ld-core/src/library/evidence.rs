@@ -82,6 +82,11 @@ impl Evidence {
                 .arxiv
                 .as_ref()
                 .map_or(&[], |a| a.claims.as_slice()),
+            wos: self
+                .discovery
+                .wos
+                .as_ref()
+                .and_then(|r| r.accession.as_deref()),
             pmid: self.discovery.pmid.as_deref(),
             pmcid: self.discovery.pmcid.as_deref(),
             europe_pmc: (self.source.provider == "europe_pmc").then_some(&self.source.record_id),
