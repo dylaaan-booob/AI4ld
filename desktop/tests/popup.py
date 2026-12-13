@@ -1,11 +1,9 @@
 """Native popup ownership against an isolated desktop-test host and a local origin."""
-from browser import DESKTOP, EXE, EVIDENCE, capture, helpers
+from browser import Desktop, DESKTOP, EXE, EVIDENCE, capture, helpers
 from host import compile_caller, wait_for
 from task import milestone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from queue import Queue
-import json
 import subprocess
 import tempfile
 import threading
@@ -54,28 +52,11 @@ def visit(home, server, caller):
     with subprocess.Popen([EXE], cwd=home, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as app:
         print("host", app.pid)
-        events = Queue()
-
-        def receive():
-            for line in app.stdout:
-                print(line.strip())
-                events.put(line.strip())
-        threading.Thread(target=receive, daemon=True).start()
-
-        def step(name):
-            print(name, file=app.stdin, flush=True)
-
-        def view():
-            step("view")
-            line = events.get(timeout=5)
-            assert line.startswith("view "), line
-            return json.loads(line[5:])
-
         try:
-            assert {events.get(timeout=10), events.get(timeout=10)} == {
-                "ui loaded", "context initialized"}
+            ui = Desktop(app)
+            step, view = ui.step, ui.view
             step("open")
-            page = events.get(timeout=5)
+            page = ui.event(5)
             assert page.startswith("isolated contexts ")
             wait_for(lambda: view().get("selected") == "Reading")
             step("focus")
@@ -88,9 +69,9 @@ def visit(home, server, caller):
                     step("second")
                     wait_for(lambda: view()["address"].endswith("/entry"))
                     print("", file=work.stdin, flush=True)
-                    assert events.get(timeout=4) == "chooser pending"
-                    assert events.get(timeout=5).startswith(f"aborted {opener} ")
-                    assert events.get(timeout=5) == "chooser dismissed"
+                    assert ui.event(4) == "chooser pending"
+                    assert ui.event(5).startswith(f"aborted {opener} ")
+                    assert ui.event(5) == "chooser dismissed"
                     step("first")
                     wait_for(lambda: view().get("selected") == "Reading")
                     step("focus")
@@ -98,7 +79,7 @@ def visit(home, server, caller):
                     print("", file=work.stdin, flush=True)
                     ids = milestone(work, "popup")
                     assert "/abort" not in server.paths
-                    assert {events.get(timeout=4), events.get(timeout=4)} == {
+                    assert {ui.event(4), ui.event(4)} == {
                         "discarded main", "discarded frame"}
                     wait_for(lambda: server.paths.count("/bridge?available=false") == 2)
                     state = view()
@@ -112,7 +93,7 @@ def visit(home, server, caller):
                 finally:
                     if work.poll() is None:
                         work.kill()
-            assert {events.get(timeout=4) for _ in ids} == {f"closed {i}" for i in ids}
+            assert {ui.event(4) for _ in ids} == {f"closed {i}" for i in ids}
             assert server.forms == [("/submit", b"q=one+%26+two", "sample=shared")]
             print("POST", server.forms)
             for path in ("/target", "/link", "/blank", "/result", "/nested"):
@@ -123,15 +104,15 @@ def visit(home, server, caller):
             result = subprocess.check_output(args, cwd=home, env=env, text=True, timeout=10)
             print(result)
             [source] = [s.split()[1] for s in result.splitlines() if s.startswith("cancelled ")]
-            event, old, late = events.get(timeout=3).split()
+            event, old, late = ui.event(3).split()
             assert (event, old) == ("created-after-cancel", source)
-            assert {events.get(timeout=4), events.get(timeout=4)} == {
+            assert {ui.event(4), ui.event(4)} == {
                 "closed " + source, "closed " + late}
             assert server.paths.count("/late") <= 1
             assert view()["tabs"] == ["Reading"]
             step("exit")
             assert app.wait(timeout=10) == 0
-            assert events.get(timeout=3) == "closed " + page.split()[-1]
+            assert ui.event(3) == "closed " + page.split()[-1]
         finally:
             if app.poll() is None:
                 app.kill()

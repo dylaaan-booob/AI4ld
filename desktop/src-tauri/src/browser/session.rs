@@ -3,8 +3,11 @@ use ai4ld_core::browser::{
     GetId,
     task::{InterventionId, ServicePage, TaskId, TaskStatus},
 };
-use cef::{Browser, ImplBrowser, ImplBrowserHost, ImplUrlrequest};
-use std::{collections::HashSet, sync::Mutex};
+use cef::{Browser, CefString, ImplBrowser, ImplBrowserHost, ImplRequest, ImplUrlrequest};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Mutex,
+};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -19,9 +22,25 @@ pub enum End {
 pub struct Impact {
     pages: Vec<i32>,
     services: Vec<ServicePage>,
-    tasks: HashSet<TaskId>,
+    tasks: HashMap<TaskId, TaskUse>,
     requests: Vec<InterventionId>,
-    gets: HashSet<GetId>,
+    gets: HashMap<GetId, Option<String>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+struct TaskUse {
+    status: TaskStatus,
+    pages: usize,
+    sites: BTreeSet<String>,
+    steps: Vec<String>,
+    capacity_denied: bool,
+}
+
+fn site(address: &str) -> Option<String> {
+    tauri::Url::parse(address)
+        .ok()?
+        .host_str()
+        .map(str::to_owned)
 }
 
 #[tauri::command]
@@ -40,9 +59,41 @@ impl BrowserSession {
         Impact {
             pages: self.pages.iter().map(|p| p.id).collect(),
             services: self.pages.iter().filter_map(|p| p.service).collect(),
-            tasks: self.tasks.live.keys().copied().collect(),
+            tasks: self
+                .tasks
+                .live
+                .iter()
+                .map(|(&id, &status)| {
+                    let pages = self.pages.iter().filter(|p| p.owner == Some(id));
+                    (
+                        id,
+                        TaskUse {
+                            status,
+                            pages: pages.clone().count(),
+                            sites: pages.filter_map(|p| site(&p.address)).collect(),
+                            steps: self
+                                .interventions
+                                .iter()
+                                .filter(|r| r.page.task == id)
+                                .map(|r| r.step.clone())
+                                .collect(),
+                            capacity_denied: self.tasks.capacity_denied.contains(&id),
+                        },
+                    )
+                })
+                .collect(),
             requests: self.interventions.iter().map(|r| r.id).collect(),
-            gets: self.gets.active.keys().copied().collect(),
+            gets: self
+                .gets
+                .active
+                .iter()
+                .map(|(&id, handle)| {
+                    let host = handle
+                        .request()
+                        .and_then(|r| site(&CefString::from(&r.url()).to_string()));
+                    (id, host)
+                })
+                .collect(),
         }
     }
 
@@ -83,7 +134,7 @@ impl BrowserSession {
         session.ending = Some(action);
         session.selected = None;
         session.interventions.clear();
-        for task in impact.tasks {
+        for task in impact.tasks.into_keys() {
             if session.tasks.live.get(&task) == Some(&TaskStatus::Active) {
                 session.tasks.live.insert(task, TaskStatus::Cancelling);
                 session.settle_task(task);

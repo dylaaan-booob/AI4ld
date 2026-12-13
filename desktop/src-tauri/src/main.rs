@@ -79,6 +79,8 @@ fn start() -> std::io::Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             page,
+            browser::sync_pages,
+            browser::resize_page,
             browser::session::end_session,
             #[cfg(feature = "desktop-test")]
             fixture::ui_state

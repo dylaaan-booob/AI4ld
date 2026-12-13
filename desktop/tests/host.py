@@ -1,6 +1,6 @@
 """Cross-process cold starts against an isolated desktop-test bundle."""
 
-from browser import APP, EXE, DESKTOP, EVIDENCE, alive, capture
+from browser import Desktop, APP, EXE, DESKTOP, EVIDENCE, alive, capture
 from queue import Queue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from concurrent.futures import ThreadPoolExecutor
@@ -45,15 +45,18 @@ def wait_for(condition):
     raise AssertionError(condition)
 
 
-def cold_start(home, env, caller):
+def cold_start(home, env, caller, server):
     (home / "Applications").mkdir()
     (home / "Applications/AI4ld.app").symlink_to(APP)
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
     args = [caller, "--ignored", "--exact", "desktop_caller", "--nocapture"]
     hosts = set()
 
-    def connect(_=None):
-        output = subprocess.check_output(args, cwd=home, env=env, text=True, timeout=25)
+    def connect(index=None):
+        caller_env = env.copy()
+        if index is not None:
+            caller_env["AI4LD_COLD_GET"] = f"http://127.0.0.1:{server.server_port}/cold/{index}"
+        output = subprocess.check_output(args, cwd=home, env=caller_env, text=True, timeout=25)
         result = next(line for line in output.splitlines() if line.startswith("host "))
         _, pid, instance = result.split()
         hosts.add(int(pid))
@@ -122,6 +125,13 @@ def visible(pid):
 
 class Article(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/cold/"):
+            self.server.arrivals.append(self.path)
+            self.send_response(200)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(self.path.encode())
+            return
         if self.path.startswith("/document/"):
             self.server.documents.put(self.path)
         self.send_response(204 if self.path == "/probe" and not self.server.probe.is_set() else 200)
@@ -164,35 +174,22 @@ def retained(home, env):
             text=True,
         ) as app:
 
-            def step(value):
-                print(value, file=app.stdin, flush=True)
-
             try:
-                events = Queue()
-
-                def receive():
-                    for line in app.stdout:
-                        events.put(line.strip())
-
-                threading.Thread(target=receive, daemon=True).start()
-                assert {events.get(timeout=10), events.get(timeout=10)} == {
-                    "ui loaded",
-                    "context initialized",
-                }
+                ui = Desktop(app)
+                step = ui.step
                 step("open")
                 doc = http.documents.get(timeout=10).split("/")[2]
                 print("host", app.pid, "document", doc)
-                first = events.get(timeout=5)
+                first = ui.event(5)
                 assert first.startswith("isolated contexts ")
                 step("new")
-                second = events.get(timeout=5)
+                second = ui.event(5)
                 assert second.startswith("isolated contexts ") and second != first
                 print("pages", first, second)
                 step("first")
 
                 def article_selected():
-                    step("view")
-                    state = json.loads(events.get(timeout=5).removeprefix("view "))
+                    state = ui.view()
                     return (
                         state["selected"] == "Open Research"
                         and state["address"] == url
@@ -251,7 +248,7 @@ def retained(home, env):
                 print("reopened", app.pid, "article loads", http.loads)
                 step("exit")
                 assert app.wait(timeout=10) == 0
-                assert {events.get(timeout=5), events.get(timeout=5)} == {
+                assert {ui.event(5), ui.event(5)} == {
                     f"closed {page.split()[-1]}" for page in (first, second)
                 }
                 assert not (home / ".ai4ld/browser.sock").exists()
@@ -273,7 +270,15 @@ if __name__ == "__main__":
         home.mkdir()
         env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home)
         try:
-            cold_start(home, env, caller)
+            with ThreadingHTTPServer(("127.0.0.1", 0), Article) as server:
+                server.arrivals = []
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    cold_start(home, env, caller, server)
+                finally:
+                    server.shutdown()
+                print("cold requests", server.arrivals)
+                assert sorted(server.arrivals) == [f"/cold/{i}" for i in range(6)]
             retained(home, env)
         finally:
             home.rename(Path(root) / "finished")

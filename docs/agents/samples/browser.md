@@ -51,7 +51,7 @@ cargo build --offline --locked -p ai4ld-cli
 python3 desktop/tests/host.py
 ```
 
-- 隔离 HOME 内的配套应用指向该调试包。6 个独立 Rust 进程并发连接，比较实际 PID 和实例 UUID。通过 AppKit 和 Core Graphics 采样前台应用及屏幕窗口。重复启动应用应显示原窗口。强制结束样本宿主后重新连接，原客户端不得操作新实例。用新客户端打开任务页后，核对旧任务和旧页引用不能取消或关闭新页面。
+- 隔离 HOME 内的配套应用指向该调试包。6 个独立 Rust 进程并发连接，比较实际 PID 和实例 UUID。每个进程发起一个地址不同的原生 GET，核对响应及服务端收到的完整路径列表，确保各到达一次。通过 AppKit 和 Core Graphics 采样前台应用及屏幕窗口。重复启动应用应显示原窗口。强制结束样本宿主后重新连接，原客户端不得操作新实例。用新客户端打开任务页后，核对旧任务和旧页引用不能取消或关闭新页面。
 - 打开本地合成文献页和第二个用户页，选中第一页并记录当前 Document 生成的随机值。触发关闭窗口请求，核实屏幕上无宿主窗口，再运行隔离的 Managed Run 并等待执行服务进程消失。通过 macOS `open` 重新显示同一 PID 的窗口，核对两页和选中状态，此时允许页面回传随机值并核实文献只加载一次。截图见 `src-tauri/target/browser/` 下的 `background-reopened.png`、`document.png` 和 `document-reopened.png`。
 
 ## 后台任务页
@@ -94,7 +94,7 @@ python3 desktop/tests/host.py
 
 用上述隔离的 `desktop-test` 构建在仓库根目录执行 `python3 desktop/tests/intervention.py`。脚本运行 Core 的 `intervention` 和 `intervention_races` 两个忽略样本。需要图形会话、临时 Profile 和环回 HTTP。脚本通过受信任 UI 的实际按钮与 CEF 鼠标事件完成操作。
 
-- 业务通过 `BrowserClient::request_intervention` 指定任务页、当前 Document、步骤和原因。另一调用方可以在同步等待期间并发使用 `wait_for_intervention`，也可以用 `interventions` 查询该任务的所有请求。撤回观察不改变任务。研究者选择处理后，GUI 或 `present_intervention` 呈现原页。对照 `intervention-pending.png`、`intervention-entry.png` 和 `intervention-popup.png`，核对两个任务独立等待、用户页焦点、隐藏重开及访问次数。
+- 业务通过 `BrowserClient::request_intervention` 指定任务页、当前 Document、步骤和原因。另一调用方可以在同步等待期间并发使用 `wait_for_intervention`，也可以用 `interventions` 查询该任务的所有请求。撤回观察不改变任务。研究者选择处理后，GUI 或 `present_intervention` 呈现原页。对照 `intervention-pending.png`、`intervention-entry.png` 和 `intervention-popup.png`，核对两个任务独立等待、用户页焦点、隐藏重开及访问次数。两项请求都已进入等待后，在隐藏期间重新加载受信任 UI，检查新监听器能同步当前任务、请求和选页，原文献不重载。
 - 点击继续或 `review_intervention` 只提出复核请求。业务读取最新快照，核实后将该快照与结论交给 `resolve_intervention`。未通过时保留等待，也可以在业务自动确认后直接通过。核对原 Document 中的随机值及同一任务继续执行的结果。人工点击创建的原生弹窗由同一请求接管，核实真实 opener 和实际点击。对照 `intervention-manual.png`、`intervention-resumed.png` 和本地请求记录，确认继续执行后人工输入失效。
 - 调用方自行确定期限，用 `withdraw_intervention` 撤回请求。取消任务可用 `cancel_intervention`，再用 `wait_task_end` 核实实际结束。复核期间取消、同址 Document 被替换、人工导航、弹窗自行关闭时检查旧结果失效。呈现失败由直接调用返回，也通过请求的 `feedback` 提供给业务。该样本没有接入真实认证或机构服务。
 
@@ -104,9 +104,9 @@ python3 desktop/tests/host.py
 
 - `service_page` 检查普通目标在任务结束后仍可通过 `acquire_service_page` 借用。使用原 Document 执行操作，最后通过 `release_service_page` 请求关闭，核对 OnBeforeClose。请求关闭后、原生销毁前，查询仍可见 `closing`。
 - `service_popup` 核对入口和辅助页确已关闭，弹窗原 Document 中的随机值仍可读取，目标只访问一次。占用期间其他任务不能取得、释放或替换目标。结束后替换，检查旧引用、迟到的保留决定和其他服务。
-- `service_control` 通过原生鼠标事件、按钮和服务端请求检查任务占用期间的只读状态。比较 `service-held.png` 和 `service-idle.png`。任务完成或在操作间隙取消时归还使用权，之后可刷新、关闭。空闲期也跟踪实际 Document 的变化。
+- `service_control` 通过原生鼠标事件、按钮和服务端请求检查任务占用期间的只读状态。比较 `service-held.png` 和 `service-idle.png`。任务完成或在操作间隙取消时归还使用权，之后可刷新、关闭。空闲期也跟踪实际 Document 的变化，刷新后最近一次任务操作的成功结局保持不变。
 - `service_cancel` 用同网址新文档拒绝过期的保留决定。让页面脚本等待本地响应，接受取消后才放行。取消有在途操作的页面会关闭它，以免把仍有副作用的文档交给后续任务。核对迟到回执、真实关闭、任务终态及服务页消失。
-- `service_restart` 检查脚本失败后服务页仍在，区分 `last_operation` 与当前加载错误。重启相同 Profile 后，合成持久 Cookie 仍可发送，服务页不会恢复。为同一服务重新保留页面，旧引用不能释放新目标。
+- `service_restart` 检查脚本失败后服务页仍在，刷新后核实 `last_operation` 仍保留原脚本的具体错误，与当前加载错误独立。重启相同 Profile 后，合成持久 Cookie 仍可发送，服务页不会恢复。为同一服务重新保留页面，旧引用不能释放新目标。
 
 ## 页面容量
 
@@ -136,7 +136,7 @@ python3 desktop/tests/session.py
 
 脚本单独启用 Core 的 `test-support` 来运行 `session_research`、`capacity::clear_session` 和 `capacity::session_restart`。同一临时 HOME 内，文献页使用环回 HTTP，普通 CLI 和执行服务沿用离线 IP 限制。截图保存在 `desktop/src-tauri/target/browser/session-*.png`。
 
-- 在两个用户页、一个服务页、待介入任务、脚本等待中的任务、等待页面容量的任务和无页面 GET 同时存在时隐藏窗口，经 AppKit 的 `terminate:` 请求退出。对照 `session-native.png` 与工具栏的 `session-preview.png`。两次选择保留现状后核对原页、请求和在途状态。再用同数目的新任务替换等待者，验证旧确认失效。
+- 在两个用户页、一个服务页、待介入任务、脚本等待中的任务、等待页面容量的任务和无页面 GET 同时存在时隐藏窗口，经 AppKit 的 `terminate:` 请求退出。对照 `session-native.png` 与工具栏的 `session-preview.png`。两次选择保留现状后核对原页、请求和在途状态。核对任务短标识、待介入步骤、页面数量及 GET 站点。等待容量的观察者可以直接撤回，所以只展示宿主上次检查时容量不足的事实。用同数目的新任务替换等待者，验证旧确认失效，核对 `session-changed.png` 中的新增标记。对比受信任 UI 剩余高度和真实文献页回报的视口高度，在普通窗口和最小窗口（`session-narrow.png`）检查多行提示和操作按钮的可见性。
 - 确认后一并取消当前浏览器工作。检查容量等待结束、新任务和新 GET 被拒绝、原 GET 的实际取消结果及连接关闭。测试构建延后任务页关闭，在此期间放行原脚本的迟到响应。对照 `session-draining.png`、`late` 和十个浏览器各自的 `closed` 记录。清理完成后在同一实例核对任务终态、待介入列表和服务页，再打开文献页（`session-continued.png`）。
 - 从工具栏确认退出（`session-quit.png`），检查已观察到的 Helper、宿主和端点都已退出或释放。用同一 Profile 重启，再在原生 GET 和服务页并存时强制结束测试宿主并重启。两次重启后均核对旧引用失效和旧页未恢复。强制结束时原 GET 的结果无法确认。实测清理后新页可读到持久 Cookie、会话 Cookie 和 localStorage，正常重启后只保留持久 Cookie 和 localStorage。两次新页的 sessionStorage 均为空。
 - 使用受控 Crossref 样本与 CLI 选入一篇合成文献，阻断后续联网补全。分阶段比对同一调查的检索历史、结果、候选决定、同一 Paper 的详情和已完成 Run 的结果与日志。另一项运行跨过清理、退出、重启和强制终止，最后自行完成并核实日志。浏览器任务的终态只表示宿主已处理相应资源，科研业务仍自行结算。本样本未接入机构认证和 Prepare 成功判断。

@@ -1,12 +1,10 @@
 """Service page retention in an isolated desktop-test host."""
-from browser import DESKTOP, EXE, EVIDENCE, capture
+from browser import Desktop, DESKTOP, EXE, EVIDENCE, capture
 from host import compile_caller, wait_for
 from popup import Article
 from task import milestone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from queue import Queue
-import json
 import subprocess
 import tempfile
 import threading
@@ -23,7 +21,7 @@ class Controls(Article):
             self.send_header("Set-Cookie", "sample=retained; Path=/; Max-Age=3600; HttpOnly")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write(b"<title>Observations</title>")
+            self.wfile.write(b"<title>Observations</title><script>fetch('/loaded-saved')</script>")
             return
         if self.path != "/control":
             return super().do_GET()
@@ -48,31 +46,14 @@ def visit(home, server, caller):
     with subprocess.Popen([EXE], cwd=home, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as app:
         print("host", app.pid)
-        events = Queue()
-
-        def receive():
-            for line in app.stdout:
-                print(line.strip())
-                events.put(line.strip())
-        threading.Thread(target=receive, daemon=True).start()
-
-        def step(name):
-            print(name, file=app.stdin, flush=True)
-
-        def view():
-            step("view")
-            line = events.get(timeout=5)
-            assert line.startswith("view "), line
-            return json.loads(line[5:])
-
         try:
-            assert {events.get(timeout=10), events.get(timeout=10)} == {
-                "ui loaded", "context initialized"}
+            ui = Desktop(app)
+            step, view = ui.step, ui.view
             args = [caller, "--ignored", "--exact", "service_page", "--nocapture"]
             result = subprocess.check_output(args, cwd=home, env=env, text=True, timeout=15)
             print(result)
             [target] = [s.split()[1] for s in result.splitlines() if s.startswith("released ")]
-            assert events.get(timeout=5) == f"closed {target}"
+            assert ui.event(5) == f"closed {target}"
             assert server.paths.count("/paper") == 1
             assert view()["tabs"] == []
             args = [caller, "--ignored", "--exact", "service_popup", "--nocapture"]
@@ -81,7 +62,7 @@ def visit(home, server, caller):
             ids = [i for line in result.splitlines() if line.startswith(("popup ", "closed "))
                    for i in line.split()[1:]]
             assert len(set(ids)) == 6
-            assert {events.get(timeout=5) for _ in ids} == {f"closed {i}" for i in ids}
+            assert {ui.event(5) for _ in ids} == {f"closed {i}" for i in ids}
             assert server.paths.count("/target") == 1
             assert view()["tabs"] == []
             args = [caller, "--ignored", "--exact", "service_control", "--nocapture"]
@@ -111,7 +92,7 @@ def visit(home, server, caller):
                     print("", file=work.stdin, flush=True)
                     milestone(work, "refreshed")
                     step("close")
-                    assert events.get(timeout=5) == f"closed {target}"
+                    assert ui.event(5) == f"closed {target}"
                     print(work.communicate("\n", timeout=10)[0])
                     assert work.returncode == 0
                 finally:
@@ -133,23 +114,29 @@ def visit(home, server, caller):
                     if work.poll() is None:
                         work.kill()
             assert server.paths.count("/cancel") == 2
-            assert events.get(timeout=5) == f"late {target}"
-            assert events.get(timeout=5) == f"closed {target}"
+            assert ui.event(5) == f"late {target}"
+            assert ui.event(5) == f"closed {target}"
             args = [caller, "--ignored", "--exact", "service_restart", "--nocapture"]
             with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE) as work:
                 try:
-                    [saved] = milestone(work, "restart")
+                    [saved] = milestone(work, "failed")
+                    step("first")
+                    wait_for(lambda: view()["reload"])
+                    step("reload")
+                    wait_for(lambda: server.paths.count("/loaded-saved") == 2)
+                    print("", file=work.stdin, flush=True)
+                    assert milestone(work, "restart") == [saved]
                     step("exit")
                     assert app.wait(timeout=10) == 0
-                    assert events.get(timeout=5) == f"closed {saved}"
+                    assert ui.event(5) == f"closed {saved}"
                     with subprocess.Popen([EXE], cwd=home, env=env, stdin=subprocess.PIPE,
                                           stdout=subprocess.PIPE, text=True) as restarted:
                         try:
                             print("restart", restarted.pid)
                             assert {restarted.stdout.readline().strip() for _ in range(2)} == {
                                 "ui loaded", "context initialized"}
-                            assert len(server.cookies) == 1
+                            assert len(server.cookies) == 2
                             print(work.communicate("\n", timeout=10)[0])
                             assert work.returncode == 0
                             assert server.cookies[-1] == "sample=retained"

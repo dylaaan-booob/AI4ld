@@ -1,10 +1,9 @@
 """Isolated native GET acceptance against a desktop-test bundle."""
-from browser import APP, DESKTOP, EVIDENCE, EXE, alive, capture
+from browser import Desktop, APP, DESKTOP, EVIDENCE, EXE, alive, capture
 from host import compile_caller, visible, wait_for
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from queue import Queue
 from pathlib import Path
 import signal
 import socket
@@ -161,23 +160,8 @@ def shared_profile(home, server, command, env):
     with subprocess.Popen([EXE], cwd=home, env=env, text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
         try:
-            events = Queue()
-
-            def collect():
-                for line in app.stdout:
-                    print(line.strip())
-                    events.put(line.strip())
-
-            threading.Thread(target=collect, daemon=True).start()
-
-            def step(command):
-                print(command, file=app.stdin, flush=True)
-
-            def view():
-                step("view")
-                return json.loads(events.get(timeout=5).removeprefix("view "))
-
-            assert {events.get(timeout=10), events.get(timeout=10)} == {"ui loaded", "context initialized"}
+            ui = Desktop(app)
+            step, view = ui.step, ui.view
             with subprocess.Popen(command, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE) as task:
                 try:
@@ -185,7 +169,7 @@ def shared_profile(home, server, command, env):
                     assert next(s for s in task.stdout if s.startswith("seeded"))
                     assert view()["tabs"] == []
                     step("open")
-                    opened = events.get(timeout=5)
+                    opened = ui.event(5)
                     assert opened.startswith("isolated contexts ")
                     wait_for(lambda: "/loaded/abc" in server.requests)
                     wait_for(lambda: view()["tabs"] == ["Ocean data"])
@@ -200,7 +184,7 @@ def shared_profile(home, server, command, env):
                     assert server.requests.count("/asset") == 1
                     step("exit")
                     assert app.wait(timeout=10) == 0
-                    assert events.get(timeout=3) == f"closed {opened.split()[-1]}"
+                    assert ui.event(3) == f"closed {opened.split()[-1]}"
                 finally:
                     if task.poll() is None:
                         task.kill()

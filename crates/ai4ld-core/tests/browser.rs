@@ -210,6 +210,16 @@ async fn desktop_caller() {
     let home = std::env::home_dir().unwrap();
     assert!(home.join("AI4LD_DESKTOP_SAMPLE").is_file());
     let client = BrowserClient::connect().await.unwrap();
+    if let Ok(url) = env::var("AI4LD_COLD_GET") {
+        use ai4ld_core::browser::GetOutcome;
+        let get = client.start_get(url.clone(), 32).await.unwrap();
+        let GetOutcome::Response(response) = get.wait().await.unwrap() else {
+            panic!("cold GET failed")
+        };
+        assert_eq!(response.status, 200);
+        assert_eq!(response.url, url);
+        assert_eq!(response.body, url[url.find("/cold/").unwrap()..].as_bytes());
+    }
     if env::var_os("WAIT_FOR_RESTART").is_some() {
         let previous = client.begin_task().await.unwrap();
         let old_page = client.new_task_page(previous).await.unwrap();
@@ -1084,7 +1094,7 @@ async fn intervention() {
     assert_eq!(client.wait_page_action(ready).await.unwrap().value, false);
     client.resolve_intervention(&observed, false).await.unwrap();
     assert!(client.resolve_intervention(&observed, true).await.is_err());
-    println!("denied {}", observed.id);
+    println!("denied {:?}", observed.id);
     std::io::stdin().read_line(&mut String::new()).unwrap();
     let next = observer.interventions(task).await.unwrap().remove(0);
     assert!(!next.review_requested);
@@ -1099,7 +1109,7 @@ async fn intervention() {
     client.resolve_intervention(&next, true).await.unwrap();
     assert!(observer.interventions(task).await.unwrap().is_empty());
     assert!(observer.present_intervention(next.id).await.is_err());
-    println!("resumed {}", next.id);
+    println!("resumed {:?}", next.id);
     std::io::stdin().read_line(&mut String::new()).unwrap();
     let resume = client
         .start_page_action(page, probe("token"))
@@ -1203,6 +1213,14 @@ async fn intervention_races() {
         .unwrap();
     println!("replace {}", page.id);
     let doc = current(&entry.document).await;
+    assert!(
+        client
+            .page_result(op)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("文档已失效")
+    );
     let err = client
         .present_intervention(stale.id)
         .await
@@ -1518,6 +1536,7 @@ async fn service_control() {
     let refreshed = client.service_page(service).await.unwrap().unwrap();
     assert_eq!(refreshed.page, retained);
     assert_ne!(refreshed.document, Some(doc));
+    assert_eq!(refreshed.last_operation, Some(Ok(())));
     stop("refreshed");
     assert!(client.service_page(service).await.unwrap().is_none());
     assert!(client.release_service_page(retained).await.is_err());
@@ -1563,7 +1582,13 @@ async fn service_restart() {
     assert!(reason.contains("页面脚本执行失败"));
     client.finish_task(page.task).await.unwrap();
     let state = client.service_page(service).await.unwrap().unwrap();
-    assert_eq!(state.last_operation, Some(Err(reason)));
+    assert_eq!(state.last_operation, Some(Err(reason.clone())));
+    println!("failed {}", page.id);
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let refreshed = client.service_page(service).await.unwrap().unwrap();
+    assert_ne!(refreshed.document, state.document);
+    assert!(refreshed.document.is_some());
+    assert_eq!(refreshed.last_operation, Some(Err(reason)));
     assert!(state.error.is_empty());
     println!("restart {}", page.id);
     std::io::stdin().read_line(&mut String::new()).unwrap();

@@ -288,6 +288,10 @@ async fn clear_session() {
         .start_get(url.replace("/paper", "/slow"), 20)
         .await
         .unwrap();
+    println!(
+        "tasks {}",
+        serde_json::json!([pending.task, active.task, waiting])
+    );
     pause(&format!(
         "occupied {}",
         ids.iter()
@@ -313,7 +317,7 @@ async fn clear_session() {
     let next = client.wait_for_page_capacity(replacement);
     tokio::pin!(next);
     assert!(timeout(short, &mut next).await.is_err());
-    pause("changed");
+    pause(&format!("changed {}", serde_json::json!(replacement)));
     assert_eq!(
         client.task_status(replacement).await.unwrap(),
         TaskStatus::Active

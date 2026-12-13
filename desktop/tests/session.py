@@ -1,16 +1,14 @@
 """Browser Session management. Run with a desktop-test bundle and a local HTTP fixture."""
-from browser import DESKTOP, EXE, EVIDENCE, capture, helpers, alive
+from browser import Desktop, DESKTOP, EXE, EVIDENCE, helpers, alive
 from host import compile_caller, wait_for, visible
 from task import Article, milestone
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from queue import Queue
 import json
 import subprocess
 import tempfile
 import threading
-import time
 
 
 class Sample(Article):
@@ -29,10 +27,15 @@ class Sample(Article):
                 <p>Field study &nbsp; / &nbsp; 2026</p>
                 <h1>Light and the changing seasons</h1>
                 <script>
+                const report = () => fetch('/height/' + innerHeight);
+                window.addEventListener('resize', report);
+                report();
                 fetch('/storage/'+localStorage.paper+'/'+sessionStorage.paper);
                 localStorage.paper = sessionStorage.paper = "seen";
                 </script>""")
             return
+        if self.path.startswith("/height/"):
+            self.server.height = int(self.path.split("/")[-1])
         if self.path.startswith("/storage/"):
             self.server.storage.append(self.path)
         if self.path == "/slow":
@@ -42,37 +45,6 @@ class Sample(Article):
                 self.server.closed.set()
             return
         super().do_GET()
-
-
-class Desktop:
-    def __init__(self, app):
-        self.app = app
-        self.events = Queue()
-        self.views = Queue()
-        threading.Thread(target=self.receive, daemon=True).start()
-        assert {self.event(), self.event()} == {"ui loaded", "context initialized"}
-
-    def receive(self):
-        for line in self.app.stdout:
-            if line.startswith("view "):
-                self.views.put(json.loads(line[5:]))
-            else:
-                print(line.strip())
-                self.events.put(line.strip())
-
-    def event(self):
-        return self.events.get(timeout=10)
-
-    def step(self, name):
-        print(name, file=self.app.stdin, flush=True)
-
-    def view(self):
-        self.step("view")
-        return self.views.get(timeout=5)
-
-    def screenshot(self, name):
-        time.sleep(0.2)
-        capture(self.app.pid, "session-" + name)
 
 
 @contextmanager
@@ -92,6 +64,7 @@ def clear(home, env, ui, server, caller, users):
     with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as work:
         try:
+            pending, active, waiting = json.loads(milestone(work, "tasks")[0])
             ids = milestone(work, "sample")
             assert ids.pop(0) == "occupied"
             assert server.slow.wait(3) and server.pending.wait(3)
@@ -102,8 +75,26 @@ def clear(home, env, ui, server, caller, users):
             ui.step("native_quit")
             wait_for(lambda: visible(ui.app.pid))
             wait_for(lambda: "退出浏览器" in ui.view()["prompt"])
-            assert "一并取消" in ui.view()["prompt"]
-            ui.screenshot("native")
+
+            def check_impact(prompt, waiter):
+                print(prompt)
+                for task in [pending, active, waiter]:
+                    assert task[:8] in prompt and task not in prompt
+                for text in ["一并取消", "访问文献", "6 个页面", "页面容量不足", "GET", "127.0.0.1"]:
+                    assert text in prompt, prompt
+                get = next(line for line in prompt.splitlines() if line.startswith("GET "))
+                assert get.endswith("127.0.0.1") and len(get.split()[1]) == 8
+                assert "/active" not in prompt and "/slow" not in prompt
+
+            def check_layout():
+                assert ui.view()["buttonsVisible"]
+                expected = ui.view()["available"]
+                print("expected article height", expected)
+                wait_for(lambda: server.height == expected)
+
+            check_impact(ui.view()["prompt"], waiting)
+            check_layout()
+            ui.screenshot("session-native")
             ui.step("keep")
             wait_for(lambda: not ui.view()["prompt"])
             assert ui.view() == initial
@@ -112,7 +103,9 @@ def clear(home, env, ui, server, caller, users):
             summary = ui.view()["prompt"]
             for text in ["10 个页面", "1 个服务页", "3 项任务", "1 项待介入", "1 项 GET", "一并取消"]:
                 assert text in summary, summary
-            ui.screenshot("preview")
+            check_impact(summary, waiting)
+            check_layout()
+            ui.screenshot("session-preview")
             ui.step("keep")
             wait_for(lambda: not ui.view()["prompt"])
             assert ui.view() == initial and not server.closed.is_set()
@@ -120,9 +113,23 @@ def clear(home, env, ui, server, caller, users):
             ui.step("clear")
             wait_for(lambda: ui.view()["prompt"] == summary)
             print("", file=work.stdin, flush=True)
-            assert milestone(work, "sample") == ["changed"]
+            changed, new = milestone(work, "sample")
+            assert changed == "changed"
+            replacement = json.loads(new)
             ui.step("confirm")
             wait_for(lambda: "已变化" in ui.view()["prompt"])
+            updated = ui.view()["prompt"]
+            check_impact(updated, replacement)
+            assert waiting[:8] not in updated and "新增" in updated
+            check_layout()
+            ui.screenshot("session-changed")
+            ui.step("narrow")
+            wait_for(lambda: ui.view()["width"] == 560)
+            check_layout()
+            ui.screenshot("session-narrow")
+            ui.step("restore")
+            wait_for(lambda: ui.view()["width"] == initial["width"])
+            check_layout()
             print("", file=work.stdin, flush=True)
             assert milestone(work, "sample") == ["confirm"]
             ui.step("confirm")
@@ -131,7 +138,7 @@ def clear(home, env, ui, server, caller, users):
             assert "正在" in ui.view()["prompt"]
             assert server.closed.wait(2)
             server.release.set()
-            ui.screenshot("draining")
+            ui.screenshot("session-draining")
             events = [ui.event() for _ in range(11)]
             assert set(events) == {"late " + late, *("closed " + i for i in ids + users)}
             assert events.index("late " + late) < events.index("closed " + late)
@@ -143,7 +150,7 @@ def clear(home, env, ui, server, caller, users):
             assert ui.event().startswith("isolated contexts ")
             wait_for(lambda: ui.view().get("selected") == "Reading")
             assert ui.view()["address"] == env["AI4LD_TEST_URL"]
-            ui.screenshot("continued")
+            ui.screenshot("session-continued")
         finally:
             server.release.set()
             if work.poll() is None:
@@ -245,7 +252,7 @@ def visit(home, server, caller):
                     ui.step("quit")
                     wait_for(lambda: "退出浏览器" in ui.view()["prompt"])
                     assert "一并取消" in ui.view()["prompt"]
-                    ui.screenshot("quit")
+                    ui.screenshot("session-quit")
                     ui.step("confirm")
                     assert server.closed.wait(2)
                     print("", file=work.stdin, flush=True)
@@ -291,6 +298,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="session-", dir="/tmp") as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Sample) as http:
         http.paths, http.cookies, http.storage = [], [], []
+        http.height = None
         http.pending, http.release = threading.Event(), threading.Event()
         http.slow, http.closed = threading.Event(), threading.Event()
         threading.Thread(target=http.serve_forever, daemon=True).start()

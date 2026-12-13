@@ -1,13 +1,11 @@
 """Measure the isolated desktop host and its CEF children with synthetic pages."""
-from browser import DESKTOP, EXE, EVIDENCE, capture
+from browser import Desktop, DESKTOP, EXE, EVIDENCE, capture
 from host import compile_caller, wait_for
 from service import Controls
 from intervention import Article as Intervention
 from task import milestone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from queue import Queue
-import json
 import subprocess
 import tempfile
 import threading
@@ -39,29 +37,12 @@ def visit(home, server, caller):
     with subprocess.Popen([EXE], cwd=home, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as app:
         print("host", app.pid)
-        events = Queue()
-
-        def receive():
-            for line in app.stdout:
-                print(line.strip())
-                events.put(line.strip())
-        threading.Thread(target=receive, daemon=True).start()
-
-        def step(name):
-            print(name, file=app.stdin, flush=True)
-
-        def view():
-            step("view")
-            line = events.get(timeout=5)
-            assert line.startswith("view "), line
-            return json.loads(line[5:])
-
         try:
-            assert {events.get(timeout=10), events.get(timeout=10)} == {
-                "ui loaded", "context initialized"}
+            ui = Desktop(app)
+            step, view = ui.step, ui.view
             measure(app.pid, "empty")
             step("open")
-            assert events.get(timeout=5).startswith("isolated contexts ")
+            assert ui.event(5).startswith("isolated contexts ")
             wait_for(lambda: view().get("selected") == "Reading")
             args = [caller, "--ignored", "--exact", "capacity::mixed_pages", "--nocapture"]
             with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
@@ -72,12 +53,12 @@ def visit(home, server, caller):
                     wait_for(lambda: view()["address"].endswith("/entry"))
                     print("", file=work.stdin, flush=True)
                     assert milestone(work, "sample") == ["chooser"]
-                    assert events.get(timeout=5) == "chooser pending"
+                    assert ui.event(5) == "chooser pending"
                     print("", file=work.stdin, flush=True)
                     assert milestone(work, "sample") == ["aborted"]
-                    assert events.get(timeout=5).startswith("aborted ")
-                    assert events.get(timeout=5).startswith("duplicate abort ")
-                    assert events.get(timeout=5) == "chooser dismissed"
+                    assert ui.event(5).startswith("aborted ")
+                    assert ui.event(5).startswith("duplicate abort ")
+                    assert ui.event(5) == "chooser dismissed"
                     assert "/abort" not in server.paths
                     step("first")
                     wait_for(lambda: view()["address"].endswith("/paper"))
@@ -105,14 +86,14 @@ def visit(home, server, caller):
                         print("", file=work.stdin, flush=True)
                     assert milestone(work, "sample") == ["waiting"]
                     assert server.pending.wait(5)
-                    closed = [events.get(timeout=5) for _ in range(2)]
+                    closed = [ui.event(5) for _ in range(2)]
                     assert len(set(closed)) == 2 and all(line.startswith("closed ") for line in closed)
                     print("", file=work.stdin, flush=True)
                     assert milestone(work, "sample") == ["closing"]
                     server.release.set()
-                    assert events.get(timeout=5) == "late " + ids[0]
+                    assert ui.event(5) == "late " + ids[0]
                     print(work.communicate("\n", timeout=10)[0])
-                    assert events.get(timeout=5) == "closed " + ids[0]
+                    assert ui.event(5) == "closed " + ids[0]
                     assert work.returncode == 0
                 finally:
                     server.release.set()
@@ -123,7 +104,7 @@ def visit(home, server, caller):
             assert "/overflow" not in server.paths
             step("exit")
             assert app.wait(timeout=10) == 0
-            remaining = [events.get(timeout=5) for _ in range(10)]
+            remaining = [ui.event(5) for _ in range(10)]
             assert len(set(remaining)) == 10 and all(line.startswith("closed ") for line in remaining)
         finally:
             if app.poll() is None:

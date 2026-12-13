@@ -144,19 +144,42 @@ def capture(pid, name):
     subprocess.run(["screencapture", "-x", "-o", "-l", window, EVIDENCE / f"{name}.png"], check=True)
 
 
+class Desktop:
+    def __init__(self, app):
+        self.app = app
+        self.events = Queue()
+        self.views = Queue()
+        threading.Thread(target=self.receive, daemon=True).start()
+        assert {self.event(15), self.event(15)} == {"ui loaded", "context initialized"}
+
+    def receive(self):
+        for line in self.app.stdout:
+            if line.startswith("view "):
+                self.views.put(json.loads(line[5:]))
+            else:
+                print(line.strip())
+                self.events.put(line.strip())
+
+    def event(self, timeout=10):
+        return self.events.get(timeout=timeout)
+
+    def step(self, name):
+        print(name, file=self.app.stdin, flush=True)
+
+    def view(self):
+        self.step("view")
+        return self.views.get(timeout=5)
+
+    def screenshot(self, name):
+        time.sleep(0.2)
+        capture(self.app.pid, name)
+
+
 def visit(home, server, restart):
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/paper")
     with subprocess.Popen([EXE], env=env, cwd=home, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as app:
         print("host", app.pid)
-        events = Queue()
-        def receive():
-            for line in app.stdout:
-                print(line.strip())
-                events.put(line.strip())
-        threading.Thread(target=receive, daemon=True).start()
-        def step(name):
-            print(name, file=app.stdin, flush=True)
 
         def opened(event):
             prefix = "isolated contexts "
@@ -168,17 +191,15 @@ def visit(home, server, restart):
                             selected=title, tabs=tabs)
             until = time.monotonic() + 4
             while True:
-                step("view")
-                event = events.get(timeout=3)
-                assert event.startswith("view "), event
-                view = json.loads(event[5:])
+                view = ui.view()
                 if all(view.get(k) == v for k, v in expected.items()):
                     return
                 assert time.monotonic() < until, (view, expected)
                 time.sleep(0.1)
 
         try:
-            assert {events.get(timeout=15) for _ in range(2)} == {"ui loaded", "context initialized"}
+            ui = Desktop(app)
+            step = ui.step
             check_view("", None, [], back=False, forward=False, reload=False)
             assert server.paths.count("/paper") == int(restart)
             step("open")
@@ -191,7 +212,7 @@ def visit(home, server, restart):
             assert server.cookies[-1] == ("paper=retained" if restart else None)
             time.sleep(0.4)
             capture(app.pid, "reopened" if restart else "page")
-            initial = {events.get(timeout=3) for _ in range(3)}
+            initial = {ui.event(3) for _ in range(3)}
             assert {"discarded main", "discarded frame"} <= initial
             first = opened((initial - {"discarded main", "discarded frame"}).pop())
             if restart:
@@ -201,7 +222,7 @@ def visit(home, server, restart):
                 step("exit_on_failure")
             else:
                 step("new")
-                second = opened(events.get(timeout=3))
+                second = opened(ui.event(3))
                 assert first != second
                 check_view("", "新标签页", ["Open Research", "新标签页"], reload=False)
                 step("redirect")
@@ -252,18 +273,18 @@ def visit(home, server, restart):
                 step("first")
                 check_view("/paper", titles[0], details)
                 step("close_second")
-                assert events.get(timeout=5) == f"closed {second}"
+                assert ui.event(5) == f"closed {second}"
                 assert app.poll() is None
                 check_view("/paper", titles[0], titles[:1])
                 step("close")
-            assert events.get(timeout=5) == f"closed {first}"
+            assert ui.event(5) == f"closed {first}"
             if not restart:
                 assert app.poll() is None
                 time.sleep(0.4)
                 capture(app.pid, "closed")
                 # Quit with two live pages, then restart the same profile.
                 step("inline")
-                live = opened(events.get(timeout=3))
+                live = opened(ui.event(3))
                 check_view("/inline", "Index", ["Index"], back=False, forward=False)
                 step(f"article {live}")
                 check_view("/inline#abstract", "Index", ["Index"], back=True, forward=False)
@@ -271,11 +292,11 @@ def visit(home, server, restart):
                 check_view("/inline", "Index", ["Index"], back=False, forward=True)
                 assert server.paths.count("/inline") == 1
                 step("new")
-                blank = opened(events.get(timeout=3))
+                blank = opened(ui.event(3))
                 assert live != blank
                 observed.extend(helpers(app.pid))
                 step("exit")
-                assert {events.get(timeout=5) for _ in range(2)} == {f"closed {live}", f"closed {blank}"}
+                assert {ui.event(5) for _ in range(2)} == {f"closed {live}", f"closed {blank}"}
             assert app.wait(timeout=10) == 0
             for _ in range(50):
                 if not any(map(alive, observed)):

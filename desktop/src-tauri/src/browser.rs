@@ -70,6 +70,7 @@ pub struct BrowserSession {
     pages: Vec<Page>,
     gets: get::Requests,
     selected: Option<i32>,
+    toolbar_height: i32,
     tasks: task::Tasks,
     interventions: Vec<ai4ld_core::browser::task::Intervention>,
     ending: Option<session::End>,
@@ -137,7 +138,7 @@ wrap_life_span_handler! {
                 use ai4ld_core::browser::task::TaskCommand;
                 BrowserSession::task(&self.app, TaskCommand::Cancel(origin.opener.task)).unwrap();
             }
-            *info = BrowserSession::child_window(&parent);
+            *info = state.lock().unwrap().child_window(&parent);
             *client = Some(LiteratureClient::new(self.app.clone(), true, Some(origin)));
             0
         }
@@ -250,6 +251,52 @@ fn show(browser: &Browser, visible: bool) {
     }
 }
 
+#[tauri::command]
+pub async fn sync_pages(window: WebviewWindow) -> Result<(), String> {
+    // Use the same main-thread event stream as all subsequent changes.
+    // A snapshot returned in the command reply could overtake a newer event.
+    window
+        .app_handle()
+        .clone()
+        .run_on_main_thread_blocking(move || publish(window.app_handle()))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn resize_page(window: WebviewWindow, height: i32) -> Result<(), String> {
+    let app = window.app_handle().clone();
+    app.run_on_main_thread(move || {
+        let state = window.state::<Mutex<BrowserSession>>();
+        let mut session = state.lock().unwrap();
+        session.toolbar_height = height.max(0);
+        layout(session);
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn layout(session: std::sync::MutexGuard<'_, BrowserSession>) {
+    let selected = session
+        .pages
+        .iter()
+        .find(|p| Some(p.id) == session.selected && !p.closing)
+        .map(|p| p.browser.clone());
+    let header = f64::from(session.toolbar_height);
+    drop(session);
+    // Resize the selected native child without detaching it from its parent.
+    if let Some(host) = selected.and_then(|b| b.host())
+        && let Some(view) = unsafe { host.window_handle().cast::<NSView>().as_ref() }
+        && let Some(parent) = unsafe { view.superview() }
+    {
+        let mut frame = view.frame();
+        let height = (parent.bounds().size.height - header).max(1.0);
+        if frame.size.height != height {
+            frame.origin.y = if parent.isFlipped() { header } else { 0.0 };
+            frame.size.height = height;
+            view.setFrame(frame);
+        }
+    }
+}
+
 fn publish(app: &AppHandle) {
     let state = app.state::<Mutex<BrowserSession>>();
     let session = state.lock().unwrap();
@@ -257,28 +304,7 @@ fn publish(app: &AppHandle) {
         "requests": session.interventions, "ending": session.ending,
         "manual": session.selected.is_some_and(|id| session.manual_request(id).is_some())
     });
-    let selected = session
-        .pages
-        .iter()
-        .find(|p| Some(p.id) == session.selected && !p.closing)
-        .map(|p| p.browser.clone());
-    let rows = session.interventions.len().min(2);
-    drop(session);
-    // CEF children sit above the trusted webview. Reserve the visible
-    // request rows without detaching or recreating the current child.
-    if let Some(host) = selected.and_then(|b| b.host())
-        && let Some(view) = unsafe { host.window_handle().cast::<NSView>().as_ref() }
-        && let Some(parent) = unsafe { view.superview() }
-    {
-        let header = 96.0 + 44.0 * rows as f64;
-        let mut frame = view.frame();
-        let height = parent.bounds().size.height - header;
-        if frame.size.height != height {
-            frame.origin.y = if parent.isFlipped() { header } else { 0.0 };
-            frame.size.height = height;
-            view.setFrame(frame);
-        }
-    }
+    layout(session);
     if let Some(window) = app.get_webview_window("browser") {
         let _ = window.eval(format!(
             "window.dispatchEvent(new CustomEvent('pages', {{ detail: {detail} }}))"
@@ -535,7 +561,7 @@ impl BrowserSession {
         let parent = window.ns_view().map_err(|e| e.to_string())?;
         // The Tauri window owns this content view throughout this main-thread call.
         let view = unsafe { parent.cast::<NSView>().as_ref() }.ok_or("窗口不可用")?;
-        let info = Self::child_window(view);
+        let info = state.lock().unwrap().child_window(view);
         let browser = browser_host_create_browser_sync(
             Some(&info),
             Some(&mut LiteratureClient::new(
@@ -558,13 +584,17 @@ impl BrowserSession {
         Ok(id)
     }
 
-    fn child_window(view: &NSView) -> WindowInfo {
+    fn child_window(&self, view: &NSView) -> WindowInfo {
         let size = view.bounds().size;
         let bounds = Rect {
             x: 0,
-            y: if view.isFlipped() { 96 } else { 0 },
+            y: if view.isFlipped() {
+                self.toolbar_height
+            } else {
+                0
+            },
             width: size.width as i32,
-            height: size.height as i32 - 96,
+            height: (size.height as i32 - self.toolbar_height).max(1),
         };
         WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,

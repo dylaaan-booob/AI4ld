@@ -3,7 +3,7 @@ use ai4ld_core::browser::task::*;
 use cef::*;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Mutex,
     time::SystemTime,
 };
@@ -12,6 +12,9 @@ use tauri::{AppHandle, Manager};
 #[derive(Default)]
 pub(super) struct Tasks {
     pub(super) live: HashMap<TaskId, TaskStatus>,
+    // A client can drop its polling future without notifying the host.
+    // Only report its last capacity check, never infer a live waiter.
+    pub(super) capacity_denied: HashSet<TaskId>,
     recent: VecDeque<(TaskId, TaskStatus)>,
 }
 
@@ -137,7 +140,7 @@ impl BrowserSession {
         request.presented = false;
         request.review_requested = false;
         request.feedback = "页面已关闭".into();
-        request.revision = InterventionId::new_v4();
+        request.revision = InterventionRevision::new_v4();
         children
     }
 
@@ -153,6 +156,7 @@ impl BrowserSession {
         };
         if !self.pages.iter().any(|p| p.owner == Some(id)) {
             self.tasks.live.remove(&id);
+            self.tasks.capacity_denied.remove(&id);
             if self.tasks.recent.len() == 16 {
                 self.tasks.recent.pop_front();
             }
@@ -176,7 +180,7 @@ impl BrowserSession {
                     return Err("页面操作尚未结束".into());
                 }
                 let request = Intervention {
-                    id: TaskId::new_v4(),
+                    id: InterventionId::new_v4(),
                     page,
                     document,
                     step,
@@ -184,7 +188,7 @@ impl BrowserSession {
                     presented: false,
                     review_requested: false,
                     feedback: String::new(),
-                    revision: InterventionId::new_v4(),
+                    revision: InterventionRevision::new_v4(),
                 };
                 session.interventions.push(request.clone());
                 drop(session);
@@ -202,7 +206,7 @@ impl BrowserSession {
                 }
                 request.review_requested = true;
                 request.feedback.clear();
-                request.revision = InterventionId::new_v4();
+                request.revision = InterventionRevision::new_v4();
                 drop(session);
                 super::publish(app);
                 Ok(TaskReply::Responded)
@@ -237,7 +241,7 @@ impl BrowserSession {
                 let request = &mut session.interventions[index];
                 request.review_requested = false;
                 request.feedback = "复核未通过".into();
-                request.revision = InterventionId::new_v4();
+                request.revision = InterventionRevision::new_v4();
                 drop(session);
                 super::publish(app);
                 Ok(TaskReply::Responded)
@@ -299,7 +303,7 @@ impl BrowserSession {
                 if !request.presented {
                     request.presented = true;
                     request.feedback.clear();
-                    request.revision = InterventionId::new_v4();
+                    request.revision = InterventionRevision::new_v4();
                 }
                 let page_id = request.page.id;
                 let previous = session.select(page_id);
@@ -366,7 +370,7 @@ impl BrowserSession {
                 };
                 let retained = ServicePage {
                     service,
-                    generation: TaskId::new_v4(),
+                    generation: ServiceGeneration::new_v4(),
                 };
                 session.pages[index].service = Some(retained);
                 drop(session);
@@ -431,12 +435,15 @@ impl BrowserSession {
                 session.tasks.live.insert(id, TaskStatus::Active);
                 Ok(TaskReply::Started(id))
             }
-            TaskCommand::PageCapacity(task) => {
-                Ok(TaskReply::Capacity(session.task_capacity(task)?))
-            }
-            TaskCommand::NewPage(task) => {
-                if !session.task_capacity(task)? {
-                    return Ok(TaskReply::Capacity(false));
+            TaskCommand::PageCapacity(task) | TaskCommand::NewPage(task) => {
+                let available = session.task_capacity(task)?;
+                if available {
+                    session.tasks.capacity_denied.remove(&task);
+                } else {
+                    session.tasks.capacity_denied.insert(task);
+                }
+                if !available || matches!(command, TaskCommand::PageCapacity(_)) {
+                    return Ok(TaskReply::Capacity(available));
                 }
                 drop(session);
                 let window = app.get_webview_window("browser").ok_or("未找到浏览窗口")?;
@@ -536,7 +543,14 @@ impl BrowserSession {
                 if control.sequence != operation.sequence {
                     return Err("操作已失效".into());
                 }
+                // A completed operation remains part of the service history,
+                // but its return value belongs only to that live Document.
                 let mut result = control.outcome().transpose()?.cloned();
+                if let Some(completed) = &result
+                    && control.context.as_ref() != Some(&completed.document)
+                {
+                    return Err("原文档已失效".into());
+                }
                 if let Some(completed) = &mut result
                     && let Some(Opening::Created(page)) = control.opening
                 {
@@ -649,7 +663,7 @@ impl BrowserSession {
             let request = self.interventions.iter_mut().find(|r| r.id == request)?;
             request.feedback = "弹窗容量不足，请先关闭不用的页面".into();
             request.review_requested = false;
-            request.revision = InterventionId::new_v4();
+            request.revision = InterventionRevision::new_v4();
             return None;
         }
         let opener = self.pages.iter_mut().find(|p| p.id == id && !p.closing)?;
@@ -996,10 +1010,11 @@ impl Control {
         match message["method"].as_str() {
             Some("Page.frameNavigated") if params["frame"]["parentId"].is_null() => {
                 self.invalidate();
-                if self
-                    .target
-                    .as_ref()
-                    .is_some_and(|id| params["frame"]["loaderId"] != id.as_str())
+                if self.result.is_none()
+                    && self
+                        .target
+                        .as_ref()
+                        .is_some_and(|id| params["frame"]["loaderId"] != id.as_str())
                 {
                     self.result = Some(Err("导航已被替换".into()));
                 }
@@ -1020,7 +1035,9 @@ impl Control {
             Some("Runtime.executionContextsCleared") => self.invalidate(),
             Some("Inspector.detached" | "Inspector.targetCrashed") => {
                 self.context = None;
-                self.result = Some(Err("页面渲染进程已失联".into()));
+                if self.sequence != 10 && self.outcome().is_none() {
+                    self.result = Some(Err("页面渲染进程已失联".into()));
+                }
                 self.subscriptions = Err("页面渲染进程已失联".into());
             }
             Some("Runtime.executionContextDestroyed")
@@ -1097,7 +1114,7 @@ impl Control {
 
     fn invalidate(&mut self) {
         self.context = None;
-        if self.evaluating || matches!(self.result, Some(Ok(_))) {
+        if self.evaluating && self.outcome().is_none() {
             self.result = Some(Err("原文档已失效".into()));
         }
     }
@@ -1162,7 +1179,7 @@ wrap_dev_tools_message_observer! {
                         if let Some(request) = session.interventions.iter_mut()
                             .find(|r| Some(r.page) == holder || Some(r.id) == manual)
                         {
-                            request.revision = InterventionId::new_v4();
+                            request.revision = InterventionRevision::new_v4();
                             request.review_requested = false;
                             if Some(request.page) == holder {
                                 if request.presented {

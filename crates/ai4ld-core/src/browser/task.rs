@@ -1,11 +1,41 @@
 //! Task references are minted by a single running host and never recreated on reconnect.
+//! Task, intervention and retention identities are not interchangeable.
+//!
+//! ```compile_fail,E0308
+//! use ai4ld_core::browser::{BrowserClient, task::Intervention};
+//! async fn cancel(client: &BrowserClient, request: Intervention) {
+//!     client.cancel_task(request.id).await.unwrap();
+//! }
+//! ```
+//!
+//! ```compile_fail,E0308
+//! use ai4ld_core::browser::task::ServicePage;
+//! fn replace(mut page: ServicePage) {
+//!     page.generation = page.service;
+//! }
+//! ```
 use super::{BrowserClient, BrowserCommand, BrowserReply};
 use serde::{Deserialize, Serialize};
 use std::{io, time::Duration};
 use uuid::Uuid;
 
-pub type TaskId = Uuid;
-pub type InterventionId = Uuid;
+macro_rules! identity {
+    ($name:ident) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub struct $name(Uuid);
+
+        impl $name {
+            pub fn new_v4() -> Self {
+                Self(Uuid::new_v4())
+            }
+        }
+    };
+}
+
+identity!(TaskId);
+identity!(InterventionId);
+identity!(InterventionRevision);
+identity!(ServiceGeneration);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskPage {
@@ -106,7 +136,7 @@ pub enum TaskCommand {
     RequestIntervention(TaskPage, String, String, String),
     Interventions(TaskId),
     Respond(InterventionId, InterventionAction),
-    ResolveIntervention(InterventionId, Uuid, bool),
+    ResolveIntervention(InterventionId, InterventionRevision, bool),
     WithdrawIntervention(InterventionId),
     Ready(TaskPage),
     Pages(TaskId),
@@ -308,7 +338,7 @@ impl BrowserClient {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Intervention {
-    pub id: Uuid,
+    pub id: InterventionId,
     pub page: TaskPage,
     pub document: String,
     pub step: String,
@@ -316,7 +346,7 @@ pub struct Intervention {
     pub presented: bool,
     pub review_requested: bool,
     pub feedback: String,
-    pub revision: Uuid,
+    pub revision: InterventionRevision,
 }
 
 impl BrowserClient {
@@ -422,7 +452,7 @@ impl BrowserClient {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServicePage {
     pub service: Uuid,
-    pub generation: Uuid,
+    pub generation: ServiceGeneration,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

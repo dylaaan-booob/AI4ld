@@ -11,7 +11,10 @@ const forward = document.querySelector<HTMLButtonElement>("#forward")!;
 const reload = document.querySelector<HTMLButtonElement>("#reload")!;
 const tabs = document.querySelector("#tabs")!;
 type End = "Clear" | "Quit";
-type Impact = { pages: number[], tasks: string[], requests: string[], gets: string[], services: unknown[] };
+type TaskUse = { status: string, pages: number, sites: string[], steps: string[], capacity_denied: boolean };
+type Impact = { pages: number[], tasks: Record<string, TaskUse>, requests: string[], gets: Record<string, string | null>, services: unknown[] };
+const work = document.querySelector("#work")!;
+let preview: Impact | undefined;
 const header = document.querySelector("header")!;
 const prompt = document.querySelector<HTMLElement>("#session")!;
 const keep = document.querySelector<HTMLButtonElement>("#keep")!;
@@ -62,6 +65,7 @@ window.addEventListener("pages", event => {
   const state = (event as CustomEvent<{pages: Page[], selected: number | null, requests: Intervention[], manual:boolean, ending: End | null}>).detail;
   if (state.ending) {
     ending = true;
+    work.replaceChildren();
     prompt.querySelector("strong")!.textContent = state.ending === "Quit" ? "正在退出浏览器" : "正在清理会话";
     prompt.querySelector("span")!.textContent = "等待浏览器操作结束和页面关闭…";
     keep.hidden = confirmSession.hidden = true;
@@ -143,6 +147,7 @@ window.addEventListener("pages", event => {
 });
 
 function hidePrompt() {
+  preview = undefined;
   prompt.hidden = true;
   header.hidden = requests.inert = false;
 }
@@ -161,7 +166,35 @@ keep.onclick = hidePrompt;
 window.addEventListener("session", event => {
   const { action, impact, changed } = (event as CustomEvent<{ action: End, impact: Impact, changed: boolean }>).detail;
   const label = action === "Quit" ? "退出浏览器" : "清理会话";
-  const { pages, services, tasks, requests: pending, gets } = impact;
+  const { pages, services, requests: pending } = impact;
+  const tasks = Object.keys(impact.tasks).sort();
+  const gets = Object.keys(impact.gets).sort();
+  function row(kind: string, id: string, description: string, added: boolean) {
+    const item = document.createElement("li");
+    const label = document.createElement("b");
+    label.textContent = kind + " " + id.slice(0, 8);
+    item.append(label, " ", description);
+    if (changed && added) {
+      const tag = document.createElement("em");
+      tag.textContent = "新增";
+      item.append(tag);
+    }
+    return item;
+  }
+  const rows = tasks.map(id => {
+    const task = impact.tasks[id];
+    const parts = [];
+    if (task.status !== "Active") parts.push(task.status === "Cancelling" ? "正在取消" : "正在结束");
+    if (task.steps.length) parts.push("待介入 · " + task.steps.join("、"));
+    if (task.capacity_denied) parts.push("上次申请时页面容量不足");
+    if (task.pages) parts.push(task.pages + " 个页面", ...task.sites);
+    return row("任务", id, parts.join(" · ") || "尚未使用页面", !preview?.tasks[id]);
+  });
+  for (const id of gets) {
+    rows.push(row("GET", id, impact.gets[id] ?? "正在请求", !(id in (preview?.gets ?? {}))));
+  }
+  work.replaceChildren(...rows);
+  preview = impact;
   const summary = [`将关闭 ${pages.length} 个页面` + (services.length ? `（含 ${services.length} 个服务页）` : "")];
   if (tasks.length) summary.push(`${tasks.length} 项任务` + (pending.length ? `（${pending.length} 项待介入）` : ""));
   if (gets.length) summary.push(`${gets.length} 项 GET`);
@@ -173,4 +206,13 @@ window.addEventListener("session", event => {
   confirmSession.textContent = tasks.length || gets.length ? "一并取消，" + label : label;
   confirmSession.onclick = () => endSession(action, impact);
   keep.focus();
+  work.querySelector("em")?.scrollIntoView({ block: "nearest" });
 });
+
+invoke("sync_pages").catch(error => status.title = status.value = String(error));
+
+// CEF sits above the webview. Include wrapped confirmation text and pending rows.
+new ResizeObserver(() => {
+  const height = Math.ceil(document.body.getBoundingClientRect().height);
+  invoke("resize_page", { height }).catch(error => status.title = status.value = String(error));
+}).observe(document.body);

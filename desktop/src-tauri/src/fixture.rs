@@ -58,6 +58,12 @@ pub fn drive(app: &AppHandle) {
                     }).unwrap();
                     continue;
                 }
+                "narrow" | "restore" => {
+                    let (width, height) = if step == "narrow" { (560., 320.) } else { (1050., 730.) };
+                    window.set_size(tauri::LogicalSize::new(width, height)).unwrap();
+                    continue;
+                }
+                "reload_ui" => "location.reload()".into(),
                 "quit" => "document.querySelector('#exit').click()".into(),
                 "hide" => {
                     window.close().unwrap();
@@ -74,6 +80,13 @@ pub fn drive(app: &AppHandle) {
                       document.querySelector('#exit').click();
                     }}"#, step == "exit"),
                 "view" => r#"window.__TAURI_INTERNALS__.invoke('ui_state', {view: {
+                    width: innerWidth,
+                    buttonsVisible: ["keep", "confirm"].every(id => {
+                        const button = document.getElementById(id);
+                        const r = button.getBoundingClientRect();
+                        return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === button;
+                    }),
+                    available: innerHeight - Math.ceil(document.body.getBoundingClientRect().height),
                     address: document.querySelector('input').value,
                     requests: [...document.querySelectorAll('#requests > div')].map(r=>r.textContent),
                     prompt: document.querySelector('#session:not([hidden])')?.innerText ?? "",

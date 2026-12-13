@@ -78,15 +78,22 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
 #clear, #exit { font-size: 13px; }
 #session {
   box-sizing: border-box;
-  height: 96px;
+  max-height: 75vh;
+  overflow-y: auto;
   padding: 10px 16px;
   background: #edf3f0;
   border-bottom: 1px solid #c7d4d0;
 }
-#session div { display: flex; gap: 10px; align-items: center; height: 38px; }
+#session div { display: flex; gap: 10px; align-items: center; min-height: 38px; }
 #session strong { font-size: 16px; white-space: nowrap; }
-#session span { line-height: 18px; }
+#session span { line-height: 18px; text-wrap: balance; }
 #session small { margin-right: auto; color: #526965; font-size: 13px; }
 #keep { background: white; border-color: #c7d4d0; }
 #confirm { color: white; background: #a6361c; }
 #confirm:hover { background: #83290a; }
+
+body:has(#session:not([hidden])) #requests { display: none; }
+#work { list-style: none; padding: 0; margin: 0; max-height: 40vh; overflow-y: auto; }
+#work li { padding: 5px 0; overflow-wrap: anywhere; }
+#work b { display: inline-block; min-width: 126px; font-weight: 500; color: #126456; }
+#work em { color: #a6361c; font-style: normal; margin-left: 8px; }

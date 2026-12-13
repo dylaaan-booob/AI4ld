@@ -1,12 +1,10 @@
 """An isolated business caller and the actual CEF host, without a research CLI."""
 
-from browser import DESKTOP, EXE, EVIDENCE, capture
+from browser import Desktop, DESKTOP, EXE, EVIDENCE, capture
 from host import compile_caller, wait_for, visible
 from task import milestone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from queue import Queue
-import json
 import subprocess
 import tempfile
 import threading
@@ -58,31 +56,11 @@ def visit(home, server, caller):
         [EXE], cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     ) as app:
         print("host", app.pid)
-        events = Queue()
-
-        def receive():
-            for line in app.stdout:
-                print(line.strip())
-                events.put(line.strip())
-
-        threading.Thread(target=receive, daemon=True).start()
-
-        def step(name):
-            print(name, file=app.stdin, flush=True)
-
-        def view():
-            step("view")
-            line = events.get(timeout=5)
-            assert line.startswith("view "), line
-            return json.loads(line[5:])
-
         try:
-            assert {events.get(timeout=10), events.get(timeout=10)} == {
-                "ui loaded",
-                "context initialized",
-            }
+            ui = Desktop(app)
+            step, view = ui.step, ui.view
             step("open")
-            page = events.get(timeout=5)
+            page = ui.event(5)
             assert page.startswith("isolated contexts ")
             wait_for(lambda: view().get("selected") == "Reading")
             step("focus")
@@ -100,9 +78,13 @@ def visit(home, server, caller):
                     assert "查阅档案" in state["requests"][0] and "确认访问" in state["requests"][0]
                     step("hide")
                     wait_for(lambda: not visible(app.pid))
+                    # Both requests already exist before this UI starts listening.
+                    step("reload_ui")
+                    assert ui.event(5) == "ui loaded"
                     subprocess.run([EXE], env=env, cwd=home, check=True, timeout=10)
                     wait_for(lambda: visible(app.pid))
-                    assert view()["requests"] == state["requests"]
+                    wait_for(lambda: view()["requests"] == state["requests"])
+                    assert view()["selected"] == "Reading" and server.paths.count("/paper") == 1
                     capture(app.pid, "intervention-pending")
                     step("present")
                     wait_for(lambda: view()["address"].endswith("/entry"))
@@ -151,7 +133,7 @@ def visit(home, server, caller):
                 finally:
                     if work.poll() is None:
                         work.kill()
-            assert {events.get(timeout=5) for _ in range(4)} == {
+            assert {ui.event(5) for _ in range(4)} == {
                 f"closed {i}" for i in (entry, opener, popup, child)
             }
             args = [caller, "--ignored", "--exact", "intervention_races", "--nocapture"]
@@ -183,14 +165,14 @@ def visit(home, server, caller):
                     step("cancel_request")
                     print(work.communicate(timeout=6)[0])
                     assert work.returncode == 0
-                    assert events.get(timeout=5) == f"closed {target}"
+                    assert ui.event(5) == f"closed {target}"
                     assert not view()["requests"]
                 finally:
                     if work.poll() is None:
                         work.kill()
             step("exit")
             assert app.wait(timeout=10) == 0
-            assert events.get(timeout=3) == "closed " + page.split()[-1]
+            assert ui.event(3) == "closed " + page.split()[-1]
         finally:
             if app.poll() is None:
                 app.kill()
