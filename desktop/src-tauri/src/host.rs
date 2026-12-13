@@ -78,7 +78,24 @@ pub fn serve(app: &AppHandle, service: DesktopService) {
                     BrowserCommand::Prepare(request) => {
                         let session = app.state::<ai4ld_core::access::prepare::Session>();
                         let result = session.handle(client, request).await;
+                        if result.is_ok()
+                            && matches!(
+                                request.action,
+                                ai4ld_core::access::prepare::Action::Prepare
+                            )
+                            && let Some(window) = app.get_webview_window("browser")
+                        {
+                            let _ = window.eval("window.dispatchEvent(new Event('preparation'))");
+                        }
                         Ok(BrowserReply::Prepared(Box::new(result)))
+                    }
+                    BrowserCommand::ChangeAccess(change) => {
+                        let handle = app.clone();
+                        app.run_on_main_thread_blocking(move || {
+                            BrowserSession::change_access(&handle, change)
+                        })
+                        .map_err(|e| e.to_string())
+                        .map(|result| BrowserReply::AccessChanged(Box::new(result)))
                     }
                     BrowserCommand::Task(command) => {
                         let handle = app.clone();

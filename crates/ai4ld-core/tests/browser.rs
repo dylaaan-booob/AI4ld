@@ -1898,3 +1898,218 @@ async fn use_prepared_service() {
         TaskStatus::Finished
     );
 }
+
+#[test]
+fn managed_preparation_settles_only_after_native_closure() {
+    use ai4ld_core::{
+        access::{self, prepare::*},
+        browser::{BrowserCommand, BrowserReply, task::*},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::{Duration, SystemTime};
+    use tokio::time::timeout;
+    isolated(|| {
+        let settings = access::change(access::Change::Add {
+            entry: access::Entry::Direct {
+                url: "https://journal.example/".into(),
+            },
+            institution_revision: None,
+        })
+        .unwrap();
+        let id = settings.services[0].id;
+        let host = DesktopHost::claim().unwrap();
+        let server = host.service().unwrap();
+        let client = server.client();
+        let session = Session::default();
+        let owner = session.clone();
+        let detached = Arc::new(AtomicBool::new(false));
+        let missing = detached.clone();
+        let released = Arc::new(AtomicBool::new(false));
+        let closed = released.clone();
+        let created = Arc::new(tokio::sync::Notify::new());
+        let native = created.clone();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                // Model the CEF boundary with a page waiting for its observer and a
+                // delayed OnBeforeClose. Use real IPC for every preparation request.
+                let server = tokio::spawn(server.run(
+                    || std::future::ready(true),
+                    move |command| {
+                        let client = client.clone();
+                        let session = session.clone();
+                        let closed = closed.clone();
+                        let native = native.clone();
+                        let missing = missing.clone();
+                        async move {
+                            match command {
+                                BrowserCommand::Prepare(request) => Ok(BrowserReply::Prepared(
+                                    Box::new(session.handle(client, request).await),
+                                )),
+                                BrowserCommand::ChangeAccess(change) => {
+                                    Ok(BrowserReply::AccessChanged(Box::new(
+                                        session
+                                            .change(change, |_| false)
+                                            .map(|(settings, _)| settings),
+                                    )))
+                                }
+                                BrowserCommand::Task(command) => {
+                                    Ok(BrowserReply::Task(match command {
+                                        TaskCommand::Service(_) => TaskReply::Service(None),
+                                        TaskCommand::Begin => TaskReply::Started(TaskId::new_v4()),
+                                        TaskCommand::NewPage(task) => {
+                                            TaskReply::Created(TaskPage { task, id: 2 })
+                                        }
+                                        TaskCommand::Ready(_) => {
+                                            native.notify_one();
+                                            TaskReply::Ready(false)
+                                        }
+                                        TaskCommand::Interventions(_) => {
+                                            TaskReply::Interventions(vec![])
+                                        }
+                                        TaskCommand::Cancel(_) => {
+                                            TaskReply::Status(TaskStatus::Cancelling)
+                                        }
+                                        TaskCommand::Status(_)
+                                            if missing.load(Ordering::SeqCst) =>
+                                        {
+                                            return Err("任务引用已失效".into());
+                                        }
+                                        TaskCommand::Status(_) => {
+                                            TaskReply::Status(if closed.load(Ordering::SeqCst) {
+                                                TaskStatus::Cancelled
+                                            } else {
+                                                TaskStatus::Cancelling
+                                            })
+                                        }
+                                        _ => return Err("不支持的页面操作".into()),
+                                    }))
+                                }
+                                _ => Err("不支持的宿主操作".into()),
+                            }
+                        }
+                    },
+                ));
+                let request = |id, action| Request::new(id, action).unwrap().run(|_| {});
+                let call = request(id, Action::Submit).await.unwrap().latest.unwrap();
+                assert!(!call.settled);
+                timeout(Duration::from_secs(3), created.notified())
+                    .await
+                    .unwrap();
+                let mut shorter = Request::new(id, Action::Submit).unwrap();
+                shorter.deadline = Some(SystemTime::now() + Duration::from_millis(180));
+                let other = shorter.run(|_| {}).await.unwrap().latest.unwrap();
+                assert_ne!(call.id, other.id);
+                let expired = timeout(Duration::from_secs(2), request(other.id, Action::Wait))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .latest
+                    .unwrap();
+                assert_eq!(expired.result, Outcome::TimedOut);
+                assert!(
+                    !request(call.id, Action::Progress)
+                        .await
+                        .unwrap()
+                        .latest
+                        .unwrap()
+                        .settled
+                );
+                let cancel = request(call.id, Action::Cancel)
+                    .await
+                    .unwrap()
+                    .latest
+                    .unwrap();
+                assert_eq!(cancel.result, Outcome::Cancelling);
+                assert!(!cancel.settled);
+                let revision = access::settings().unwrap().services[0].revision;
+                let remove = || {
+                    access::change_async(access::Change::Remove {
+                        id,
+                        revision,
+                        unlink: vec![],
+                    })
+                };
+                let blocked = remove().await.unwrap_err();
+                assert_eq!(blocked.kind, ai4ld_core::ErrorKind::AccessConflict);
+                assert!(blocked.message.contains(&call.id.to_string()));
+                assert!(
+                    timeout(Duration::from_millis(150), request(call.id, Action::Wait))
+                        .await
+                        .is_err()
+                );
+                released.store(true, Ordering::SeqCst);
+                let result = timeout(Duration::from_secs(3), request(call.id, Action::Wait))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .latest
+                    .unwrap();
+                assert!(result.settled);
+                assert_eq!(result.result, Outcome::Cancelled);
+                assert!(owner.begin_clear(&owner.impact()));
+                assert!(owner.clear());
+                assert!(request(id, Action::Status).await.unwrap().latest.is_none());
+                assert!(
+                    request(call.id, Action::Progress)
+                        .await
+                        .unwrap()
+                        .latest
+                        .unwrap()
+                        .settled
+                );
+                detached.store(true, Ordering::SeqCst);
+                let lost = request(id, Action::Submit)
+                    .await
+                    .unwrap()
+                    .latest
+                    .unwrap()
+                    .id;
+                request(lost, Action::Cancel).await.unwrap();
+                let old = lost;
+                let lost = timeout(Duration::from_secs(2), request(lost, Action::Wait))
+                    .await
+                    .unwrap()
+                    .unwrap_err();
+                assert!(lost.message.contains("无法确认"));
+                assert_eq!(
+                    remove().await.unwrap_err().kind,
+                    ai4ld_core::ErrorKind::AccessConflict
+                );
+                assert!(owner.begin_clear(&owner.impact()));
+                assert!(owner.clear());
+                detached.store(false, Ordering::SeqCst);
+                let current = request(id, Action::Submit)
+                    .await
+                    .unwrap()
+                    .latest
+                    .unwrap()
+                    .id;
+                assert!(request(old, Action::Cancel).await.is_err());
+                assert!(
+                    !request(current, Action::Progress)
+                        .await
+                        .unwrap()
+                        .latest
+                        .unwrap()
+                        .settled
+                );
+                request(current, Action::Cancel).await.unwrap();
+                assert!(
+                    request(current, Action::Wait)
+                        .await
+                        .unwrap()
+                        .latest
+                        .unwrap()
+                        .settled
+                );
+                assert!(remove().await.unwrap().services.is_empty());
+                server.abort();
+            });
+    });
+}

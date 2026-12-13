@@ -410,6 +410,18 @@ fn direct_and_carsi_inputs_cannot_be_mixed() {
 #[test]
 fn preparing_an_unknown_service_fails_before_starting_a_browser() {
     let s = Sandbox::new();
+    s.failure(
+        ".",
+        &[
+            "access",
+            "prepare",
+            "00000000-0000-0000-0000-000000000001",
+            "--background",
+            "--timeout",
+            "2",
+        ],
+        "access_conflict",
+    );
     for action in ["open", "prepare", "status"] {
         s.failure(
             ".",
@@ -536,4 +548,19 @@ fn concurrent_mapping_edits_and_service_removal_require_the_observed_association
             .success()
     );
     assert_eq!(s.json(".", SHOW)["mappings"], json!([]));
+}
+
+#[test]
+fn detached_preparation_never_relaunches_a_missing_host() {
+    let s = Sandbox::new();
+    let attempt = "00000000-0000-0000-0000-000000000001";
+    for action in ["progress", "wait", "cancel"] {
+        let diagnostic = s.failure(".", &["access", action, attempt], "runtime_error");
+        assert!(diagnostic["message"].as_str().unwrap().contains("无法确认"));
+    }
+    assert!(
+        !s.home()
+            .join("Library/Application Support/AI4ld/browser-start.lock")
+            .exists()
+    );
 }

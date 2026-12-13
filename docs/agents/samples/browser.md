@@ -30,6 +30,7 @@ scripts/review-desktop HEAD --all
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射和文献适用服务 |
+| managed | CLI 托管、共享、取消、超时、配置保护、会话清理与重置、宿主失联 | 准备进度与影响预览 |
 | prepare | Direct 跨站跳转、页面关联、重新准备和原页保留 | 首次打开、回到原页、关闭再开 |
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
@@ -94,6 +95,13 @@ scripts/test-offline -p ai4ld-cli --test runtime
 
 - 隔离 HOME 内的配套应用指向该调试包。6 个独立 Rust 进程并发连接，比较实际 PID 和实例 UUID。每个进程发起一个地址不同的原生 GET，核对响应及服务端收到的完整路径列表，确保各到达一次。通过 AppKit 和 Core Graphics 采样前台应用及屏幕窗口。重复启动应用应显示原窗口。强制结束样本宿主后重新连接，原客户端不得操作新实例。用新客户端打开任务页后，核对旧任务和旧页引用不能取消或关闭新页面。
 - 打开本地合成文献页和第二个用户页，选中第一页并记录当前 Document 生成的随机值。触发关闭窗口请求，核实屏幕上无宿主窗口，再运行隔离的 Managed Run 并等待执行服务进程消失。通过 macOS `open` 重新显示同一 PID 的窗口，核对两页和选中状态，此时允许页面回传随机值并核实文献只加载一次。截图见 `background-reopened.png`、`document.png` 和 `document-reopened.png`。
+
+### 托管服务准备
+
+- 运行 `scripts/test-offline -p ai4ld-cli --test access`。其中 `detached_preparation_never_relaunches_a_missing_host` 核对按调用标识查询、等待和取消都不会重启宿主。
+- 运行 `scripts/test-offline -p ai4ld-core --test browser -- --exact managed_preparation_settles_only_after_native_closure`。通过原生 IPC 和受控任务回执验证调用期限、迟到关闭、未确认结局、跨会话取消和配置占用。这里的页面回执来自测试端。
+- 运行 `scripts/review-desktop HEAD --case managed --case prepare`。用隔离的 Direct 环回站点暂缓响应，检查 CLI 返回后 GUI 可看到准备，等待时 Ctrl-C 不撤销需求，同步调用 Ctrl-C 只撤销自己的需求。检查 GUI 取消、超时与原生关闭之间的状态和重新准备后的旧回执。修改入口或删除服务应拒绝尚未结算的准备和占用中的服务页。换校与仅修改映射均应保留 Direct 页。
+- 在准备进行中确认清理和完整重置，延迟原生关闭，检查新的 Prepare 被拒绝。清理后同一宿主可以再次准备，重置或崩溃后新宿主不能恢复旧状态或重发访问。前台对照 `managed-progress.png`、`managed-clear.png` 和 `managed-reset.png`。
 
 ## 后台任务页
 

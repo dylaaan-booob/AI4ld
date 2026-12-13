@@ -132,6 +132,12 @@ def visit(home, server):
                 target, = milestone(work, "held")
                 held = access("status", sid)
                 assert held["page"]["occupied"] and int(target) == held["page"]["id"]
+                blocked = subprocess.run([cli, "access", "remove", sid, "--revision", service["revision"]],
+                                         cwd=home, env=env, text=True, capture_output=True, timeout=10)
+                assert blocked.returncode == 1 and not blocked.stdout
+                problem = json.loads(blocked.stderr)
+                assert problem["code"] == "access_conflict" and sid in problem["message"]
+                assert access("status", sid) == held
                 if not BACKGROUND:
                     assert access("open", sid)["presented"]
                     wait_for(lambda: "仅可查看" in ui.view()["reason"])

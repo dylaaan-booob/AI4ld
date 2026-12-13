@@ -1,4 +1,5 @@
 use super::BrowserSession;
+use ai4ld_core::access::prepare;
 use ai4ld_core::browser::{
     GetId,
     task::{InterventionId, ServicePage, TaskId, TaskStatus},
@@ -21,6 +22,7 @@ pub enum End {
 // authorize cancelling a different task, even while no page belongs to it.
 #[derive(serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Impact {
+    preparations: prepare::Impact,
     pages: Vec<i32>,
     services: Vec<ServicePage>,
     tasks: HashMap<TaskId, TaskUse>,
@@ -56,8 +58,40 @@ pub async fn end_session(
 }
 
 impl BrowserSession {
-    fn impact(&self) -> Impact {
+    pub fn change_access(
+        app: &AppHandle,
+        change: ai4ld_core::access::Change,
+    ) -> ai4ld_core::Result<ai4ld_core::access::AccessSettings> {
+        let state = app.state::<Mutex<Self>>();
+        let mut session = state.lock().unwrap();
+        let (result, invalid) =
+            app.state::<ai4ld_core::access::prepare::Session>()
+                .change(change, |id| {
+                    session
+                        .pages
+                        .iter()
+                        .any(|p| p.service.is_some_and(|s| s.service == id) && p.owner.is_some())
+                })?;
+        let closing = session
+            .pages
+            .iter_mut()
+            .filter(|p| !p.closing && p.service.is_some_and(|s| invalid.contains(&s.service)))
+            .map(|p| {
+                p.closing = true;
+                p.service = None;
+                p.browser.clone()
+            })
+            .collect::<Vec<_>>();
+        drop(session);
+        for browser in closing {
+            close(browser, false);
+        }
+        Ok(result)
+    }
+
+    fn impact(&self, preparations: &prepare::Session) -> Impact {
         Impact {
+            preparations: preparations.impact(),
             pages: self.pages.iter().map(|p| p.id).collect(),
             services: self.pages.iter().filter_map(|p| p.service).collect(),
             tasks: self
@@ -121,8 +155,10 @@ impl BrowserSession {
         if !session.ready() || session.ending.is_some() {
             return Err("浏览器尚未就绪或正在结束会话".into());
         }
-        let impact = session.impact();
-        if confirmed.as_ref() != Some(&impact) {
+        let preparations = app.state::<prepare::Session>().inner().clone();
+        let impact = session.impact(&preparations);
+        if confirmed.as_ref() != Some(&impact) || !preparations.begin_clear(&impact.preparations) {
+            let impact = session.impact(&preparations);
             let detail = serde_json::json!({"action": action, "impact": impact, "changed": confirmed.is_some()});
             drop(session);
             return window
@@ -135,7 +171,7 @@ impl BrowserSession {
         // Mark everything before calling CEF. Cancel can synchronously call
         // OnRequestComplete and closing a browser can reenter the UI.
         session.ending = Some(action);
-        app.state::<ai4ld_core::access::prepare::Session>().clear();
+
         session.selected = None;
         session.interventions.clear();
         for task in impact.tasks.into_keys() {
@@ -162,7 +198,16 @@ impl BrowserSession {
         for (browser, occupied) in pages {
             close(browser, occupied);
         }
-        Self::settled(app);
+        if impact.preparations.is_empty() {
+            Self::settled(app);
+        } else {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                preparations.wait_drained().await;
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || Self::settled(&handle));
+            });
+        }
         Ok(())
     }
 
@@ -174,6 +219,7 @@ impl BrowserSession {
             || !session.pages.is_empty()
             || !session.tasks.live.is_empty()
             || !session.gets.active.is_empty()
+            || !app.state::<prepare::Session>().clear()
         {
             return;
         }

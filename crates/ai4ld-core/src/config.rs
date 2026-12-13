@@ -450,6 +450,7 @@ pub(crate) fn change_sources<T>(
 
 pub(crate) fn access_settings(
     change: Option<crate::access::Change>,
+    check: impl FnOnce(&[uuid::Uuid]) -> Result<()>,
 ) -> Result<crate::access::AccessSettings> {
     let path = config_path()?;
     let _lock = if change.is_some() {
@@ -468,6 +469,13 @@ pub(crate) fn access_settings(
         current.apply(change, &path)?;
         current.validate(&path)?;
         if *current != old {
+            let affected = old
+                .services
+                .iter()
+                .filter(|s| !current.services.contains(s))
+                .map(|s| s.id)
+                .collect::<Vec<_>>();
+            check(&affected)?;
             let error = || Error::new(ErrorKind::Config, "无法保存访问配置，原配置保持不变", &path);
             let contents = toml::to_string(&config).map_err(|_| error())?;
             storage::publish(&path, contents.as_bytes()).map_err(|e| error().because(e))?;

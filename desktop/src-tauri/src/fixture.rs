@@ -141,7 +141,7 @@ pub fn drive(app: &AppHandle) {
                 }})"#.into(),
                 "access" | "choose-school" | "save-school" | "new-service" | "save-service" |
                 "new-mapping" | "save-mapping" | "resolve-paper" |
-                "open-service" | "prepare-service" | "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>
+                "cancel-prepare" | "open-service" | "prepare-service" | "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>
                     format!("document.querySelector('#{step},.{step}')?.click()"),
                 "find-school" | "find-product" | "enter-journal" | "enter-paper" => {
                     let (id, query) = match step.as_str() {

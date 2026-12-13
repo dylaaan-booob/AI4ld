@@ -90,7 +90,7 @@ pub struct AccessSettings {
     pub mappings: Vec<Mapping>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     Map {
@@ -124,11 +124,43 @@ pub enum Change {
 }
 
 pub fn settings() -> Result<AccessSettings> {
-    config::access_settings(None)
+    config::access_settings(None, |_| Ok(()))
 }
 
-pub fn change(change: Change) -> Result<AccessSettings> {
-    config::access_settings(Some(change))
+#[tokio::main(flavor = "current_thread")]
+pub async fn change(change: Change) -> Result<AccessSettings> {
+    change_async(change).await
+}
+
+pub async fn change_async(change: Change) -> Result<AccessSettings> {
+    use crate::browser::{BrowserClient, BrowserCommand, BrowserReply};
+    if matches!(
+        change,
+        Change::Add { .. } | Change::Map { .. } | Change::Unmap { .. }
+    ) {
+        return config::access_settings(Some(change), |_| Ok(()));
+    }
+    // Do not start a browser for settings. Keep a cold host from taking
+    // ownership between checking for one and publishing the new revision.
+    let unavailable = || {
+        prepare::error(
+            ErrorKind::Runtime,
+            "无法确认桌面宿主的配置变更结果，请重新读取配置",
+        )
+    };
+    let owner = crate::local_ipc::lock_file("browser.lock")
+        .map_err(|_| prepare::error(ErrorKind::Config, "无法保存访问配置，未取得宿主状态锁"))?;
+    match owner.try_lock_shared() {
+        Ok(()) => config::access_settings(Some(change), |_| Ok(())),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let client = BrowserClient::existing().await.map_err(|_| unavailable())?;
+            match client.execute(BrowserCommand::ChangeAccess(change)).await {
+                Ok(BrowserReply::AccessChanged(result)) => *result,
+                _ => Err(unavailable()),
+            }
+        }
+        Err(_) => Err(unavailable()),
+    }
 }
 
 impl Entry {

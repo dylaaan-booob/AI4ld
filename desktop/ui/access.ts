@@ -205,7 +205,7 @@ button("save-service").onclick = () => {
 };
 
 type ServiceStatus = {
-  latest: { outcome: "Preparing" | "Opened" | "Failed", error?: string } | null,
+  latest: { id:string, settled:boolean, outcome: string, error?: string } | null,
   prepared: boolean,
   page: { original_document: boolean, occupied: boolean, closing: boolean, error?: string } | null
 };
@@ -214,22 +214,35 @@ function serviceControls(service: Service, summary: HTMLElement, row: HTMLElemen
   const state = document.createElement("div");
   state.setAttribute("role", "status");
   summary.append(state);
-  const prepare = action("prepare-service", "准备", () => run("prepare"));
+  const prepare = action("prepare-service", "准备", () => run("submit"));
+  let attempt: string | undefined;
+  const cancel = action("cancel-prepare danger", "取消准备", () => run("cancel"));
+  cancel.hidden = true;
   const open = action("open-service primary", "打开", () => run("open"));
-  row.append(open, prepare);
-  let running = false;
-  async function run(action: "open" | "prepare" | "status") {
-    if (running) return;
-    running = true;
-    open.disabled = prepare.disabled = true;
+  row.append(open, prepare, cancel);
+  let timer: number | undefined;
+  let version = 0;
+  async function run(action: "open" | "submit" | "status" | "cancel") {
+    const current = ++version;
+    window.clearTimeout(timer);
     if (action !== "status") {
-      state.textContent = "正在准备…";
+      open.disabled = prepare.disabled = cancel.disabled = true;
+      state.textContent = action === "cancel" ? "正在请求取消…" : "正在准备…";
     }
     try {
-      const request = { id: service.id, revision: service.revision, action };
+      const request = { id: action === "cancel" ? attempt : service.id, revision: service.revision, action };
       const { latest, prepared, page } = await invoke<ServiceStatus>("access_service", { request });
+      if (current !== version) return;
+      attempt = latest?.id;
       const parts: string[] = [];
+      if (latest) parts.push(latest.id.slice(0,8));
+      if (latest?.outcome === "Unconfirmed") parts.push("无法确认准备结局，请检查会话");
+      if (latest?.outcome === "Queued") parts.push("排队中");
       if (latest?.outcome === "Preparing") parts.push("正在准备…");
+      if (latest?.outcome === "Cancelling") parts.push("正在取消…");
+      if (latest?.outcome === "Cancelled") parts.push("已取消");
+      if (latest?.outcome === "TimingOut") parts.push("已超时，正在关闭…");
+      if (latest?.outcome === "TimedOut") parts.push("准备超时");
       if (latest?.outcome === "Failed") parts.push("最近准备失败 · " + latest.error);
       if (latest?.outcome === "Opened") parts.push("目标已打开");
       parts.push(prepared ? "本会话已准备" : "尚未准备");
@@ -239,20 +252,30 @@ function serviceControls(service: Service, summary: HTMLElement, row: HTMLElemen
         if (page.error) parts.push(page.error);
       } else if (prepared) parts.push("服务页已关闭");
       state.textContent = parts.join(" · ");
-      prepare.disabled = !!page?.occupied || !!page?.closing || latest?.outcome === "Preparing";
-      if (latest?.outcome === "Preparing") {
-        setTimeout(() => { if (row.isConnected && !panel.hidden) void run("status"); }, 500);
+      const active = !!latest && !latest.settled;
+      prepare.disabled = !!page?.occupied || !!page?.closing || active;
+      open.disabled = active && !page;
+      cancel.hidden = !active;
+      cancel.disabled = latest?.outcome !== "Queued" && latest?.outcome !== "Preparing";
+      if (active && latest?.outcome !== "Unconfirmed") {
+        timer = window.setTimeout(() => { if (row.isConnected && !panel.hidden) void run("status"); }, 500);
       }
     } catch (reason) {
+      if (current !== version) return;
       state.textContent = String(reason);
-      prepare.disabled = false;
-    } finally {
-      open.disabled = false;
-      running = false;
+      open.disabled = prepare.disabled = false;
+      cancel.hidden = true;
     }
   }
+  row.addEventListener("refresh-progress", () => void run("status"));
   void run("status");
 }
+
+window.addEventListener("preparation", () => {
+  if (!panel.hidden && !overview.hidden) {
+    for (const row of Array.from(list.children)) row.dispatchEvent(new Event("refresh-progress"));
+  }
+});
 
 function summary(title: string, details: string[]) {
   const box = document.createElement("div");

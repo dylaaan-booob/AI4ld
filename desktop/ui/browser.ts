@@ -14,7 +14,7 @@ const tabs = document.querySelector("#tabs")!;
 const labels = { Clear: "清理会话", Quit: "退出浏览器", Reset: "完整重置" };
 type End = keyof typeof labels;
 type TaskUse = { status: string, pages: number, sites: string[], steps: string[], capacity_denied: boolean };
-type Impact = { pages: number[], tasks: Record<string, TaskUse>, requests: string[], gets: Record<string, string | null>, services: unknown[] };
+type Impact = { preparations: Record<string,string>, pages: number[], tasks: Record<string, TaskUse>, requests: string[], gets: Record<string, string | null>, services: unknown[] };
 const work = document.querySelector("#work")!;
 let preview: Impact | undefined;
 const header = document.querySelector("header")!;
@@ -196,6 +196,10 @@ window.addEventListener("session", event => {
     if (task.pages) parts.push(task.pages + " 个页面", ...task.sites);
     return row("任务", id, parts.join(" · ") || "尚未使用页面", !preview?.tasks[id]);
   });
+  const preparations = Object.entries(impact.preparations);
+  for (const [id, service] of preparations) {
+    rows.push(row("准备", id, "服务 " + service.slice(0, 8), !preview?.preparations[id]));
+  }
   for (const id of gets) {
     rows.push(row("GET", id, impact.gets[id] ?? "正在请求", !(id in (preview?.gets ?? {}))));
   }
@@ -203,13 +207,14 @@ window.addEventListener("session", event => {
   preview = impact;
   const summary = [`将关闭 ${pages.length} 个页面` + (services.length ? `（含 ${services.length} 个服务页）` : "")];
   if (tasks.length) summary.push(`${tasks.length} 项任务` + (pending.length ? `（${pending.length} 项待介入）` : ""));
+  if (preparations.length) summary.push(`${preparations.length} 项服务准备`);
   if (gets.length) summary.push(`${gets.length} 项 GET`);
   prompt.querySelector("strong")!.textContent = changed ? "占用已变化" : label + "？";
   prompt.querySelector("span")!.textContent = summary.join(" · ");
   header.hidden = requests.inert = true;
   keep.disabled = confirmSession.disabled = false;
   prompt.hidden = keep.hidden = confirmSession.hidden = false;
-  confirmSession.textContent = tasks.length || gets.length ? "一并取消，" + label : label;
+  confirmSession.textContent = tasks.length || gets.length || preparations.length ? "一并取消，" + label : label;
   confirmSession.onclick = () => endSession(action, impact);
   keep.focus();
   work.querySelector("em")?.scrollIntoView({ block: "nearest" });
