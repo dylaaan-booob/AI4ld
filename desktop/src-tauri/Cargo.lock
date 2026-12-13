@@ -51,6 +51,7 @@ dependencies = [
  "ai4ld-core",
  "cef",
  "objc2-app-kit",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",

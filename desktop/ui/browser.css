@@ -39,7 +39,7 @@ button {
   cursor: pointer;
   white-space: nowrap;
 }
-button:disabled { color: #758582; cursor: default; }
+button:disabled { color: #98aba6; cursor: default; }
 button:enabled:hover { background: #dce8e4; }
 button[type="submit"] { color: white; background: #126456; }
 button[type="submit"]:hover { background: #0d5045; }
@@ -51,3 +51,12 @@ output {
   max-width: 35vw;
 }
 output:empty { display: none; }
+nav, #tabs, .tab { display: flex; align-items: center; }
+nav { background: #dde8e4; height: 40px; padding: 0 10px; }
+#tabs { overflow-x: auto; scrollbar-width: none; }
+.tab { width: 204px; min-width: 120px; padding: 0 3px; border-radius: 8px; }
+.title { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab.selected { background: white; color: #126456; }
+#new, .close { font: 20px system-ui; padding: 0 9px; }
+button:has(svg) { padding: 7px; }
+svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
