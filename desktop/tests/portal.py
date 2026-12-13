@@ -107,6 +107,9 @@ class Site(BaseHTTPRequestHandler):
                       <script>fetch('/release').then(()=>location.href='/wxds')</script>"""
         elif url.path == "/release":
             assert self.server.release.wait(20)
+        elif url.path == "/articles/verification":
+            body = """<title>Verify you are human</title><h1>Verify you are human</h1>
+                <script>fetch('/release').then(()=>setTimeout(()=>location.href='/articles',600))</script>"""
         elif url.path == PORTAL:
             if mode in ("first", "cas", "denied") and not self.server.release.is_set():
                 self.send_response(302)
@@ -185,6 +188,7 @@ class Site(BaseHTTPRequestHandler):
               </script>""".replace("ACTION", {
                   "popup": "const w=open('about:blank');setTimeout(()=>w.location=target,150)",
                   "race": "open(target);location.href=target",
+                  "late-race": "open(target + '/verification');fetch('/release').then(()=>location.href=target)",
                   "unknown": "return",
               }.get(mode, "location.href=target"))
             if mode == "detail-disappeared":
@@ -267,6 +271,16 @@ def visit(home, server):
         assert completed["latest"]["id"] == pending["id"]
         assert server.paths.count("/Shibboleth.sso/Login") == server.paths.count("/click/17") == 1
         wait_for(lambda: "目标已打开" in ui.view()["access"] and not ui.view()["requests"])
+        server.paths.clear()
+        server.mode = "late-race"
+        server.release.clear()
+        pending = access("prepare", sid, "--background")["latest"]
+        wait_for(lambda: access("progress", pending["id"])["latest"].get("interventions"))
+        server.release.set()
+        raced = access("wait", pending["id"])
+        assert "多个访问目标" in raced["latest"].get("error", ""), raced
+        assert raced["page"] == completed["page"] and server.paths.count("/click/17") == 1
+        assert server.paths.count("/articles/verification") == 1 and "/articles" in server.paths
         for mode, code in [("mismatch", "invalid_detail"), ("absent", "resource_response_damaged"),
                            ("redirect-detail", "invalid_detail"), ("xhr", "carsi_session_expired"), ("late", "carsi_session_expired"),
                            ("filter", "carsi_session_expired"), ("detail", "carsi_session_expired"),

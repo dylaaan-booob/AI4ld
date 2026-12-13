@@ -150,6 +150,24 @@ def visit(home, server):
         assert ui.app.wait(timeout=10) == 0
 
     if BACKGROUND:
+        with desktop(home, env) as ui:
+            # All six retained slots are in use. The first replacement needs
+            # both its Portal page and a separate detail page before Visit.
+            for count in (1, 2):
+                ui.step("new")
+                wait_for(lambda: len(ui.view()["tabs"]) == count)
+            selected = (expired, wos, nature, slow)
+            for sid in selected:
+                assert access("prepare", sid)["prepared"]
+            wait_for(lambda: len(ui.view()["tabs"]) == 6)
+            server.entries.clear()
+            server.paths.clear()
+            report = access("prepare", *selected, "--timeout", "10")
+            assert all(i["latest"]["outcome"] == "Opened" for i in report["items"]), report
+            assert server.entries == ["Portal", "WoS", "NATURE", "Statista"], server.entries
+            assert server.paths.count("/click/17") == 1
+            ui.step("exit")
+            assert ui.app.wait(timeout=10) == 0
         with desktop(home, dict(env, AI4LD_TEST_DELAY_CLOSE="1")) as ui:
             for action in ("clear", "reset"):
                 assert access("prepare", nature)["prepared"]
