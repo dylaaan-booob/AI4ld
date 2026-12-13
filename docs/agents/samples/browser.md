@@ -35,6 +35,7 @@ scripts/review-desktop HEAD --all
 | popup | 取消后迟到创建和实际关闭 | opener、表单、子 Frame、原生中止、焦点 |
 | service | 保留、替换、取消、重启 | 用户操作和使用权切换 |
 | recovery | 导航恢复、退避、替换、请求次数 | 同一恢复用例在取图后隐藏窗口继续 |
+| reset | 清理、退出和完整重置后的网站数据与认证缓存，目录更换 | 预览、影响变更与确认界面 |
 | browser、intervention、capacity、session | 不自动切换至前台 | 多页浏览、人工接手、混合容量、会话清理与退出 |
 
 实施者先在后台选测。由一名验收者合并需要前台的场景，一次传入多个 `--case`。仅在需要两类检查时用 `--all`，它先后台再前台。前台会显示并激活样本窗口，需允许按窗口截图。同一用户的多个工作树共用验收锁。不要逐票重复整套前台检查。
@@ -150,3 +151,11 @@ scripts/test-offline -p ai4ld-cli --test runtime
 - 确认后一并取消当前浏览器工作。检查容量等待结束、新任务和新 GET 被拒绝、原 GET 的实际取消结果及连接关闭。测试构建延后任务页关闭，在此期间放行原脚本的迟到响应。对照 `session-draining.png`、`late` 和十个浏览器各自的 `closed` 记录。清理完成后在同一实例核对任务终态、待介入列表和服务页，再打开文献页（`session-continued.png`）。
 - 从工具栏确认退出（`session-quit.png`），检查已观察到的 Helper、宿主和端点都已退出或释放。用同一 Profile 重启，再在原生 GET 和服务页并存时强制结束测试宿主并重启。两次重启后均核对旧引用失效和旧页未恢复。强制结束时原 GET 的结果无法确认。实测清理后新页可读到持久 Cookie、会话 Cookie 和 localStorage，正常重启后只保留持久 Cookie 和 localStorage。两次新页的 sessionStorage 均为空。
 - 使用受控 Crossref 样本与 CLI 选入一篇合成文献，阻断后续联网补全。分阶段比对同一调查的检索历史、结果、候选决定、同一 Paper 的详情和已完成 Run 的结果与日志。另一项运行跨过清理、退出、重启和强制终止，最后自行完成并核实日志。浏览器任务的终态只表示宿主已处理相应资源，科研业务仍自行结算。本样本未接入机构认证和 Prepare 成功判断。
+
+## 完整重置文献浏览数据
+
+`reset` 只使用隔离 HOME、测试包和环回 HTTP。关闭窗口保留原会话。清理会话、退出浏览器和完整重置都先预览影响，确认后关闭相关页面、取消相关任务并等待原生操作结束。完整重置退出宿主，待 CEF 关闭后在宿主仍持有根目录锁时核对并删除 `Chromium/Literature`。下次按需启动会创建新目录。
+
+- 用同一站点设置持久 Cookie、会话 Cookie、localStorage 和 sessionStorage，访问可缓存资源，并完成合成的 HTTP Basic 认证。用未指定凭据的同源请求检查是否复用认证缓存。服务器只记录是否收到认证字段。清理后重新打开页面，除标签页自己的 sessionStorage 外仍能使用这些数据。普通退出后重新启动，持久 Cookie、localStorage 和可缓存资源仍在。完整重置后重新启动，所有旧值消失，原缓存资源再次到达服务器。
+- 用 `session_research` 建立合成科研记录并启动无关 Run。用 `capacity::reset_profile` 在预览后加入任务页、弹窗、服务页和原生 GET。确认旧预览时必须重新核对。第二次确认后检查 GET 结局和连接关闭、新工作被拒绝、延迟原生关闭期间目录保留。按标识核对四页的 OnBeforeClose、宿主与 Helper 退出、配置与其他 Profile 保留。通过 CLI 复查 Paper、Search Session、已完成 Run 和仍活动的 Run。重启后拒绝旧任务与服务页引用。前台对照 `reset-preview.png` 和 `reset-changed.png`。
+- 在预览后用另一个实体目录替换文献 Profile。检查宿主报告失败并保留替换目录。测试包跳过失败时的原生警告框，用进程退出码和目录内容核对。
