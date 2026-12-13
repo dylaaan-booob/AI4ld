@@ -29,3 +29,24 @@ npm run bundle -- --debug --features desktop-test && python3 tests/browser.py
 - Tauri 的 macOS Renderer Helper 仍会暴露 `window.ipc`。文献页由单独的 CEF Client 管理，不注册 Tauri 协议或命令处理器。样本核对主文档与子 Frame 都没有 Tauri API，并确认两者发出的传输消息在原生边界被丢弃。此阶段拒绝未托管的弹窗。
 - 对照 `page.png` 与 `closed.png`。关闭页面要有对应的 OnBeforeClose，宿主仍能处理退出。重启时检查旧页没有自动加载，重新输入地址后服务器收到原持久 Cookie。核对 `reopened.png` 和 `failure.png` 中的受控访问结果与错误原因。退出时等待进程返回 0，并核实已观察到的子进程全部结束。
 - 测试范围不含真实机构、外网认证、系统钥匙串或正式签名发布。默认离线测试与普通构建另按[工作区离线检查](../cli-review.md#工作区离线检查)执行。可用 `cargo tree --locked --offline -p ai4ld-cli` 和 `otool -L target/debug/ai4ld` 核对普通 CLI 依赖和链接。
+
+## 桌面宿主连接与重开
+
+Rust 调用方使用 `ai4ld_core::browser::BrowserClient::connect().await`。它在私有的 `~/.ai4ld/browser.sock` 上连接已有实例。仅冷启动时按顺序从 `~/Applications`、调用程序旁、`/Applications` 定位 `AI4ld.app`。现有客户端的操作只发往原实例。若回执丢失，只向原实例查询相同操作 ID，宿主在内存中保留最近 16 项完成结果。找不到结果时明确报告无法确认。执行服务继续独立使用 `~/.ai4ld/exec.sock`。
+
+在仓库根目录执行离线样本。浏览器测试覆盖启动失败、端点与根缓存目录排他、就绪及身份核对、转发完整请求后丢弃回执。执行服务测试还覆盖并发收帧上限、握手期间端点被替换、并发冷启动和闲退。
+
+```sh
+scripts/test-offline -p ai4ld-core --test browser
+scripts/test-offline -p ai4ld-cli --test runtime
+```
+
+真实宿主验收需要上文的 `desktop-test` 调试包、环回 HTTP 和图形会话。使用默认 Cargo target 目录，在仓库根目录执行
+
+```sh
+cargo build --offline --locked -p ai4ld-cli
+python3 desktop/tests/host.py
+```
+
+- 隔离 HOME 内的配套应用指向该调试包。6 个独立 Rust 进程并发连接，比较实际 PID 和实例 UUID。通过 AppKit 和 Core Graphics 采样前台应用及屏幕窗口。重复启动应用应显示原窗口。强制结束样本宿主后重新连接，原客户端不得操作新实例。
+- 使用本地合成文献页，记录当前 Document 生成的随机值。触发关闭窗口请求，核实屏幕上无宿主窗口，再运行隔离的 Managed Run 并等待执行服务进程消失。通过 macOS `open` 重新显示同一 PID 的窗口，此时允许页面回传随机值并核实文献只加载一次。截图见 `src-tauri/target/browser/` 下的 `background-reopened.png`、`document.png` 和 `document-reopened.png`。

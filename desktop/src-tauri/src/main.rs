@@ -1,6 +1,7 @@
 mod browser;
 #[cfg(feature = "desktop-test")]
 mod fixture;
+mod host;
 
 use browser::BrowserSession;
 use tauri::{Manager, WebviewWindow};
@@ -29,7 +30,19 @@ async fn navigate(window: WebviewWindow, address: String) -> Result<(), String> 
 
 #[tauri_runtime_cef::cef_entry_point]
 fn main() {
-    let root = ai4ld_core::app_dir().unwrap().join("Chromium");
+    if let Err(error) = start() {
+        eprintln!("无法启动桌面宿主：{error}");
+        std::process::exit(1);
+    }
+}
+
+fn start() -> std::io::Result<()> {
+    let background = std::env::args_os().any(|arg| arg == "--background");
+    let Some(owner) = host::claim(background)? else {
+        return Ok(());
+    };
+    let root = owner.root().to_owned();
+    let service = owner.service()?;
     let runtime = Cef::default()
         .root_cache_path(&root)
         .sandbox(SandboxPolicy::Required)
@@ -49,6 +62,8 @@ fn main() {
             let builder =
                 tauri::WebviewWindowBuilder::new(app, "browser", tauri::WebviewUrl::default())
                     .title("AI4ld")
+                    .visible(!background)
+                    .focused(!background)
                     .inner_size(1050., 730.)
                     .min_inner_size(560., 320.)
                     .incognito(true)
@@ -68,6 +83,10 @@ fn main() {
                 }
             });
             builder.build()?;
+            if background {
+                host::activation(objc2_app_kit::NSApplicationActivationPolicy::Regular)?;
+            }
+            host::serve(app.handle(), service);
             #[cfg(feature = "desktop-test")]
             fixture::drive(app.handle());
             Ok(())
@@ -76,6 +95,11 @@ fn main() {
         .build(tauri::generate_context!())
         .unwrap()
         .run(|app, event| match event {
+            tauri::RunEvent::Reopen { .. } => {
+                if let Err(error) = host::reopen(app) {
+                    eprintln!("无法显示窗口：{error}");
+                }
+            }
             tauri::RunEvent::ExitRequested { api, .. } => {
                 if BrowserSession::close(app, true) {
                     api.prevent_exit();
@@ -83,11 +107,15 @@ fn main() {
             }
             tauri::RunEvent::WindowEvent {
                 event: tauri::WindowEvent::CloseRequested { api, .. },
+                label,
                 ..
             } => {
                 api.prevent_close();
-                app.exit(0);
+                if let Some(window) = app.get_webview_window(&label) {
+                    let _ = window.hide();
+                }
             }
             _ => {}
         });
+    Ok(())
 }

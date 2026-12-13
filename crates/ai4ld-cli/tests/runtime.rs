@@ -443,3 +443,31 @@ fn panic_during_handshake_reaps_the_client_and_preserves_the_original_failure() 
             .success()
     );
 }
+
+#[test]
+fn endpoint_replaced_during_handshake_receives_no_submission() {
+    use std::{
+        io::{Read, Write},
+        os::unix::{
+            fs::{DirBuilderExt, PermissionsExt},
+            net::UnixListener,
+        },
+    };
+    let s = RunSandbox::new();
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(s.path(".ai4ld"))
+        .unwrap();
+    let path = s.path(SOCKET);
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut client = Process::cli(&s, ROOT, &["run", "start", "--", "/usr/bin/true"]);
+    let mut connection = client.accept(&listener);
+    fs::remove_file(&path).unwrap();
+    let _other = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    connection.write_all(&[11]).unwrap();
+    assert_eq!(connection.read(&mut [0]).unwrap(), 0);
+    common::Sandbox::failure_output(client.wait_with_output().unwrap(), "runtime_error");
+    fs::remove_file(path).unwrap();
+}

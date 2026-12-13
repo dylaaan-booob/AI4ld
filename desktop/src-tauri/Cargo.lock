@@ -50,6 +50,7 @@ version = "0.1.0"
 dependencies = [
  "ai4ld-core",
  "cef",
+ "objc2",
  "objc2-app-kit",
  "serde_json",
  "tauri",

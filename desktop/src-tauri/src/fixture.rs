@@ -10,6 +10,10 @@ pub fn drive(app: &AppHandle) {
     std::thread::spawn(move || {
         for step in std::io::stdin().lock().lines().map_while(Result::ok) {
             let js = match step.as_str() {
+                "hide" => {
+                    window.close().unwrap();
+                    continue;
+                }
                 "open" => format!("document.querySelector('input').value={};document.querySelector('form').requestSubmit()", serde_json::to_string(&url).unwrap()),
                 "fail" => "document.querySelector('input').value='http://127.0.0.1:1/blocked';document.querySelector('form').requestSubmit()".into(),
                 "exit_on_failure" => "if(document.querySelector('output').value.includes('ERR_UNSAFE_PORT'))document.querySelector('#exit').click()".into(),

@@ -173,6 +173,10 @@ wrap_client! {
 }
 
 impl BrowserSession {
+    pub fn ready(&self) -> bool {
+        self.context.is_some() && !self.exiting
+    }
+
     pub fn initialize(app: &AppHandle, path: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(path)?;
         app.manage(Mutex::new(Self::default()));

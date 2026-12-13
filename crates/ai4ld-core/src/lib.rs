@@ -1,8 +1,10 @@
+pub mod browser;
 mod config;
 mod create;
 mod git;
 mod index;
 pub mod library;
+mod local_ipc;
 pub mod provider;
 mod register;
 pub mod registry;
