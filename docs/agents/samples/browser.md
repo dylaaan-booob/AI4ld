@@ -72,6 +72,15 @@ python3 desktop/tests/host.py
 - `BrowserGet::wait()` 可以撤回等待后继续调用。慢响应超过 5 秒，仍只收到一次请求。`cancel()` 返回取消是否已受理，最终结局以 OnRequestComplete 为准。用服务端连接关闭和再次取消核实。宿主另存最近 16 项 GET 完成结果，超出保留范围或失去原实例时报告无法确认。
 - 在无可见窗口时冷启动，丢弃发起回执后向原实例查询。再让宿主在另一请求到达后异常退出，核对每项均只到达一次。重启后先用 GET 写入合成 Cookie，核对标签页仍为空。打开文献页，核对双向 Cookie、缓存资源实际请求次数、受信任 UI 与业务 Context 隔离，以及 GET 前后的当前选页。截图为 `src-tauri/target/browser/native-get.png`。
 
+## 任务导航恢复
+
+在仓库根目录执行 `python3 desktop/tests/recovery.py`，使用上文的 `desktop-test` 调试包。样本通过隔离 HOME 和环回 HTTP 运行 Core 的 `navigation_recovery`。恢复后的任务页截图为 `src-tauri/target/browser/recovery.png`。
+
+- 只有业务确认目标可重复访问后，才用 `TaskAction::RepeatableNavigation` 指定网址和绝对截止时间。入口点击先用 `Evaluate` 在原 Document 执行一次。取得并核实目标后，把该 Document 作为 `from_document` 交给后续导航。未确认的导航继续用 `Navigate`。页面自行提交的表单可通过 `task_pages` 查看主 Frame 的实际加载错误。
+- 仅在直接导航出现连接重置、连接或网络超时、网络切换错误，且实际 GET、请求标识、Frame、loader 和原生失败回执一致时，等待 500 毫秒再尝试一次。重定向后失败直接交还业务。按 `document` 日志中的 loader 核对宿主尝试次数，同时核对服务端各次到达的时间。初次故障后放行可恢复，持续断开时返回两次失败原因。已经过期时不发起，等待中到期不再导航，在途超时用服务端连接关闭验证。
+- 比较一次性 GET、已收到正文的 POST 和来源不明的导航。此构建在响应头中给出两个冲突的 Content-Length 时，GET 和 POST 各到达一次。服务器在收到请求后未返回任何字节就重置 TCP 连接时，单个 loader 的一次 Document 请求在服务器端也可能出现 2–3 次，实测包括 POST。宿主没有另发导航。业务不能根据宿主的尝试次数推断服务器只处理了一次。
+- 在等待恢复时用调试包触发原生重载。即使相同网址的新 Document 也失败，旧计时器也不能再发导航。再检查同址新页面成功、取消并实际关闭两种情况。调试包会在 700 毫秒后再次投递原始失败回执，核对新文档操作结果、关闭事件与服务器记录。
+
 ## 原生弹窗
 
 从仓库根目录执行 `python3 desktop/tests/popup.py`，使用上述隔离的 `desktop-test` 应用包、临时 HOME 和合成站点。该脚本运行 Core 的 `native_popup` 和 `cancel_during_popup_creation` 两项忽略样本。
