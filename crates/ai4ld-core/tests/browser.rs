@@ -593,3 +593,177 @@ async fn native_get() {
     println!("host lost: {unknown}");
     assert!(unknown.to_string().contains("无法确认"));
 }
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn navigation_recovery() {
+    use ai4ld_core::browser::{BrowserClient, task::*};
+    use std::time::{Duration, SystemTime};
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let base = env::var("AI4LD_TEST_URL").unwrap();
+    assert!(base.starts_with("http://127.0.0.1:"));
+    let client = BrowserClient::existing().await.unwrap();
+    let task = client.begin_task().await.unwrap();
+    let page = client.new_task_page(task).await.unwrap();
+    let safe = |path: &str| TaskAction::RepeatableNavigation {
+        address: format!("{base}/{path}"),
+        from_document: None,
+        deadline: SystemTime::now() + Duration::from_secs(5),
+    };
+    let operation = client
+        .start_page_action(page, safe("recover"))
+        .await
+        .unwrap();
+    let result = client.wait_page_action(operation).await.unwrap();
+    assert_eq!(result.address, format!("{base}/recover"));
+    println!("recovered {} {result:?}", page.id);
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let run = async |action| {
+        let op = client.start_page_action(page, action).await?;
+        client.wait_page_action(op).await
+    };
+    let failure = run(safe("exhausted")).await.unwrap_err();
+    println!("exhausted {failure}");
+    assert!(failure.to_string().contains("ERR_CONNECTION_RESET"));
+    assert!(failure.to_string().contains("2 次"));
+    let limited = |path: &str, deadline| TaskAction::RepeatableNavigation {
+        address: format!("{base}/{path}"),
+        from_document: None,
+        deadline,
+    };
+    let timeout = run(limited("expired", SystemTime::UNIX_EPOCH))
+        .await
+        .unwrap_err();
+    assert!(timeout.to_string().contains("时限"));
+    let short = || SystemTime::now() + Duration::from_millis(300);
+    let failure = run(limited("deadline", short())).await.unwrap_err();
+    println!("deadline {failure}");
+    assert!(failure.to_string().contains("ERR_CONNECTION_RESET"));
+    assert!(failure.to_string().contains("时限"));
+    let timeout = run(limited("slow", short())).await.unwrap_err();
+    println!("slow {timeout}");
+    assert!(timeout.to_string().contains("时限"));
+
+    let visit = |path: &str| TaskAction::Navigate(format!("{base}/{path}"));
+    let entry = run(visit("entry")).await.unwrap();
+    let clicked = run(TaskAction::Evaluate {
+        document: entry.document.clone(),
+        expression: "document.querySelector('button').click(); window.access".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(clicked.value, "/next");
+    let follow = |document| TaskAction::RepeatableNavigation {
+        address: format!("{base}/next"),
+        from_document: Some(document),
+        deadline: SystemTime::now() + Duration::from_secs(5),
+    };
+    assert!(
+        run(follow(result.document))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("文档")
+    );
+    let next = run(follow(entry.document)).await.unwrap();
+    assert_eq!(next.address, format!("{base}/next"));
+    println!("next {next:?}");
+
+    for (path, action) in [
+        ("redirect", safe("redirect")),
+        ("callback", visit("callback")),
+        ("unknown", visit("unknown")),
+    ] {
+        let error = run(action).await.unwrap_err();
+        println!("{path} {error}");
+        assert!(error.to_string().contains("ERR_CONNECTION_RESET"));
+    }
+    let error = run(visit("callback-once")).await.unwrap_err();
+    println!("callback-once {error}");
+    assert!(
+        error
+            .to_string()
+            .contains("ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_LENGTH")
+    );
+    for (form, reason) in [
+        ("form", "ERR_CONNECTION_RESET"),
+        ("form-once", "ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_LENGTH"),
+    ] {
+        let form = run(visit(form)).await.unwrap();
+        let sent = run(TaskAction::Evaluate {
+            document: form.document,
+            expression: "document.forms[0].requestSubmit()".into(),
+        })
+        .await;
+        println!("submitted {sent:?}");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let pages = client.task_pages(task).await.unwrap();
+                if pages[0].error.contains(reason) {
+                    println!("post {}", pages[0].error);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
+
+    let pending = async |path| {
+        let original = client.task_pages(task).await.unwrap()[0].document.clone();
+        let op = client.start_page_action(page, safe(path)).await.unwrap();
+        loop {
+            let state = client.task_pages(task).await.unwrap().remove(0);
+            assert!(client.page_result(op).await.unwrap().is_none());
+            if state.error.contains("ERR_CONNECTION_RESET")
+                && let Some(current) = state.document
+                && Some(&current) != original.as_ref()
+            {
+                return (op, current);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    for path in ["replace-failed", "replace"] {
+        let (old, document) = pending(path).await;
+        println!("swap {} {path}", page.id);
+        let failure = client.wait_page_action(old).await.unwrap_err();
+        println!("replaced {failure}");
+        assert!(failure.to_string().contains("替换"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let current = client.task_pages(task).await.unwrap().remove(0);
+        assert_ne!(current.document.as_ref(), Some(&document));
+        if path == "replace" {
+            let op = client
+                .start_page_action(
+                    page,
+                    TaskAction::Evaluate {
+                        document: current.document.unwrap(),
+                        expression: "document.title".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            let value = client.wait_page_action(op).await.unwrap();
+            assert_eq!(value.value, "Field observations");
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            assert_eq!(
+                client.page_result(op).await.unwrap().unwrap().document,
+                value.document
+            );
+        }
+    }
+    let (old, _) = pending("cancel").await;
+    assert_eq!(
+        client.cancel_task(task).await.unwrap(),
+        TaskStatus::Cancelling
+    );
+    assert_eq!(
+        client.wait_task_end(task).await.unwrap(),
+        TaskStatus::Cancelled
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(client.page_result(old).await.is_err());
+}

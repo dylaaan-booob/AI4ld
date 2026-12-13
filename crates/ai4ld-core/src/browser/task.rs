@@ -24,6 +24,14 @@ pub enum TaskStatus {
 #[derive(Serialize, Deserialize)]
 pub enum TaskAction {
     Navigate(String),
+    /// The caller has verified this exact navigation can be repeated.
+    /// Never authorize an entry action, submitted form or one-use callback.
+    RepeatableNavigation {
+        address: String,
+        /// For a follow-up, require the same Document that produced the destination.
+        from_document: Option<String>,
+        deadline: std::time::SystemTime,
+    },
     Evaluate {
         document: String,
         expression: String,
@@ -48,6 +56,8 @@ pub struct TaskPageState {
     pub page: TaskPage,
     pub address: String,
     pub document: Option<String>,
+    /// Current main frame load error, including navigations triggered by the site.
+    pub error: String,
     pub closing: bool,
 }
 

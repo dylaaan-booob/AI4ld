@@ -14,6 +14,18 @@ pub fn drive(app: &AppHandle) {
     let window = app.get_webview_window("browser").unwrap();
     std::thread::spawn(move || {
         for step in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Some(id) = step.strip_prefix("swap ") {
+                let id = id.parse().unwrap();
+                window
+                    .run_on_main_thread(move || {
+                        use cef::ImplBrowser;
+                        cef::browser_host_get_browser_by_identifier(id)
+                            .unwrap()
+                            .reload();
+                    })
+                    .unwrap();
+                continue;
+            }
             if let Some(id) = step.strip_prefix("article ") {
                 let id = id.parse().unwrap();
                 window
