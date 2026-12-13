@@ -881,6 +881,28 @@ ai4ld search select "$session" "$article_candidate" "$preprint_candidate"
 
 题名、作者、ISSN、会议系列 Source ID 和 OpenAlex Work 不能用于精确定位文献。查无记录时报告 `paper_not_found`，文献库访问失败时报告 `library_store_error`，两者均退出 1。
 
+## 网页补全
+
+`library web-complete` 按 Paper UUID 单独访问当前出版记录的文章页。即使已有摘要也可查证日期。它不下载正文，不执行 API 补全。`library complete` 和 `library refresh` 仍只调用 API。
+
+```sh
+ai4ld library web-complete "$paper_id" --wait
+ai4ld completion status "$completion_id"
+ai4ld completion present "$completion_id" "$request_id" "$revision"
+ai4ld completion review "$completion_id" "$request_id" "$revision"
+ai4ld completion cancel "$completion_id"
+ai4ld completion wait "$completion_id"
+ai4ld library show "$paper_id" --abstract
+```
+
+省略 `--wait` 时，执行服务接管后即返回 `completion_id`。等待期间可从 stderr 的 `intervention_required` 或状态中的 `web.intervention` 读取请求标识与当前修订。研究者选择处理后才使用 `present`，在原页面或弹窗上完成验证。页面自动通过核实时会继续原任务，也可用最新修订请求 `review`。隐藏窗口不结束等待。网页操作期限为 10 分钟。Ctrl-C 只结束等待，`cancel` 的 `accepted` 表示已受理，最终结局看 `wait`。
+
+`web.target` 保留提交时的出版记录、修订及所用入口。优先采用可定位的 arXiv、bioRxiv、medRxiv 或 PMLR 文章页，其他记录按可靠 DOI 或适用的医学文献原生入口访问。没有入口时报告 `no_entry`，无法连接配套应用时报告 `host_unavailable`。网页身份不符、目标换版或原 UUID 已删除时拒绝写入。
+
+临时文章页先使用现有文献浏览数据。仅确认登录阻断时，才按该出版记录的映射尝试一次服务准备。`no_default_service` 表示没有可用的默认映射，`choose_service` 列出需要研究者选择的服务，`shared_session_expired` 表示 CARSI 资源访问会话已失效。处理后可重新发起。普通 403 保留 HTTP 状态。取消单次补全不会撤回其他调用方的准备需求。
+
+`web.abstract_result` 与 `web.dates_result` 分别说明各项结果。`already_present` 表示保留原摘要，`missing` 表示未采集到对应字段，`ambiguous` 表示有竞争内容，`invalid` 表示存在不合格字段。即使部分日期无效，合格的年、月或日仍保存在 `web.dates` 和相应书目中。用 `library show` 的 `timeline` 查看每项事件的采用依据。
+
 ## 补全和刷新元数据
 
 凭已有文献的 UUID 提交 API Completion。默认在执行服务接管后返回 `completion_id`，加 `--wait` 可在同次调用中等待结算。补全归属于该 UUID，独立于调查、项目和发起终端。

@@ -19,6 +19,7 @@ from pathlib import Path
 
 # Exact libtest invocations per Python scenario, including separate callers.
 BACKGROUND = {
+    "web": ["web_completion_article"],
     "mixed": ["concurrent_record_recovery"],
     "portal": [],
     "managed": ["concurrent_record_recovery"],
@@ -36,6 +37,7 @@ BACKGROUND = {
     "reset": ["session_research", "capacity::reset_profile"],
 }
 FOREGROUND = {
+    "web": ["web_completion_article"],
     "mixed": ["concurrent_record_recovery"],
     "managed": ["concurrent_record_recovery"],
     "batch": ["capacity::batch_competition"],

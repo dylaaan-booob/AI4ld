@@ -5,6 +5,7 @@ mod medical;
 mod source;
 #[cfg(test)]
 pub(super) mod tests;
+pub mod web;
 use super::{
     Identifier, Library, LookupStatus, LookupTarget, Paper, read_paper,
     search::{decode, encode, now},
@@ -43,6 +44,7 @@ pub enum Problem {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
+    Web,
     Complete,
     Automatic { excluded: Vec<Target> },
     Refresh(Refresh),
@@ -268,6 +270,8 @@ pub struct Summary {
     pub finished_at_ms: Option<u64>,
     pub state: State,
     pub attempts: Vec<Attempt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<web::Report>,
 }
 
 fn independent_id(paper: &Paper, version: &Identifier, key: &Identifier) -> bool {
@@ -638,6 +642,7 @@ impl Summary {
     fn next(&self, p: &Paper, initial: Option<&[Target]>) -> Option<Target> {
         plan(p).into_iter().find_map(|(target, covered)| {
             let wanted = match &self.mode {
+                Mode::Web => false,
                 Mode::Complete => !covered && target.automatic(p),
                 Mode::Automatic { excluded } => {
                     !covered && target.automatic(p) && !target.was_planned(p, excluded)
@@ -836,10 +841,15 @@ impl Library {
             current: None,
             state: State::Recorded,
             attempts: vec![],
+            web: None,
             recorded_at_ms: now(),
             finished_at_ms: None,
         };
-        summary.current = summary.next(paper, None);
+        if matches!(summary.mode, Mode::Web) {
+            summary.web = Some(web::Report::new(paper));
+        } else {
+            summary.current = summary.next(paper, None);
+        }
         db.execute(
             "INSERT INTO completions VALUES(?1,?2,?3)",
             params![
@@ -895,16 +905,19 @@ impl Library {
         let initial = matches!(&summary.mode, Mode::Refresh(_))
             .then(|| plan(&paper).into_iter().map(|(t, _)| t).collect::<Vec<_>>());
         let next = summary.next(&paper, None);
-        if next.is_none() {
+        if next.is_none() && summary.web.is_none() {
             summary.settle(false);
         }
         summary.current = next;
         self.save_completion(&tx, &summary)?;
         tx.commit().map_err(|e| self.problem(e))?;
         accepted();
-        let result = self
-            .complete_targets(&db, &mut summary, initial.as_deref(), client, wait)
-            .await;
+        let result = if summary.web.is_some() {
+            self.complete_web(&db, &mut summary, wait).await
+        } else {
+            self.complete_targets(&db, &mut summary, initial.as_deref(), client, wait)
+                .await
+        };
         if let Err(error) = &result {
             let mut saved = self.read_completion(&db, id)?;
             // The attempt may have rolled back. Only the warning arose outside SQLite.

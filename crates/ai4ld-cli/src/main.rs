@@ -7,6 +7,7 @@ mod source;
 
 use ai4ld_core as core;
 use clap::{Parser, Subcommand};
+use core::browser::task::{InterventionAction, InterventionId, InterventionRevision};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
@@ -64,6 +65,10 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum Completion {
+    /// 研究者选择处理后，呈现这次网页补全的原页或验证弹窗
+    Present(WebIntervention),
+    /// 请网页补全重新核实当前页面，验证未通过时继续等待
+    Review(WebIntervention),
     /// 请求取消独立补全，最终结局通过 wait 或 status 查询
     Cancel { completion_id: uuid::Uuid },
     /// 按提交顺序读取指定 UUID 的补全记录
@@ -76,6 +81,31 @@ enum Completion {
     Status { completion_id: uuid::Uuid },
     /// 等待补全结算，中断等待不取消执行
     Wait { completion_id: uuid::Uuid },
+}
+
+#[derive(clap::Args)]
+struct WebIntervention {
+    completion_id: uuid::Uuid,
+    request_id: InterventionId,
+    revision: InterventionRevision,
+}
+
+impl WebIntervention {
+    fn respond(
+        self,
+        lib: core::Result<core::library::Library>,
+        action: InterventionAction,
+    ) -> ExitCode {
+        print_value(lib.and_then(|lib| {
+            core::library::completion::web::respond(
+                &lib,
+                self.completion_id,
+                self.request_id,
+                self.revision,
+                action,
+            )
+        }))
+    }
 }
 
 #[derive(clap::Args)]
@@ -130,6 +160,13 @@ struct RefreshArgs {
 
 #[derive(Subcommand)]
 enum Library {
+    /// 访问当前出版记录的文章页查证摘要和出版时间线，已有摘要也可执行。默认接管后返回
+    WebComplete {
+        paper_id: uuid::Uuid,
+        /// 等到临时页关闭与补全结算，中断等待不取消任务
+        #[arg(long)]
+        wait: bool,
+    },
     /// 查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
     Complete {
         paper_id: uuid::Uuid,
@@ -317,6 +354,15 @@ fn main() -> ExitCode {
             };
             let library = core::library::Library::local();
             match command {
+                Library::WebComplete { paper_id, wait } => print_result(library.and_then(|_| {
+                    let report =
+                        core::run::complete(paper_id, core::library::completion::Mode::Web, false)?;
+                    if wait {
+                        wait_completion(report.value.completion_id)
+                    } else {
+                        Ok(report)
+                    }
+                })),
                 Library::Complete { paper_id, wait } => print_result(library.and_then(|_| {
                     core::run::complete(paper_id, core::library::completion::Mode::Complete, wait)
                 })),
@@ -412,6 +458,8 @@ fn main() -> ExitCode {
             let lib = core::resolve_directory(&cli.directory)
                 .and_then(|_| core::library::Library::local());
             match command {
+                Completion::Present(input) => input.respond(lib, InterventionAction::Present),
+                Completion::Review(input) => input.respond(lib, InterventionAction::Review),
                 Completion::History { paper_id, page } => {
                     print_value(lib.and_then(|lib| lib.completion_history(paper_id, page.into())))
                 }
@@ -422,7 +470,7 @@ fn main() -> ExitCode {
                     print_value(lib.and_then(|lib| lib.completion_status(completion_id)))
                 }
                 Completion::Wait { completion_id } => {
-                    print_result(lib.and_then(|_| core::run::wait_completion(completion_id)))
+                    print_result(lib.and_then(|_| wait_completion(completion_id)))
                 }
             }
         }
@@ -518,6 +566,33 @@ fn main() -> ExitCode {
         }
         Commands::Worktree(Worktree::List) => print_result(core::list_worktrees(&cli.directory)),
     }
+}
+
+fn wait_completion(
+    id: uuid::Uuid,
+) -> core::Result<core::Report<core::library::completion::Summary>> {
+    let mut last = None;
+    core::run::wait_completion_with_progress(id, |summary| {
+        if let Some(pending) = summary.web.as_ref().and_then(|w| w.intervention.as_ref())
+            && last.as_ref() != Some(pending)
+        {
+            last = Some(pending.clone());
+            let code = if !pending.feedback.is_empty() {
+                "intervention_feedback"
+            } else if pending.review_requested {
+                "intervention_review"
+            } else if pending.presented {
+                "intervention_presented"
+            } else {
+                "intervention_required"
+            };
+            eprintln!(
+                "{}",
+                serde_json::json!({"level":"info","code":code,"completion_id":id,"message":pending.reason,
+                "feedback":pending.feedback,"request_id":pending.id,"revision":pending.revision})
+            );
+        }
+    })
 }
 
 fn print_value<T: serde::Serialize>(result: core::Result<T>) -> ExitCode {

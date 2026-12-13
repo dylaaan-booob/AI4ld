@@ -2560,3 +2560,212 @@ fn unconfirmed_service_does_not_prevent_batch_cancellation_or_hide_other_results
             });
     });
 }
+
+#[test]
+#[ignore = "isolated desktop article"]
+fn web_completion_article() {
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    admit_recovery_record();
+}
+
+mod web_completion {
+    use super::*;
+    use ai4ld_core::{
+        browser::{BrowserCommand, BrowserReply, task::*},
+        library::{
+            completion::{Mode, Summary, web::Failure},
+            *,
+        },
+        provider::{Coordinator, Wait},
+    };
+
+    // The simulated desktop can hold a verified page while another writer updates the library.
+    fn during_visit(
+        paper: &Paper,
+        url: &'static str,
+        change: impl Fn(&Library, uuid::Uuid) + Send + Copy + 'static,
+    ) -> Summary {
+        let host = DesktopHost::claim().unwrap();
+        let server = host.service().unwrap();
+        let id = paper.paper_id;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let handler = move |cmd| async move {
+                let BrowserCommand::Task(command) = cmd else { return Err("unexpected service".into()) };
+                let main_document = MainDocument { committed:true, loaded:true, status:Some(200), error:None };
+                let address = url.to_owned();
+                let document = "article".to_string();
+                let reply = match command {
+                    TaskCommand::Begin => TaskReply::Started(TaskId::new_v4()),
+                    TaskCommand::NewPage(task) => TaskReply::Created(TaskPage{task,id:1}),
+                    TaskCommand::Ready(_) => TaskReply::Ready(true),
+                    TaskCommand::Start(page, action) => {
+                        let sequence=if matches!(action,TaskAction::Evaluate {..}) {2} else {1};
+                        TaskReply::Accepted(PageOperation{page,sequence})
+                    }
+                    TaskCommand::Pages(task) => TaskReply::Pages(vec![TaskPageState{
+                        main_document, document:Some(document), address, popup:None, page:TaskPage{task,id:1},error:String::new(),closing:false,
+                    }]),
+                    TaskCommand::Poll(op) => {
+                        let value = if op.sequence == 1 {serde_json::Value::Null} else {
+                            let dois=if url.contains("arxiv.org") {vec![]} else {vec!["10.1234/recovery"]};
+                            serde_json::json!({"landing":"target","dois":dois,
+                                "abstracts":["page"],"dates":[["citation_online_date","2024/02/29"]]})
+                        };
+                        TaskReply::Result(Some(PageResult{main_document,document,address,value,popup:None}))
+                    }
+                    TaskCommand::Finish(_) => {
+                        change(&Library::local().unwrap(),id);
+                        TaskReply::Status(TaskStatus::Finishing)
+                    }
+                    TaskCommand::Status(_) => TaskReply::Status(TaskStatus::Finished),
+                    _ => return Err("unexpected task".into())
+                };
+                Ok(BrowserReply::Task(reply))
+            };
+            let service = tokio::spawn(server.run(||async{true}, handler));
+            let result = Library::local().unwrap().execute_completion(id,Mode::Web,&Coordinator::local().unwrap(),Wait::default()).await.unwrap();
+            service.abort();
+            result
+        })
+    }
+
+    const JOURNAL: &str = "https://journal.example/article";
+    const ARXIV: &str = "https://arxiv.org/abs/2401.10001v2";
+    fn draft(lib: &Library) -> Paper {
+        let Admission::Created(paper) = lib
+            .admit(Publication {
+                title: Some("Draft"),
+                preprint: Some(NativePreprint::Arxiv("2401.10001v2")),
+                published_dois: &["10.1234/final"],
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        paper
+    }
+
+    #[test]
+    fn preserves_concurrent_abstract_note_and_saves_dates() {
+        isolated(|| {
+            let paper = admit_recovery_record();
+            let lib = Library::local().unwrap();
+            let id = paper.paper_id;
+            let result = during_visit(&paper, JOURNAL, |db, id| {
+                db.save_note(id, &db.read_note(id).unwrap(), "independent")
+                    .unwrap();
+                db.admit(Publication {
+                    doi: Some("10.1234/recovery"),
+                    title: Some("Journal article"),
+                    metadata: Metadata {
+                        abstract_text: Some("concurrent"),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .unwrap();
+            });
+            let saved = lib.get(&id.to_string()).unwrap();
+            assert_eq!(
+                lib.read_note(id).unwrap().markdown,
+                "independent",
+                "{result:?}"
+            );
+            assert_eq!(
+                saved.bibliography.abstract_text.unwrap().value,
+                "concurrent"
+            );
+            assert_eq!(
+                saved.bibliography.dates[0].event.date,
+                EventDate::Day(2024, 2, 29)
+            );
+        });
+    }
+
+    #[test]
+    fn deletion_and_readmission_do_not_inherit_web_evidence() {
+        isolated(|| {
+            let paper = admit_recovery_record();
+            let summary = during_visit(&paper, JOURNAL, |db, id| {
+                db.delete(id, db.delete_preview(id).unwrap().revision)
+                    .unwrap();
+                admit_recovery_record();
+            });
+            let new = Library::local().unwrap().get("10.1234/recovery").unwrap();
+            assert_ne!(new.paper_id, paper.paper_id);
+            assert!(new.bibliography.abstract_text.is_none() && new.bibliography.dates.is_empty());
+            assert!(matches!(
+                summary.web.unwrap().problem,
+                Some(Failure::TargetChanged)
+            ));
+        });
+    }
+
+    #[test]
+    fn promotion_rejects_late_web_evidence() {
+        isolated(|| {
+            let lib = Library::local().unwrap();
+            let paper = draft(&lib);
+            let summary = during_visit(&paper, ARXIV, |db, id| {
+                assert!(matches!(
+                    db.complete(
+                        id,
+                        Publication {
+                            title: Some("Published"),
+                            doi: Some("10.1234/final"),
+                            metadata: Metadata {
+                                publication_type: Some(PublicationType::Journal),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }
+                    )
+                    .unwrap(),
+                    Admission::Promoted { .. }
+                ));
+            });
+            let saved = lib.get(&paper.paper_id.to_string()).unwrap();
+            assert_eq!(saved.title, "Published");
+            assert!(
+                saved.bibliography.abstract_text.is_none() && saved.bibliography.dates.is_empty()
+            );
+            assert!(matches!(
+                summary.web.unwrap().problem,
+                Some(Failure::TargetChanged)
+            ));
+        });
+    }
+
+    #[test]
+    fn new_revision_rejects_late_web_evidence() {
+        isolated(|| {
+            let lib = Library::local().unwrap();
+            let paper = draft(&lib);
+            let summary = during_visit(&paper, ARXIV, |db, id| {
+                db.complete(
+                    id,
+                    Publication {
+                        title: Some("Revised"),
+                        preprint: Some(NativePreprint::Arxiv("2401.10001v3")),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            });
+            let saved = lib.get(&paper.paper_id.to_string()).unwrap();
+            assert_eq!(saved.title, "Revised");
+            assert!(
+                saved.bibliography.abstract_text.is_none() && saved.bibliography.dates.is_empty()
+            );
+            assert!(matches!(
+                summary.web.unwrap().problem,
+                Some(Failure::TargetChanged)
+            ));
+        });
+    }
+}
