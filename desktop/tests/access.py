@@ -1,4 +1,6 @@
-"""Exercise desktop access settings without navigating to an institution or service."""
+"""Exercise desktop settings, with a single synthetic loopback service."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
 import json
 import subprocess
 import tempfile
@@ -8,9 +10,17 @@ from session import research
 from browser import BACKGROUND, CALLER, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, wait_for
 
 
-def visit(home):
+class Journal(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.paths.append(self.path)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"<title>Journal</title><main>Journal archive</main>")
+
+
+def visit(home, site):
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
-               AI4LD_TEST_URL="http://127.0.0.1:1/unused")
+               AI4LD_SAMPLE_SHARED_JOURNAL="1", AI4LD_TEST_URL=f"http://127.0.0.1:{site.server_port}/unused")
     cli = DESKTOP.parent / "target/debug/ai4ld"
 
     def access(*args):
@@ -130,10 +140,33 @@ def visit(home):
         assert saved["mappings"][0]["service_id"] == saved["services"][0]["id"]
         wait_for(lambda: not (home / ".ai4ld/exec.sock").exists())
         assert not ui.view()["tabs"]
+        ids = []
+        for index, source in enumerate(("S7407053284", "S7407061930")):
+            url = f"http://entry.test:{site.server_port}/choice/{index}"
+            sid = access("add", "--direct", url)["services"][-1]["id"]
+            ids.append(sid)
+            access("map", sid, "--issn", "2698-6752", "--source-id", source)
+        before = access("show")
+        assert access("resolve", "10.1234/shared")[0]["service_ids"] == ids
+        ui.step("refresh-access")
+        sees("/choice/1")
+        ui.step("shared-paper")
+        ui.step("resolve-paper")
+        sees("请选择本次访问服务")
+        ui.step("choose-paper-service")
+        ui.step("prepare-paper-service")
+        wait_for(lambda: access("status", ids[1])["prepared"])
+        assert site.paths.count("/choice/1") == 1 and "/choice/0" not in site.paths
+        assert access("show") == before
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 
 
-with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as folder:
-    visit(Path(folder))
+with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as folder, ThreadingHTTPServer(("127.0.0.1",0), Journal) as site:
+    site.paths = []
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    try:
+        visit(Path(folder), site)
+    finally:
+        site.shutdown()
 print("PASS", EVIDENCE)

@@ -157,12 +157,19 @@ pub fn drive(app: &AppHandle) {
                 "discover" | "new-mapping" | "save-mapping" | "resolve-paper" |
                 "cancel-prepare" | "open-service" | "prepare-service" | "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>
                     format!("document.querySelector('#{step},.{step}')?.click()"),
+                "choose-paper-service" => r#"{
+                    const box = document.querySelector('#paper-services select');
+                    box.selectedIndex = 2;
+                    box.dispatchEvent(new Event('change'));
+                }"#.into(),
+                "prepare-paper-service" => "document.querySelector('#paper-services .prepare-service')?.click()".into(),
                 "choose-existing" => "{const box = document.getElementById('mapping-service'); box.value=box.querySelector('option[value]:not([value=\"\"])').value; box.dispatchEvent(new Event('change'));}".into(),
-                "find-school" | "find-product" | "enter-journal" | "enter-paper" => {
+                "find-school" | "find-product" | "enter-journal" | "enter-paper" | "shared-paper" => {
                     let (id, query) = match step.as_str() {
                         "find-school" => ("school-search", "Xiamen University"),
                         "find-product" => ("product-search", "VIP-CSTJ"),
                         "enter-journal" => ("mapping-issn", "0028-0836"),
+                        "shared-paper" => ("lookup-paper", "10.1234/shared"),
                         _ => ("lookup-paper", "10.1234/example"),
                     };
                     format!("{{const input = document.getElementById('{id}');input.value='{query}';input.dispatchEvent(new Event('input'));}}")

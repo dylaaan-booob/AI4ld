@@ -1870,7 +1870,39 @@ mod capacity;
 fn session_research() {
     assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
     let session = env::var("AI4LD_SAMPLE_SESSION").unwrap().parse().unwrap();
-    ai4ld_core::provider::crossref_sample(&ai4ld_core::app_dir().unwrap(), session);
+    let app = ai4ld_core::app_dir().unwrap();
+    ai4ld_core::provider::crossref_sample(&app, session);
+    if env::var_os("AI4LD_SAMPLE_SHARED_JOURNAL").is_some() {
+        use ai4ld_core::library::{
+            Library, Metadata, Observation, Publication, PublicationType,
+            sources::{SourceLookup, SourceTarget},
+        };
+        let library = Library::in_app_dir(&app);
+        let lookup = library.create_session(None).unwrap().session_id;
+        for id in ["S7407053284", "S7407061930"] {
+            ai4ld_core::provider::source_sample(
+                &app, lookup, SourceLookup {target:SourceTarget::Id(id.into()),limit:25},
+                serde_json::json!({"id":id,"display_name":"ZGD","type":"journal","issn":["2698-6752"]}).to_string().as_bytes(), ||{}
+            ).unwrap();
+        }
+        library
+            .admit(Publication {
+                doi: Some("10.1234/shared"),
+                title: Some("Shared journal"),
+                source: Some(&Observation {
+                    provider: "crossref".into(),
+                    record_id: "10.1234/shared".into(),
+                    observed_at: 1,
+                }),
+                metadata: Metadata {
+                    publication_type: Some(PublicationType::Journal),
+                    issns: &["2698-6752"],
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap();
+    }
 }
 
 #[tokio::test]
