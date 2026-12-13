@@ -535,3 +535,92 @@ fn offline_crossref_batch_keeps_new_candidates_readable_until_explicit_selection
     );
     assert_eq!(completion["state"], "failed");
 }
+
+#[test]
+fn offline_crossref_lost_batch_rechecks_an_existing_candidate_only_on_select() {
+    use ai4ld_core::{
+        library::search::Query,
+        provider::{crossref::revision_sample, delayed_sequence},
+    };
+    // End the controlled executor process after committing a page. The lock
+    // file outlives the process, as it would on a real unclean exit.
+    const CHILD: &str = "AI4LD_TEST_CROSSREF_SESSION";
+    if let Ok(session) = std::env::var(CHILD) {
+        let page = json!({"status":"ok","message-type":"work-list","message":{
+            "items":[
+                {"DOI":EARLY,"type":"posted-content","subtype":"preprint","title":["Early"],
+                  "relation":{"is-version-of":[{"id-type":"doi","id":LATE}]}},
+                {"DOI":LATE,"type":"posted-content","subtype":"preprint","title":["Later"],
+                 "posted":{"date-parts":[[2019,3,28]]}}
+            ],"total-results":3,"next-cursor":"more"}});
+        delayed_sequence(
+            &std::env::current_dir().unwrap().join(APP),
+            session.parse().unwrap(),
+            Query::CrossrefExact {
+                doi: [EARLY, LATE, "10.1234/end"].map(String::from).into(),
+            },
+            &[page.to_string().as_bytes()],
+            b"",
+            || std::process::exit(71),
+        )
+        .unwrap();
+        panic!("second request was never received");
+    }
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    let session = session["session_id"].as_str().unwrap();
+    let initial = revision_sample(&s.path(APP), session.parse().unwrap(), false).to_string();
+    let first = s.json(".", &["search", "results", &initial]);
+    let old = first[0]["candidate_id"].as_str().unwrap();
+    network::cool_services(&s, std::time::Duration::from_secs(600));
+    let previous = s.json(".", &["search", "select", session, old]);
+    let owner = previous[0]["paper_id"].as_str().unwrap();
+    let completion = previous[0]["completion_id"].as_str().unwrap();
+    assert_eq!(
+        s.json(".", &["completion", "wait", completion])["state"],
+        "failed"
+    );
+    s.wait_for_exit();
+    fs::remove_file(s.path(APP).join("provider-cooldowns.json")).unwrap();
+    let child = s
+        .command(std::env::current_exe().unwrap().to_str().unwrap(), ".")
+        .args([
+            "--exact",
+            "offline_crossref_lost_batch_rechecks_an_existing_candidate_only_on_select",
+        ])
+        .env(CHILD, session)
+        .output()
+        .unwrap();
+    assert_eq!(child.status.code(), Some(71), "{child:?}");
+    network::cool_services(&s, std::time::Duration::from_secs(600));
+    let history = s.json(PROJECT, &["search", "history", session]);
+    let lost = &history[1];
+    assert_eq!(lost["state"], "partial");
+    assert_eq!(lost["execution_problem"], "executor_lost");
+    assert!(lost["finished_at_ms"].is_null());
+    let id = lost["search_id"].as_str().unwrap();
+    assert_eq!(s.json(".", &["search", "status", id]), *lost);
+    let rows = s.json(".", &["search", "results", id]);
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["candidate_id"], old);
+    let new = rows[1]["candidate_id"].as_str().unwrap();
+    assert_eq!(
+        s.json(".", &["search", "candidate", new])["decision"],
+        "pending"
+    );
+    s.failure(PROJECT, &["library", "show", LATE], "paper_not_found");
+    let selected = s.json(PROJECT, &["search", "select", session, old]);
+    assert_eq!(selected[0]["outcome"], "supplemented");
+    assert_eq!(selected[0]["paper_id"], owner);
+    assert_eq!(s.json(".", &["library", "show", LATE])["paper_id"], owner);
+    assert_eq!(
+        s.json(".", &["search", "candidate", new])["decision"],
+        "selected"
+    );
+    let completion = selected[0]["completion_id"].as_str().unwrap();
+    assert_eq!(
+        s.json(".", &["completion", "wait", completion])["state"],
+        "failed"
+    );
+    assert_eq!(s.json(".", &["search", "status", id]), *lost);
+}

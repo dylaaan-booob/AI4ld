@@ -515,11 +515,7 @@ impl Library {
         )
         .map_err(|e| self.problem(e))?;
         if summary.provider == "crossref" && summary.state != State::Running {
-            db.execute(
-                "DELETE FROM withdrawn_revisions WHERE search_id=?1",
-                [summary.search_id],
-            )
-            .map_err(|e| self.problem(e))?;
+            revisions::retire(db, summary.search_id).map_err(|e| self.problem(e))?;
         }
         Ok(())
     }
@@ -818,12 +814,12 @@ fn classify(
             }
         }
     }
-    let withdrawn = evidence.source.provider == "crossref"
+    let unusable = evidence.source.provider == "crossref"
         && matches!(
             result.conflict.as_ref().map(|c| &c.reason),
-            Some(super::ConflictReason::TargetMismatch)
+            Some(super::ConflictReason::TargetMismatch | super::ConflictReason::IncompleteEvidence)
         );
-    if !withdrawn {
+    if !unusable {
         revisions::index(
             db,
             summary.session_id,
@@ -935,7 +931,11 @@ fn save_page(
                         db,
                         summary.session_id,
                         std::slice::from_ref(evidence),
-                        Some((summary.search_id, &page.rows)),
+                        Some(revisions::Response {
+                            search: summary.search_id,
+                            page: &page.rows,
+                            missing: &Default::default(),
+                        }),
                     )?
                 } else {
                     None
@@ -1675,7 +1675,8 @@ impl Execution<'_> {
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| library.problem(e))?;
             check(&tx)?;
-            let before = batch::settle(&tx, summary, &original).map_err(|e| library.problem(e))?;
+            let before =
+                batch::settle(&tx, summary, &original, groups).map_err(|e| library.problem(e))?;
             // Publish the final state and the selectable candidates atomically.
             finish(&tx, summary, groups)?;
             deliver(tx, before)?;

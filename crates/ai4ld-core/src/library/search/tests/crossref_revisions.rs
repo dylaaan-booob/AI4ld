@@ -1754,3 +1754,4 @@ async fn a_withdrawn_batch_cannot_rejoin_candidates_on_later_independent_hits() 
     );
     assert_eq!(lib.get(EARLY).unwrap(), before);
 }
+mod interrupted;

@@ -132,8 +132,20 @@ impl Library {
                 continue;
             }
             *failed_id = Some(id);
+            let mut interrupted = Vec::new();
+            let mut pending_identity = false;
+            if decision == Decision::Selected {
+                for (search, candidate, latest) in
+                    batch::pending(&db, session, id).map_err(|e| self.problem(e))?
+                {
+                    pending_identity |= latest;
+                    if self.search_status(search)?.execution_problem.is_some() {
+                        interrupted.push((self.search(search)?, candidate));
+                    }
+                }
+            }
             let needs_verification = decision == Decision::Selected
-                && !batch::pending(&db, session, id).map_err(|e| self.problem(e))?
+                && !pending_identity
                 && (db
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM candidates c
@@ -160,6 +172,9 @@ impl Library {
             let tx = db
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| self.problem(e))?;
+            for (search, candidate) in interrupted {
+                batch::recheck(&tx, search, candidate).map_err(|e| self.problem(e))?;
+            }
             let origin: Option<(Uuid, Uuid)> = tx
                 .query_row(
                     "SELECT c.current_id,c.latest_result FROM candidates o
@@ -450,13 +465,13 @@ pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Eviden
          LEFT JOIN candidate_verifications v USING(result_id)
                 WHERE c.current_id=?1
                   AND json_extract(r.summary,'$.pending_identity') IS NOT TRUE
-                  AND NOT (json_extract(r.summary,'$.conflict.reason') IS 'target_mismatch'
+                  AND NOT (coalesce(json_extract(r.summary,'$.conflict.reason'),'') IN ('target_mismatch','incomplete_evidence')
                        AND json_extract(r.evidence,'$.source.provider') IS 'crossref')
                 ORDER BY r.rowid",
         )?
         .query_map([id], |r| decode(r, 0))?
         .collect::<rusqlite::Result<Vec<Evidence>>>()?;
-    // A withdrawn occurrence remains in history but cannot supply a binding.
+    // A withdrawn or unresolved occurrence remains in history but cannot supply a binding.
     if records.is_empty() {
         return Ok(records);
     }

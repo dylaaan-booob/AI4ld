@@ -135,6 +135,7 @@ pub enum ConflictReason {
     MultipleOwners,
     IncompatibleIdentifier,
     TargetMismatch,
+    IncompleteEvidence,
     IncompatibleVersion,
     CompetingPublication,
 }
