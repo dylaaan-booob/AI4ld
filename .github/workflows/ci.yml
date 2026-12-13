@@ -14,6 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Check Apple Silicon environment
+        id: tools
         run: |
           sw_vers
           uname -m
@@ -22,6 +23,16 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustc --version --verbose
           cargo --version
+          echo "version=$ImageOS-$ImageVersion-$(rustc -V)-$(cargo -V)" >> "$GITHUB_OUTPUT"
+      - name: Cache workspace dependencies
+        uses: actions/cache@v5
+        with:
+          key: workspace-${{ runner.os }}-${{ runner.arch }}-${{ steps.tools.outputs.version }}-${{ hashFiles('.github/workflows/ci.yml', 'rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.cargo/config*') }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/debug/build/*
+            !target/debug/build/ai4ld-*
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: python3 scripts/test_review.py
@@ -38,6 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Check Apple Silicon environment
+        id: tools
         run: |
           test "$(uname -m)" = arm64
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -45,6 +57,21 @@ jobs:
           npm --version
           cmake --version
           ninja --version
+          echo "version=$ImageOS-$ImageVersion-$(rustc -V)-$(cargo -V)" >> "$GITHUB_OUTPUT"
+      - name: Cache desktop dependencies
+        uses: actions/cache@v5
+        with:
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-${{ steps.tools.outputs.version }}-${{ hashFiles('.github/workflows/ci.yml', 'rust-toolchain.toml', 'Cargo.toml', 'crates/ai4ld-core/Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package*.json', 'desktop/src-tauri/tauri.conf.json', '.cargo/config*', 'desktop/**/.cargo/config*') }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src/index.crates.io-*/cef-*
+            desktop/cef/*/cef_macos_aarch64
+            desktop/src-tauri/target/debug/build/*
+            !desktop/src-tauri/target/debug/build/ai4ld-*
+            desktop/src-tauri/target/tauri-cef-helper/target/release/build
+            desktop/src-tauri/target/tauri-cef-helper/target/aarch64-apple-darwin/release/build/*
+            !desktop/src-tauri/target/tauri-cef-helper/target/aarch64-apple-darwin/release/build/tauri-cef-helper
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
       - run: npm ci
       - run: npm run bundle -- --debug -- --locked
