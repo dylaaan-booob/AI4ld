@@ -136,3 +136,5 @@ impl<T> Report<T> {
         Self { value, warnings }
     }
 }
+
+// Cache experiment: the workspace should be recompiled.
