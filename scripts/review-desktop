@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Review one trusted revision on an Apple Silicon desktop. Default to hidden CEF."""
+"""Review a trusted Git archive (default HEAD) or worktree on an Apple Silicon desktop. Default to hidden CEF."""
 import argparse
 import fcntl
 import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 # Exact libtest invocations per Python scenario, including separate callers.
@@ -58,7 +60,10 @@ MODES = {"background": BACKGROUND, "foreground": FOREGROUND}
 
 def selection():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("revision", nargs="?", default="HEAD")
+    origin = parser.add_mutually_exclusive_group()
+    origin.add_argument("revision", nargs="?", default="HEAD")
+    origin.add_argument("--worktree", action="store_true",
+                        help="test current tracked and non-ignored untracked files incrementally")
     modes = parser.add_mutually_exclusive_group()
     for mode in (*MODES, "all"):
         modes.add_argument("--" + mode, action="store_const", const=mode, dest="mode")
@@ -69,7 +74,11 @@ def selection():
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--reuse", type=Path, help="reuse matching successes from this evidence directory")
     parser.add_argument("--rebuild", action="store_true", help="discard the previous test build")
+    parser.add_argument("--lock-timeout", type=int, default=600, metavar="SECONDS",
+                        help="maximum wait for a busy lock (default 600 seconds)")
     args = parser.parse_args()
+    if args.lock_timeout < 0:
+        parser.error("--lock-timeout must be nonnegative")
     if not __debug__:
         parser.error("Python assertions must be enabled")
     if args.list:
@@ -94,11 +103,14 @@ CLI = Path("target/debug/ai4ld")
 FEATURES = "desktop-test"
 
 
-def digest(path):
+def digest(path, exclude=()):
     """Include helper executables, frameworks and symlinks, not only the host."""
     h = hashlib.sha256()
     for file in sorted(path.rglob("*")) if path.is_dir() else [path]:
-        h.update(str(file.relative_to(path)).encode() + b"\0")
+        relative = str(file.relative_to(path))
+        if relative.startswith(exclude):
+            continue
+        h.update(relative.encode() + b"\0")
         if file.is_symlink():
             h.update(b"link:" + os.readlink(file).encode())
         elif file.is_file():
@@ -117,7 +129,18 @@ def output(*args, **opts):
     return subprocess.check_output(args, text=True, **opts).strip()
 
 
-def prepare(source, env, artifacts, report):
+def cef_lock(desktop, env, timeout):
+    # cef-dll-sys downloads into the shared version directory, then writes archive.json.
+    lockfile = (desktop / "src-tauri/Cargo.lock").read_text()
+    version = re.search(r'name = "cef-dll-sys"\nversion = "[^"]+\+([^"]+)"', lockfile)
+    if version:
+        dist = Path(env["CEF_PATH"]) / version[1] / "cef_macos_aarch64"
+        if (dist / "archive.json").is_file():
+            return nullcontext()
+    return locked(Path.home() / "Library/Caches/AI4ld-Review/cef.lock", "CEF download", timeout)
+
+
+def prepare(source, env, artifacts, report, timeout):
     desktop = source / "desktop"
     with (report / "build.log").open("w") as log:
         def build(*args, cwd=source):
@@ -125,8 +148,9 @@ def prepare(source, env, artifacts, report):
             subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=cwd, check=True)
 
         build("npm", "ci", "--offline", "--no-audit", cwd=desktop)
-        build("npm", "run", "bundle", "--", "--debug", "--features", FEATURES,
-              "--", "--locked", cwd=desktop)
+        with cef_lock(desktop, env, timeout):
+            build("npm", "run", "bundle", "--", "--debug", "--features", FEATURES,
+                  "--", "--locked", cwd=desktop)
         app = source / APP
         host = app / "Contents/MacOS/ai4ld-desktop"
         if not (os.access(host, os.X_OK) and b"AI4LD_TEST_URL" in host.read_bytes()
@@ -147,7 +171,7 @@ def prepare(source, env, artifacts, report):
 
 def install(source, artifacts):
     # Each invocation owns its executable paths, including detached hosts.
-    for path in (APP, CLI):
+    for path in (APP, CLI, CLI.with_name("browser"), CLI.with_name("research")):
         target = source / path
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
@@ -216,20 +240,99 @@ os.execv({str(binary)!r}, [{str(binary)!r}, *sys.argv[1:], "--logfile", str(reco
         raise ValueError(f"incomplete libtest {mode}/{case}: {observed} expected {expected}")
 
 
+@contextmanager
+def locked(path, label, timeout):
+    with path.open("a") as lock:
+        started = time.monotonic()
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    raise ValueError(f"timed out after {timeout}s waiting for {label} lock: {path}")
+                time.sleep(min(0.2, remaining))
+        yield
+
+
+def snapshot(git, env, source):
+    paths = subprocess.check_output([*git, "ls-files", "-z", "--cached", "--others",
+                                     "--exclude-standard", "--", ".", ":!target"], env=env)
+    for name in paths.decode().split("\0"):
+        path = ROOT / name
+        if not name or not path.exists():
+            continue
+        if not path.is_file() or path.resolve() != path:
+            raise ValueError(f"expected a regular worktree file: {name}")
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(path, source / name)
+
+
+def build_and_install(args, source, cache, report, env, identity, commit):
+    metadata = cache / "build.json"
+    artifacts = cache / "artifacts"
+    staged = source.parent / "artifacts"
+    lock = cache / "build.lock"
+
+    def publish():
+        built = dict(identity=identity, digest=digest(staged), built_in=str(report), commit=commit)
+        metadata.unlink(missing_ok=True)
+        if artifacts.exists():
+            shutil.rmtree(artifacts)
+        shutil.move(str(staged), artifacts)
+        save(metadata, built)
+        install(source, artifacts)
+        return built
+
+    with locked(lock, "build", args.lock_timeout):
+        previous = json.loads(metadata.read_text()) if metadata.exists() else {}
+        if (not args.rebuild and previous.get("identity") == identity
+                and artifacts.is_dir() and digest(artifacts) == previous.get("digest")):
+            print("Verified build from", previous["built_in"], flush=True)
+            install(source, artifacts)
+            return previous
+        if args.worktree:
+            # Keep Cargo fingerprints and unchanged inputs, including their mtimes.
+            build_source = cache / "src"
+            # npm ci owns node_modules, including its generated executable symlinks.
+            subprocess.run(["rsync", "-rcp", "--delete", "--exclude=/target",
+                            "--exclude=/desktop/src-tauri/target", "--exclude=/desktop/node_modules",
+                            str(source) + "/", build_source],
+                           check=True, env=env)
+            prepare(build_source, env, staged, report, args.lock_timeout)
+            return publish()
+
+    # Archives have private build directories and share only the completed bundle.
+    prepare(source, env, staged, report, args.lock_timeout)
+    with locked(lock, "build", args.lock_timeout):
+        return publish()
+
+
 def review(args, plan, cache, report, root):
     from test_env import environment
     env = environment(str(root))
     env.update(AI4LD_REVIEW_TMP=str(root), CARGO_NET_OFFLINE="true", CFFIXED_USER_HOME=env["HOME"],
                npm_config_cache=str(Path.home() / ".npm"),
                CEF_PATH=os.environ.get("CEF_PATH", str(cache / "cef")))
+    desktop_lock = cache / "lock"
     git = ["git", "--no-replace-objects", "-C", ROOT]
     commit = output(*git, "rev-parse", "--verify", "--end-of-options", args.revision + "^{commit}", env=env)
-    print("Reviewing", commit, flush=True)
+    origin = "worktree" if args.worktree else "archive"
+    print("Reviewing", origin, commit, flush=True)
     source = root / "src"
     source.mkdir()
-    archive = root / "src.tar"
-    subprocess.run([*git, "archive", "-o", archive, commit], env=env, check=True)
-    subprocess.run(["tar", "-xf", archive, "-C", source], env=env, check=True)
+    if args.worktree:
+        snapshot(git, env, source)
+        cache = ROOT / "target/review-desktop"
+        targets = (cache / "src/target", cache / "src/desktop/src-tauri/target")
+        if any(target.resolve() != target for target in targets):
+            raise ValueError("worktree review requires a private target directory")
+        cache.mkdir(parents=True, exist_ok=True)
+    else:
+        archive = root / "src.tar"
+        subprocess.run([*git, "archive", "-o", archive, commit], env=env, check=True)
+        subprocess.run(["tar", "-xf", archive, "-C", source], env=env, check=True)
     adapter = source / "desktop/tests/browser.py"
     if not adapter.is_file() or "AI4LD_REVIEW_MODE" not in adapter.read_text():
         raise ValueError("revision predates isolated desktop review")
@@ -239,42 +342,33 @@ def review(args, plan, cache, report, root):
         ["sw_vers"], ["xcodebuild", "-version"], ["rustc", "-Vv"], ["cargo", "-V"],
         ["node", "-v"], ["npm", "--version"], ["sysctl", "-n", "machdep.cpu.brand_string"]]}
     # The app and native callers are independent of the Python scenarios.
-    tree = output(*git, "ls-tree", "-r", commit, env=env)
-    inputs = "\n".join(line for line in tree.splitlines() if not
-                       line.split("\t", 1)[1].startswith(("docs/", "scripts/", "desktop/tests/")))
-    identity = dict(inputs=hashlib.sha256(inputs.encode()).hexdigest(), tools=tools,
+    identity = dict(inputs=digest(source, ("docs/", "scripts/", "desktop/tests/")), tools=tools,
                     feature=FEATURES, cef=env["CEF_PATH"])
-    context = dict(commit=commit, python=sys.version, runner=digest(Path(__file__)), build=identity)
+    context = dict(source=origin, commit=commit, python=sys.version, runner=digest(Path(__file__)),
+                   build=identity, samples=digest(source / "desktop/tests"))
     if args.system_keychain:
         context["system_keychain"] = True
         env["AI4LD_REVIEW_KEYCHAIN"] = "1"
     save(report / "run.json", dict(context=context, plan=plan))
-    metadata = cache / "build.json"
-    artifacts = cache / "artifacts"
-    previous = json.loads(metadata.read_text()) if metadata.exists() else {}
-    if (args.rebuild or previous.get("identity") != identity or not artifacts.is_dir()
-            or digest(artifacts) != previous.get("digest")):
-        metadata.unlink(missing_ok=True)
-        if artifacts.exists():
-            shutil.rmtree(artifacts)
-        prepare(source, env, artifacts, report)
-        previous = dict(identity=identity, digest=digest(artifacts), built_in=str(report), commit=commit)
-        save(metadata, previous)
-    else:
-        print("Verified build from", previous["built_in"], flush=True)
+    previous = build_and_install(args, source, cache, report, env, identity, commit)
     save(report / "build.json", previous)
-    install(source, artifacts)
+    artifacts = (source / CLI).parent
     prior = {}
     if args.reuse:
         prior = json.loads((args.reuse / "results.json").read_text())
         if (json.loads((args.reuse / "build.json").read_text()) != previous
                 or json.loads((args.reuse / "run.json").read_text())["context"] != context):
             raise ValueError("incompatible build or runtime for --reuse")
+    with locked(desktop_lock, "desktop", args.lock_timeout):
+        run_plan(plan, source, env, artifacts, report, prior, args.reuse)
+
+
+def run_plan(plan, source, env, artifacts, report, prior, reuse):
     results = {}
     for mode, name in plan:
         key = f"{mode}/{name}"
         old = prior.get(key, {})
-        original = Path(old["reference"]) if "reference" in old else args.reuse
+        original = Path(old["reference"]) if "reference" in old else reuse
         if old.get("passed") and old.get("digest") == digest(original / key):
             print("REUSED", key, "from", original, flush=True)
             results[key] = dict(old, reference=str(original.resolve()))
@@ -306,8 +400,7 @@ def main():
         directory.mkdir(parents=True, exist_ok=True)
     report = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=logs))
     print("Evidence:", report, flush=True)
-    with (cache / "lock").open("a") as lock, tempfile.TemporaryDirectory(dir="/tmp") as directory:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         review(args, plan, cache, report, Path(directory))
 
 

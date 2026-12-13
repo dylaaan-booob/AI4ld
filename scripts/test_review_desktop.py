@@ -1,10 +1,13 @@
 """Exercise the review entry with a clean archive and no GUI."""
+import fcntl
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import sys
+import time
 import unittest
 
 
@@ -75,6 +78,105 @@ chmod +x "$app/MacOS/ai4ld-desktop"
         self.command("git", "-c", "user.name=Tester", "-c", "user.email=test@example.org",
                      "commit", "-qm", "fixture")
         return self.command("git", "rev-parse", "HEAD").strip()
+
+    def test_worktree_runs_current_sources_and_keeps_archive_separate(self):
+        sha = self.fixture()
+        cmd = ["scripts/review-desktop", "--worktree", "--case", "get"]
+        test = self.repo / "core/tests/browser.rs"
+        test.write_text('#[test] #[ignore] fn native_get() { println!("worktree"); }')
+        first = self.command(*cmd)
+        evidence = Path(first.split("Evidence: ")[1].splitlines()[0])
+        self.assertIn("worktree", (evidence / "background/get/run.log").read_text())
+        self.assertEqual(json.loads((evidence / "run.json").read_text())["context"]["source"], "worktree")
+        self.assertIn("Verified build", self.command(*cmd))
+        test.write_text('#[test] #[ignore] fn native_get() { panic!("changed"); }')
+        self.assertIn("FAILED background/get", self.command(*cmd, code=3))
+        self.assertIn("PASS background/get", self.command("scripts/review-desktop", sha, "--case", "get"))
+        self.command(*cmd, sha, code=2)
+
+    def test_worktree_never_synchronizes_into_another_source_tree(self):
+        self.fixture()
+        other = self.home / "other"
+        other.mkdir()
+        sentinel = other / "keep"
+        sentinel.touch()
+        shared = self.repo / "target/review-desktop/src"
+        shared.parent.mkdir(parents=True)
+        shared.symlink_to(other)
+        out = self.command("scripts/review-desktop", "--worktree", "--case", "get", code=3)
+        self.assertIn("private target", out)
+        self.assertTrue(sentinel.exists())
+
+    def test_missing_cef_distribution_waits_but_prepared_builds_can_overlap(self):
+        self.fixture()
+        cache = self.home / "Library/Caches/AI4ld-Review"
+        cache.mkdir(parents=True)
+        (self.repo / "desktop/src-tauri/Cargo.lock").write_text(
+            '[[package]]\nname = "cef-dll-sys"\nversion = "154.5.0+154.0.34"\n')
+        cmd = ["scripts/review-desktop", "--worktree", "--case", "get", "--lock-timeout", "0"]
+        with (cache / "cef.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("waiting for CEF", self.command(*cmd, code=3))
+            bundle = cache / "cef/154.0.34/cef_macos_aarch64"
+            bundle.mkdir(parents=True)
+            (bundle / "archive.json").write_text('{"name":"cef_binary_154.0.34+test"}')
+            self.assertIn("PASS background/get", self.command(*cmd))
+
+    def test_busy_desktop_allows_build_then_times_out_before_launch(self):
+        self.fixture()
+        cache = self.home / "Library/Caches/AI4ld-Review"
+        cache.mkdir(parents=True)
+        cmd = ["scripts/review-desktop", "--worktree", "--case", "get"]
+        with (cache / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            out = self.command(*cmd, "--lock-timeout", "1", code=3)
+        self.assertIn("timed out after 1s waiting for desktop", out)
+        self.assertIn(str(cache / "lock"), out)
+        self.assertNotIn("Running background", out)
+        self.assertIn("Verified build", self.command(*cmd))
+
+    def test_running_sample_keeps_its_driver_during_another_build(self):
+        self.fixture()
+        sample = self.repo / "desktop/tests/get.py"
+        started, release = self.home / "started", self.home / "release"
+        sample.write_text(f"""
+import pathlib, time
+pathlib.Path({str(started)!r}).touch()
+for _ in range(300):
+    if pathlib.Path({str(release)!r}).exists():
+        break
+    time.sleep(0.1)
+""" + sample.read_text())
+        cmd = ["scripts/review-desktop", "--worktree", "--case", "get"]
+        with subprocess.Popen(cmd, cwd=self.repo, env=self.env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as first:
+            try:
+                for _ in range(300):
+                    if started.exists() or first.poll() is not None:
+                        break
+                    time.sleep(0.1)
+                self.assertTrue(started.exists())
+                (self.repo / "core/tests/browser.rs").write_text(
+                    '#[test] #[ignore] fn native_get() { panic!("wrong driver"); }')
+                second = self.command(*cmd, "--lock-timeout", "0", code=3)
+                self.assertIn("waiting for desktop lock", second)
+            finally:
+                release.touch()
+                out, _ = first.communicate(timeout=30)
+        self.assertEqual(first.returncode, 0, out)
+
+    def test_concurrent_worktree_builds_share_only_complete_outputs(self):
+        self.fixture()
+        npm = self.home / "npm"
+        npm.write_text(npm.read_text().replace("app=src-tauri", "sleep 1\napp=src-tauri"))
+        cmd = ["scripts/review-desktop", "--worktree", "--case", "get"]
+        with subprocess.Popen(cmd, cwd=self.repo, env=self.env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as first:
+            second = self.command(*cmd)
+            out, _ = first.communicate(timeout=30)
+        self.assertEqual(first.returncode, 0, out)
+        self.assertEqual((second + out).count("PASS background/get"), 2)
+        self.assertEqual((second + out).count("Verified build"), 1)
 
     def test_archive_and_reuse(self):
         sha = self.fixture()
