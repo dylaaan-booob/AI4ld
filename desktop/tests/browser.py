@@ -28,6 +28,27 @@ LAUNCH = [EXE, "--background"] if BACKGROUND else [EXE]
 SANDBOX = ctypes.CDLL("/usr/lib/libsandbox.dylib").sandbox_check
 
 
+def access_cli(home, env, *, trace=False):
+    command = [DESKTOP.parent / "target/debug/ai4ld", "access"]
+
+    def access(*args, failure=None):
+        result = subprocess.run([*command, *args], cwd=home, env=env,
+                                text=True, capture_output=True, timeout=15)
+        diagnostics = [json.loads(line) for line in result.stderr.splitlines()]
+        if trace:
+            print(args[0], result.stdout.strip(), diagnostics)
+        if failure is not None:
+            assert result.returncode == 1 and not result.stdout, result.stderr
+            if not trace:
+                assert len(diagnostics) == 1, diagnostics
+            assert diagnostics[-1]["code"] == failure, diagnostics
+            return diagnostics[-1]
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    return command, access
+
+
 def check_native_headers(kind, headers):
     # Only the browser identification fields on synthetic loopback requests.
     import re

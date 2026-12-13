@@ -1,13 +1,11 @@
 """Exercise CARSI configuration and preparation using loopback documents only."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
 from pathlib import Path
-import subprocess
 import tempfile
 import threading
 from urllib.parse import urlsplit
 
-from browser import BACKGROUND, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, wait_for, paint_signal
+from browser import BACKGROUND, access_cli, EVIDENCE, TEMP_ROOT, desktop, wait_for, paint_signal
 
 SCHOOL = "https://idp.xmu.edu.cn/idp/shibboleth"
 
@@ -57,18 +55,7 @@ def visit(home, server):
                                         "link.gale.com,pcip.zhitongda.cn,statista.com",
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/wayfless")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
-    cli = DESKTOP.parent / "target/debug/ai4ld"
-
-    def access(*args, failure=None):
-        result = subprocess.run([cli, "access", *args], cwd=home, env=env,
-                                text=True, capture_output=True, timeout=15)
-        if failure is not None:
-            assert result.returncode == 1 and not result.stdout, result.stderr
-            diagnostic = json.loads(result.stderr)
-            assert diagnostic["code"] == failure, diagnostic
-            return diagnostic
-        assert result.returncode == 0, result.stderr
-        return json.loads(result.stdout)
+    _, access = access_cli(home, env)
 
     school = access("institution", SCHOOL)
     service, = access("add", "--carsi", "Web of Science")["services"]

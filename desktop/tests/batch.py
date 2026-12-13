@@ -9,7 +9,7 @@ import tempfile
 import threading
 
 from task import milestone
-from browser import BACKGROUND, CALLER, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, wait_for
+from browser import BACKGROUND, CALLER, access_cli, EVIDENCE, TEMP_ROOT, desktop, wait_for
 
 
 class Service(BaseHTTPRequestHandler):
@@ -40,16 +40,7 @@ def visit(home, server):
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                AI4LD_TEST_URL=base + "/paper")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
-    cli = [DESKTOP.parent / "target/debug/ai4ld", "access"]
-
-    def access(*args, failure=None):
-        result = subprocess.run([*cli, *args], cwd=home, env=env,
-                                text=True, capture_output=True, timeout=15)
-        if failure:
-            assert result.returncode == 1 and not result.stdout and json.loads(result.stderr)["code"] == failure
-            return json.loads(result.stderr)
-        assert result.returncode == 0, result.stderr
-        return json.loads(result.stdout)
+    cli, access = access_cli(home, env)
 
     for index in reversed(range(8)):
         services = access("add", "--direct", f"{base}/journal/{index}")["services"]
