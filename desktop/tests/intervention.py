@@ -1,7 +1,7 @@
 """An isolated business caller and the actual CEF host, without a research CLI."""
 
-from browser import TEMP_ROOT, MODE, Desktop, DESKTOP, EXE, EVIDENCE, paint_signal
-from host import compile_caller, wait_for, visible
+from browser import probe, TEMP_ROOT, BACKGROUND, CALLER, Desktop, EXE, EVIDENCE, paint_signal
+from host import wait_for, visible
 from task import milestone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -176,10 +176,8 @@ def visit(home, server, caller):
 
 
 if __name__ == "__main__":
-    assert MODE != "background"
-    EVIDENCE.mkdir(exist_ok=True)
-    caller = compile_caller()
-    subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
+    assert not BACKGROUND
+    probe("window")
     with (
         tempfile.TemporaryDirectory(prefix="assist-", dir=TEMP_ROOT) as home,
         ThreadingHTTPServer(("127.0.0.1", 0), Article) as http,
@@ -187,7 +185,7 @@ if __name__ == "__main__":
         http.paths = []
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
-            visit(Path(home), http, caller)
+            visit(Path(home), http, CALLER)
         finally:
             http.shutdown()
     print("PASS", EVIDENCE)

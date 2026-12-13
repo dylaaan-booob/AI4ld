@@ -1,6 +1,6 @@
 """Isolated native GET acceptance against a desktop-test bundle."""
-from browser import TEMP_ROOT, MODE, Desktop, APP, DESKTOP, EVIDENCE, EXE, alive, paint_signal
-from host import compile_caller, visible, wait_for
+from browser import probe, TEMP_ROOT, BACKGROUND, CALLER, Desktop, APP, EVIDENCE, EXE, alive, paint_signal
+from host import visible, wait_for
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -133,9 +133,9 @@ def exercise(home, server, caller):
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home,
                TMPDIR=home, GET_ORIGIN=origin)
     command = [caller, "--ignored", "--exact", "native_get", "--nocapture"]
-    if MODE != "foreground":
+    if BACKGROUND:
         background_get(home, server, command, env, origin)
-    if MODE != "background":
+    else:
         shared_profile(home, server, command, {**env, "GET_PROFILE": "1", "AI4LD_TEST_URL": origin + "/page"})
 
 
@@ -216,9 +216,7 @@ def shared_profile(home, server, command, env):
 
 
 if __name__ == "__main__":
-    EVIDENCE.mkdir(exist_ok=True)
-    caller = compile_caller()
-    subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
+    probe("window")
     with tempfile.TemporaryDirectory(prefix="ai4ld-get-", dir=TEMP_ROOT) as root:
         home = Path(root) / "home"
         home.mkdir()
@@ -227,7 +225,7 @@ if __name__ == "__main__":
             server.cancel, server.closed = threading.Event(), threading.Event()
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
-                exercise(home, server, caller)
+                exercise(home, server, CALLER)
             finally:
                 server.shutdown()
     print("PASS", EVIDENCE)

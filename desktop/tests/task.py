@@ -1,6 +1,6 @@
 """Task Pages against an isolated desktop-test host and a local origin."""
-from browser import TEMP_ROOT, MODE, desktop, DESKTOP, EXE, EVIDENCE, paint_signal
-from host import compile_caller, wait_for, visible
+from browser import probe, TEMP_ROOT, BACKGROUND, CALLER, desktop, EXE, EVIDENCE, paint_signal
+from host import wait_for, visible
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
@@ -33,14 +33,14 @@ class Article(BaseHTTPRequestHandler):
                 <button style="position:absolute;top:0;left:0;width:200px;height:75px"
                  onclick="window.sample='wrong';fetch('/clicked')">Next batch</button>
                 <h1>Marine ecosystems</h1><p>Field study 2026</p>""")
-            if MODE != "background":
+            if not BACKGROUND:
                 self.wfile.write(paint_signal(button=True))
             return
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(b"<title>Reading</title><h1>Research notes</h1>")
-        if self.path == "/paper" and MODE != "background":
+        if self.path == "/paper" and not BACKGROUND:
             self.wfile.write(paint_signal())
 
 
@@ -69,10 +69,10 @@ def visit(home, server, caller):
         wait_for(lambda: view().get("selected") == "Reading")
         page = ui.event(5)
         assert page.startswith("isolated contexts ")
-        if MODE != "background":
+        if not BACKGROUND:
             step("focus")
             assert view()["focused"]
-        if MODE != "foreground":
+        if BACKGROUND:
             args = [caller, "--ignored", "--exact", "immediate_task_navigation", "--nocapture"]
             result = subprocess.check_output(args, cwd=home, env=env, text=True, timeout=40)
             print(result)
@@ -80,7 +80,7 @@ def visit(home, server, caller):
             assert len(set(pages)) == len(pages) == server.paths.count("/fast") == 12
             for fast in pages:
                 assert ui.event(3) == "closed " + fast
-        if MODE != "background":
+        if not BACKGROUND:
             args = [caller, "--ignored", "--exact", "task_caller", "--nocapture"]
             with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE) as work:
@@ -122,7 +122,7 @@ def visit(home, server, caller):
             wait_for(lambda: view()["tabs"] == ["Reading"])
             state = view()
             assert state["focused"] and state["tabs"] == ["Reading"]
-        if MODE != "foreground":
+        if BACKGROUND:
             for managed in (False, True):
                 server.pending.clear()
                 server.release.clear()
@@ -152,16 +152,14 @@ def visit(home, server, caller):
 
 
 if __name__ == "__main__":
-    EVIDENCE.mkdir(exist_ok=True)
-    caller = compile_caller()
-    subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
+    probe("window")
     with tempfile.TemporaryDirectory(prefix="tasks-", dir=TEMP_ROOT) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Article) as http:
         http.paths = []
         http.pending, http.release = threading.Event(), threading.Event()
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
-            visit(Path(home), http, caller)
+            visit(Path(home), http, CALLER)
         finally:
             http.shutdown()
     print("PASS", EVIDENCE)

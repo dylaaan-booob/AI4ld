@@ -1,6 +1,6 @@
 """Service page retention in an isolated desktop-test host."""
-from browser import TEMP_ROOT, MODE, desktop, DESKTOP, EVIDENCE, paint_signal
-from host import compile_caller, wait_for
+from browser import probe, TEMP_ROOT, BACKGROUND, CALLER, desktop, EVIDENCE, paint_signal
+from host import wait_for
 from popup import Article
 from task import milestone
 from http.server import ThreadingHTTPServer
@@ -47,7 +47,7 @@ def visit(home, server, caller):
     with desktop(home, env) as ui:
         app = ui.app
         step, view = ui.step, ui.view
-        if MODE != "foreground":
+        if BACKGROUND:
             args = [caller, "--ignored", "--exact", "service_page", "--nocapture"]
             result = subprocess.check_output(args, cwd=home, env=env, text=True, timeout=15)
             print(result)
@@ -64,7 +64,7 @@ def visit(home, server, caller):
             assert {ui.event(5) for _ in ids} == {f"closed {i}" for i in ids}
             assert server.paths.count("/target") == 1
             wait_for(lambda: not view()["tabs"])
-        if MODE != "background":
+        if not BACKGROUND:
             args = [caller, "--ignored", "--exact", "service_control", "--nocapture"]
             with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE) as work:
@@ -100,7 +100,6 @@ def visit(home, server, caller):
                 finally:
                     if work.poll() is None:
                         work.kill()
-        if MODE == "foreground":
             step("exit")
             assert app.wait(timeout=10) == 0
         else:
@@ -152,9 +151,7 @@ def visit(home, server, caller):
 
 
 if __name__ == "__main__":
-    EVIDENCE.mkdir(exist_ok=True)
-    caller = compile_caller()
-    subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
+    probe("window")
     with tempfile.TemporaryDirectory(prefix="service-", dir=TEMP_ROOT) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Controls) as http:
         http.paths = []
@@ -162,7 +159,7 @@ if __name__ == "__main__":
         http.pending, http.release = threading.Event(), threading.Event()
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
-            visit(Path(home), http, caller)
+            visit(Path(home), http, CALLER)
         finally:
             http.shutdown()
     print("PASS", EVIDENCE)

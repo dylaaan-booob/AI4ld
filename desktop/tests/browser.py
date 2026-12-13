@@ -15,14 +15,16 @@ from urllib.parse import urlsplit
 DESKTOP = Path(__file__).resolve().parents[1]
 APP = DESKTOP / "src-tauri/target/debug/bundle/macos/AI4ld.app"
 EXE = APP / "Contents/MacOS/ai4ld-desktop"
-EVIDENCE = Path(os.environ.get("AI4LD_REVIEW_EVIDENCE", DESKTOP / "src-tauri/target/browser"))
-TEMP_ROOT = os.environ.get("AI4LD_REVIEW_TMP", "/tmp")
 MODE = os.environ.get("AI4LD_REVIEW_MODE")
 if not __debug__:
     raise SystemExit("Desktop samples require Python assertions")
-if MODE not in (None, "background", "foreground"):
-    raise ValueError(f"unknown review mode: {MODE}")
-LAUNCH = [EXE, "--background"] if MODE == "background" else [EXE]
+if MODE not in ("background", "foreground") or not os.environ.get("AI4LD_REVIEW_CALLER"):
+    raise SystemExit("Use scripts/review-desktop to run a desktop sample")
+BACKGROUND = MODE == "background"
+CALLER = Path(os.environ["AI4LD_REVIEW_CALLER"])
+EVIDENCE = Path(os.environ["AI4LD_REVIEW_EVIDENCE"])
+TEMP_ROOT = Path(os.environ["AI4LD_REVIEW_TMP"])
+LAUNCH = [EXE, "--background"] if BACKGROUND else [EXE]
 SANDBOX = ctypes.CDLL("/usr/lib/libsandbox.dylib").sandbox_check
 
 
@@ -38,9 +40,10 @@ def wait_for(condition):
 # mouse coordinates before a test sends input.
 def paint_signal(button=False):
     ready = "document.elementFromPoint(60,50)?.tagName === 'BUTTON'" if button else "document.body"
-    return f"""<script>requestAnimationFrame(() => requestAnimationFrame(() => {{
+    return f"""<script>addEventListener('pageshow', () =>
+      requestAnimationFrame(() => requestAnimationFrame(() => {{
         if ({ready}) fetch('/painted'+location.pathname)
-    }}))</script>""".encode()
+      }})))</script>""".encode()
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -167,8 +170,15 @@ def alive(pid):
         return False
 
 
+def probe(name):
+    path = TEMP_ROOT / name
+    if not path.exists():
+        subprocess.run(["swiftc", DESKTOP / f"tests/{name}.swift", "-o", path], check=True)
+    return path
+
+
 def window_id(pid):
-    window = subprocess.check_output([EVIDENCE / "window", str(pid)], text=True).strip()
+    window = subprocess.check_output([probe("window"), str(pid)], text=True).strip()
     if window == "hidden":
         return None
     if not window.isdecimal() or int(window) <= 0:
@@ -177,7 +187,7 @@ def window_id(pid):
 
 
 def capture(pid, name):
-    assert MODE != "background"
+    assert not BACKGROUND
     window = window_id(pid)
     assert window, (pid, name)
     path = EVIDENCE / f"{name}.png"
@@ -195,7 +205,7 @@ class Desktop:
         self.reader = threading.Thread(target=self.receive, daemon=True)
         self.reader.start()
         assert {self.event(15), self.event(15)} == {"ui loaded", "context initialized"}
-        if MODE == "background":
+        if BACKGROUND:
             assert window_id(app.pid) is None
 
     def receive(self):
@@ -209,8 +219,13 @@ class Desktop:
     def event(self, timeout=10):
         return self.events.get(timeout=timeout)
 
+    def remaining_events(self):
+        self.reader.join(timeout=5)
+        assert not self.reader.is_alive()
+        return [self.event() for _ in range(self.events.qsize())]
+
     def step(self, name):
-        if name == "exit" and MODE == "background":
+        if name == "exit" and BACKGROUND:
             assert window_id(self.app.pid) is None
         print(name, file=self.app.stdin, flush=True)
 
@@ -311,6 +326,7 @@ def visit(home, server, restart):
                 check_view("/details", details[1], details, back=True, forward=False, reload=True)
                 step("back")
                 check_view("/study", titles[1], titles, forward=True)
+                wait_for(lambda: server.paths.count("/painted/study") == 2)
                 ui.screenshot("history")
                 if len(server.study_cookies) > 1:
                     assert "trial=" not in server.study_cookies[-1]
@@ -370,9 +386,8 @@ def visit(home, server, restart):
 
 
 if __name__ == "__main__":
-    assert MODE != "background"
-    EVIDENCE.mkdir(exist_ok=True)
-    subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
+    assert not BACKGROUND
+    probe("window")
     with tempfile.TemporaryDirectory(prefix="ai4ld-", dir=TEMP_ROOT) as root, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         home = Path(root) / "home"
         home.mkdir()

@@ -9,11 +9,11 @@ import platform
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from collections import Counter
 from pathlib import Path
-import sys
 
 # Exact libtest invocations per Python scenario, including separate callers.
 BACKGROUND = {
@@ -148,10 +148,10 @@ def sample_process(source, env, case, stream):
             except ProcessLookupError:
                 pass
             # A unique archive path distinguishes this run from other hosts.
-            prefix = str(source.resolve()) + "/"
+            prefixes = (str(source.resolve()) + "/", str(source) + "/")
             for row in output("ps", "-axww", "-o", "pid=,comm=").splitlines():
                 fields = row.strip().split(None, 1)
-                if len(fields) != 2 or not fields[1].startswith(prefix):
+                if len(fields) != 2 or not fields[1].startswith(prefixes):
                     continue
                 try:
                     os.kill(int(fields[0]), signal.SIGKILL)
@@ -181,8 +181,7 @@ os.execv({str(binary)!r}, [{str(binary)!r}, *sys.argv[1:], "--logfile", str(reco
         with log.open("w") as stream:
             code = sample_process(source, sample_env, case, stream)
     finally:
-        for helper in ("caller", "window", "focus"):
-            (dest / helper).unlink(missing_ok=True)
+        caller.unlink(missing_ok=True)
         save(dest / "exit.json", {"python": code, "expected": MODES[mode][case]})
     if code or "PASS " + str(dest) not in log.read_text().splitlines():
         raise ValueError(f"{case} exit {code}, see {log}")
@@ -249,9 +248,10 @@ def review(args, plan, cache, report, root):
     for mode, name in plan:
         key = f"{mode}/{name}"
         old = prior.get(key, {})
-        if old.get("passed") and old.get("digest") == digest(args.reuse / key):
-            print("REUSED", key, "from", args.reuse, flush=True)
-            results[key] = {"reference": str(args.reuse.resolve() / key)}
+        original = Path(old["reference"]) if "reference" in old else args.reuse
+        if old.get("passed") and old.get("digest") == digest(original / key):
+            print("REUSED", key, "from", original, flush=True)
+            results[key] = dict(old, reference=str(original.resolve()))
         else:
             print("Running", key, flush=True)
             dest = report / key
@@ -263,6 +263,8 @@ def review(args, plan, cache, report, root):
                 print("FAILED", key, error, file=sys.stderr)
                 continue
             results[key] = dict(passed=True, digest=digest(dest))
+            if mode == "foreground":
+                results[key]["visual"] = "requires inspection"
             print("PASS", key, "(inspect screenshots)" if mode == "foreground" else "", flush=True)
         save(report / "results.json", results)
     if any(item.get("passed") is False for item in results.values()):

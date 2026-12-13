@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
 import unittest
 
 
@@ -82,7 +83,10 @@ chmod +x "$app/MacOS/ai4ld-desktop"
         first = self.command(*cmd)
         self.assertIn(sha, first)
         evidence = Path(first.split("Evidence: ")[1].splitlines()[0])
-        self.assertIn("REUSED background/get", self.command(*cmd, "--reuse", evidence))
+        second = self.command(*cmd, "--reuse", evidence)
+        self.assertIn("REUSED background/get", second)
+        reused = Path(second.split("Evidence: ")[1].splitlines()[0])
+        self.assertIn("REUSED background/get", self.command(*cmd, "--reuse", reused))
         self.assertEqual(len((self.home / "builds").read_text().splitlines()), 1)
         self.assertTrue((evidence / "background/get/run.log").exists())
         self.assertIn("PASS background/get", self.command(*cmd))
@@ -119,6 +123,15 @@ chmod +x "$app/MacOS/ai4ld-desktop"
         self.command("git", "-c", "user.name=Tester", "-c", "user.email=test@example.org",
                      "commit", "-aqm", "old")
         self.assertIn("predates", self.command("scripts/review-desktop", "--case", "get", code=3))
+
+    def test_standalone_samples_stop_before_launch(self):
+        samples = Path(__file__).resolve().parents[1] / "desktop/tests"
+        # Import in an empty directory without executing any GUI entry point.
+        shutil.copytree(samples, self.home / "samples")
+        for name in ("browser", "intervention"):
+            script = f"import sys; sys.path.insert(0, '../samples'); import {name}"
+            out = self.command(sys.executable, "-c", script, code=1)
+            self.assertIn("scripts/review-desktop", out)
 
     def test_background_is_default(self):
         listing = self.command("scripts/review-desktop", "--list")

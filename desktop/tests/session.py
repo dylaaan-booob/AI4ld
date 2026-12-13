@@ -1,6 +1,6 @@
 """Browser Session management. Run with a desktop-test bundle and a local HTTP fixture."""
-from browser import TEMP_ROOT, MODE, desktop, DESKTOP, EVIDENCE, helpers, alive, paint_signal
-from host import compile_caller, wait_for, visible
+from browser import probe, TEMP_ROOT, BACKGROUND, CALLER, desktop, DESKTOP, EVIDENCE, helpers, alive, paint_signal
+from host import wait_for, visible
 from task import Article, milestone
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
@@ -289,9 +289,8 @@ def visit(home, server, caller):
 
 
 if __name__ == "__main__":
-    assert MODE != "background"
-    EVIDENCE.mkdir(exist_ok=True)
-    subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
+    assert not BACKGROUND
+    probe("window")
     with tempfile.TemporaryDirectory(prefix="session-", dir=TEMP_ROOT) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Sample) as http:
         http.paths, http.cookies, http.storage = [], [], []
@@ -299,7 +298,7 @@ if __name__ == "__main__":
         http.slow, http.closed = threading.Event(), threading.Event()
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
-            visit(Path(home), http, compile_caller("--features", "test-support"))
+            visit(Path(home), http, CALLER)
         finally:
             http.shutdown()
     print("PASS", EVIDENCE)

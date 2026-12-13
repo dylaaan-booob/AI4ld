@@ -17,7 +17,7 @@ npm run bundle -- --debug
 
 ## 隔离桌面验收
 
-在仓库根目录使用 [review-desktop](../../../scripts/review-desktop)。默认从指定 Git 提交（省略时为 HEAD）解包，忽略工作树改动。只运行可信提交。需要 Apple Silicon macOS 图形会话、Xcode、Swift、Node 和环回 HTTP。先按上节准备 npm、Cargo 和 CEF 依赖，已有 CEF 缓存可指定绝对路径 `CEF_PATH`。测试使用离线 npm 和 Cargo 解析，缺失的 CEF 发行包可能另行下载。日常 [工作区离线检查](../cli-review.md#工作区离线检查) 仍禁止所有 IP 外连。
+在仓库根目录使用 [review-desktop](../../../scripts/review-desktop)。默认从指定 Git 提交（省略时为 HEAD）解包，忽略工作树改动。只运行可信提交。直接调用单个 Python 样本会在启动前退出。需要 Apple Silicon macOS 图形会话、Xcode、Swift、Node 和环回 HTTP。先按上节准备 npm、Cargo 和 CEF 依赖，已有 CEF 缓存可指定绝对路径 `CEF_PATH`。测试使用离线 npm 和 Cargo 解析，缺失的 CEF 发行包可能另行下载。日常 [工作区离线检查](../cli-review.md#工作区离线检查) 仍禁止所有 IP 外连。
 
 ```sh
 scripts/review-desktop --list
@@ -87,7 +87,7 @@ scripts/test-offline -p ai4ld-cli --test runtime
 - Rust 调用方用 `BrowserClient::start_get(url, limit)` 发起单次 HTTP(S) GET。原生请求使用文献 Request Context。遇到重定向时返回状态码和 CEF 解析的目标，由调用方决定是否继续。核对目标没有自动访问、503 未重试、缺少 Location 的 302 不误报为重定向。
 - 核对二进制正文、512 KiB 上限、实际超限和正文短于声明长度。上限针对 CEF 交付的字节，给 4 MiB 本地消息中的 JSON 编码和元数据留出空间。超限或中途断开都不交付部分正文。
 - `BrowserGet::wait()` 可以撤回等待后继续调用。慢响应超过 5 秒，仍只收到一次请求。`cancel()` 返回取消是否已受理，最终结局以 OnRequestComplete 为准。用服务端连接关闭和再次取消核实。宿主另存最近 16 项 GET 完成结果，超出保留范围或失去原实例时报告无法确认。
-- 在无可见窗口时冷启动，丢弃发起回执后向原实例查询。再让宿主在另一请求到达后异常退出，核对每项均只到达一次。重启后先用 GET 写入合成 Cookie，核对标签页仍为空。打开文献页，核对双向 Cookie、缓存资源实际请求次数、受信任 UI 与业务 Context 隔离，以及 GET 前后的当前选页。截图为 `native-get.png`。
+- 在无可见窗口时冷启动，丢弃发起回执后向原实例查询。再让宿主在另一请求到达后异常退出，核对每项均只到达一次。另起前台样本，在独立 Profile 中先用 GET 写入合成 Cookie，核对标签页仍为空。打开文献页，核对双向 Cookie、缓存资源实际请求次数、受信任 UI 与业务 Context 隔离，以及 GET 前后的当前选页。截图为 `native-get.png`。
 
 ## 任务导航恢复
 

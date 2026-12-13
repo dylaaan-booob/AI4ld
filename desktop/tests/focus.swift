@@ -12,8 +12,11 @@ while true {
     guard let info =
       CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
       as? [[String: Any]] else { exit(2) }
-    for row in info where row[kCGWindowLayer as String] as? Int == 0 {
-      if let pid = row[kCGWindowOwnerPID as String] as? Int, windows.insert(pid).inserted {
+    for row in info {
+      guard let layer = row[kCGWindowLayer as String] as? Int else { exit(2) }
+      if layer != 0 { continue }
+      guard let pid = row[kCGWindowOwnerPID as String] as? Int else { exit(2) }
+      if windows.insert(pid).inserted {
         print("visible", pid)
       }
     }

@@ -1,6 +1,6 @@
 """Native popup ownership against an isolated desktop-test host and a local origin."""
-from browser import TEMP_ROOT, MODE, desktop, DESKTOP, EVIDENCE, helpers, paint_signal
-from host import compile_caller, wait_for
+from browser import probe, TEMP_ROOT, BACKGROUND, CALLER, desktop, EVIDENCE, helpers, paint_signal
+from host import wait_for
 from task import milestone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -42,7 +42,7 @@ class Article(BaseHTTPRequestHandler):
             title = {"/target": "Study", "/link": "Reference", "/blank": "Methods"}.get(
                 self.path, "Reading")
             self.wfile.write(f"<title>{title}</title><h1>Research notes</h1>".encode())
-            if self.path == "/paper" and MODE != "background":
+            if self.path == "/paper" and not BACKGROUND:
                 self.wfile.write(paint_signal())
 
 
@@ -57,7 +57,7 @@ def visit(home, server, caller):
         page = ui.event(5)
         assert page.startswith("isolated contexts ")
         wait_for(lambda: view().get("selected") == "Reading")
-        if MODE != "background":
+        if not BACKGROUND:
             step("focus")
             assert view()["focused"]
             args = [caller, "--ignored", "--exact", "native_popup", "--nocapture"]
@@ -99,7 +99,7 @@ def visit(home, server, caller):
                 assert server.paths.count(path) == 1
             wait_for(lambda: view()["tabs"] == ["Reading"])
             assert "/orphan" not in server.paths
-        if MODE != "foreground":
+        if BACKGROUND:
             args = [caller, "--ignored", "--exact", "cancel_during_popup_creation", "--nocapture"]
             with subprocess.Popen(args, cwd=home, env=env, text=True, stdout=subprocess.PIPE) as work:
                 try:
@@ -122,16 +122,14 @@ def visit(home, server, caller):
 
 
 if __name__ == "__main__":
-    EVIDENCE.mkdir(exist_ok=True)
-    caller = compile_caller()
-    subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
+    probe("window")
     with tempfile.TemporaryDirectory(prefix="tasks-", dir=TEMP_ROOT) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Article) as http:
         http.paths = []
         http.forms = []
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
-            visit(Path(home), http, caller)
+            visit(Path(home), http, CALLER)
         finally:
             http.shutdown()
     print("PASS", EVIDENCE)

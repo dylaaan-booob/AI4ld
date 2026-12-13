@@ -1,10 +1,9 @@
 """Cross-process cold starts against an isolated desktop-test bundle."""
 
-from browser import TEMP_ROOT, MODE, Desktop, APP, EXE, DESKTOP, EVIDENCE, alive, capture, window_id, wait_for
+from browser import probe, TEMP_ROOT, BACKGROUND, CALLER, Desktop, APP, EXE, DESKTOP, EVIDENCE, alive, capture, window_id, wait_for
 from queue import Queue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from concurrent.futures import ThreadPoolExecutor
-import json
 import os
 from pathlib import Path
 import signal
@@ -12,31 +11,6 @@ import subprocess
 import tempfile
 import threading
 import time
-
-
-def compile_caller(*options):
-    if caller := os.environ.get("AI4LD_REVIEW_CALLER"):
-        return caller
-    lines = subprocess.check_output(
-        [
-            "cargo",
-            "test",
-            "--locked",
-            "--offline",
-            "-p",
-            "ai4ld-core",
-            "--no-run",
-            "--test",
-            "browser",
-            "--message-format=json",
-            *options,
-        ],
-        cwd=DESKTOP.parent,
-        text=True,
-    )
-    return next(
-        row["executable"] for row in map(json.loads, lines.splitlines()) if row.get("executable")
-    )
 
 
 def cold_start(home, env, caller, server):
@@ -63,7 +37,7 @@ def cold_start(home, env, caller, server):
         hosts.remove(pid)
 
     def concurrent_start():
-        with subprocess.Popen([EVIDENCE / "focus"], stdout=subprocess.PIPE, text=True) as monitor:
+        with subprocess.Popen([probe("focus")], stdout=subprocess.PIPE, text=True) as monitor:
             try:
                 first = monitor.stdout.readline().strip()
                 assert first.startswith("front "), first
@@ -85,14 +59,13 @@ def cold_start(home, env, caller, server):
         return pid, instance
 
     try:
-        pid, instance = connect() if MODE == "foreground" else concurrent_start()
+        pid, instance = concurrent_start() if BACKGROUND else connect()
         assert not visible(pid)
-        if MODE != "background":
+        if not BACKGROUND:
             subprocess.run([EXE], env=env, cwd=home, check=True, timeout=10)
             wait_for(lambda: visible(pid))
             assert connect() == (pid, instance)
             capture(pid, "background-reopened")
-        if MODE == "foreground":
             crash(pid)
             return
         with subprocess.Popen(
@@ -263,12 +236,7 @@ def retained(home, env):
 
 
 if __name__ == "__main__":
-    EVIDENCE.mkdir(exist_ok=True)
-    caller = compile_caller()
-    for name in ("window", "focus"):
-        subprocess.run(
-            ["swiftc", DESKTOP / f"tests/{name}.swift", "-o", EVIDENCE / name], check=True
-        )
+    probe("window")
     with tempfile.TemporaryDirectory(prefix="ai4ld-", dir=TEMP_ROOT) as root:
         home = Path(root) / "home"
         home.mkdir()
@@ -278,10 +246,10 @@ if __name__ == "__main__":
                 server.arrivals = []
                 threading.Thread(target=server.serve_forever, daemon=True).start()
                 try:
-                    cold_start(home, env, caller, server)
+                    cold_start(home, env, CALLER, server)
                 finally:
                     server.shutdown()
-            if MODE != "background":
+            if not BACKGROUND:
                 retained(home, env)
         finally:
             home.rename(Path(root) / "finished")

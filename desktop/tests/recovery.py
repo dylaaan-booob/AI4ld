@@ -1,6 +1,6 @@
 """Main-frame network recovery in an isolated desktop-test bundle."""
-from browser import TEMP_ROOT, MODE, DESKTOP, LAUNCH, EVIDENCE, Desktop, paint_signal
-from host import compile_caller, wait_for, visible
+from browser import probe, TEMP_ROOT, BACKGROUND, CALLER, desktop, EVIDENCE, paint_signal
+from host import wait_for, visible
 from task import milestone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -66,7 +66,7 @@ class Origin(BaseHTTPRequestHandler):
         self.wfile.write(b"""<title>Field observations</title>
             <style>body{margin:8%;font:18px system-ui;color:#20453f}</style>
             <h1>Field observations</h1><hr><p>Tidal cycles in coastal wetlands</p>""")
-        if self.path == "/recover" and MODE != "background":
+        if self.path == "/recover" and not BACKGROUND:
             self.wfile.write(paint_signal())
 
 
@@ -74,78 +74,67 @@ def visit(home, server, caller):
     env = dict(AI4LD_TEST_NAVIGATION="1", PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
-    with subprocess.Popen(LAUNCH, cwd=home, env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, text=True) as app:
-        print("host", app.pid, flush=True)
-        try:
-            ui = Desktop(app)
-            args = [caller, "--ignored", "--exact", "navigation_recovery", "--nocapture"]
-            with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE) as work:
-                try:
-                    milestone(work, "recovered")
-                    assert 2 <= server.counts["/recover"] <= 4, server.counts
-                    if MODE != "background":
-                        ui.step("first")
-                        wait_for(lambda: ui.view()["address"] == env["AI4LD_TEST_URL"] + "/recover")
-                        wait_for(lambda: server.counts["/painted/recover"] == 1)
-                        ui.screenshot("recovery")
-                        if MODE == "foreground":
-                            ui.step("hide")
-                            wait_for(lambda: not visible(app.pid))
-                    print("", file=work.stdin, flush=True)
-                    for expected in ("replace-failed", "replace"):
-                        page, path = milestone(work, "swap")
-                        assert path == expected
-                        if path == "replace":
-                            server.replace.set()
-                        ui.step(f"swap {page}")
-                    print(work.communicate(timeout=10)[0])
-                    assert work.returncode == 0
-                    assert 2 <= server.counts["/exhausted"] <= 6, server.counts
-                    assert server.counts["/entry"] == server.counts["/choose"] == 1
-                    for path in ("/recover", "/exhausted", "/next"):
-                        times = server.times[path]
-                        assert sum(b-a >= .4 for a, b in zip(times, times[1:])) == 1, times
-                    assert server.counts["/redirect"] == server.counts["/form"] == 1
-                    assert server.counts["/callback-once"] == server.counts["/submit-once"] == 1
-                    for path in ("/token", "/callback", "/unknown", "/submit"):
-                        assert 1 <= server.counts[path] <= 3, server.counts
-                        assert max(server.times[path]) - min(server.times[path]) < .4
-                    assert server.counts["/expired"] == 0
-                    assert 1 <= server.counts["/deadline"] <= 3
-                    assert server.counts["/slow"] == 1 and server.stopped.wait(2)
-                finally:
-                    if work.poll() is None:
-                        work.kill()
-            ui.step("exit")
-            assert app.wait(timeout=10) == 0
-            ui.reader.join(timeout=5)
-            assert not ui.reader.is_alive()
-            events = [ui.event() for _ in range(ui.events.qsize())]
-            requests = [line.split() for line in events if line.startswith("document ")]
-            docs = Counter(path for _, _, path, _ in requests)
-            def loaders(path):
-                return [loader for _, _, p, loader in requests if p == path]
-            assert loaders("/redirect") == loaders("/token")
-            for path in ("/callback-once", "/submit-once", "/token", "/redirect", "/callback", "/unknown", "/submit", "/deadline", "/slow"):
-                assert docs[path] == 1, docs
-            for path in ("/recover", "/exhausted", "/next"):
-                assert docs[path] == 2, docs
-            assert docs["/replace-failed"] == docs["/replace"] == 2, docs
-            assert docs["/cancel"] == 1, docs
-            assert "closed " + page in events
-            assert "late error after replacement " + loaders("/replace")[0] in events
-            assert "late error after close " + loaders("/cancel")[0] in events
-        finally:
-            if app.poll() is None:
-                app.kill()
+    with desktop(home, env) as ui:
+        app = ui.app
+        args = [caller, "--ignored", "--exact", "navigation_recovery", "--nocapture"]
+        with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as work:
+            try:
+                milestone(work, "recovered")
+                assert 2 <= server.counts["/recover"] <= 4, server.counts
+                if not BACKGROUND:
+                    ui.step("first")
+                    wait_for(lambda: ui.view()["address"] == env["AI4LD_TEST_URL"] + "/recover")
+                    wait_for(lambda: server.counts["/painted/recover"] == 1)
+                    ui.screenshot("recovery")
+                    ui.step("hide")
+                    wait_for(lambda: not visible(app.pid))
+                print("", file=work.stdin, flush=True)
+                for expected in ("replace-failed", "replace"):
+                    page, path = milestone(work, "swap")
+                    assert path == expected
+                    if path == "replace":
+                        server.replace.set()
+                    ui.step(f"swap {page}")
+                print(work.communicate(timeout=10)[0])
+                assert work.returncode == 0
+                assert 2 <= server.counts["/exhausted"] <= 6, server.counts
+                assert server.counts["/entry"] == server.counts["/choose"] == 1
+                for path in ("/recover", "/exhausted", "/next"):
+                    times = server.times[path]
+                    assert sum(b-a >= .4 for a, b in zip(times, times[1:])) == 1, times
+                assert server.counts["/redirect"] == server.counts["/form"] == 1
+                assert server.counts["/callback-once"] == server.counts["/submit-once"] == 1
+                for path in ("/token", "/callback", "/unknown", "/submit"):
+                    assert 1 <= server.counts[path] <= 3, server.counts
+                    assert max(server.times[path]) - min(server.times[path]) < .4
+                assert server.counts["/expired"] == 0
+                assert 1 <= server.counts["/deadline"] <= 3
+                assert server.counts["/slow"] == 1 and server.stopped.wait(2)
+            finally:
+                if work.poll() is None:
+                    work.kill()
+        ui.step("exit")
+        assert app.wait(timeout=10) == 0
+        events = ui.remaining_events()
+        requests = [line.split() for line in events if line.startswith("document ")]
+        docs = Counter(path for _, _, path, _ in requests)
+        def loaders(path):
+            return [loader for _, _, p, loader in requests if p == path]
+        assert loaders("/redirect") == loaders("/token")
+        for path in ("/callback-once", "/submit-once", "/token", "/redirect", "/callback", "/unknown", "/submit", "/deadline", "/slow"):
+            assert docs[path] == 1, docs
+        for path in ("/recover", "/exhausted", "/next"):
+            assert docs[path] == 2, docs
+        assert docs["/replace-failed"] == docs["/replace"] == 2, docs
+        assert docs["/cancel"] == 1, docs
+        assert "closed " + page in events
+        assert "late error after replacement " + loaders("/replace")[0] in events
+        assert "late error after close " + loaders("/cancel")[0] in events
 
 
 if __name__ == "__main__":
-    EVIDENCE.mkdir(exist_ok=True)
-    caller = compile_caller()
-    subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
+    probe("window")
     with tempfile.TemporaryDirectory(prefix="recovery-", dir=TEMP_ROOT) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Origin) as http:
         http.stopped = threading.Event()
@@ -155,7 +144,7 @@ if __name__ == "__main__":
         http.counts = Counter()
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
-            visit(Path(home), http, caller)
+            visit(Path(home), http, CALLER)
         finally:
             http.shutdown()
             print(http.times)

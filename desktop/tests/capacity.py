@@ -1,6 +1,6 @@
 """Measure the isolated desktop host and its CEF children with synthetic pages."""
-from browser import TEMP_ROOT, MODE, Desktop, DESKTOP, EXE, EVIDENCE
-from host import compile_caller, wait_for
+from browser import probe, TEMP_ROOT, BACKGROUND, CALLER, Desktop, EXE, EVIDENCE
+from host import wait_for
 from service import Controls
 from intervention import Article as Intervention
 from task import milestone
@@ -115,17 +115,15 @@ def visit(home, server, caller):
 
 
 if __name__ == "__main__":
-    assert MODE != "background"
-    EVIDENCE.mkdir(exist_ok=True)
-    caller = compile_caller()
-    subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
+    assert not BACKGROUND
+    probe("window")
     with tempfile.TemporaryDirectory(prefix="capacity-", dir=TEMP_ROOT) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Sample) as http:
         http.paths = []
         http.pending, http.release = threading.Event(), threading.Event()
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
-            visit(Path(home), http, caller)
+            visit(Path(home), http, CALLER)
         finally:
             http.shutdown()
     print("PASS", EVIDENCE)
