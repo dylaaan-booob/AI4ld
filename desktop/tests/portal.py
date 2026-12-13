@@ -151,14 +151,23 @@ class Site(BaseHTTPRequestHandler):
                 records.append(dict(record, id="2"))
             if mode == "missing":
                 records = records[:1]
+            if mode == "mismatch":
+                records = [dict(record, wayfless=DETAIL.replace("17", "88"))]
             if mode == "unsafe":
                 records = [dict(record, wayfless="https://example.invalid"+DETAIL)]
             body = json.dumps([{"filters":[]}, "2", {"res":[json.dumps(r) for r in records] if query else []}])
+            if query and mode == "absent":
+                body = json.dumps([{"filters":[]}, "2"])
             if query and mode == "damaged":
                 body = json.dumps([{"res":[json.dumps(record), record]}])
             if query and mode in ("late", "html"):
                 body = "<html>登录超时</html>"
-        elif self.path == DETAIL:
+        elif self.path == DETAIL or self.path == DETAIL.replace("17", "88"):
+            if mode == "redirect-detail" and self.path == DETAIL:
+                self.send_response(302)
+                self.send_header("Location", DETAIL.replace("17", "88"))
+                self.end_headers()
+                return
             if mode == "detail":
                 self.send_response(302)
                 self.send_header("Location", LOGIN)
@@ -258,7 +267,8 @@ def visit(home, server):
         assert completed["latest"]["id"] == pending["id"]
         assert server.paths.count("/Shibboleth.sso/Login") == server.paths.count("/click/17") == 1
         wait_for(lambda: "目标已打开" in ui.view()["access"] and not ui.view()["requests"])
-        for mode, code in [("xhr", "carsi_session_expired"), ("late", "carsi_session_expired"),
+        for mode, code in [("mismatch", "invalid_detail"), ("absent", "resource_response_damaged"),
+                           ("redirect-detail", "invalid_detail"), ("xhr", "carsi_session_expired"), ("late", "carsi_session_expired"),
                            ("filter", "carsi_session_expired"), ("detail", "carsi_session_expired"),
                            ("near", "resource_response_damaged"), ("foreign", "resource_response_damaged"),
                            ("html", "resource_response_damaged"), ("multiple","ambiguous_resource"), ("missing","resource_not_found"),
@@ -269,7 +279,9 @@ def visit(home, server):
             server.mode = mode
             status = access("prepare", sid)
             assert code in status["latest"].get("error", ""), (mode, status)
-            assert (DETAIL in server.paths) == (mode == "detail") and "/click/17" not in server.paths
+            assert (DETAIL in server.paths) == (mode in ("detail", "redirect-detail")) and "/click/17" not in server.paths
+            if mode == "mismatch":
+                assert DETAIL.replace("17", "88") not in server.paths
             assert all(not p.startswith("/Shibboleth.sso/") for p in server.paths)
             assert server.paths.count(PORTAL) == 1
         server.mode = "same"
