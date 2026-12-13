@@ -53,22 +53,20 @@ printf '%s\n' "$PPID" "$PWD" "{name}" "$config" "$TRIAL" "$1"
 "#
             ),
         );
-        s.command(env!("CARGO_BIN_EXE_ai4ld"), ".")
-            .env("PATH", format!("other:{name}:/usr/bin:/bin"))
-            .env("TRIAL", format!("env-{name}"))
-            .args([
-                "-C",
-                dir,
-                "run",
-                "start",
-                "--",
-                "tool",
-                &format!("arg-{name}"),
-            ])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap()
+        run::process::Process::spawn(
+            s.command(env!("CARGO_BIN_EXE_ai4ld"), ".")
+                .env("PATH", format!("other:{name}:/usr/bin:/bin"))
+                .env("TRIAL", format!("env-{name}"))
+                .args([
+                    "-C",
+                    dir,
+                    "run",
+                    "start",
+                    "--",
+                    "tool",
+                    &format!("arg-{name}"),
+                ]),
+        )
     });
     let mut service = None;
     for ((dir, name), job) in cases.into_iter().zip(jobs) {

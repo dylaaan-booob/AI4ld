@@ -172,35 +172,16 @@ fn blocked_delivery_keeps_the_original_responsibility_and_explicit_complete_retr
 
 #[test]
 fn lost_receipt_uses_the_committed_owner_instead_of_replaying_the_submission() {
-    use std::io::{Read, Write};
-    use std::os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    };
     let s = RunSandbox::new();
     let paper = seed(&s);
     fs::write(s.path(APP).join("private"), "no access").unwrap();
     let mut runtime = service(&s);
-    let socket = s.path(".ai4ld/exec.sock");
-    let real = s.path(".ai4ld/real.sock");
-    fs::rename(&socket, &real).unwrap();
-    let listener = UnixListener::bind(&socket).unwrap();
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-    let client = child(&s, &["library", "complete", &paper]);
-    let (mut incoming, _) = listener.accept().unwrap();
-    fs::rename(&real, &socket).unwrap();
-    let mut upstream = UnixStream::connect(&socket).unwrap();
-    let mut version = [0];
-    upstream.read_exact(&mut version).unwrap();
-    let pending = s.json(".", &["completion", "history", &paper]);
-    assert_eq!(pending[0]["delivery"], "recorded");
-    incoming.write_all(&version).unwrap();
-    let mut forward = upstream.try_clone().unwrap();
-    let mut from_client = incoming.try_clone().unwrap();
-    let relay = std::thread::spawn(move || std::io::copy(&mut from_client, &mut forward));
-    upstream.read_exact(&mut [0]).unwrap();
-    incoming.shutdown(std::net::Shutdown::Both).unwrap();
-    relay.join().unwrap().unwrap();
+    let mut pending = serde_json::Value::Null;
+    let (client, incoming) = network::intercept(&s, &["library", "complete", &paper], || {
+        pending = s.json(".", &["completion", "history", &paper]);
+        assert_eq!(pending[0]["delivery"], "recorded");
+    });
+    drop(incoming);
     let output = client.wait_with_output().unwrap();
     assert!(runtime.wait().unwrap().success());
     assert!(output.status.success(), "{output:?}");

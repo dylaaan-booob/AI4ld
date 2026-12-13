@@ -1,8 +1,10 @@
 mod common;
+#[path = "common/permissions.rs"]
+mod permissions;
 #[path = "common/run.rs"]
 mod run;
 
-use run::RunSandbox;
+use run::{RunSandbox, process::Process};
 use std::fs;
 
 const ROOT: &str = "Research/study/main";
@@ -46,17 +48,7 @@ fn waiting_reports_program_outcomes_only_after_settlement() {
 
 const ID: &str = "8a40bbb7-b023-4311-b8af-bd02b0f5e65e";
 
-fn client(s: &RunSandbox, directory: &str, args: &[&str]) -> std::process::Child {
-    use std::process::Stdio;
-    s.command(env!("CARGO_BIN_EXE_ai4ld"), directory)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
-}
-
-fn interrupt(s: &RunSandbox, mut child: std::process::Child) {
+fn interrupt(s: &RunSandbox, mut child: Process) {
     assert!(
         s.command("/bin/kill", ".")
             .args(["-INT", &child.id().to_string()])
@@ -73,7 +65,7 @@ fn interrupt(s: &RunSandbox, mut child: std::process::Child) {
     assert_eq!(err["code"], "run_interrupted");
 }
 
-fn hold_preparation(s: &RunSandbox) -> std::process::Child {
+fn hold_preparation(s: &RunSandbox) -> Process {
     fs::write(
         s.path(ROOT).join(".gitattributes"),
         "WORKSPACE.md filter=hold\n",
@@ -96,7 +88,7 @@ fn hold_preparation(s: &RunSandbox) -> std::process::Child {
         ],
     );
     fs::write(s.path(ROOT).join("WORKSPACE.md"), "changed").unwrap();
-    let start = client(
+    let start = Process::cli(
         s,
         ROOT,
         &[
@@ -118,7 +110,7 @@ fn hold_preparation(s: &RunSandbox) -> std::process::Child {
 fn interrupt_during_preparation_preserves_the_attempt_without_launching() {
     let s = RunSandbox::new();
     let start = hold_preparation(&s);
-    let duplicate = client(
+    let duplicate = Process::cli(
         &s,
         ROOT,
         &["run", "start", "--wait", "--run-id", ID, "--", "./other"],
@@ -142,7 +134,7 @@ fn interrupt_during_preparation_preserves_the_attempt_without_launching() {
 fn an_interrupted_duplicate_cannot_cancel_the_original_preparation() {
     let s = RunSandbox::new();
     let owner = hold_preparation(&s);
-    let duplicate = client(
+    let duplicate = Process::cli(
         &s,
         ROOT,
         &["run", "start", "--wait", "--run-id", ID, "--", "./other"],
@@ -171,7 +163,7 @@ fn interrupting_waiters_leaves_the_program_and_other_waiters_undisturbed() {
         done
         exit 1
     "#;
-    let submitting = client(
+    let submitting = Process::cli(
         &s,
         ROOT,
         &[
@@ -188,8 +180,8 @@ fn interrupting_waiters_leaves_the_program_and_other_waiters_undisturbed() {
     );
     run::until(|| s.path("pids").exists());
     let args = ["run", "wait", ID];
-    let mut observer = client(&s, ".", &args);
-    let waiting = client(&s, ".", &args);
+    let mut observer = Process::cli(&s, ".", &args);
+    let waiting = Process::cli(&s, ".", &args);
     std::thread::sleep(std::time::Duration::from_millis(150));
     interrupt(&s, submitting);
     interrupt(&s, waiting);
@@ -282,7 +274,7 @@ fn stop_racing_normal_completion_does_not_invent_a_signal_exit() {
         ],
     );
     run::until(|| s.path("pids").exists());
-    let stop = client(&s, ".", &["run", "stop", ID]);
+    let stop = Process::cli(&s, ".", &["run", "stop", ID]);
     fs::write(s.path("release"), "").unwrap();
     let output = stop.wait_with_output().unwrap();
     assert!(
@@ -300,14 +292,7 @@ fn stop_racing_normal_completion_does_not_invent_a_signal_exit() {
     );
 }
 
-fn service(s: &RunSandbox) -> std::process::Child {
-    use std::io::Read;
-    let mut child = client(s, ".", &["--execution-runtime"]);
-    child.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
-    child
-}
-
-fn crash(mut child: std::process::Child) {
+fn crash(mut child: Process) {
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
 }
@@ -315,7 +300,7 @@ fn crash(mut child: std::process::Child) {
 #[test]
 fn runtime_loss_during_execution_ends_wait_without_claiming_exit_or_signalling_by_pid() {
     let s = RunSandbox::new();
-    let runtime = service(&s);
+    let runtime = Process::service(&s);
     let script = r#"
         echo "$$" >> "$HOME/pids"
         echo once >> "$HOME/count"
@@ -339,7 +324,7 @@ fn runtime_loss_during_execution_ends_wait_without_claiming_exit_or_signalling_b
         ],
     );
     run::until(|| s.path("count").exists());
-    let mut waiter = client(&s, ".", &["run", "wait", ID]);
+    let mut waiter = Process::cli(&s, ".", &["run", "wait", ID]);
     std::thread::sleep(std::time::Duration::from_millis(100));
     assert!(waiter.try_wait().unwrap().is_none());
     crash(runtime);
@@ -403,7 +388,7 @@ fn runtime_loss_during_execution_ends_wait_without_claiming_exit_or_signalling_b
 #[test]
 fn runtime_loss_before_spawn_confirms_no_program_was_started() {
     let s = RunSandbox::new();
-    let runtime = service(&s);
+    let runtime = Process::service(&s);
     let start = hold_preparation(&s);
     crash(runtime);
     fs::write(s.path("release"), "").unwrap();
@@ -424,7 +409,7 @@ fn runtime_loss_before_spawn_confirms_no_program_was_started() {
 #[test]
 fn interrupted_settlement_retains_exit_and_completed_evidence() {
     let s = RunSandbox::new();
-    let runtime = service(&s);
+    let runtime = Process::service(&s);
     fs::write(s.path(ROOT).join("input"), "original").unwrap();
     fs::File::create(s.path(ROOT).join("large"))
         .unwrap()
@@ -482,7 +467,7 @@ fn lost_stop_receipt_preserves_acceptance_without_inventing_an_exit() {
         os::unix::net::UnixStream,
     };
     let s = RunSandbox::new();
-    let runtime = service(&s);
+    let runtime = Process::service(&s);
     let script = r#"
         trap 'echo stop >> "$HOME/stops"' TERM
         echo $$ > "$HOME/pids"
@@ -508,6 +493,9 @@ fn lost_stop_receipt_preserves_acceptance_without_inventing_an_exit() {
     // A CLI cannot deterministically disconnect after sending the last byte.
     let mut socket = UnixStream::connect(s.path(".ai4ld/exec.sock")).unwrap();
     let mut version = [0];
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
     socket.read_exact(&mut version).unwrap();
     socket.write_all(&version).unwrap();
     let frame = serde_json::to_vec(&serde_json::json!({"Stop": [ID, false]})).unwrap();
@@ -553,23 +541,20 @@ export PATH="$HOME:$PATH"
 "#,
     )
     .unwrap();
-    let start = s
-        .command(env!("CARGO_BIN_EXE_ai4ld"), ROOT)
-        .env("SHELL", "/bin/zsh")
-        .env("PATH", "/usr/bin:/bin")
-        .args([
-            "run",
-            "start",
-            "--run-id",
-            ID,
-            "--",
-            "local-touch",
-            "launched",
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    let start = Process::spawn(
+        s.command(env!("CARGO_BIN_EXE_ai4ld"), ROOT)
+            .env("SHELL", "/bin/zsh")
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "run",
+                "start",
+                "--run-id",
+                ID,
+                "--",
+                "local-touch",
+                "launched",
+            ]),
+    );
     run::until(|| s.path("pids").exists());
     interrupt(&s, start);
     fs::write(s.path("release"), "").unwrap();
@@ -581,7 +566,6 @@ export PATH="$HOME:$PATH"
 
 #[test]
 fn waiters_keep_confirmed_exit_when_the_run_store_becomes_read_only() {
-    use std::os::unix::fs::PermissionsExt;
     let s = RunSandbox::new();
     let store = s.path("Library/Application Support/AI4ld/runs");
     let script = r#"
@@ -592,7 +576,7 @@ fn waiters_keep_confirmed_exit_when_the_run_store_becomes_read_only() {
         done
         exit 1
     "#;
-    let submit = client(
+    let submit = Process::cli(
         &s,
         ROOT,
         &[
@@ -612,11 +596,11 @@ fn waiters_keep_confirmed_exit_when_the_run_store_becomes_read_only() {
     run::until(|| {
         s.path("pids").exists() && s.json(".", &["run", "status", ID])["state"] == "running"
     });
-    let observer = client(&s, ".", &["run", "wait", ID]);
-    fs::set_permissions(&store, fs::Permissions::from_mode(0o500)).unwrap();
-    fs::write(s.path("go"), "").unwrap();
-    let outputs = [submit, observer].map(|child| child.wait_with_output().unwrap());
-    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let observer = Process::cli(&s, ".", &["run", "wait", ID]);
+    let outputs = permissions::with_mode(&store, 0o500, || {
+        fs::write(s.path("go"), "").unwrap();
+        [submit, observer].map(|child| child.wait_with_output().unwrap())
+    });
     for out in outputs {
         assert!(out.status.success(), "{out:?}");
         let status: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -636,24 +620,30 @@ fn waiters_keep_confirmed_exit_when_the_run_store_becomes_read_only() {
 
 #[test]
 fn losing_the_service_and_store_after_start_reports_the_accepted_run_id() {
-    use std::os::unix::fs::PermissionsExt;
     let s = RunSandbox::new();
-    let runtime = service(&s);
+    let runtime = Process::service(&s);
     let store = s.path("Library/Application Support/AI4ld/runs");
-    let script = r#"echo $$ > "$HOME/pids"; exec /bin/sleep 1"#;
-    let submit = client(
+    let script = r#"echo $$ > "$HOME/pids"
+        for i in {1..200}; do
+            if [ -e "$HOME/release" ]; then touch "$HOME/done"; exit 0; fi
+            /bin/sleep 0.05
+        done
+        exit 1"#;
+    let submit = Process::cli(
         &s,
         ROOT,
-        &["run", "start", "--wait", "--", "/bin/sh", "-c", script],
+        &["run", "start", "--wait", "--", "/bin/bash", "-c", script],
     );
     run::until(|| {
         s.path("pids").exists() && s.json(".", &["run", "list"])[0]["state"] == "running"
     });
     let id = s.json(".", &["run", "list"])[0]["run_id"].clone();
-    fs::set_permissions(&store, fs::Permissions::from_mode(0o000)).unwrap();
-    crash(runtime);
-    let out = submit.wait_with_output().unwrap();
-    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = permissions::with_mode(&store, 0, || {
+        crash(runtime);
+        submit.wait_with_output().unwrap()
+    });
+    fs::write(s.path("release"), "").unwrap();
+    run::until(|| s.path("done").exists());
     s.json(ROOT, &["run", "start", "--wait", "--", "/usr/bin/true"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(out.stdout.is_empty());

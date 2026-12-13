@@ -1,6 +1,8 @@
 mod common;
 #[path = "common/run.rs"]
 mod run;
+#[path = "common/run_file.rs"]
+mod run_file;
 
 use run::RunSandbox;
 use std::fs;
@@ -127,10 +129,14 @@ fn result_distinguishes_empty_missing_and_unreadable_logs_without_losing_exit_fa
         result["logs"]["stdout"],
         serde_json::json!({"state": "readable", "size": 0})
     );
-    let stdout = std::path::Path::new(result["stdout"].as_str().unwrap());
-    let stderr = std::path::Path::new(result["stderr"].as_str().unwrap());
+    let logs = format!(
+        "Library/Application Support/AI4ld/runs/{}",
+        uuid::Uuid::parse_str(id).unwrap()
+    );
+    let [stdout, stderr] = ["stdout", "stderr"]
+        .map(|name| run_file::sample(&s, format!("{logs}/{name}"), &result[name]));
     fs::remove_file(stdout).unwrap();
-    permissions::with_mode(stderr, 0, || {
+    permissions::with_mode(&stderr, 0, || {
         let current = s.json(".", &["run", "result", id]);
         assert_eq!(current["logs"]["stdout"]["state"], "missing");
         assert_eq!(current["logs"]["stderr"]["state"], "unreadable");

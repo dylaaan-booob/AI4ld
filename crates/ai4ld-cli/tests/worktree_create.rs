@@ -39,7 +39,7 @@ fn from_external_subdirectory_inherits_only_its_committed_contents() {
     );
     assert_eq!(fs::read(target.join("WORKSPACE.md")).unwrap(), b"published");
     assert!(!target.join("extra").exists());
-    assert_eq!(s.git("second", &["show", ":WORKSPACE.md"]), "staged");
+    assert_eq!(s.git_bytes("second", &["show", ":WORKSPACE.md"]), b"staged");
     assert_eq!(fs::read(note).unwrap(), b"draft");
     assert_eq!(s.git("second", &["rev-parse", "HEAD"]), head);
 
@@ -286,8 +286,8 @@ fn only_missing_target_note_is_committed_in_both_modes() {
             s.git(&path, &["diff", "--name-only", "HEAD^", "HEAD"]),
             "WORKSPACE.md"
         );
-        assert_eq!(s.git(&path, &["show", "HEAD:WORKSPACE.md"]), "");
-        assert_eq!(s.git(&path, &["show", ":other"]), "keep");
+        assert_eq!(s.git_bytes(&path, &["show", "HEAD:WORKSPACE.md"]), b"");
+        assert_eq!(s.git_bytes(&path, &["show", ":other"]), b"keep\n");
         assert_eq!(s.git(&path, &["status", "--porcelain"]), "A  other");
         assert_eq!(s.git(MAIN, &["rev-parse", "trunk"]), start);
     }
@@ -421,6 +421,7 @@ fn from_prefers_the_named_local_branch_over_a_tag_in_both_modes() {
     s.git(MAIN, &["commit", "--allow-empty", "-m", "branch tip"]);
     let head = s.git(MAIN, &["rev-parse", "HEAD"]);
     s.git(MAIN, &["branch", "feature"]);
+    s.git(MAIN, &["commit", "--allow-empty", "-m", "different HEAD"]);
     for args in [
         &["worktree", "create", "copy", "--from", "feature"][..],
         &[

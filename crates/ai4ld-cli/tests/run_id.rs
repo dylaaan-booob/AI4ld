@@ -253,13 +253,11 @@ fn losing_the_client_during_preparation_does_not_cancel_or_repeat_the_run() {
         "-c",
         r#"echo "$$ $PPID" > "$HOME/pids"; echo "$TRIAL" >> "$HOME/count""#,
     ];
-    let mut client = s
-        .command(env!("CARGO_BIN_EXE_ai4ld"), ROOT)
-        .env("TRIAL", "original")
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut client = run::process::Process::spawn(
+        s.command(env!("CARGO_BIN_EXE_ai4ld"), ROOT)
+            .env("TRIAL", "original")
+            .args(args),
+    );
     run::until(|| s.path("observations").exists());
     client.kill().unwrap();
     let out = client.wait_with_output().unwrap();

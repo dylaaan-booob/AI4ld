@@ -1,7 +1,8 @@
+pub mod process;
 use crate::common::Sandbox;
 use serde_json::Value;
 use std::{
-    fs,
+    fs, io,
     ops::Deref,
     thread,
     time::{Duration, Instant},
@@ -37,25 +38,72 @@ impl RunSandbox {
     }
 
     pub fn wait_for_exit(&self) {
-        until(|| !self.path(".ai4ld/exec.sock").exists());
-        if let Ok(pids) = fs::read_to_string(self.path("pids")) {
-            for pid in pids.split_whitespace() {
-                until(|| {
-                    !self
-                        .command("/bin/kill", ".")
-                        .args(["-0", pid])
-                        .output()
-                        .unwrap()
-                        .status
-                        .success()
-                });
+        self.cleanup().unwrap();
+    }
+
+    fn cleanup(&self) -> io::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let pause = |target: &str| {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("waiting for {target}"),
+                ));
+            }
+            thread::sleep(Duration::from_millis(25));
+            Ok(())
+        };
+        if thread::panicking() {
+            // A failed handshake can leave a test listener or stale socket.
+            // Wait for the service owner, not for that path to disappear.
+            let owner = self
+                .home()
+                .join("Library/Application Support/AI4ld/execution.lock");
+            if owner.try_exists()? {
+                let lock = fs::File::open(owner)?;
+                loop {
+                    match lock.try_lock_shared() {
+                        Ok(()) => break,
+                        Err(fs::TryLockError::WouldBlock) => pause("execution service")?,
+                        Err(fs::TryLockError::Error(e)) => return Err(e),
+                    }
+                }
+            }
+        } else {
+            while self.home().join(".ai4ld/exec.sock").try_exists()? {
+                pause("socket cleanup")?;
             }
         }
+        let path = self.home().join("pids");
+        if path.try_exists()? {
+            for pid in fs::read_to_string(path)?.split_whitespace() {
+                let id = pid.parse::<u32>().map_err(io::Error::other)?;
+                if id <= 1 {
+                    return Err(io::Error::other("invalid sample PID"));
+                }
+                while std::process::Command::new("/bin/kill")
+                    .env_clear()
+                    .args(["-0", pid])
+                    .output()?
+                    .status
+                    .success()
+                {
+                    pause(pid)?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
 impl Drop for RunSandbox {
     fn drop(&mut self) {
-        self.wait_for_exit();
+        if thread::panicking() {
+            if let Err(error) = self.cleanup() {
+                eprintln!("sample cleanup: {error}");
+            }
+        } else {
+            self.wait_for_exit();
+        }
     }
 }

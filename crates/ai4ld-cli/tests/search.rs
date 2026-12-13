@@ -397,11 +397,6 @@ fn interrupting_synchronous_search_withdraws_only_its_own_request() {
 
 #[test]
 fn lost_background_receipt_is_recovered_from_the_record_even_if_execution_failed() {
-    use std::io::{Read, Write};
-    use std::os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    };
     let s = RunSandbox::new();
     let session = s.json(".", &["search", "session", "create"]);
     let id = session["session_id"].as_str().unwrap();
@@ -411,14 +406,8 @@ fn lost_background_receipt_is_recovered_from_the_record_even_if_execution_failed
     )
     .unwrap();
     let mut runtime = service(&s);
-    // Forward the real handshake and submission, then drop the reply before
-    // it reaches the CLI. Keep the service socket ready for normal cleanup.
-    let socket = s.path(".ai4ld/exec.sock");
-    let real = s.path(".ai4ld/real.sock");
-    fs::rename(&socket, &real).unwrap();
-    let listener = UnixListener::bind(&socket).unwrap();
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-    let client = child(
+    let mut pending = serde_json::Value::Null;
+    let (client, incoming) = network::intercept(
         &s,
         &[
             "search",
@@ -430,23 +419,14 @@ fn lost_background_receipt_is_recovered_from_the_record_even_if_execution_failed
             "10.1234/a",
             "--background",
         ],
+        || {
+            pending = s.json(".", &["search", "history", id]);
+            assert_eq!(pending[0]["delivery"], "recorded");
+            assert_eq!(pending[0]["state"], "recorded");
+        },
     );
-    let (mut incoming, _) = listener.accept().unwrap();
-    fs::rename(&real, &socket).unwrap();
-    let mut upstream = UnixStream::connect(&socket).unwrap();
-    let mut version = [0];
-    upstream.read_exact(&mut version).unwrap();
-    let pending = s.json(".", &["search", "history", id]);
-    assert_eq!(pending[0]["delivery"], "recorded");
-    assert_eq!(pending[0]["state"], "recorded");
-    incoming.write_all(&version).unwrap();
-    let mut forward = upstream.try_clone().unwrap();
-    let mut from_client = incoming.try_clone().unwrap();
-    let relay = std::thread::spawn(move || std::io::copy(&mut from_client, &mut forward));
-    upstream.read_exact(&mut [0]).unwrap();
     run::until(|| s.json(".", &["search", "history", id])[0]["state"] == "failed");
-    incoming.shutdown(std::net::Shutdown::Both).unwrap();
-    relay.join().unwrap().unwrap();
+    drop(incoming);
     let output = client.wait_with_output().unwrap();
     assert!(runtime.wait().unwrap().success());
     assert!(output.status.success(), "{output:?}");
