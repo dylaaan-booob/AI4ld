@@ -389,10 +389,42 @@ wrap_focus_handler! {
     }
 }
 
+wrap_request_handler! {
+    struct InstitutionNavigation {app: AppHandle}
+    impl RequestHandler {
+        fn resource_request_handler(&self, _browser:Option<&mut Browser>, frame: Option<&mut Frame>,
+            _request:Option<&mut Request>, navigation:i32, download:i32, _initiator:Option<&CefString>,
+            _disable:Option<&mut i32>) -> Option<ResourceRequestHandler> {
+            (navigation!=0 && download==0 && frame.is_some_and(|f|f.is_main()!=0))
+                .then(|| UpgradeLogin::new(self.app.clone()))
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    struct UpgradeLogin {app: AppHandle}
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(&self, browser:Option<&mut Browser>, _frame:Option<&mut Frame>,
+            request:Option<&mut Request>, _callback:Option<&mut Callback>) -> ReturnValue {
+            if let (Some(browser), Some(request)) = (browser,request)
+                && CefString::from(&request.method()).to_string()=="GET"
+                && let Some(task) = self.app.state::<Mutex<BrowserSession>>().lock().unwrap().pages.iter()
+                    .find(|p|p.id==browser.identifier() && !p.closing).and_then(|p|p.owner)
+                && let Some(url) = self.app.state::<ai4ld_core::access::prepare::Session>().upgrade_cas(
+                    task,&CefString::from(&request.url()).to_string())
+            {
+                request.set_url(Some(&CefString::from(url.as_str())));
+            }
+            ReturnValue::CONTINUE
+        }
+    }
+}
+
 // Not a Tauri webview. No custom protocol factories, preload or command dispatcher.
 wrap_client! {
     struct LiteratureClient { app: AppHandle, occupied: bool, origin: Option<PopupOrigin> }
     impl Client {
+        fn request_handler(&self)->Option<RequestHandler> { self.occupied.then(||InstitutionNavigation::new(self.app.clone())) }
         fn dialog_handler(&self) -> Option<DialogHandler> {
             self.occupied.then(BackgroundDialogs::new)
         }

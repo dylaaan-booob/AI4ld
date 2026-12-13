@@ -1131,8 +1131,32 @@ impl Control {
             _ => None,
         };
         let popup = matches!(action, TaskAction::OpenPopup { .. });
-        let evaluating = popup || matches!(action, TaskAction::Evaluate { .. });
+        let evaluating = popup
+            || matches!(
+                action,
+                TaskAction::Evaluate { .. } | TaskAction::Institution { .. }
+            );
         let message = match action {
+            TaskAction::Institution {
+                document,
+                address,
+                function,
+                step,
+                credentials,
+            } => {
+                if self.context.as_ref() != Some(&document)
+                    || self.frame["url"] != address
+                    || !self.navigation.matches(&self.frame)
+                    || !self.main_document().loaded
+                {
+                    return Err("认证文档已失效".into());
+                }
+                json!({"id":id,"method":"Runtime.callFunctionOn","params":{
+                    "functionDeclaration": function,"uniqueContextId":document,
+                    "arguments":[{"value":address},{"value":step},{"value":credentials}],
+                    "returnByValue":true
+                }})
+            }
             TaskAction::OpenPopup {
                 document,
                 expression,
@@ -1356,6 +1380,14 @@ impl Control {
                         None => error.into(),
                     }));
                 } else if self.evaluating {
+                    #[cfg(feature = "desktop-test")]
+                    if reply["result"]["value"] == "submitted"
+                        && std::env::var_os("AI4LD_TEST_AUTH_RECEIPT").is_some()
+                    {
+                        println!("authentication receipt dropped");
+                        self.result = Some(Err("认证动作回执丢失".into()));
+                        return;
+                    }
                     if !reply["exceptionDetails"].is_null() {
                         self.result = Some(Err("页面脚本执行失败".into()));
                     } else {

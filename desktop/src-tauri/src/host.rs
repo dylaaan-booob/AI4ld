@@ -75,6 +75,9 @@ pub fn serve(app: &AppHandle, service: DesktopService) {
             let client = client.clone();
             async move {
                 match command {
+                    BrowserCommand::CredentialStatus => {
+                        Ok(BrowserReply::CredentialStatus(crate::credentials::status()))
+                    }
                     BrowserCommand::Batch(command) => {
                         let session = app.state::<ai4ld_core::access::prepare::Session>();
                         let submit = matches!(

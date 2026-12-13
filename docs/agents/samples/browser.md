@@ -31,6 +31,7 @@ scripts/review-desktop HEAD --all
 | --- | --- | --- |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
 | prepare | Direct 跨站跳转、页面关联、等待介入、同址复核、取消和保留旧页 | 首次打开、回到原页、关闭再开、原页与弹窗介入 |
+| authentication | 合成厦大登录、拒绝、人工接手、Shibboleth、凭据变更和存储失败 | 仅截取未输入账号密码的桌面设置 |
 | portal | 首次选校、资源筛选与查询、精确会话失效、原页和弹窗访问 | 仅后台 |
 | wayfless | CARSI 模板编码、跨站跳转、错误落点、原页认证与换校保护 | 从机构页面打开弹窗，保留弹窗中的实际目标 |
 | mixed | 同机构混合批次、站点冷却、共享会话失效、取消与按需恢复 | 选择 CARSI 和 Direct，检查逐项进度和取消 |
@@ -51,7 +52,7 @@ scripts/review-desktop HEAD --all
 
 ### 制品与记录
 
-- 构建使用隔离源码和临时 HOME。测试包显式开启 `desktop-test`，核对宿主、测试驱动和 CEF Framework。普通调试包不参与验收。样本在短临时目录使用独立 HOME、CFFIXED_USER_HOME、TMPDIR 和 Profile。采用 Mock 密钥存储、限制域名解析并关闭浏览器后台联网，不能据此宣称完全阻断外网。
+- 构建使用隔离源码和临时 HOME。测试包显式开启 `desktop-test`，核对宿主、测试驱动和 CEF Framework。普通调试包不参与验收。样本在短临时目录使用独立 HOME、CFFIXED_USER_HOME、TMPDIR 和 Profile。默认采用 Mock 密钥存储、限制域名解析并关闭浏览器后台联网，不能据此宣称完全阻断外网。
 - `~/Library/Caches/AI4ld-Review/` 只保留一套可复用制品与依赖缓存。核对构建输入、工具链、特性和制品摘要后复用。用 `--rebuild` 强制重建；在没有验收运行时可移除该目录。
 - 每次运行输出独立的 `Evidence` 目录，位于 `~/Library/Logs/AI4ld-Review/`。用 `run.json`、`build.json` 和 `results.json` 对照提交、制品来源与选测结果。在各模式和场景目录中核对 `run.log`、退出码、原生 libtest 记录和截图。Python 必须启用断言。Rust 用例按完整名称及实际执行次数逐项核对，沿用 CLI 探针的 `--logfile` 机制。
 - 若原记录与待验提交、工具、制品、运行条件和目的仍相符，传 `--reuse <原 Evidence 目录>` 引用完整的成功结果。复测只选受影响场景，保留首次失败和复测两份记录。不同提交间按[阶段规则](../cli-review.md#按阶段选测)判断原证据的适用范围。
@@ -85,6 +86,16 @@ scripts/review-desktop HEAD --all
 `scripts/review-desktop HEAD --case mixed` 用两个重叠批次核对同机构的串行阶段。首项环回响应 429 后检查 Retry-After 等待、Direct 独立成功及共享服务只访问一次。首次打开后让一个服务保持在途，另一个服务的筛选请求返回登录页。对照调试包的 `carsi-delay`、`carsi-entry` 和服务器 `received` 记录，核对实际入口间隔、未发起原因、在途结算与保留页。入口和目标均限环回。再从桌面准备混合批次，两个文献任务用 `concurrent_record_recovery` 共享在途服务。取消批次后两项任务仍取得同一页面，待发项未访问。后台对照清理、完整重置、延后关闭和重启，检查已准备状态失效。前台集中检查 `mixed-progress.png`。
 
 `scripts/review-desktop HEAD --case batch` 先保留两个用户页，按与配置列表不同的顺序提交八个 Direct 服务。对照环回服务器收到的请求，检查慢响应、单项 HTTP 403、按序补位、容量不足时未派发和释放后的重试。用 `capacity::batch_competition` 占用服务页并创建任务页与弹窗，核对占用期间拒绝替换、等待可取消。桌面设置读取 CLI 批次，重试未完成项，重新选择并取消新批次。集中前台对照 `batch-retry.png` 和 `batch-progress.png`。
+
+## 机构认证与系统钥匙串
+
+`scripts/review-desktop HEAD --case authentication` 使用后台测试包的内存存储和合成身份。通过桌面设置保存、更新和删除凭据，核对 CLI 只读状态，模拟钥匙串读写失败。对照普通配置、命令输出和诊断，检查日志不含表单、凭据和临时查询内容。前台只在输入前截取 `credentials-empty.png`。
+
+环回站点用 `127.0.0.1` 表示当前机构，`localhost` 表示另一来源。对照原页、入口、表单实际到达次数及最终结果。检查旧入口在发出前被改写、密码登录切换、凭据拒绝、额外验证、缺少凭据、跨来源表单、非可信页面、其他机构、Direct、等待中变更凭据及取消。让主文档提交后丢失动作回执，核实表单没有再次提交。用站点放行模拟人工登录完成，核实同一页继续通过 Shibboleth 条款及属性释放。在 `portal` 样本中另查选校后进入厦大 CAS、回到资源页后访问产品，以及登录拒绝后未点击 Visit、未访问下一项 CARSI 入口且 Direct 成功。该样本不验证公网、学校 TLS、订阅权限或研究者真实登录。
+
+单独执行 `scripts/review-desktop HEAD --case authentication --system-keychain` 时，在隔离 HOME 内通过 Security.framework 创建独立的临时 macOS 钥匙串，使用本次随机生成的唯一 `org.ai4ld.review.<UUID>` 项。通过 GUI 保存并更新合成身份，完整重置后重启宿主，核对原文献 Profile 已移除、旧凭据仍可在环回页面使用，再由 GUI 删除并确认未保存。最后仅删除本次建立的临时钥匙串。测试包不能访问生产项。此模式不参与默认组、前台组或结果复用。
+
+适配依据为 Allfold 固定提交 [336f47f2 的认证实现](https://github.com/dylaaan-booob/allfold/tree/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/auth)及其 [Browser 运行样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/browser-runtime.test.cjs)。本项目以 Rust、CEF 和浏览器原生表单实现相应行为，未引入 Electron 代码。Allfold 许可见[随附文本](../../../tools/carsi/LICENSE-Allfold.txt)。
 
 ## 期刊访问途径发现
 

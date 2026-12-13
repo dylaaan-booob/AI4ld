@@ -104,7 +104,11 @@ fn blocked(
     if let Some(route) = route {
         let url = Url::parse(&observed.address).map_err(|_| "未确认目标地址")?;
         if route.initiator(&url) {
-            return Err(VisitError::Portal(PortalReason::Initiator));
+            return Err(if initial {
+                VisitError::Portal(PortalReason::Initiator)
+            } else {
+                "认证后仍停留在发起页".into()
+            });
         }
         let path = url.path().to_ascii_lowercase();
         if authentication
@@ -115,7 +119,13 @@ fn blocked(
         {
             return Ok(true);
         }
-        route.landing(&url)?;
+        if let Err(reason) = route.landing(&url) {
+            return Err(if initial {
+                reason
+            } else {
+                "认证后目标主机与服务不符".into()
+            });
+        }
     }
     Ok(authentication)
 }
@@ -134,11 +144,19 @@ pub(super) async fn verify(
     result: PageResult,
     service: &AccessService,
     route: Option<&Route>,
+    flow: &mut super::auth::Flow<'_>,
 ) -> Result<(TaskPage, String), VisitError> {
+    let result = match route {
+        Some(route) => {
+            flow.advance(client, page, result, service, &route.idp)
+                .await?
+        }
+        None => result,
+    };
     let mut observed = observe(client, page, &result.document)
         .await
         .map_err(|_| "无法核实当前文档")?;
-    if !blocked(&observed, route, true)? {
+    if !blocked(&observed, route, !flow.dispatched)? {
         return Ok((page, observed.document));
     }
     let step = format!("准备服务 · {}", &service.id.to_string()[..8]);
@@ -186,6 +204,33 @@ pub(super) async fn verify(
                 continue;
             }
             applicable(service)?;
+            if let Some(route) = route {
+                let step = super::auth::inspect(client, page, &latest, &route.idp).await?;
+                if matches!(step.as_str(), "terms" | "release") && observed.document != document {
+                    // A manual login reached consent. End input on this exact
+                    // request before automating the newly committed page.
+                    if snapshot.presented {
+                        if client.resolve_intervention(&snapshot, true).await.is_err() {
+                            continue;
+                        }
+                    } else {
+                        client
+                            .withdraw_intervention(snapshot.id)
+                            .await
+                            .map_err(|_| "介入请求已撤回")?;
+                    }
+                    let next = flow
+                        .advance(client, page, latest, service, &route.idp)
+                        .await?;
+                    observed = observe(client, page, &next.document)
+                        .await
+                        .map_err(|_| "无法核实当前文档")?;
+                    if !blocked(&observed, Some(route), false)? {
+                        return Ok((page, observed.document));
+                    }
+                    break;
+                }
+            }
             if snapshot.document != document {
                 if snapshot.presented {
                     continue;

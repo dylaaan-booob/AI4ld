@@ -1,6 +1,8 @@
 //! A service attempt runs in the desktop host. Clients only submit or read
 //! short requests, always against the original desktop instance.
+mod auth;
 pub mod batch;
+pub use auth::Authorization;
 mod carsi;
 mod intervention;
 mod portal;
@@ -320,6 +322,8 @@ struct Success {
 // separate from the service's most recent attempt and last retained page.
 #[derive(Default)]
 struct State {
+    credentials: u64,
+    authenticate: Option<auth::Dispatch>,
     generation: u64,
     ending: bool,
     calls: HashMap<Uuid, (Uuid, Attempt)>,
@@ -346,6 +350,9 @@ struct History {
 
 #[derive(Default)]
 struct Work {
+    upgraded: bool,
+    submitted: bool,
+    credentials: u64,
     task: Option<TaskId>,
     executing: bool,
     calls: Vec<Uuid>,
@@ -673,6 +680,9 @@ impl Session {
         let call = Uuid::new_v4();
         let start = !state.active.contains_key(&id);
         let work = state.active.entry(id).or_default();
+        if start {
+            work.credentials = state.credentials;
+        }
         work.calls.push(call);
         if let Some(deadline) = deadline {
             work.deadlines.push((call, deadline));
@@ -870,6 +880,7 @@ async fn prepare(
         .unwrap()
         .task = Some(task);
     let visit = async {
+        let mut flow = auth::Flow::new(session);
         let (action, route) = match &service.entry {
             Entry::Direct { url } => (
                 TaskAction::RepeatableNavigation {
@@ -918,8 +929,10 @@ async fn prepare(
             .await
             .map_err(|_| "主文档导航失败")?;
         let (page, document) = match route {
-            Some(route) => portal::visit(client, page, result, service, route, deadline).await?,
-            None => intervention::verify(client, page, result, service, None)
+            Some(route) => {
+                portal::visit(client, page, result, service, route, deadline, &mut flow).await?
+            }
+            None => intervention::verify(client, page, result, service, None, &mut flow)
                 .await
                 .map_err(carsi::VisitError::message)?,
         };

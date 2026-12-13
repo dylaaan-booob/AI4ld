@@ -1,5 +1,6 @@
 mod access;
 mod browser;
+mod credentials;
 #[cfg(feature = "desktop-test")]
 mod fixture;
 mod host;
@@ -56,8 +57,11 @@ fn start() -> std::io::Result<()> {
         .command_line_arg("disable-background-networking", None::<String>);
     tauri::Builder::default()
         .runtime(runtime)
-        .manage(ai4ld_core::access::prepare::Session::default())
         .setup(move |app| {
+            let handle = app.handle().clone();
+            app.manage(ai4ld_core::access::prepare::Session::with_authenticator(
+                move |action| credentials::dispatch(&handle, action),
+            ));
             BrowserSession::initialize(app.handle(), &profile)?;
             let builder =
                 tauri::WebviewWindowBuilder::new(app, "browser", tauri::WebviewUrl::default())
@@ -93,6 +97,7 @@ fn start() -> std::io::Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             page,
+            credentials::xmu_credentials,
             access::access_catalog,
             access::access_settings,
             access::access_service,

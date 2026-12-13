@@ -29,14 +29,16 @@ pub(super) async fn visit(
     service: &AccessService,
     mut route: Route,
     deadline: SystemTime,
+    flow: &mut super::auth::Flow<'_>,
 ) -> Result<(TaskPage, String), String> {
     let reason = if let Some(reason) = route.portal {
         reason
     } else {
-        let reason = match intervention::verify(client, page, result, service, Some(&route)).await {
-            Err(VisitError::Portal(reason)) => reason,
-            other => return other.map_err(VisitError::message),
-        };
+        let reason =
+            match intervention::verify(client, page, result, service, Some(&route), flow).await {
+                Err(VisitError::Portal(reason)) => reason,
+                other => return other.map_err(VisitError::message),
+            };
         // Retain only the task and its service reservation across entry changes.
         for old in client
             .task_pages(page.task)
@@ -77,7 +79,7 @@ pub(super) async fn visit(
             .map_err(|_| "Portal 导航失败")?;
         reason
     };
-    let (page, result) = login(client, page, result, service, &route, deadline)
+    let (page, result) = login(client, page, result, service, &route, deadline, flow)
         .await
         .map_err(|failure| {
             if failure.starts_with("主文档 HTTP") {
@@ -86,7 +88,7 @@ pub(super) async fn visit(
                 failure
             }
         })?;
-    enter(client, page, result, service, route, deadline).await
+    enter(client, page, result, service, route, deadline, flow).await
 }
 
 async fn evaluate(
@@ -150,6 +152,7 @@ async fn login(
     service: &AccessService,
     route: &Route,
     deadline: SystemTime,
+    flow: &mut super::auth::Flow<'_>,
 ) -> Result<(TaskPage, PageResult), String> {
     if official(route, &result.address, LOGIN) && result.main_document.status == Some(200) {
         let school = crate::access::INSTITUTIONS
@@ -192,7 +195,7 @@ async fn login(
         }
     }
     let document;
-    (page, document) = intervention::verify(client, page, result, service, Some(route))
+    (page, document) = intervention::verify(client, page, result, service, Some(route), flow)
         .await
         .map_err(VisitError::message)?;
     let pages = client
@@ -318,6 +321,7 @@ async fn enter(
     service: &AccessService,
     mut route: Route,
     deadline: SystemTime,
+    flow: &mut super::auth::Flow<'_>,
 ) -> Result<(TaskPage, String), String> {
     let super::Entry::Carsi { production, .. } = &service.entry else {
         unreachable!()
@@ -423,7 +427,8 @@ async fn enter(
             route.portal = None;
             // The original Portal or detail can expire while the Visit
             // target itself is waiting for interactive authentication.
-            let verify = intervention::verify(client, target.page, result, service, Some(&route));
+            let verify =
+                intervention::verify(client, target.page, result, service, Some(&route), flow);
             tokio::pin!(verify);
             let outcome = loop {
                 tokio::select! {

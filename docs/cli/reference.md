@@ -43,27 +43,28 @@ Options:
 Usage: ai4ld access [OPTIONS] <COMMAND>
 
 Commands:
-  show          查看本机共享的机构和访问服务配置及其版本
-  prepare       按顺序重新准备一个或多个服务，可混选 CARSI 和 Direct，保留成功页
-  retry         释放页面后按原顺序重试已结算批次中未打开的服务
-  progress      按准备标识或批次标识读取进度或结局，不会启动新宿主
-  wait          等待指定准备或批次结算，Ctrl-C 只停止本次等待
-  cancel        请求取消指定准备或整批未完成需求，仍需用 wait 确认实际结束
-  open          呈现现有服务页，无保留页时先准备。任务占用期间仅可查看
-  status        查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
-  present       按研究者的选择呈现待介入的原页或弹窗
-  review        请求复核当前介入页面，结果见同步进度或 status
-  institution   选择机构或清除选择，换校时清除原校专用参数并保留服务
-  add           添加独立访问服务，返回最新配置
-  update        替换指定服务的完整入口，保留服务 UUID
-  discover      按期刊已知 ISSN 和 eISSN 查询公开 GOKB，比较 CARSI 候选。不会保存或验证订阅
-  map           为来源指定默认服务，无需先关注或选择机构
-  resolve       按文献各条出版记录查适用服务。多个服务时请研究者选择，公开访问无需配置
-  unmap         解除某一来源的服务映射，保留服务
-  remove        移除指定访问服务，同时解除确认过的来源映射
-  products      按正式产品名或 production 查找本机 CARSI 产品。url 仅作目录证据
-  institutions  按中英文名称或 IdP Entity ID 查找机构，省略条件列出整个本机目录
-  help          Print this message or the help of the given subcommand(s)
+  show               查看本机共享的机构和访问服务配置及其版本
+  credential-status  向桌面宿主查询厦门大学凭据状态。仅研究者可在桌面设置中管理凭据
+  prepare            按顺序重新准备一个或多个服务，可混选 CARSI 和 Direct，保留成功页
+  retry              释放页面后按原顺序重试已结算批次中未打开的服务
+  progress           按准备标识或批次标识读取进度或结局，不会启动新宿主
+  wait               等待指定准备或批次结算，Ctrl-C 只停止本次等待
+  cancel             请求取消指定准备或整批未完成需求，仍需用 wait 确认实际结束
+  open               呈现现有服务页，无保留页时先准备。任务占用期间仅可查看
+  status             查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
+  present            按研究者的选择呈现待介入的原页或弹窗
+  review             请求复核当前介入页面，结果见同步进度或 status
+  institution        选择机构或清除选择，换校时清除原校专用参数并保留服务
+  add                添加独立访问服务，返回最新配置
+  update             替换指定服务的完整入口，保留服务 UUID
+  discover           按期刊已知 ISSN 和 eISSN 查询公开 GOKB，比较 CARSI 候选。不会保存或验证订阅
+  map                为来源指定默认服务，无需先关注或选择机构
+  resolve            按文献各条出版记录查适用服务。多个服务时请研究者选择，公开访问无需配置
+  unmap              解除某一来源的服务映射，保留服务
+  remove             移除指定访问服务，同时解除确认过的来源映射
+  products           按正式产品名或 production 查找本机 CARSI 产品。url 仅作目录证据
+  institutions       按中英文名称或 IdP Entity ID 查找机构，省略条件列出整个本机目录
+  help               Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
@@ -81,6 +82,23 @@ Options:
 查看本机共享的机构和访问服务配置及其版本
 
 Usage: ai4ld access show [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access credential-status`
+
+```text
+向桌面宿主查询厦门大学凭据状态。仅研究者可在桌面设置中管理凭据
+
+Usage: ai4ld access credential-status [OPTIONS]
 
 Options:
   -C, --directory <DIR>

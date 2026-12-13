@@ -76,7 +76,11 @@ class Site(BaseHTTPRequestHandler):
         self.server.paths.append(self.path)
         mode = self.server.mode
         body = "<title>Publication</title><main>Articles</main>"
-        if url.path == LOGIN and not url.query and mode == "first":
+        if url.path == "/authserver/login":
+            body = """<title>CAS</title><form method=post action="/authserver/login">
+                <input name=username><input name=password type=password>
+                <button>Sign in</button></form>"""
+        elif url.path == LOGIN and not url.query and mode in ("first", "cas", "denied"):
             body = """
               <form id="idpForm" action="/Shibboleth.sso/Login" method=post>
                 <input id="show"><input type=hidden name=entityID id="hid-inp">
@@ -96,13 +100,15 @@ class Site(BaseHTTPRequestHandler):
                 }
               };
               </script>"""
+        elif url.path == "/idp/profile/denied":
+            body = '<div role="alert">Invalid credentials</div>'
         elif url.path == "/idp/profile/verify":
             body = """<title>Institution</title><main>Complete verification</main>
                       <script>fetch('/release').then(()=>location.href='/wxds')</script>"""
         elif url.path == "/release":
             assert self.server.release.wait(20)
         elif url.path == PORTAL:
-            if mode == "first" and not self.server.release.is_set():
+            if mode in ("first", "cas", "denied") and not self.server.release.is_set():
                 self.send_response(302)
                 self.send_header("Location", LOGIN)
                 self.end_headers()
@@ -190,10 +196,18 @@ class Site(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.server.paths.append(self.path)
+        if self.path == "/authserver/login":
+            self.server.valid = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()) == {
+                "username": ["sample-user"], "password": ["sample-pass"]}
+            self.server.release.set()
+            self.send_response(303)
+            self.send_header("Location", "/wxds" if self.server.mode == "cas" else "/idp/profile/denied")
+            self.end_headers()
+            return
         if self.path == "/Shibboleth.sso/Login":
             assert parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()) == {"entityID":[SCHOOL]}
             self.send_response(303)
-            self.send_header("Location", "/idp/profile/verify")
+            self.send_header("Location", "/idp/profile/verify" if self.server.mode == "first" else "/authserver/login")
             self.end_headers()
             return
         self.send_response(204)
@@ -284,6 +298,35 @@ def visit(home, server):
                 assert latest["outcome"] == "Failed" and report["page"] == opened["page"], report
                 assert ("多个" if mode == "race" else "无法确认") in latest["error"], latest
             wait_for(lambda: ui.view()["tabs"] == ["Publication"])
+        ui.step("edit-credentials")
+        wait_for(lambda: "未保存" in ui.view()["access"])
+        ui.step("sample-account")
+        ui.step("save-credentials")
+        wait_for(lambda: "已保存" in ui.view()["access"])
+        for mode in ("cas", "denied"):
+            server.release.clear()
+            server.paths.clear()
+            server.valid = False
+            server.mode = mode
+            if mode == "denied":
+                next_id = access("add", "--carsi", "NATURE")["services"][-1]["id"]
+                direct = access("add", "--direct", f"http://entry.test:{server.server_port}/direct")["services"][-1]["id"]
+                batch = access("prepare", sid, next_id, direct, "--timeout", "10")
+                first, skipped, independent = batch["items"]
+                assert batch["settled"] and first["prepared"]
+                assert "未发起" in skipped["latest"]["error"] and "institution_credentials_rejected" in skipped["latest"]["error"]
+                assert not any(p.startswith("/saml/login") for p in server.paths)
+                assert independent["prepared"] and server.paths.count("/direct") == 1
+                result = first["latest"]
+            else:
+                result = access("prepare", sid, "--timeout", "10")["latest"]
+            assert server.valid and server.paths.count("/authserver/login") == 2
+            assert server.paths.count("/Shibboleth.sso/Login") == 1
+            if mode == "cas":
+                assert result["outcome"] == "Opened" and server.paths.count("/click/17") == 1
+            else:
+                assert result.get("error") == "institution_credentials_rejected"
+                assert "/click/17" not in server.paths
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 

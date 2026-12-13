@@ -48,6 +48,7 @@
       <div id="access-overview">
         <div class="row">
           <div class="summary"><strong id="school-name"></strong><div id="school-id"></div></div>
+          <button id="edit-credentials">厦门大学凭据</button>
           <button id="choose-school">选择机构</button>
         </div>
         <div class="row">
@@ -92,6 +93,17 @@
         <div class="row">
           <button class="cancel-access">取消</button>
           <button id="save-mapping" class="primary">保存映射</button>
+        </div>
+      </div>
+      <div id="credential-editor" hidden>
+        <h3>厦门大学凭据</h3>
+        <p id="credential-status" role="status"></p>
+        <label>账号<input id="xmu-user" autocomplete="off" spellcheck="false"></label>
+        <label>密码<input id="xmu-password" type="password" autocomplete="off"></label>
+        <div class="row">
+          <button id="delete-credentials" class="danger" hidden>删除凭据</button>
+          <button class="cancel-access">返回</button>
+          <button id="save-credentials" class="primary">保存凭据</button>
         </div>
       </div>
       <div id="school-editor" hidden>
