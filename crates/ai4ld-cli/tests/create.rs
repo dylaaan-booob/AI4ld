@@ -24,6 +24,10 @@ fn new_project_uses_git_initial_branch_and_returns_final_context() {
     assert_eq!(fs::read(note).unwrap(), b"");
     assert_eq!(s.git(&main, &["rev-list", "--count", "HEAD"]), "1");
     assert_eq!(
+        s.git(&main, &["log", "-1", "--format=%an <%ae>"]),
+        "Scientist <test@example.org>"
+    );
+    assert_eq!(
         s.git(&main, &["ls-tree", "--name-only", "HEAD"]),
         "WORKSPACE.md"
     );

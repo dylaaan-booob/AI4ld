@@ -11,13 +11,11 @@ pub struct Sandbox(TempDir);
 impl Sandbox {
     pub fn new() -> Self {
         let s = Self(tempfile::tempdir().unwrap());
-        for (key, value) in [
-            ("user.name", "Scientist"),
-            ("user.email", "test@example.org"),
-            ("init.defaultBranch", "trunk"),
-        ] {
-            s.git(".", &["config", "--global", key, value]);
-        }
+        std::fs::write(
+            s.home().join(".gitconfig"),
+            "[user]\n\tname = Scientist\n\temail = test@example.org\n[init]\n\tdefaultBranch = trunk\n",
+        )
+        .unwrap();
         s
     }
 
@@ -53,6 +51,7 @@ impl Sandbox {
         out.stdout
     }
 
+    #[allow(dead_code, reason = "Git helpers vary by test target")]
     pub fn git(&self, cwd: impl AsRef<Path>, args: &[&str]) -> String {
         String::from_utf8(self.git_bytes(cwd, args))
             .unwrap()
