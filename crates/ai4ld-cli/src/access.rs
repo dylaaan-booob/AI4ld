@@ -1,6 +1,7 @@
 use crate::print_value;
 use ai4ld_core::access::prepare::{self, Action};
 use ai4ld_core::access::{self, Change, Entry, MappingTarget};
+use ai4ld_core::browser::task::{InterventionAction, InterventionId, InterventionRevision};
 use clap::Subcommand;
 use std::process::ExitCode;
 use uuid::Uuid;
@@ -29,6 +30,10 @@ pub enum Access {
     Open { id: Uuid },
     /// 查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
     Status { id: Uuid },
+    /// 按研究者的选择呈现待介入的原页或弹窗
+    Present(Intervention),
+    /// 请求复核当前介入页面，结果见同步进度或 status
+    Review(Intervention),
     /// 选择机构或清除选择，换校时清除原校专用参数并保留服务
     Institution {
         /// 来自 institutions 的完整 IdP Entity ID
@@ -52,9 +57,28 @@ pub enum Access {
         #[command(flatten)]
         input: Input,
     },
-    /// 为来源指定已有的默认服务，无需先关注或选择机构
+    /// 按期刊已知 ISSN 和 eISSN 查询公开 GOKB，比较 CARSI 候选。不会保存或验证订阅
+    Discover {
+        /// 期刊 ISSN 或 eISSN，无需关注或选择机构
+        #[arg(long)]
+        issn: String,
+        /// 同号期刊须指定已核实的 OpenAlex Source ID
+        #[arg(long)]
+        source_id: Option<String>,
+    },
+    /// 为来源指定默认服务，无需先关注或选择机构
     Map {
-        service_id: Uuid,
+        /// 已有服务的 UUID
+        #[arg(required_unless_present = "carsi")]
+        service_id: Option<Uuid>,
+        /// 明确为期刊新建 CARSI 服务并保存映射，使用目录中的完整 production
+        #[arg(
+            long,
+            requires = "issn",
+            conflicts_with = "service_id",
+            value_name = "PRODUCTION"
+        )]
+        carsi: Option<String>,
         /// 期刊 ISSN 或 eISSN
         #[arg(
             long,
@@ -66,7 +90,7 @@ pub enum Access {
         #[arg(long, requires = "issn")]
         source_id: Option<String>,
         /// 手动指定会议 OpenAlex Source ID
-        #[arg(long)]
+        #[arg(long,conflicts_with_all=["source_id","carsi"])]
         conference: Option<String>,
         /// 修改已有映射时提供 show 中该映射的 revision
         #[arg(long)]
@@ -96,6 +120,27 @@ pub enum Access {
     Products { query: Option<String> },
     /// 按中英文名称或 IdP Entity ID 查找机构，省略条件列出整个本机目录
     Institutions { query: Option<String> },
+}
+
+#[derive(clap::Args)]
+pub struct Intervention {
+    /// 访问服务 UUID
+    id: Uuid,
+    /// 同步诊断的 request_id 或 status 中待介入请求的 id
+    request: InterventionId,
+    /// 同一请求的最新 revision
+    revision: InterventionRevision,
+}
+
+impl Intervention {
+    fn respond(self, action: InterventionAction) -> ExitCode {
+        print_value(prepare::respond(
+            self.id,
+            self.request,
+            self.revision,
+            action,
+        ))
+    }
 }
 
 #[derive(clap::Args)]
@@ -169,16 +214,34 @@ impl Access {
                 timeout,
             ),
             Self::Open { id } => service(id, Action::Open, None),
+            Self::Present(input) => input.respond(InterventionAction::Present),
+            Self::Review(input) => input.respond(InterventionAction::Review),
             Self::Unmap { revision } => print_value(access::change(Change::Unmap { revision })),
+            Self::Discover { issn, source_id } => {
+                print_value(ai4ld_core::run::discover(&issn, source_id.as_deref()))
+            }
             Self::Resolve { paper } => print_value(access::resolve(&paper)),
             Self::Map {
+                carsi: Some(production),
+                issn,
+                source_id,
+                revision,
+                ..
+            } => print_value(access::change(Change::MapCarsi {
+                production,
+                issn: issn.unwrap(),
+                source_id,
+                revision,
+            })),
+            Self::Map {
                 service_id,
+                carsi: None,
                 issn,
                 source_id,
                 conference,
                 revision,
             } => print_value(access::change(Change::Map {
-                service_id,
+                service_id: service_id.unwrap(),
                 revision,
                 target: match conference {
                     Some(source_id) => MappingTarget::Conference { source_id },
@@ -224,6 +287,9 @@ impl Access {
 
 fn service(id: Uuid, action: Action, timeout: Option<u64>) -> ExitCode {
     let result = prepare::execute_with_timeout(id, action, timeout, |state| {
+        if intervention_progress(state) {
+            return;
+        }
         eprintln!(
             "{}",
             serde_json::json!({"level":"info","code":"preparing","message":"服务准备进度","service_id":state.service_id,"attempt_id":state.latest.as_ref().map(|a|a.id),"attempt":state.latest})
@@ -243,4 +309,32 @@ fn service(id: Uuid, action: Action, timeout: Option<u64>) -> ExitCode {
         );
     }
     print_value(result)
+}
+
+fn intervention_progress(state: &prepare::Status) -> bool {
+    let Some(attempt) = &state.latest else {
+        return false;
+    };
+    for request in &attempt.interventions {
+        let (code, message) = if !request.feedback.is_empty() {
+            (
+                "intervention_feedback",
+                format!("{}，{}", request.feedback, request.reason),
+            )
+        } else if request.review_requested {
+            ("intervention_review", "正在复核当前页面".into())
+        } else if request.presented {
+            ("intervention_presented", request.reason.clone())
+        } else {
+            ("intervention_required", request.reason.clone())
+        };
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "level":"info", "code":code, "message":message, "service_id":state.service_id,
+                "attempt_id":attempt.id, "request_id":request.id, "revision":request.revision
+            })
+        );
+    }
+    !attempt.interventions.is_empty()
 }

@@ -2,7 +2,7 @@ import "./access";
 import { invoke } from "@tauri-apps/api/core";
 
 type Page = { occupied: boolean, id: number, address: string, title: string, back: boolean, forward: boolean, error: string, closing: boolean };
-type Intervention = { id: string, step: string, reason: string, page: { id: number }, presented: boolean, review_requested: boolean, feedback: string };
+type Intervention = { id: string, revision: string, step: string, reason: string, page: { id: number }, presented: boolean, review_requested: boolean, feedback: string };
 const requests = document.querySelector<HTMLElement>("#requests")!;
 const form = document.querySelector("form")!;
 const address = document.querySelector("input")!;
@@ -97,7 +97,7 @@ window.addEventListener("pages", event => {
     step.title = step.textContent = request.step;
     const reason = document.createElement("span");
     reason.title = reason.textContent = request.reason;
-    const respond = (action: string) => invoke("page", {action: {type:"respond", request:request.id, action}})
+    const respond = (action: string) => invoke("page", {action: {type:"respond", request:request.id, revision:request.revision, action}})
       .catch(error => status.title = status.value = String(error));
     const present = document.createElement("button");
     present.className = "present";

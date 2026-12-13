@@ -25,6 +25,12 @@ fn main() {
 }
 
 fn start() -> std::io::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(ai4ld_core::run::SERVICE_MODE.as_ref()) {
+        #[cfg(feature = "desktop-test")]
+        return ai4ld_core::provider::serve_gokb_sample();
+        #[cfg(not(feature = "desktop-test"))]
+        return ai4ld_core::run::serve();
+    }
     let background = std::env::args_os().any(|arg| arg == "--background");
     let Some(owner) = host::claim(background)? else {
         return Ok(());
@@ -91,6 +97,8 @@ fn start() -> std::io::Result<()> {
             access::access_settings,
             access::access_service,
             access::access_resolve,
+            access::access_discover,
+            access::cancel_discovery,
             browser::sync_pages,
             browser::resize_page,
             browser::session::end_session,

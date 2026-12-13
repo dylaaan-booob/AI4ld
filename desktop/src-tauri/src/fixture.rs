@@ -121,6 +121,7 @@ pub fn drive(app: &AppHandle) {
                 "view" => r#"window.__TAURI_INTERNALS__.invoke('ui_state', {view: {
                     width: innerWidth,
                     access: document.querySelector('#access-panel:not([hidden])')?.innerText ?? "",
+                    mappingChoice: document.querySelector('#mapping-service')?.value,
                     setting: document.querySelector('#access')?.textContent,
                     buttonsVisible: ["keep", "confirm"].every(id => {
                         const button = document.getElementById(id);
@@ -139,10 +140,12 @@ pub fn drive(app: &AppHandle) {
                     tabs: [...document.querySelectorAll('.tab .title')].map(t => t.textContent),
                     selected: document.querySelector('.selected .title')?.textContent,
                 }})"#.into(),
+                "expand-evidence" => "document.querySelector('#discovery-result details summary')?.click()".into(),
                 "access" | "choose-school" | "save-school" | "new-service" | "save-service" |
-                "new-mapping" | "save-mapping" | "resolve-paper" |
+                "discover" | "new-mapping" | "save-mapping" | "resolve-paper" |
                 "cancel-prepare" | "open-service" | "prepare-service" | "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>
                     format!("document.querySelector('#{step},.{step}')?.click()"),
+                "choose-existing" => "{const box = document.getElementById('mapping-service'); box.value=box.querySelector('option[value]:not([value=\"\"])').value; box.dispatchEvent(new Event('change'));}".into(),
                 "find-school" | "find-product" | "enter-journal" | "enter-paper" => {
                     let (id, query) = match step.as_str() {
                         "find-school" => ("school-search", "Xiamen University"),

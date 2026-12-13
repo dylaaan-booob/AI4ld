@@ -29,9 +29,9 @@ scripts/review-desktop HEAD --all
 
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
-| access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射和文献适用服务 |
+| access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
+| prepare | Direct 跨站跳转、页面关联、等待介入、同址复核、取消和保留旧页 | 首次打开、回到原页、关闭再开、原页与弹窗介入 |
 | managed | CLI 托管、共享、取消、超时、配置保护、会话清理与重置、宿主失联 | 准备进度与影响预览 |
-| prepare | Direct 跨站跳转、页面关联、重新准备和原页保留 | 首次打开、回到原页、关闭再开 |
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
 | task | 连续建页、等待中断和取消 | 用户页焦点、任务占用、隐藏后继续 |
@@ -70,7 +70,25 @@ scripts/review-desktop HEAD --all
 
 `scripts/review-desktop HEAD --case prepare` 通过正式 CLI 和受信任设置操作同一 Direct 服务。仅在 `desktop-test` 包中，原生导航派发前将合成地址 `http://entry.test:端口` 的主机替换为 `127.0.0.1`。本机站点返回 302 跳转到 localhost，正式配置仍拒绝本地地址字面量。样本不验证公网 DNS、代理或机构登录。
 
-对照实际入口请求、跨站主文档、同步进度与页面编号。200 登录表单和 403 都应保留旧页，原址刷新和关闭不改历史。再次从 GUI 准备后，用 `use_prepared_service` 独占已保留页，核对 CLI 报告占用、拒绝替换且没有再次请求入口。集中前台检查 `direct-opened.png`、`direct-status.png`、`direct-reopened.png` 和 `direct-occupied.png`。
+对照实际入口请求、跨站主文档、同步进度与页面编号。200 登录表单等待介入时取消和普通 403 失败都应保留旧页，原址刷新和关闭不改历史。再次从 GUI 准备后，用 `use_prepared_service` 独占已保留页，核对 CLI 报告占用、拒绝替换且没有再次请求入口。集中前台检查 `direct-opened.png`、`direct-status.png`、`direct-reopened.png` 和 `direct-occupied.png`。
+
+同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
+
+## 期刊访问途径发现
+
+从正式 CLI 进入执行服务，不需要机构、Provider 密钥或 CEF。离线运行 `scripts/test-offline -p ai4ld-cli --test gokb`。`gokb_worker` 只由这些样本在临时 HOME 内启动。它在共享 Coordinator 的传输边界提供[公开接口结构](../../research/verification-gokb.md)的合成响应，并记录实际收到的匿名请求参数。
+
+| 样本 | 判据 |
+| --- | --- |
+| discovery_uses_public_runtime_even_without_provider_credentials_and_obeys_cooldown、interrupting_a_shared_lookup_cancels_only_the_interrupted_cli | 无效号码本地拒绝，私有配置不可读时仍遵守冷却。两个同号 CLI 共用查询，中断其中之一，另一个完整取得结果 |
+| empty_discovery_checks_both_numbers_even_when_only_one_is_selected_for_search、unique_product_preserves_current_associations_and_verified_route_without_saving | 印刷号和电子号独立查证，空结果、Current TIPP 及路由目标可核对，查询不写配置 |
+| ambiguous_journals_keep_all_products_and_explain_conflicts_books_and_unavailable_entries | 多 UUID、多个平台、同 Host 多产品、连字符全名、电子书、冲突、停用产品及无协议目录地址 |
+| incomplete_pages_never_suggest_even_when_the_first_hundred_tipps_share_one_platform、empty_records_from_an_unexpected_media_type_are_not_no_results | 对照第 101 条 TIPP，核验缺页、记录类型、重复 UUID、总量、偏移、关联、媒体类型 |
+| rejects_false_identifiers_windows_and_associations_without_overwriting_a_concurrent_mapping、explicit_choice_creates_and_maps_a_service_atomically_and_rejects_late_saves、conference_mapping_rejects_journal_only_parameters | 命名空间、错误响应、超窗、平台错误、跨期刊 TIPP 冲突与并发保存。旧版本不能额外创建服务，会议拒绝期刊专用参数 |
+
+`scripts/review-desktop HEAD --case access` 在原有运行结束后，由桌面测试包冷启动受控执行服务。查询期间手选其他入口，再核对迟到的建议、资源包和实际选择。空配置时只有点击保存才会创建服务和映射。集中前台验收时查看 `access-discovery.png`。不访问任何真实服务页面。
+
+仅需重新验证公开 GOKB 时用 `scripts/review-cli HEAD --case online_gokb_nature_journal_platforms`。不得与其他 GOKB 联网验证并发。检查[独立联网记录](../../research/verification-gokb.md)后再决定是否需复测。
 
 ## 主动浏览
 

@@ -37,6 +37,20 @@ identity!(InterventionId);
 identity!(InterventionRevision);
 identity!(ServiceGeneration);
 
+impl std::str::FromStr for InterventionId {
+    type Err = uuid::Error;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse().map(Self)
+    }
+}
+
+impl std::str::FromStr for InterventionRevision {
+    type Err = uuid::Error;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse().map(Self)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskPage {
     pub task: TaskId,
@@ -149,6 +163,7 @@ pub enum TaskCommand {
     RequestIntervention(TaskPage, String, String, String),
     Interventions(TaskId),
     Respond(InterventionId, InterventionAction),
+    RespondAt(InterventionId, InterventionRevision, InterventionAction),
     ResolveIntervention(InterventionId, InterventionRevision, bool),
     WithdrawIntervention(InterventionId),
     Ready(TaskPage),
@@ -414,6 +429,21 @@ pub enum InterventionAction {
 impl BrowserClient {
     async fn respond(&self, id: InterventionId, action: InterventionAction) -> io::Result<()> {
         match self.task(TaskCommand::Respond(id, action)).await? {
+            TaskReply::Responded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn respond_at(
+        &self,
+        id: InterventionId,
+        revision: InterventionRevision,
+        action: InterventionAction,
+    ) -> io::Result<()> {
+        match self
+            .task(TaskCommand::RespondAt(id, revision, action))
+            .await?
+        {
             TaskReply::Responded => Ok(()),
             _ => Err(unexpected()),
         }

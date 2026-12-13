@@ -17,10 +17,13 @@ use std::{
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 pub use files::{Association, Current, FilePlan, ManagedCopy, Phase, attach};
+#[cfg(feature = "test-support")]
+pub(crate) use ipc::serve_inner;
 pub(crate) use ipc::verify;
 pub use ipc::{
     RegistryAction, SERVICE_MODE, cancel_completion, cancel_search, complete, deliver_completion,
-    lookup_sources, search, serve, source_registry, wait_completion, wait_search,
+    discover, discover_until, lookup_sources, search, serve, source_registry, wait_completion,
+    wait_search,
 };
 pub use logs::{LogStatus, LogStream, Logs, read_log};
 pub use snapshot::{Snapshot, snapshot};

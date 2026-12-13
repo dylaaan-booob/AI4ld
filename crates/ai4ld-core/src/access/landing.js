@@ -4,8 +4,18 @@
     el.getClientRects().length > 0;
   const any = (selector, test = visible) => [...document.querySelectorAll(selector)].some(test);
   const title = document.title.trim();
-  const content = any('article,main,[role=main]', el => visible(el) &&
-    !!el.querySelector('p,section,table,li') && !!el.innerText.trim());
+  // A challenge can itself be the main content, including explanatory paragraphs.
+  const accessHeading = /^(?:sign in|log in|login|authentication required|verify (?:your identity|you are human)|are you a robot|安全验证|登录|统一身份认证)[.!?？…\s]*$/i;
+  const content = any('article,main,[role=main]', el => {
+    if (!visible(el) || accessHeading.test(el.querySelector('h1,h2,[role=heading]')?.innerText.trim() ?? "")) return false;
+    const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node; node = text.nextNode();) {
+      const parent = node.parentElement;
+      if (node.data.trim() && !parent.closest('form,aside,nav,dialog,[aria-modal=true],button,label,h1,h2,header,footer,script,style') &&
+          visible(parent)) return true;
+    }
+    return false;
+  });
   const blocking = el => visible(el) && (!content || !!el.closest('[aria-modal=true],dialog[open]'));
   if (document.readyState !== "complete") return "loading";
   if (any('input[type=password],input[autocomplete=one-time-code]', blocking) ||

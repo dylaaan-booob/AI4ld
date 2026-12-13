@@ -35,6 +35,7 @@ let editing: Service | undefined;
 let busy = false;
 
 function show(view: HTMLElement) {
+  stopDiscovery();
   error.textContent = "";
   for (const part of [overview, schoolEditor, serviceEditor, mappingEditor]) part.hidden = part !== view;
   panel.scrollTop = 0;
@@ -58,6 +59,7 @@ async function load(change: object | null = null) {
 
 function toggle() {
   if (busy) return;
+  stopDiscovery();
   panel.hidden = !panel.hidden;
   button("access").setAttribute("aria-expanded", String(!panel.hidden));
   if (!panel.hidden) {
@@ -114,7 +116,7 @@ function render() {
     return row;
   }));
   results.replaceChildren();
-  button("new-mapping").disabled = !settings.services.length;
+
   element("mapping-list").replaceChildren(...settings.mappings.map(mapping => {
     const row = document.createElement("div");
     row.className = "row";
@@ -312,23 +314,157 @@ function editMapping(current?: Mapping) {
   issn.value = current?.source.kind === "journal" ? current.source.issns[0] : "";
   id.value = current?.source.source_id ?? "";
   type.disabled = issn.disabled = id.disabled = Boolean(current);
-  services.replaceChildren(...settings.services.map(s => new Option(serviceName(s.id), s.id)));
-  if (current) services.value = current.service_id;
+  const discover = button("discover");
+  const report = element("discovery-result");
+  let chosen = Boolean(current);
   function update() {
     const journal = type.value === "journal";
-    element("mapping-number").hidden = !journal;
+    element("mapping-number").hidden = element("discovery").hidden = !journal;
     element("mapping-id-label").textContent = journal ? "OpenAlex Source ID（同号期刊必填）" : "会议 OpenAlex Source ID";
+    discover.disabled = !issn.value.trim();
     button("save-mapping").disabled = !(journal ? issn : id).value.trim() || !services.value;
   }
-  type.onchange = issn.oninput = id.oninput = update;
-  update();
+  function reset() {
+    stopDiscovery();
+    report.replaceChildren();
+    services.replaceChildren(new Option("请选择服务", ""),
+      ...settings.services.map(s => new Option(serviceName(s.id), s.id)));
+    chosen = Boolean(current);
+    if (current) services.value = current.service_id;
+    update();
+  }
+  function choose(value: string) {
+    services.value = value;
+    chosen = true;
+    update();
+  }
+  services.onchange = () => choose(services.value);
+  type.onchange = issn.oninput = id.oninput = reset;
+  reset();
   (current ? services : issn).focus();
+  discover.onclick = async () => {
+    if (pending) {
+      stopDiscovery();
+      report.replaceChildren();
+      return;
+    }
+    if (!chosen) reset();
+    pending = crypto.randomUUID();
+    const request = pending;
+    discover.textContent = "取消查询";
+    report.textContent = "正在查询 GOKB…";
+    try {
+      const result = await invoke<Discovery>("access_discover", {
+        request, issn: issn.value, sourceId: id.value.trim() || null,
+      });
+      if (request !== pending) return;
+      showEvidence(report, result, candidate => {
+        const options = settings.services.filter(s => s.entry.kind === "carsi" && s.entry.production === candidate.production);
+        const row = document.createElement("div");
+        row.className = "choices";
+        if (candidate.unavailable_reason) return row;
+        const values = options.map(s => s.id);
+        if (!options.length) {
+          const value = "new:" + candidate.production;
+          values.push(value);
+          if (![...services.options].some(o => o.value === value)) {
+            services.add(new Option("新建 CARSI · " + candidate.production, value));
+          }
+        }
+        if (!chosen && result.suggestion === candidate.production && values.length === 1) {
+          services.value = values[0];
+        }
+        for (const value of values) {
+          row.append(action("choose-candidate", values.length === 1 ? "选用" : "选用 " + value.slice(0,8), () => choose(value)));
+        }
+        return row;
+      });
+    } catch (reason) {
+      if (request === pending) report.textContent = "查询失败 · " + String(reason);
+    } finally {
+      if (request === pending) {
+        pending = undefined;
+        discover.textContent = "查询 GOKB";
+        update();
+      }
+    }
+  };
   button("save-mapping").onclick = () => {
+    stopDiscovery();
     const target = type.value === "journal"
       ? {kind: "journal", issn: issn.value, source_id: id.value.trim() || null}
       : {kind: "conference", source_id: id.value};
-    void load({action: "map", service_id: services.value, target, revision: current?.revision});
+    if (services.value.startsWith("new:")) {
+      void load({action: "map_carsi", production: services.value.slice(4), issn: issn.value,
+        source_id: target.source_id, revision: current?.revision});
+    } else {
+      void load({action: "map", service_id: services.value, target, revision: current?.revision});
+    }
   };
+}
+
+let pending: string | undefined;
+function stopDiscovery() {
+  if (!pending) return;
+  void invoke("cancel_discovery", {request: pending});
+  pending = undefined;
+  button("discover").textContent = "查询 GOKB";
+}
+
+const outcomes = {
+  unique: "唯一可靠匹配", ambiguous: "多项匹配，请核对期刊与产品",
+  no_results: "未查到期刊", unresolved: "已查到期刊，未匹配到可靠产品",
+};
+type Candidate = {
+  production: string, product_name: string, product_host: string | null, redirect_target_host: string | null,
+  reliable: boolean, ebook: boolean, unavailable_reason: string | null,
+  evidence: {platform_uuid:string, host_match:boolean, product_name_match:boolean, production_match:boolean, conflicting_hosts:boolean}[],
+};
+type Discovery = {
+  status: keyof typeof outcomes, suggestion: string | null, issns: string[], candidates: Candidate[],
+  journals: {uuid:string, name:string, matched_issns:string[]}[],
+  tipps: {uuid:string, journal_uuid:string, package_uuid:string, package_name:string, platform_uuid:string}[],
+  platforms: {uuid:string, name:string, host:string|null}[],
+};
+
+function showEvidence(box: HTMLElement, data: Discovery, choices: (c: Candidate) => HTMLElement) {
+  box.replaceChildren(summary(outcomes[data.status], [data.issns.join(" · ") + " · 未核实订阅权限"]));
+  const journals = new Map(data.journals.map(j => [j.uuid, j]));
+  const platforms = new Map(data.platforms.map(p => [p.uuid, p]));
+  function links(ids: string[], title: string) {
+    const section = document.createElement("details");
+    const label = document.createElement("summary");
+    label.textContent = title;
+    section.append(label);
+    for (const tipp of data.tipps.filter(t => ids.includes(t.platform_uuid))) {
+      const journal = journals.get(tipp.journal_uuid)!;
+      const platform = platforms.get(tipp.platform_uuid)!;
+      section.append(summary(journal.name + " · " + journal.matched_issns.join(" / "), [
+        "期刊 " + journal.uuid, platform.name + " · " + platform.uuid,
+        tipp.package_name + " · " + tipp.package_uuid, "TIPP " + tipp.uuid,
+      ]));
+    }
+    return section;
+  }
+  for (const c of data.candidates) {
+    const title = [...new Set([c.production, c.product_name])].join(" · ");
+    const facts = [c.product_host, c.redirect_target_host].filter(Boolean).join(" → ");
+    const details = c.evidence.map(e => {
+      const p = platforms.get(e.platform_uuid)!;
+      return [p.name, p.host, e.host_match && "Host 匹配", (e.production_match || e.product_name_match) && "产品名匹配",
+        e.conflicting_hosts && "Host 冲突"].filter(Boolean).join(" · ");
+    });
+    const card = summary(title, [facts, ...details, c.ebook ? "含电子书" : "", c.unavailable_reason ?? ""].filter(Boolean));
+    const row = document.createElement("div");
+    row.className = "row";
+    row.append(card, choices(c));
+    box.append(row, links(c.evidence.map(e => e.platform_uuid), "期刊、平台与资源包"));
+  }
+  if (data.journals.length) {
+    const all = links([...platforms.keys()], "全部期刊与 Current TIPP（" + data.tipps.length + "）");
+    for (const j of journals.values()) all.append(summary(j.name,[j.uuid, j.matched_issns.join(" / ")]));
+    box.append(all);
+  }
 }
 button("new-mapping").onclick = () => editMapping();
 

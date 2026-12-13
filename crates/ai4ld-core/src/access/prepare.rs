@@ -1,10 +1,12 @@
 //! A service attempt runs in the desktop host. Clients only submit or read
 //! short requests, always against the original desktop instance.
+mod intervention;
 use super::{AccessService, Entry, settings};
 use crate::{
     Error, ErrorKind, Result,
     browser::{BrowserClient, BrowserCommand, BrowserReply, task::*},
 };
+pub use intervention::{Receipt, respond};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -737,42 +739,11 @@ async fn prepare(
             .wait_managed_page_action(op)
             .await
             .map_err(|_| "主文档导航失败")?;
-        let probe = client
-            .start_page_action(
-                page,
-                TaskAction::Evaluate {
-                    document: result.document.clone(),
-                    expression: include_str!("landing.js").into(),
-                },
-            )
-            .await
-            .map_err(|_| "无法核实当前文档")?;
-        let observed = client
-            .wait_managed_page_action(probe)
-            .await
-            .map_err(|_| "无法核实当前文档")?;
-        let main = observed.main_document;
-        if let Some(reason) = http_error(&main) {
-            return Err(reason);
-        }
-        if observed.document != result.document
-            || !main.committed
-            || !main.loaded
-            || main.error.is_some()
-            || !matches!(main.status, Some(200..=299))
-        {
-            return Err("未确认目标主文档".into());
-        }
-        if observed.value == "authentication" || authentication_page(&observed.address) {
-            return Err("尚在登录或验证页面".into());
-        }
-        if observed.value != "target" {
-            return Err("无法确认目标页面内容".into());
-        }
+        let (page, document) = intervention::verify(client, page, result, service).await?;
         if !matches!(self::service(service.id),Ok(s) if s==*service) {
             return Err("服务配置已变更".into());
         }
-        Ok((page, result.document))
+        Ok((page, document))
     };
     let result = tokio::select! {
         biased;

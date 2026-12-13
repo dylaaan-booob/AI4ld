@@ -27,3 +27,41 @@ pub async fn access_service(
 pub async fn access_resolve(paper: String) -> Result<Vec<access::RecordAccess>, String> {
     access::resolve(&paper).map_err(|error| error.message)
 }
+
+use ai4ld_core::provider::CancellationToken;
+use std::sync::Mutex;
+
+// The settings panel has one active lookup. An obsolete panel can only
+// withdraw its own request, independently of CLI subscribers.
+static DISCOVERY: Mutex<Option<(String, CancellationToken)>> = Mutex::new(None);
+
+#[tauri::command]
+pub fn cancel_discovery(request: String) {
+    let mut current = DISCOVERY.lock().unwrap();
+    if let Some((id, token)) = current.as_ref()
+        && *id == request
+    {
+        token.cancel();
+        current.take();
+    }
+}
+
+#[tauri::command]
+pub async fn access_discover(
+    request: String,
+    issn: String,
+    source_id: Option<String>,
+) -> Result<access::Discovery, String> {
+    let token = CancellationToken::new();
+    if let Some((_, old)) = DISCOVERY
+        .lock()
+        .unwrap()
+        .replace((request.clone(), token.clone()))
+    {
+        old.cancel();
+    }
+    let result =
+        ai4ld_core::run::discover_until(&issn, source_id.as_deref(), token.cancelled()).await;
+    cancel_discovery(request);
+    result.map_err(|error| error.message)
+}
