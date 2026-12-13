@@ -152,7 +152,7 @@ pub fn drive(app: &AppHandle) {
                 "focus" => "document.querySelector('.selected .title')?.focus()".into(),
                 "first" => "document.querySelector('.tab .title')?.click()".into(),
                 "second" => "document.querySelectorAll('.tab .title')[1]?.click()".into(),
-                "clear" | "keep" | "confirm" | "new" | "back" | "forward" | "reload" => format!("document.querySelector('#{step}')?.click()"),
+                "clear" | "reset" | "keep" | "confirm" | "new" | "back" | "forward" | "reload" => format!("document.querySelector('#{step}')?.click()"),
                 "close_second" => "document.querySelectorAll('.tab .close')[1]?.click()".into(),
                 "close" => "document.querySelector('.selected .close')?.click()".into(),
                 _ => panic!("unknown step"),

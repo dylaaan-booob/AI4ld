@@ -14,6 +14,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 pub enum End {
     Clear,
     Quit,
+    Reset,
 }
 
 // Round trip the identities through the trusted UI. A matching count cannot
@@ -99,10 +100,12 @@ impl BrowserSession {
 
     // macOS Quit (including from the Dock) enters the same confirmation
     // flow, even with the last application window hidden.
-    pub fn can_exit(app: &AppHandle) -> bool {
+    pub fn exit_action(app: &AppHandle) -> Option<End> {
         let state = app.state::<Mutex<Self>>();
         let session = state.lock().unwrap();
-        session.ending == Some(End::Quit) && session.context.is_none()
+        session
+            .ending
+            .filter(|action| *action != End::Clear && session.context.is_none())
     }
 
     pub fn request_quit(app: &AppHandle) -> Result<(), String> {
@@ -173,7 +176,7 @@ impl BrowserSession {
         {
             return;
         }
-        if session.ending == Some(End::Quit) {
+        if session.ending != Some(End::Clear) {
             session.context = None;
             drop(session);
             app.exit(0);
