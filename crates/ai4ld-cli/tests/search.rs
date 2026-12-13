@@ -1152,3 +1152,15 @@ fn offline_pubmed_elink_mixed_history_selection_and_late_efetch() {
         "missing_pmid"
     );
 }
+
+#[path = "search/sources.rs"]
+mod sources;
+
+#[path = "search/concept.rs"]
+mod concept;
+
+#[path = "search/mesh.rs"]
+mod mesh;
+
+#[path = "search/lcsh.rs"]
+mod lcsh;

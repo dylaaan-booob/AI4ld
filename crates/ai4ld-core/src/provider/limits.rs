@@ -19,12 +19,42 @@ fn interval(rate: u32) -> Duration {
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
+        // Local courtesy limit for the project's raw GitHub files.
+        if matches!(
+            request,
+            Request::RegistryManifest | Request::RegistryArtifact(_)
+        ) {
+            return Self {
+                service: "registry-service",
+                pool: "registry".into(),
+                rates: vec![("registry".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
         // Both servers share api.biorxiv.org. Local courtesy rate.
         if matches!(request, Request::RxivInterval(..) | Request::RxivExact(..)) {
             return Self {
                 service: "rxiv-service",
                 pool: "rxiv".into(),
                 rates: vec![("rxiv".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
+        // Local courtesy limit for id.loc.gov (Linked Data Service).
+        if matches!(request, Request::Lcsh(_)) {
+            return Self {
+                service: "lcsh-service",
+                pool: "lcsh".into(),
+                rates: vec![("lcsh".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
+        // Local courtesy limit for id.nlm.nih.gov, separate from NCBI E-utilities.
+        if matches!(request, Request::Mesh(_)) {
+            return Self {
+                service: "mesh-service",
+                pool: "mesh".into(),
+                rates: vec![("mesh".into(), interval(1))],
                 concurrent: 1,
             };
         }
@@ -84,7 +114,12 @@ impl Scope {
         // https://help.openalex.org/api/authentication/#rate-limits
         if matches!(
             request,
-            Request::OpenAlexWork(_) | Request::OpenAlexReferences(_) | Request::OpenAlexWorks(_)
+            Request::OpenAlexTerms(_)
+                | Request::OpenAlexSources(_)
+                | Request::OpenAlexSource(_)
+                | Request::OpenAlexWork(_)
+                | Request::OpenAlexReferences(_)
+                | Request::OpenAlexWorks(_)
         ) {
             let keyed = access.openalex_key.is_some();
             let pool = access
@@ -93,7 +128,7 @@ impl Scope {
                 .map(|key| format!("openalex-{:x}", Sha256::digest(key)))
                 .unwrap_or_else(|| "openalex".into());
             let mut rates = vec![(pool.clone(), interval(if keyed { 30 } else { 10 }))];
-            if let Request::OpenAlexWorks(params) = request {
+            if let Request::OpenAlexSources(params) | Request::OpenAlexWorks(params) = request {
                 for (name, value) in params {
                     if matches!(name.as_str(), "search" | "search.exact")
                         && value

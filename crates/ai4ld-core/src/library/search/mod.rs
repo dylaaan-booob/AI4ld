@@ -1,10 +1,11 @@
 //! An active Search commits each accepted page independently of its final outcome.
+use super::sources::{SourceLookup, SourceReport, SourceTarget};
 use super::{Evidence, Identifier, IdentityConflict, Library, RecordMatch};
 use crate::{
     Error, ErrorKind, Result,
     provider::{
-        Coordinator, Wait, arxiv, crossref, europe_pmc, openalex, opencitations, pages, pmlr,
-        pubmed, rxiv,
+        Coordinator, Wait, arxiv, concept, crossref, europe_pmc, openalex, opencitations, pages,
+        pmlr, pubmed, rxiv,
     },
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -13,6 +14,7 @@ use std::{collections::HashMap, fs, os::unix::fs::OpenOptionsExt};
 use uuid::Uuid;
 
 mod conference;
+mod discovery;
 pub(super) mod publication;
 mod screening;
 pub use conference::ConferenceOutcome;
@@ -26,6 +28,8 @@ pub(super) const SCHEMA: &str = include_str!("schema.sql");
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    Concept(concept::Lookup),
+    SourceLookup(SourceLookup),
     PubmedRelated {
         pmid: String,
         limit: Option<u64>,
@@ -59,6 +63,15 @@ pub enum Query {
     },
     #[serde(rename = "openalex_keyword")]
     OpenAlexKeyword(Box<openalex::Keyword>),
+    #[serde(rename = "openalex_count")]
+    OpenAlexCount(Box<openalex::Keyword>),
+    #[serde(rename = "openalex_group")]
+    OpenAlexGroup {
+        #[serde(flatten)]
+        conditions: Box<openalex::Keyword>,
+        #[serde(flatten)]
+        grouping: openalex::Grouping,
+    },
     EuropePmcKeyword(Box<europe_pmc::Keyword>),
     ArxivKeyword(Box<arxiv::Keyword>),
     RxivInterval(rxiv::Interval),
@@ -131,6 +144,12 @@ impl ExecutionProblem {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregate: Option<openalex::Aggregate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_lookup: Option<SourceReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concept: Option<concept::Report>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty_scope: bool,
     pub delivery: Delivery,
@@ -157,6 +176,14 @@ pub struct Summary {
     pub first_problem: Option<pages::Problem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_delivery_problem: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preference_warning: Option<Box<Error>>,
+}
+
+impl Summary {
+    fn has_results(&self) -> bool {
+        self.retrieved > 0 || self.aggregate.as_ref().is_some_and(|a| a.verified > 0)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -321,11 +348,14 @@ impl Library {
             }
             Query::PubmedKeyword(q) => Some(
                 openalex::Scope::Journal {
+                    source_id: None,
                     issn: q.issn.clone(),
                 }
                 .resolve(&self.path.with_file_name("config.toml"))?,
             ),
-            Query::OpenAlexKeyword(q) => {
+            Query::OpenAlexKeyword(q)
+            | Query::OpenAlexCount(q)
+            | Query::OpenAlexGroup { conditions: q, .. } => {
                 Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
             }
             _ => None,
@@ -337,13 +367,22 @@ impl Library {
         db.pragma_update(None, "foreign_keys", true)
             .map_err(|e| self.problem(e))?;
         let summary = Summary {
+            aggregate: match &plan {
+                Plan::Count(q) | Plan::Group(q, _) => Some(openalex::Aggregate {
+                    planned: q.aggregate_requests().len(),
+                    ..Default::default()
+                }),
+                _ => None,
+            },
+            source_lookup: None,
+            concept: None,
             delivery: Delivery::Recorded,
             execution_problem: None,
             session_id,
             search_id,
             provider: query.provider().into(),
             kind: query.kind().into(),
-            empty_scope: matches!(&plan, Plan::Keyword(q) if q.empty())
+            empty_scope: matches!(&plan, Plan::Keyword(q) | Plan::Count(q) | Plan::Group(q,_) if q.empty())
                 || matches!(&plan, Plan::PubmedKeyword(q) if q.empty())
                 || matches!(&plan, Plan::EuropePmcKeyword(q) if q.empty()),
             limited: false,
@@ -364,6 +403,7 @@ impl Library {
             valid: 0,
             first_problem: None,
             first_delivery_problem: None,
+            preference_warning: None,
             matched_papers: 0,
             distinct_candidates: 0,
             confirmed: 0,
@@ -372,6 +412,22 @@ impl Library {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| self.problem(e))?;
+        if let Some(openalex::Scope::Journal {
+            source_id: Some(ids),
+            ..
+        }) = &effective_scope
+        {
+            for id in ids {
+                let identities = super::sources::identities(&tx, &SourceTarget::Id(id.clone()))
+                    .map_err(|e| self.problem(e))?;
+                if !matches!(identities.as_slice(), [(source, kind)] if source == id && kind == "journal")
+                {
+                    return Err(crate::provider::invalid(
+                        "所选期刊身份未核实或来源类型存在冲突",
+                    ));
+                }
+            }
+        }
         let inserted = tx
             .execute(
                 "INSERT INTO searches(search_id,session_id,summary,query)
@@ -529,7 +585,7 @@ impl Library {
         let previous = summary.state.clone();
         *summary = self.read_summary(&tx, id)?;
         if summary.state == previous {
-            summary.state = if summary.retrieved > 0 {
+            summary.state = if summary.has_results() {
                 State::Partial
             } else {
                 State::Failed
@@ -1146,9 +1202,13 @@ fn save_group(
 }
 
 pub(crate) enum Plan {
+    Concept(concept::Lookup),
+    SourceLookup(SourceLookup),
     EuropePmcRelations(europe_pmc::Relations),
     EuropePmc(europe_pmc::Exact),
     Keyword(openalex::KeywordPlan),
+    Count(openalex::KeywordPlan),
+    Group(openalex::KeywordPlan, openalex::Grouping),
     EuropePmcKeyword(europe_pmc::KeywordPlan),
     ArxivKeyword(arxiv::KeywordPlan),
     RxivInterval(rxiv::Interval),
@@ -1172,9 +1232,13 @@ impl Plan {
             Self::Pubmed(q) => Box::new(q.identities()),
             Self::EuropePmc(q) => Box::new(q.identities()),
             Self::Pmlr(q) => Box::new(q.identities()),
-            Self::RxivInterval(_)
+            Self::Concept(_)
+            | Self::SourceLookup(_)
+            | Self::RxivInterval(_)
             | Self::PubmedRelations(_)
             | Self::PubmedKeyword(_)
+            | Self::Count(_)
+            | Self::Group(..)
             | Self::Keyword(_)
             | Self::ArxivKeyword(_)
             | Self::EuropePmcKeyword(_) => Box::new(std::iter::empty()),
@@ -1190,6 +1254,10 @@ impl Plan {
 impl Query {
     fn kind(&self) -> &'static str {
         match self {
+            Self::Concept(_) => "concept",
+            Self::SourceLookup(_) => "source_lookup",
+            Self::OpenAlexCount(_) => "count",
+            Self::OpenAlexGroup { .. } => "group",
             Self::RxivInterval(_) => "interval",
             Self::OpenAlexKeyword(_)
             | Self::ArxivKeyword(_)
@@ -1206,6 +1274,7 @@ impl Query {
 
     fn provider(&self) -> &'static str {
         match self {
+            Self::Concept(q) => q.vocabulary.provider(),
             Self::RxivInterval(q) => q.server.name(),
             Self::RxivExact { server, .. } => server.name(),
             Self::ArxivExact { .. } | Self::ArxivKeyword(_) => "arxiv",
@@ -1220,7 +1289,10 @@ impl Query {
             Self::PmlrExact { .. } => "pmlr",
             Self::CrossrefExact { .. } => "crossref",
             Self::OpenCitationsCitation { .. } => "opencitations",
-            Self::OpenAlexKeyword(_)
+            Self::SourceLookup(_)
+            | Self::OpenAlexCount(_)
+            | Self::OpenAlexGroup { .. }
+            | Self::OpenAlexKeyword(_)
             | Self::OpenAlexExact { .. }
             | Self::OpenAlexCitation { .. }
             | Self::OpenAlexRelated { .. } => "openalex",
@@ -1229,6 +1301,23 @@ impl Query {
 
     fn validate(&self, scope: Option<&openalex::Scope>) -> Result<Plan> {
         match self {
+            Self::Concept(q) => return q.checked().map(Plan::Concept),
+            Self::SourceLookup(q) => return q.checked().map(Plan::SourceLookup),
+            Self::OpenAlexGroup {
+                conditions: q,
+                grouping,
+            } => {
+                grouping.validate(q)?;
+                return q
+                    .plan_with(scope, grouping.params())
+                    .map(|q| Plan::Group(q, grouping.clone()));
+            }
+            Self::OpenAlexCount(q) => {
+                if q.limit.is_some() || q.sort.is_some() {
+                    return Err(crate::provider::invalid("计数不接受书目限量或排序"));
+                }
+                return q.plan(scope).map(Plan::Count);
+            }
             Self::OpenAlexKeyword(q) => {
                 return q.plan(scope).map(Plan::Keyword);
             }
@@ -1323,29 +1412,54 @@ impl Execution<'_> {
             exact,
             original,
         } = self;
-        let result = Self::execute_pages(
-            library,
-            &mut db,
-            &mut summary,
-            exact,
-            original,
-            client,
-            wait,
-        )
-        .await;
+        let result = match exact {
+            Plan::Group(q, grouping) => {
+                library
+                    .execute_groups(&mut db, &mut summary, (q, grouping), client, wait)
+                    .await
+            }
+            Plan::Count(q) => {
+                library
+                    .execute_count(&mut db, &mut summary, q, client, wait)
+                    .await
+            }
+            Plan::Concept(q) => {
+                library
+                    .execute_concept_search(&mut db, &mut summary, q, client, wait)
+                    .await
+            }
+            Plan::SourceLookup(q) => {
+                library
+                    .execute_source_search(&mut db, &mut summary, q, client, wait)
+                    .await
+            }
+            _ => {
+                Self::execute_pages(
+                    library,
+                    &mut db,
+                    &mut summary,
+                    exact,
+                    original,
+                    client,
+                    wait,
+                )
+                .await
+            }
+        };
         if let Err(error) = &result
             && error.kind == ErrorKind::LibraryStore
         {
             // A page may have mutated the in-memory summary before rollback.
             // Publish only committed counts while still holding execution ownership.
             let mut saved = library.read_summary(&db, summary.search_id)?;
-            saved.state = if saved.retrieved > 0 {
+            saved.state = if saved.has_results() {
                 State::Partial
             } else {
                 State::Failed
             };
             saved.execution_problem = Some(ExecutionProblem::local(error));
             saved.first_delivery_problem = summary.first_delivery_problem;
+            saved.preference_warning = summary.preference_warning.clone();
             saved.finished_at_ms = Some(now());
             library.update_summary(&db, &saved)?;
         }
@@ -1387,11 +1501,14 @@ impl Execution<'_> {
             }
         };
         let mut handoffs = tokio::task::JoinSet::new();
+        let mut preference_warning = None;
         let mut deliver =
             |tx: rusqlite::Transaction<'_>, before: HashMap<Uuid, super::Paper>| -> Result<()> {
                 let mut pending = vec![];
+                let mut numbers = vec![];
                 for (id, prior) in before {
                     let after = super::read_paper(&tx, id).map_err(|e| library.problem(e))?;
+                    numbers.extend(after.bibliography.journal_numbers());
                     if let Some(item) = library.record_increment(&tx, Some(&prior), &after)? {
                         pending.push(item);
                     }
@@ -1412,6 +1529,10 @@ impl Execution<'_> {
                         }
                         failure
                     });
+                }
+                if let Err(error) = library.adopt_journal_numbers(numbers) {
+                    preference_warning
+                        .get_or_insert_with(|| Box::new(super::sources::preference_warning(error)));
                 }
                 Ok(())
             };
@@ -1438,6 +1559,9 @@ impl Execution<'_> {
         let fetch = async {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
+                Plan::Count(_) | Plan::Group(..) | Plan::Concept(_) | Plan::SourceLookup(_) => {
+                    unreachable!("non-bibliographic result")
+                }
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::EuropePmcKeyword(q) => q.fetch_progress(client, wait, emit).await,
                 Plan::ArxivKeyword(q) => q.fetch_progress(client, wait, emit).await,
@@ -1470,6 +1594,7 @@ impl Execution<'_> {
                 .map_err(|e| library.problem(e))?;
             deliver(tx, before)?;
         }
+        summary.preference_warning = preference_warning;
         while let Some(done) = handoffs.join_next().await {
             if let Some(id) = done.map_err(|e| library.problem(e))? {
                 summary.first_delivery_problem.get_or_insert(id);

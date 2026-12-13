@@ -1,6 +1,51 @@
 use super::fixture::*;
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn distribution_cooldown_survives_restart_and_does_not_block_openalex() {
+    use crate::library::{
+        Library,
+        sources::{SourceLookup, SourceStatus, SourceTarget},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let library = Library::in_app_dir(tmp.path());
+    let registry = library.source_registry();
+    let (client, mut wire) = controlled(tmp.path());
+    let (limited, ()) = tokio::join!(registry.check(&client, Wait::default()), async {
+        let (_, reply) = wire.recv().await.unwrap();
+        let mut response = response(429, b"");
+        response
+            .headers
+            .insert("retry-after", "300".parse().unwrap());
+        reply.send(Ok(response)).unwrap();
+    });
+    assert_eq!(limited.unwrap_err().cause.as_deref(), Some("service_limit"));
+    drop(client);
+    let (client, mut wire) = controlled(tmp.path());
+    assert_eq!(
+        registry
+            .update(&client, Wait::default())
+            .await
+            .unwrap_err()
+            .cause
+            .as_deref(),
+        Some("service_limit")
+    );
+    let lookup = SourceLookup {
+        target: SourceTarget::Id("S137773608".into()),
+        limit: 1,
+    };
+    let (result, ()) = tokio::join!(
+        library.lookup_sources(&lookup, &client, Wait::default()),
+        async {
+            let (request, reply) = wire.recv().await.unwrap();
+            assert_eq!(request.url().host_str(), Some("api.openalex.org"));
+            reply.send(Ok(response(404, b""))).unwrap();
+        }
+    );
+    assert_eq!(result.unwrap().report.status, SourceStatus::Empty);
+}
+
 #[tokio::test]
 async fn access_reloads_between_requests_and_never_enters_the_url() {
     let app = tempfile::tempdir().unwrap();
@@ -799,5 +844,61 @@ async fn rxiv_servers_share_pacing_and_retry_after_but_not_responses() {
         c.execute(Request::RxivInterval(range, 0), Wait::default())
             .await,
         Err(Failure::ServiceLimit)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn identical_source_lookups_share_a_keyed_request_but_cancel_independently() {
+    use crate::library::{
+        Library,
+        search::{Query, State},
+        sources::{SourceLookup, SourceStatus, SourceTarget},
+    };
+    let app = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(app.path());
+    access::update_in(app.path(), Field::OpenAlexKey, Some("fixture-key".into())).unwrap();
+    let lookup = SourceLookup {
+        target: SourceTarget::Issn("0028-0836".into()),
+        limit: 1,
+    };
+    let lib = Library::in_app_dir(app.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let search = uuid::Uuid::new_v4();
+    let wait = Wait::default();
+    let cancel = wait.cancel.clone();
+    let (cancelled, done, ()) = tokio::join!(
+        lib.execute_search(
+            session,
+            search,
+            Query::SourceLookup(lookup.clone()),
+            &client,
+            wait
+        ),
+        lib.lookup_sources(&lookup, &client, Wait::default()),
+        async {
+            let (request, reply) = wire.recv().await.unwrap();
+            assert_eq!(
+                request.url().as_str(),
+                "https://api.openalex.org/sources?filter=issn%3A0028-0836&per_page=100"
+            );
+            assert!(request.headers()["authorization"].is_sensitive());
+            assert_eq!(request.headers()["authorization"], "Bearer fixture-key");
+            cancel.cancel();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(wire.try_recv().is_err());
+            reply.send(Ok(response(200,br#"{"meta":{"count":1},"results":[{"id":"https://openalex.org/S137773608","display_name":"Nature","type":"journal","issn_l":"0028-0836","issn":["0028-0836","1476-4687"]}]}"#))).unwrap();
+        }
+    );
+    assert_eq!(cancelled.unwrap().state, State::Cancelled);
+    assert_eq!(done.unwrap().report.status, SourceStatus::Confirmed);
+    assert!(
+        lib.search_sources(search, Default::default())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !serde_json::to_string(&lib.search(search).unwrap())
+            .unwrap()
+            .contains("fixture-key")
     );
 }

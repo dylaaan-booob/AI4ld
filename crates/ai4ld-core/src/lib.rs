@@ -5,6 +5,7 @@ mod index;
 pub mod library;
 pub mod provider;
 mod register;
+pub mod registry;
 pub mod run;
 mod storage;
 mod workspace;
@@ -19,7 +20,7 @@ pub use worktree_create::*;
 
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Error {
     pub kind: ErrorKind,
     pub message: String,
@@ -33,7 +34,7 @@ pub struct Error {
     pub completion_id: Option<Box<uuid::Uuid>>,
 }
 
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
     Config,
@@ -47,6 +48,10 @@ pub enum ErrorKind {
     IndexReadFailed,
     IndexUpdateFailed,
     LibraryStore,
+    InvalidRegistry,
+    RegistryAccess,
+    RegistryChanged,
+    UnsupportedRegistryFormat,
     PaperNotFound,
     SearchSessionNotFound,
     SearchInterrupted,
@@ -110,7 +115,7 @@ impl Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Report<T> {
     pub value: T,
     pub warnings: Vec<Error>,

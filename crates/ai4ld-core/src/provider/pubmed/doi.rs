@@ -113,10 +113,11 @@ pub(super) fn summaries(body: &[u8], ids: &[String], at: u64) -> Result<Vec<Evid
             e.issue = value("issue");
             e.volume = value("volume");
             e.pages = value("pages");
-            e.issns = ["issn", "essn"]
-                .into_iter()
-                .filter_map(|k| normalize_issn(&value(k)?))
-                .collect();
+            for (field, role) in [("issn", IssnRole::Print), ("essn", IssnRole::Electronic)] {
+                if let Some(raw) = value(field) {
+                    e.observe_issn(&raw, role);
+                }
+            }
             // Summary uses abbreviated names. Keep them separate from a full EFetch byline.
             e.authors = item["authors"]
                 .as_array()

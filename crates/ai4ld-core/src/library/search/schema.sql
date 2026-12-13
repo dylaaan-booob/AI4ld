@@ -137,3 +137,44 @@ CREATE TABLE IF NOT EXISTS publication_checks (
     result_id BLOB PRIMARY KEY NOT NULL REFERENCES search_results(result_id) ON DELETE CASCADE,
     evidence TEXT NOT NULL
 );
+
+-- Immutable source descriptions are independent of sessions and subscriptions.
+CREATE TABLE IF NOT EXISTS source_facts (
+    fact_id INTEGER PRIMARY KEY,
+    source_id TEXT NOT NULL,
+    description TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    registry_release TEXT NOT NULL,
+    UNIQUE(source_id, description, registry_release, record_id)
+);
+CREATE TABLE IF NOT EXISTS source_keys (
+    lookup TEXT NOT NULL,
+    fact_id INTEGER NOT NULL REFERENCES source_facts(fact_id),
+    PRIMARY KEY(lookup,fact_id)
+);
+
+-- A Source ID or a partial list does not prove that the number was checked.
+CREATE TABLE IF NOT EXISTS source_checks (
+    issn TEXT PRIMARY KEY NOT NULL,
+    observed_at INTEGER NOT NULL,
+    receipt TEXT NOT NULL
+);
+
+-- Non-bibliographic rows have no link to screening or the Library.
+CREATE TABLE IF NOT EXISTS discovery_results (
+    search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    detail TEXT NOT NULL,
+    PRIMARY KEY(search_id,position)
+);
+
+-- Group pages keep their request evidence in discovery_results. The
+-- corresponding top-level buckets can be read at an independent page size.
+CREATE TABLE IF NOT EXISTS aggregate_groups (
+    search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    part INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    detail TEXT NOT NULL,
+    PRIMARY KEY(search_id,part,position)
+);

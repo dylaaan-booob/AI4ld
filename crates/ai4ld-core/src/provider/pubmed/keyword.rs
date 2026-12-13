@@ -19,7 +19,11 @@ pub(crate) struct KeywordPlan {
 
 impl Keyword {
     pub(crate) fn plan(&self, scope: Option<&Scope>) -> crate::Result<KeywordPlan> {
-        let Some(Scope::Journal { issn: Some(issns) }) = scope else {
+        let Some(Scope::Journal {
+            source_id: None,
+            issn: Some(issns),
+        }) = scope
+        else {
             return Err(invalid("缺少有效期刊范围"));
         };
         if self.limit == Some(0)

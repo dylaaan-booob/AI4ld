@@ -1,7 +1,7 @@
 use crate::{print_result, print_value};
 use ai4ld_core::library::search::{Decision, Page, Query};
 use ai4ld_core::provider::{
-    openalex::Citation,
+    openalex::{Citation, Keyword, Scope},
     opencitations,
     pages::TargetKey,
     rxiv::{Interval, Server},
@@ -18,8 +18,73 @@ pub enum Search {
     /// 管理本机跨项目的文献调查
     #[command(subcommand)]
     Session(Session),
+    /// 在词表中发现词项或核实详情。用 search terms 读取，另发 search keyword 检索文献
+    #[command(group=clap::ArgGroup::new("target").required(true).args(["prefix","id"]))]
+    Concept {
+        session_id: Uuid,
+        /// OpenAlex 支持 keyword 和 topic。MeSH 支持 descriptor，查词后自行编写 PubMed 原生表达式。LCSH 支持 subject，查规范主题词
+        #[arg(long, value_parser=["openalex","mesh","lcsh"])]
+        provider: String,
+        #[arg(long, value_parser=["keyword","topic","descriptor","subject"])]
+        vocabulary: String,
+        /// 查询自动补全建议
+        #[arg(long)]
+        prefix: Option<String>,
+        /// 词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181、MeSH D001249 或 LCSH sh85008180
+        #[arg(long)]
+        id: Option<String>,
+        /// 仅限前缀查询，按原生顺序取前 N 项。OpenAlex 默认保留全部建议，MeSH 和 LCSH 默认 10，最多分别为 50 和 250
+        #[arg(long,conflicts_with="id",value_parser=clap::value_parser!(u32).range(1..))]
+        limit: Option<u32>,
+        /// 执行服务接管后返回 search_id，默认同步等待
+        #[arg(long)]
+        background: bool,
+    },
     /// 按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
     Keyword(Box<KeywordArgs>),
+    /// 按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
+    Count(Box<AggregateArgs>),
+    /// 统计 OpenAlex Work 的原生分布，默认各层取计数最高的 25 组
+    Group {
+        #[command(flatten)]
+        args: Box<AggregateArgs>,
+        /// 一至三个原生字段，逗号分隔，例如 publication_year,type。布尔与主题层级字段只能单独使用
+        #[arg(long, required = true, value_delimiter = ',')]
+        group_by: Vec<String>,
+        /// 每层每个父组最多返回的组数，1 至 100
+        #[arg(long)]
+        group_limit: Option<u32>,
+        /// 按键序遍历可分页的单字段分组，续页需 Key
+        #[arg(long,conflicts_with_all=["sort","group_limit"])]
+        all_groups: bool,
+        /// 分组排序，如 count:desc、key:asc 或 cited_by_count.mean:desc
+        #[arg(long)]
+        sort: Option<String>,
+        /// 每一层均请求包含未知值
+        #[arg(long)]
+        include_unknown: bool,
+    },
+    /// 分页查看 Group 的顶层分组及其下级组。拆分后若无可靠全局结果，用 --part 查看分项
+    Groups {
+        search_id: Uuid,
+        /// 指定原生范围的序号，从 1 起，见 search group-pages
+        #[arg(long)]
+        part: Option<usize>,
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// 分页回读 Group 逐页的原生参数、Work 总量、当页组数及未完成原因
+    GroupPages {
+        search_id: Uuid,
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// 分页查看 Count 的实际请求参数、分项计数和未完成原因
+    Counts {
+        search_id: Uuid,
+        #[command(flatten)]
+        page: Pagination,
+    },
     /// 按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
     Interval {
         session_id: Uuid,
@@ -116,6 +181,18 @@ pub enum Search {
     },
     /// 读取检索条件、分组、原生总数和实际限制
     Show { search_id: Uuid },
+    /// 读取来源查找保存的出版来源及依据，包含已知竞争身份
+    Sources {
+        search_id: Uuid,
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// 按原生顺序读取一次词汇检索的词项和可用详情
+    Terms {
+        search_id: Uuid,
+        #[command(flatten)]
+        page: Pagination,
+    },
     /// 按原生顺序读取检索结果
     Results {
         search_id: Uuid,
@@ -335,6 +412,80 @@ impl From<Pagination> for Page {
     }
 }
 
+fn works_scope(scope: &str, issn: Option<Vec<String>>, source_id: Vec<String>) -> Scope {
+    match scope {
+        "journal" => Scope::Journal {
+            issn,
+            source_id: (!source_id.is_empty()).then_some(source_id),
+        },
+        "conference" if issn.is_none() && !source_id.is_empty() => Scope::Conference { source_id },
+        "preprint" if source_id.is_empty() && issn.is_none() => Scope::Preprint,
+        _ => {
+            use clap::CommandFactory;
+            crate::Cli::command()
+                .error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "期刊可选 --issn 或 --source-id，会议必须指定 --source-id，预印本不接受来源列表",
+                )
+                .exit()
+        }
+    }
+}
+
+#[derive(clap::Args)]
+pub struct AggregateArgs {
+    session_id: Uuid,
+    #[arg(long,value_parser=["openalex"])]
+    provider: String,
+    /// 与 Keyword 共用 core 语料和范围。可省略文本只用过滤条件
+    #[arg(long,value_parser=["journal","conference","preprint"])]
+    scope: String,
+    /// 临时替换期刊 ISSN 或 eISSN，显式空列表不发请求。未指定范围列表时用默认号码
+    #[arg(long,num_args=0..,conflicts_with="source_id")]
+    issn: Option<Vec<String>>,
+    /// 仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
+    #[arg(long,num_args=1..)]
+    source_id: Vec<String>,
+    /// OpenAlex 原生文本表达式
+    #[arg(long, conflicts_with = "search_exact")]
+    search: Option<String>,
+    /// 保留词形，支持布尔式和通配符
+    #[arg(long)]
+    search_exact: Option<String>,
+    /// 出版日期下界，含当日
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    from: Option<String>,
+    /// 出版日期上界，含当日
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    to: Option<String>,
+    #[arg(long,num_args=1..)]
+    keyword_id: Vec<String>,
+    #[arg(long,num_args=1..)]
+    topic_id: Vec<String>,
+    #[arg(long,num_args=1..)]
+    primary_topic_id: Vec<String>,
+    /// 执行服务接管后返回检索身份，默认同步等待
+    #[arg(long)]
+    background: bool,
+}
+
+impl AggregateArgs {
+    fn keyword(self) -> Box<Keyword> {
+        Box::new(Keyword {
+            scope: works_scope(&self.scope, self.issn, self.source_id),
+            search: self.search,
+            search_exact: self.search_exact,
+            from: self.from,
+            to: self.to,
+            keyword_id: self.keyword_id,
+            topic_id: self.topic_id,
+            primary_topic_id: self.primary_topic_id,
+            sort: None,
+            limit: None,
+        })
+    }
+}
+
 #[derive(clap::Args)]
 pub struct KeywordArgs {
     session_id: Uuid,
@@ -352,10 +503,10 @@ pub struct KeywordArgs {
     /// arXiv 原生排序方向
     #[arg(long,value_parser=["ascending","descending"])]
     sort_order: Option<String>,
-    /// 期刊 ISSN 或 eISSN，省略用配置，显式空列表不发请求
-    #[arg(long,num_args=0..)]
+    /// 临时替换期刊 ISSN 或 eISSN，显式空列表不发请求。未指定范围列表时用默认号码
+    #[arg(long,num_args=0..,conflicts_with="source_id")]
     issn: Option<Vec<String>>,
-    /// 会议范围需显式指定已配置的 OpenAlex Source ID
+    /// 仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
     #[arg(long,num_args=1..)]
     source_id: Vec<String>,
     /// Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
@@ -395,7 +546,6 @@ impl KeywordArgs {
     fn execute(
         self,
     ) -> ai4ld_core::Result<ai4ld_core::Report<ai4ld_core::library::search::Summary>> {
-        use ai4ld_core::provider::openalex::{Keyword, Scope};
         use clap::CommandFactory;
         let has_openalex_options = !self.source_id.is_empty()
             || self.search_exact.is_some()
@@ -459,24 +609,11 @@ impl KeywordArgs {
             }));
             return ai4ld_core::run::search(self.session_id, query, self.background);
         }
-        let scope = match self.scope.as_deref().unwrap_or_default() {
-            "journal" if self.source_id.is_empty() => Scope::Journal { issn: self.issn },
-            "conference" if self.issn.is_none() && !self.source_id.is_empty() => {
-                Scope::Conference {
-                    source_id: self.source_id,
-                }
-            }
-            "preprint" if self.source_id.is_empty() && self.issn.is_none() => Scope::Preprint,
-            _ => {
-                use clap::CommandFactory;
-                crate::Cli::command()
-                    .error(
-                        clap::error::ErrorKind::ArgumentConflict,
-                        "期刊可选 --issn，会议必须指定 --source-id，预印本不接受来源列表",
-                    )
-                    .exit()
-            }
-        };
+        let scope = works_scope(
+            self.scope.as_deref().unwrap_or_default(),
+            self.issn,
+            self.source_id,
+        );
         if self.provider == "europe-pmc" {
             let query =
                 Query::EuropePmcKeyword(Box::new(ai4ld_core::provider::europe_pmc::Keyword {
@@ -510,6 +647,7 @@ impl Search {
         let library = resolve_directory(directory).and_then(|_| Library::local());
         match self {
             Self::Guide => print_value(library.map(|_| {
+                let works_scope="journal 默认用提交时 config sources show 的 issn，--issn [ISSN...] 临时全部替换，空范围记 empty_scope 且不联网。也可用 --source-id ID... 只查指定的已关注期刊（含缺号期刊），按主出版位置过滤，与 --issn 互斥。conference 须用 --source-id 指定已配置会议，preprint 不接受来源列表。均用 core 语料，支持纯过滤";
                 let mut guide=serde_json::json!([{
                     "provider":"crossref","kind":"exact","required":["doi"],
                     "usage":"search exact <SESSION_ID> --provider crossref --doi <DOI>... [--background]",
@@ -517,12 +655,35 @@ impl Search {
                     "execution":"默认同步联网，--background 在接管后返回 search_id。按组保留原生顺序，不限制取得量",
                     "limitations":"仅核实返回记录自身的 DOI，逐目标状态及未完成原因见 search show"
                 },{
+                    "provider":"openalex","kind":"source_lookup","one_of":["source_id","issn","name"],
+                    "completion":"已收录出版记录仅有号码时自动按号查证，不新增主动查询。library complete 补查缺口，library refresh <PAPER_ID> --source-issn <ISSN> 定向重查。共享号码或查证不完整时归属待定",
+                    "preferences":"config sources follow (--source-id ID | --paper KEY) [--issn ISSN...] 关注已核实的期刊或替换其选用号码，仅缺号时省略 --issn。缺号期刊首次取得可靠且无歧义的号码后自动纳入默认范围，已有选择不扩展。config sources unfollow --source-id ID 取消关注。config sources show 的 issn 是默认范围，shared_issn 提示按号码可能检出其他来源",
+                    "library":"library sources 按当前书目分组计数。将 source 值传给 library list --source，未决用 unresolved。library show 的 source_scopes 按出版记录列出关注和选号。--paper 用当前书目核实的期刊",
+                    "usage":"source lookup (--source-id ID | --issn ISSN | --name TEXT) [--limit N] [--session SESSION_ID [--background]]",
+                    "scope":"查询各类型出版来源。名称、别名和缩写用于发现，按 Source ID 或 ISSN、eISSN 核实。source known 只读本机证据",
+                    "execution":"source registry status 查看本机名录。先在已安装名录精确查找，未安装或确无命中时联网。--session 记入调查，search sources 分页读取，不产生文献候选",
+                    "limitations":"限量 1 至 100，默认 25。按号码核对本地全部或在线至多 100 条及本机已知竞争身份。名录无效时请先更新或移除。ISSN-L 单列，不按数组顺序判定载体"
+                },{
                     "provider":"openalex","kind":"keyword",
-                    "usage":"search keyword <SESSION_ID> --provider openalex --scope journal|conference|preprint [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--sort KEYS] [--limit N] [--background]",
-                    "scope":"journal 默认用 config sources show 的 ISSN，--issn [ISSN...] 全部替换，空列表不联网。conference 必须用 --source-id ID... 指定已配置会议。preprint 单独查预印本。均用 core 语料",
+                    "usage":"search keyword <SESSION_ID> --provider openalex --scope journal|conference|preprint [--issn [ISSN...] | --source-id ID...] [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--sort KEYS] [--limit N] [--background]",
+                    "scope":works_scope,
                     "filters":"同一字段内 OR、各字段间 AND，可纯过滤。--search 有词干处理，--search-exact 保留词形并支持 machin* 或 wom?n。两者均支持大写 AND、OR、NOT",
                     "execution":"默认同步，按来源顺序逐组取完。--limit 限制跨组原始行数，重复和过滤行也计数。各组保留原生排序，例 publication_date:desc",
                     "limitations":"文本检索默认按相关度降序，跨页可重复或遗漏。续页需 Key。各组可重叠，无法保证全局前 N。用 search show 查看生效范围、各组总数与未查部分"
+                },{
+                    "provider":"openalex","kind":"group","required":["scope","group-by"],
+                    "usage":"search group <SESSION_ID> --provider openalex --scope journal|conference|preprint --group-by FIELD[,FIELD[,FIELD]] [--group-limit N] [--sort ORDER] [--include-unknown] [--all-groups] [--issn [ISSN...] | --source-id ID...] [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--background]",
+                    "scope":works_scope,
+                    "execution":"每层默认按 count:desc 取前 25 组，--group-limit 取 1 至 100。也可按 key 或数值字段的 mean、sum、min、max 排序。如 key:asc 或 cited_by_count.mean:desc。--include-unknown 各层均包含未知值",
+                    "limitations":"布尔与主题层级字段仅限单独分组。--all-groups 只支持可分页的单字段，与限量和排序互斥，游标按键续页，续页需 Key。aggregate.work_count 是可核实的 Work 总量，不能由各组相加。limited 提示某层可能截断。拆分后分项前 N 不代表全局前 N",
+                    "results":"search group-pages <SEARCH_ID> 回读各页参数、分项与问题。search groups <SEARCH_ID> [--part N] 回读已保存分组。拆分后全局分组不能确定时，用 --part 指定从 1 起的分项。--limit 仅调节本地回读页长"
+                },{
+                    "provider":"openalex","kind":"count","required":["scope"],
+                    "usage":"search count <SESSION_ID> --provider openalex --scope journal|conference|preprint [--issn [ISSN...] | --source-id ID...] [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--background]",
+                    "scope":works_scope,
+                    "filters":"支持纯过滤，日期含首尾。同字段内 OR，字段间 AND。--search 使用词干处理，--search-exact 保留词形并支持通配符",
+                    "execution":"统计原生 Work，不创建候选。默认同步，search show 查看当时条件和范围，search counts <SEARCH_ID> 分页查看请求参数、分项和问题",
+                    "limitations":"aggregate.work_count 只在完整覆盖且排除重叠时有值。空范围、未完成或可能重复时为 null。零命中为 0。不能据此推算本地复核和去重后的候选数"
                 },{
                     "provider":"openalex","kind":"exact","any_of":["work_id","doi"],
                     "usage":"search exact <SESSION_ID> --provider openalex [--work-id <WORK_ID>...] [--doi <DOI>...] [--background]",
@@ -584,7 +745,7 @@ impl Search {
                     "usage":"search exact <SESSION_ID> --provider pubmed [--pmid <PMID>...] [--doi <DOI>...] [--background]",
                     "scope":"至少一个 PMID 或 DOI。支持 PubMed 文章 URL。先查 PMID 再查 DOI，各自按首次出现顺序去重，不限制期刊",
                     "execution":"默认同步。PMID 每组最多 100 项。匿名或通过标准输入 config provider set ncbi-key，带 Key 由表单 POST 发送",
-                    "limitations":"PMID 用 EFetch。DOI 按 [aid] 查找，经 ESummary 和必要的 EFetch 核实唯一正式记录。多个竞争记录、应用警告和缺失项不记为空。用 search show 查看逐目标结局"
+                    "limitations":"PMID 用 EFetch。DOI 按 [aid] 查找，经 ESummary 和必要的 EFetch 核实唯一正式记录。多个竞争记录、应用警告和缺失项不记为空。用 search show 查看逐目标结局。选入后按 PreprintOf 或 PreprintIn 版本声明补查另一端的 PMID，可用 library refresh --pubmed-pmid 重查"
                 },{
                     "provider":"europe_pmc","kind":"keyword","required":["scope"],
                     "usage":"search keyword <SESSION_ID> --provider europe-pmc --scope journal|preprint [--search EXPR] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--issn [ISSN...]] [--limit N] [--background]",
@@ -603,7 +764,7 @@ impl Search {
                     "usage":"search exact <SESSION_ID> --provider europe-pmc (--key <SOURCE:ID>... | --doi <DOI>...) [--background]",
                     "scope":"来源键如 MED:31452104、PMC:PMC123、PPR:PPR97325，来源名转大写，记录号区分大小写。也可按 DOI 精查。不限期刊",
                     "execution":"公开 REST，无需凭据。默认同步，按首次出现顺序去重后逐项取 core，DOI 按游标核对全部命中",
-                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 关联编号不作为直接身份。DOI 有争议或取证未完成时保留可确认的原生记录，不分配 DOI 或记空覆盖。用 search show 查看逐项目标和问题。明确的 Preprint of / in 声明支持跨阶段归属，相似推断仅作线索。library refresh --europe-pmc 刷新 core，--europe-pmc-reverse 按正式 PMID 反查预印本"
+                    "limitations":"MED 核对 PMID，PMC 核对 PMCID。PPR 关联编号不作为直接身份。DOI 有争议或取证未完成时保留可确认的原生记录，不分配 DOI 或记空覆盖。用 search show 查看逐项目标和问题。选入后按明确的 Preprint of / in 版本声明补查另一端的 PMID 或正式 PMCID。相似推断仅作线索。library refresh --europe-pmc 刷新 core（如 PMC:PMC456），--pubmed-pmid 查 PMID，--europe-pmc-reverse 按正式 PMID 反查预印本"
                 },{
                     "provider":"pmlr","kind":"exact","required":["article"],
                     "usage":"search exact <SESSION_ID> --provider pmlr --article <ARTICLE>... [--background]",
@@ -612,6 +773,32 @@ impl Search {
                     "limitations":"无 DOI 也可选入。OpenAlex 会议候选缺直接身份时按需核验文章。存在明确 arXiv 线索或调查、文献库内有匹配的题名、完整有序作者和会议年份声明时，select 可查卷。须由同一次修订与完整官方卷唯一匹配。conference.status 为 unresolved 时可独立收录，日后可能发生 UUID 冲突。地址、书目或 DOI 矛盾及未核实的 404 均不能确认覆盖"
 
                 }]);
+                guide.as_array_mut().unwrap().push(serde_json::json!({
+                    "provider":"mesh","kind":"concept","vocabulary":"descriptor","one_of":["prefix","id"],
+                    "usage":"search concept <SESSION_ID> --provider mesh --vocabulary descriptor (--prefix TEXT [--limit N] | --id ID) [--background]",
+                    "scope":"MeSH Descriptor 编号如 D001249 或 http://id.nlm.nih.gov/mesh/D001249。用 search terms 查看首选词、同义词、树号、上下位、限定词和范围说明。另用 search keyword --provider pubmed --search 提交自选的 PubMed 原生表达式",
+                    "execution":"匿名访问 U.S. National Library of Medicine (NLM) 的 MeSH RDF，默认同步。历史仅反映查询当时的结果，NLM 未背书本应用",
+                    "limitations":"前缀查描述词名称，默认取 10 项，最多 50 项。达到限量可能截断，无上游总数。详情缺口见 incomplete_fields 和 search show 的 concept.problems"
+                }));
+                guide.as_array_mut().unwrap().push(serde_json::json!({
+                    "provider":"lcsh","kind":"concept","vocabulary":"subject","one_of":["prefix","id"],
+                    "usage":"search concept <SESSION_ID> --provider lcsh --vocabulary subject (--prefix TEXT [--limit N] | --id ID) [--background]",
+                    "scope":"LCSH Subject 规范主题词。前缀可命中变体。按 sh85008180 或 http://id.loc.gov/authorities/subjects/sh85008180 查详情，用 search terms 读取规范标目、变体、上下位及相关主题、定义和范围说明",
+                    "execution":"匿名访问美国国会图书馆的 Linked Data Service，默认同步。查词不创建文献候选",
+                    "limitations":"前缀按原生顺序取一页，默认 10 项，最多 250 项。search show 中的 concept.total 为上游总数，limited 提示截断。详情缺口见 incomplete_fields 及 concept.problems"
+                }));
+                for (vocabulary,scope) in [
+                    ("keyword","Keyword 标识如 machine-learning、keywords/machine-learning 或 https://openalex.org/keywords/machine-learning。另发 search keyword --keyword-id 过滤 Works"),
+                    ("topic","Topic 标识如 T10181 或 https://openalex.org/T10181。另发 search keyword --topic-id 或 --primary-topic-id 过滤 Works"),
+                ] {
+                    guide.as_array_mut().unwrap().push(serde_json::json!({
+                        "provider":"openalex","kind":"concept","vocabulary":vocabulary,"one_of":["prefix","id"],
+                        "usage":format!("search concept <SESSION_ID> --provider openalex --vocabulary {vocabulary} (--prefix TEXT [--limit N] | --id ID) [--background]"),
+                        "scope":scope,
+                        "execution":"默认同步，可匿名或配置 OpenAlex Key。search terms 按原生顺序读取，不创建候选",
+                        "limitations":"前缀只取自动补全建议，--limit 可再截取原始行。用 search show 查看上游总数、截断和问题，按标识另查详情"
+                    }));
+                }
                 for provider in ["biorxiv","medrxiv"]{
                     guide.as_array_mut().unwrap().extend([
                         serde_json::json!({
@@ -635,6 +822,36 @@ impl Search {
             Self::Interval{session_id,provider,from,to,category,limit,background}=>print_result(library.and_then(|_|{
                 let server=if provider=="biorxiv"{Server::Biorxiv}else{Server::Medrxiv};
                 ai4ld_core::run::search(session_id,Query::RxivInterval(Interval{server,from,to,category,limit}),background)
+            })),
+            Self::Group{args,group_by,group_limit,all_groups,sort,include_unknown} => print_result(library.and_then(|_|{
+                let grouping=ai4ld_core::provider::openalex::Grouping{group_by,group_limit,all_groups,group_sort:sort,include_unknown};
+                let (id,background)=(args.session_id,args.background);
+                ai4ld_core::run::search(id,Query::OpenAlexGroup{conditions:args.keyword(),grouping},background)
+            })),
+            Self::Count(args) => print_result(library.and_then(|_| {
+                let (id,background)=(args.session_id,args.background);
+                ai4ld_core::run::search(id,Query::OpenAlexCount(args.keyword()),background)
+            })),
+            Self::Groups {search_id,part,page} => print_value(library.and_then(|lib|lib.search_groups(search_id,part,page.into()))),
+            Self::GroupPages {search_id,page} => print_value(library.and_then(|lib|lib.search_group_pages(search_id,page.into()))),
+            Self::Counts {search_id,page} => print_value(library.and_then(|lib|lib.search_counts(search_id,page.into()))),
+            Self::Concept { session_id,provider,vocabulary,prefix,id,limit,background } => print_result(library.and_then(|_|{
+                use ai4ld_core::provider::concept::{Lookup, Target, Vocabulary};
+                let vocabulary = match (provider.as_str(), vocabulary.as_str()) {
+                    ("openalex","keyword") => Vocabulary::Keyword,
+                    ("openalex","topic") => Vocabulary::Topic,
+                    ("mesh","descriptor") => Vocabulary::Descriptor,
+                    ("lcsh","subject") => Vocabulary::Subject,
+                    _ => {
+                        use clap::CommandFactory;
+                        crate::Cli::command().error(clap::error::ErrorKind::ArgumentConflict,"词表与提供方不符。OpenAlex 支持 keyword 和 topic，MeSH 支持 descriptor，LCSH 支持 subject").exit()
+                    },
+                };
+                let target=match id {
+                    Some(id)=>Target::Id(id),
+                    None=>Target::Prefix(prefix.unwrap()),
+                };
+                ai4ld_core::run::search(session_id, Query::Concept(Lookup {vocabulary, target,limit}),background)
             })),
             Self::Keyword(args) => print_result(library.and_then(|_| args.execute())),
             Self::Exact {
@@ -718,12 +935,14 @@ impl Search {
                 print_value(library.and_then(|_| ai4ld_core::run::cancel_search(search_id)))
             }
             Self::Wait { search_id } => {
-                print_value(library.and_then(|_| ai4ld_core::run::wait_search(search_id)))
+                print_result(library.and_then(|_| ai4ld_core::run::wait_search(search_id)))
             }
             Self::History { session_id, page } => {
                 print_value(library.and_then(|lib| lib.search_history(session_id, page.into())))
             }
             Self::Show { search_id } => print_value(library.and_then(|lib| lib.search(search_id))),
+            Self::Terms {search_id,page} => print_value(library.and_then(|lib|lib.search_terms(search_id,page.into()))),
+            Self::Sources {search_id,page} => print_value(library.and_then(|lib|lib.search_sources(search_id,page.into()))),
             Self::Results {
                 search_id,
                 first,

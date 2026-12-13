@@ -99,6 +99,8 @@ pub struct LocationMatch {
 pub enum Problem {
     Transport(Failure),
     InvalidResponse,
+    InvalidRegistry,
+    UnsupportedRegistryFormat,
     TargetLost,
     TotalChanged,
     TotalExceeded,
@@ -123,9 +125,13 @@ pub enum Problem {
     EntrezError,
     EntrezWarning,
     UnexpectedWork,
+    UnexpectedTerm,
+    IncompleteTerm,
     MissingWork,
     UnresolvedWork,
     PossiblyTruncated,
+    PossibleOverlap,
+    UnconfirmedRanking,
     OutOfScope,
     RevisionMismatch {
         target: usize,

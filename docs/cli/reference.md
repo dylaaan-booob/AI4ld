@@ -14,6 +14,7 @@ Commands:
   project     管理科研项目
   worktree    管理当前科研项目的工作树
   library     访问本机跨项目共享的文献库
+  source      查找出版来源与核实原生标识
   search      检索文献与管理调查
   completion  查询和控制独立执行的文献补全
   run         独立托管本地程序并查询结果
@@ -233,10 +234,11 @@ Options:
 Usage: ai4ld library [OPTIONS] <COMMAND>
 
 Commands:
-  complete        查证当前缺少可靠覆盖的目标，默认在接管后返回
+  complete        查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
   refresh         强制刷新全部或指定目标，包括已有可靠覆盖的目标
+  sources         按当前书目的出版来源统计文献，未决文献单列为 unresolved。将 source 值传给 library list --source 可列出对应文献
   list            列出文献 UUID、题名和主要身份
-  show            按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
+  show            按 UUID、正式版或预印本的直接标识查看当前书目、各出版记录的来源、关注与默认号码、版本证据及出版时间线
   note            读取或保存全局共享的文献笔记
   delete-preview  预览永久删除的目标、影响和当前版本，供研究者核对
   delete          仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
@@ -255,7 +257,7 @@ Options:
 ## `ai4ld library complete`
 
 ```text
-查证当前缺少可靠覆盖的目标，默认在接管后返回
+查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
 
 Usage: ai4ld library complete [OPTIONS] <PAPER_ID>
 
@@ -302,17 +304,20 @@ Options:
       --openalex-doi <DOI>...
           用 OpenAlex 按 DOI 查 Work
 
+      --source-issn <ISSN>...
+          按出版记录的 ISSN 或 eISSN 重新查证 OpenAlex 来源，优先查本机名录
+
       --pubmed-doi <DOI>...
           用 PubMed 核实正式出版记录自身的 DOI
 
       --pubmed-pmid <PMID>...
-          用 PubMed EFetch 按 PMID 刷新完整书目
+          用 PubMed EFetch 按 PMID 刷新完整书目，包括版本声明所指的正式版或预印本
 
       --pubmed-summary <PMID>...
           仅用 PubMed ESummary 更新指定 PMID 的概要
 
       --europe-pmc <KEY>...
-          用 Europe PMC 来源键（如 MED:31452104）刷新 core
+          用 Europe PMC 来源键刷新 core，含版本声明所指的正式 PMCID（如 PMC:PMC456）
 
       --europe-pmc-reverse <PMID>...
           用 Europe PMC 按已确认的正式 PMID 反查预印本
@@ -339,6 +344,23 @@ Options:
           Print help
 ```
 
+## `ai4ld library sources`
+
+```text
+按当前书目的出版来源统计文献，未决文献单列为 unresolved。将 source 值传给 library list --source 可列出对应文献
+
+Usage: ai4ld library sources [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld library list`
 
 ```text
@@ -352,6 +374,9 @@ Options:
 
           [default: .]
 
+      --source <SOURCE>
+          按 library sources 的 source 值筛选当前书目。可用 OpenAlex Source ID、arxiv、biorxiv、medrxiv 或 unresolved
+
   -h, --help
           Print help
 ```
@@ -359,7 +384,7 @@ Options:
 ## `ai4ld library show`
 
 ```text
-按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
+按 UUID、正式版或预印本的直接标识查看当前书目、各出版记录的来源、关注与默认号码、版本证据及出版时间线
 
 Usage: ai4ld library show [OPTIONS] <KEY>
 
@@ -498,6 +523,184 @@ Options:
           Print help
 ```
 
+## `ai4ld source`
+
+```text
+查找出版来源与核实原生标识
+
+Usage: ai4ld source [OPTIONS] <COMMAND>
+
+Commands:
+  registry  管理可选的完整 OpenAlex 来源名录
+  lookup    按标识查证或按名称发现来源，优先查询本机名录，未安装或未命中时查询 OpenAlex
+  known     在本机查找已核实来源，名称与别名按规范化后的完整名称匹配
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source registry`
+
+```text
+管理可选的完整 OpenAlex 来源名录
+
+Usage: ai4ld source registry [OPTIONS] <COMMAND>
+
+Commands:
+  status  查看本机来源名录的可用状态和版次
+  check   联网核对项目发布的清单，不下载数据库
+  update  安装或更新名录，校验完整制品后替换 [alias: install]
+  remove  移除来源名录，保留已核实身份和历史
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source registry status`
+
+```text
+查看本机来源名录的可用状态和版次
+
+Usage: ai4ld source registry status [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source registry check`
+
+```text
+联网核对项目发布的清单，不下载数据库
+
+Usage: ai4ld source registry check [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source registry update`
+
+```text
+安装或更新名录，校验完整制品后替换
+
+Usage: ai4ld source registry update [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source registry remove`
+
+```text
+移除来源名录，保留已核实身份和历史
+
+Usage: ai4ld source registry remove [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source lookup`
+
+```text
+按标识查证或按名称发现来源，优先查询本机名录，未安装或未命中时查询 OpenAlex
+
+Usage: ai4ld source lookup [OPTIONS] <--source-id <SOURCE_ID>|--issn <ISSN>|--name <NAME>>
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --source-id <SOURCE_ID>
+          OpenAlex Source ID 或其规范 URL
+
+      --issn <ISSN>
+          ISSN 或 eISSN，接受带或不带连字符的号码
+
+      --name <NAME>
+          名称、历史刊名、别名或缩写
+
+      --session <SESSION>
+          将查证存入指定调查，之后用 search sources 读取
+
+      --limit <LIMIT>
+          名称取前 N 条，按号查证先检查完整返回再限制显示
+
+          [default: 25]
+
+      --background
+          关联调查时可在执行服务接管后直接返回 search_id
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld source known`
+
+```text
+在本机查找已核实来源，名称与别名按规范化后的完整名称匹配
+
+Usage: ai4ld source known [OPTIONS] <--source-id <SOURCE_ID>|--issn <ISSN>|--name <NAME>>
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --source-id <SOURCE_ID>
+          OpenAlex Source ID 或其规范 URL
+
+      --issn <ISSN>
+          ISSN 或 eISSN，接受带或不带连字符的号码
+
+      --name <NAME>
+          名称、历史刊名、别名或缩写
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld search`
 
 ```text
@@ -506,27 +709,35 @@ Options:
 Usage: ai4ld search [OPTIONS] <COMMAND>
 
 Commands:
-  guide       查看各提供方可用的查询条件、范围和限制
-  session     管理本机跨项目的文献调查
-  keyword     按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
-  interval    按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
-  exact       精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
-  citation    查询 OpenAlex、OpenCitations、PubMed 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
-  related     查询 OpenAlex 相关 Works 或 PubMed 相似文献。仅表示相似性
-  relations   按原始顺序读取关系、原始参考条目和未解析端点
-  status      查看本次检索进度或最终结局
-  wait        等待检索结束，中断等待不取消执行
-  cancel      请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
-  history     按发起顺序读取调查中的检索概要
-  show        读取检索条件、分组、原生总数和实际限制
-  results     按原生顺序读取检索结果
-  result      读取一次出现的书目证据
-  select      按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
-  exclude     排除候选，保留共享文献和补全
-  pending     将候选恢复为待定，保留共享文献和补全
-  candidate   查看当前候选、原结果 ID、筛选历史及当前证据
-  candidates  按首次发现顺序读取当前候选
-  help        Print this message or the help of the given subcommand(s)
+  guide        查看各提供方可用的查询条件、范围和限制
+  session      管理本机跨项目的文献调查
+  concept      在词表中发现词项或核实详情。用 search terms 读取，另发 search keyword 检索文献
+  keyword      按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
+  count        按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
+  group        统计 OpenAlex Work 的原生分布，默认各层取计数最高的 25 组
+  groups       分页查看 Group 的顶层分组及其下级组。拆分后若无可靠全局结果，用 --part 查看分项
+  group-pages  分页回读 Group 逐页的原生参数、Work 总量、当页组数及未完成原因
+  counts       分页查看 Count 的实际请求参数、分项计数和未完成原因
+  interval     按发布区间检索 bioRxiv 或 medRxiv 的首发与后续修订，含首尾两天
+  exact        精查一个或多个 DOI、OpenAlex Work ID、PubMed PMID、arXiv 预印本、PMLR 文章或 Europe PMC 来源键，不应用关注来源范围
+  citation     查询 OpenAlex、OpenCitations、PubMed 或 Europe PMC 引用关系。OpenCitations 仅记录关系，端点可另行精查
+  related      查询 OpenAlex 相关 Works 或 PubMed 相似文献。仅表示相似性
+  relations    按原始顺序读取关系、原始参考条目和未解析端点
+  status       查看本次检索进度或最终结局
+  wait         等待检索结束，中断等待不取消执行
+  cancel       请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
+  history      按发起顺序读取调查中的检索概要
+  show         读取检索条件、分组、原生总数和实际限制
+  sources      读取来源查找保存的出版来源及依据，包含已知竞争身份
+  terms        按原生顺序读取一次词汇检索的词项和可用详情
+  results      按原生顺序读取检索结果
+  result       读取一次出现的书目证据
+  select       按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
+  exclude      排除候选，保留共享文献和补全
+  pending      将候选恢复为待定，保留共享文献和补全
+  candidate    查看当前候选、原结果 ID、筛选历史及当前证据
+  candidates   按首次发现顺序读取当前候选
+  help         Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
@@ -658,6 +869,47 @@ Options:
           Print help
 ```
 
+## `ai4ld search concept`
+
+```text
+在词表中发现词项或核实详情。用 search terms 读取，另发 search keyword 检索文献
+
+Usage: ai4ld search concept [OPTIONS] --provider <PROVIDER> --vocabulary <VOCABULARY> <--prefix <PREFIX>|--id <ID>> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          OpenAlex 支持 keyword 和 topic。MeSH 支持 descriptor，查词后自行编写 PubMed 原生表达式。LCSH 支持 subject，查规范主题词
+
+          [possible values: openalex, mesh, lcsh]
+
+      --vocabulary <VOCABULARY>
+          [possible values: keyword, topic, descriptor, subject]
+
+      --prefix <PREFIX>
+          查询自动补全建议
+
+      --id <ID>
+          词项原生标识或 URI，例如 machine-learning、keywords/machine-learning、T10181、MeSH D001249 或 LCSH sh85008180
+
+      --limit <LIMIT>
+          仅限前缀查询，按原生顺序取前 N 项。OpenAlex 默认保留全部建议，MeSH 和 LCSH 默认 10，最多分别为 50 和 250
+
+      --background
+          执行服务接管后返回 search_id，默认同步等待
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld search keyword`
 
 ```text
@@ -697,10 +949,10 @@ Options:
           [possible values: ascending, descending]
 
       --issn [<ISSN>...]
-          期刊 ISSN 或 eISSN，省略用配置，显式空列表不发请求
+          临时替换期刊 ISSN 或 eISSN，显式空列表不发请求。未指定范围列表时用默认号码
 
       --source-id <SOURCE_ID>...
-          会议范围需显式指定已配置的 OpenAlex Source ID
+          仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
 
       --search <SEARCH>
           Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
@@ -731,6 +983,235 @@ Options:
 
       --background
           执行服务接管后返回检索身份，默认同步等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search count`
+
+```text
+按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
+
+Usage: ai4ld search count [OPTIONS] --provider <PROVIDER> --scope <SCOPE> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: openalex]
+
+      --scope <SCOPE>
+          与 Keyword 共用 core 语料和范围。可省略文本只用过滤条件
+
+          [possible values: journal, conference, preprint]
+
+      --issn [<ISSN>...]
+          临时替换期刊 ISSN 或 eISSN，显式空列表不发请求。未指定范围列表时用默认号码
+
+      --source-id <SOURCE_ID>...
+          仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
+
+      --search <SEARCH>
+          OpenAlex 原生文本表达式
+
+      --search-exact <SEARCH_EXACT>
+          保留词形，支持布尔式和通配符
+
+      --from <YYYY-MM-DD>
+          出版日期下界，含当日
+
+      --to <YYYY-MM-DD>
+          出版日期上界，含当日
+
+      --keyword-id <KEYWORD_ID>...
+
+
+      --topic-id <TOPIC_ID>...
+
+
+      --primary-topic-id <PRIMARY_TOPIC_ID>...
+
+
+      --background
+          执行服务接管后返回检索身份，默认同步等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search group`
+
+```text
+统计 OpenAlex Work 的原生分布，默认各层取计数最高的 25 组
+
+Usage: ai4ld search group [OPTIONS] --provider <PROVIDER> --scope <SCOPE> --group-by <GROUP_BY> <SESSION_ID>
+
+Arguments:
+  <SESSION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --provider <PROVIDER>
+          [possible values: openalex]
+
+      --scope <SCOPE>
+          与 Keyword 共用 core 语料和范围。可省略文本只用过滤条件
+
+          [possible values: journal, conference, preprint]
+
+      --issn [<ISSN>...]
+          临时替换期刊 ISSN 或 eISSN，显式空列表不发请求。未指定范围列表时用默认号码
+
+      --source-id <SOURCE_ID>...
+          仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
+
+      --search <SEARCH>
+          OpenAlex 原生文本表达式
+
+      --search-exact <SEARCH_EXACT>
+          保留词形，支持布尔式和通配符
+
+      --from <YYYY-MM-DD>
+          出版日期下界，含当日
+
+      --to <YYYY-MM-DD>
+          出版日期上界，含当日
+
+      --keyword-id <KEYWORD_ID>...
+
+
+      --topic-id <TOPIC_ID>...
+
+
+      --primary-topic-id <PRIMARY_TOPIC_ID>...
+
+
+      --background
+          执行服务接管后返回检索身份，默认同步等待
+
+      --group-by <GROUP_BY>
+          一至三个原生字段，逗号分隔，例如 publication_year,type。布尔与主题层级字段只能单独使用
+
+      --group-limit <GROUP_LIMIT>
+          每层每个父组最多返回的组数，1 至 100
+
+      --all-groups
+          按键序遍历可分页的单字段分组，续页需 Key
+
+      --sort <SORT>
+          分组排序，如 count:desc、key:asc 或 cited_by_count.mean:desc
+
+      --include-unknown
+          每一层均请求包含未知值
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search groups`
+
+```text
+分页查看 Group 的顶层分组及其下级组。拆分后若无可靠全局结果，用 --part 查看分项
+
+Usage: ai4ld search groups [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --part <PART>
+          指定原生范围的序号，从 1 起，见 search group-pages
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search group-pages`
+
+```text
+分页回读 Group 逐页的原生参数、Work 总量、当页组数及未完成原因
+
+Usage: ai4ld search group-pages [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search counts`
+
+```text
+分页查看 Count 的实际请求参数、分项计数和未完成原因
+
+Usage: ai4ld search counts [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
 
   -h, --help
           Print help
@@ -1053,6 +1534,68 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search sources`
+
+```text
+读取来源查找保存的出版来源及依据，包含已知竞争身份
+
+Usage: ai4ld search sources [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search terms`
+
+```text
+按原生顺序读取一次词汇检索的词项和可用详情
+
+Usage: ai4ld search terms [OPTIONS] <SEARCH_ID>
+
+Arguments:
+  <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --offset <OFFSET>
+          跳过的记录数
+
+          [default: 0]
+
+      --limit <LIMIT>
+          本次最多显示的记录数，不限制联网取得量
+
+          [default: 50]
 
   -h, --help
           Print help
@@ -1657,9 +2200,11 @@ Options:
 Usage: ai4ld config sources [OPTIONS] <COMMAND>
 
 Commands:
-  show  读取期刊、会议和预印本类别等关注来源
-  set   替换指定的列表，选项后不提供值表示清空该列表
-  help  Print this message or the help of the given subcommand(s)
+  show      查看默认号码、各刊选用的号码、已知共享号码、会议和预印本类别
+  follow    按 --source-id 或 --paper 关注已核实的期刊，或替换该刊选用的号码
+  unfollow  取消对期刊的关注，保留其他选择仍需的号码
+  set       替换指定的列表，选项后不提供值表示清空该列表
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
@@ -1674,7 +2219,7 @@ Options:
 ## `ai4ld config sources show`
 
 ```text
-读取期刊、会议和预印本类别等关注来源
+查看默认号码、各刊选用的号码、已知共享号码、会议和预印本类别
 
 Usage: ai4ld config sources show [OPTIONS]
 
@@ -1683,6 +2228,52 @@ Options:
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config sources follow`
+
+```text
+按 --source-id 或 --paper 关注已核实的期刊，或替换该刊选用的号码
+
+Usage: ai4ld config sources follow [OPTIONS] <--source-id <SOURCE_ID>|--paper <PAPER>>
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --source-id <SOURCE_ID>
+          在本机已知的期刊 OpenAlex Source ID
+
+      --paper <PAPER>
+          按文献 UUID 或直接标识定位 Paper，关注当前书目已核实的期刊
+
+      --issn <ISSN>...
+          选用的一个或多个 ISSN 或 eISSN。仅缺号时可省略，首次核实无歧义的号码后自动纳入，已有选择不扩展
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld config sources unfollow`
+
+```text
+取消对期刊的关注，保留其他选择仍需的号码
+
+Usage: ai4ld config sources unfollow [OPTIONS] --source-id <SOURCE_ID>
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --source-id <SOURCE_ID>
+          已关注期刊的 OpenAlex Source ID
 
   -h, --help
           Print help
@@ -1702,7 +2293,7 @@ Options:
           [default: .]
 
       --issn [<ISSN>...]
-          期刊的 ISSN 或 eISSN
+          离线替换期刊默认号码，移除某刊最后一个选用号码会取消对该刊的关注
 
       --conference [<CONFERENCE>...]
           会议的 OpenAlex Source ID

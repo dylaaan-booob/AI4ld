@@ -1,6 +1,8 @@
 //! Each target is checked against the original Paper at commit time.
 //! Recording the next target or settling in that same transaction closes
 //! the gap between the final plan and a concurrent admission.
+mod medical;
+mod source;
 #[cfg(test)]
 pub(super) mod tests;
 use super::{
@@ -34,6 +36,8 @@ pub enum Problem {
     Conflict(super::IdentityConflict),
     InsufficientEvidence,
     MissingRelationFields,
+    AmbiguousSource,
+    SourceConflict,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -48,6 +52,8 @@ pub enum Mode {
 pub struct Refresh {
     #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
     pub pubmed_doi: Box<[String]>,
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub source_issn: Box<[String]>,
     #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
     pub pubmed_summary: Box<[String]>,
     #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
@@ -109,6 +115,13 @@ impl Refresh {
                 )
             })
         })
+        .chain(self.source_issn.iter().map(|number| {
+            (
+                "openalex",
+                "source".into(),
+                super::normalize_issn(number).map(LookupTarget::Issn),
+            )
+        }))
         .chain(self.pubmed_doi.iter().map(|key| {
             (
                 "pubmed",
@@ -219,6 +232,8 @@ pub struct Attempt {
     pub target: Target,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub satisfied: Vec<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_lookup: Option<Box<super::sources::SourceResults>>,
     pub status: LookupStatus,
     pub problem: Option<Problem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -246,6 +261,8 @@ pub struct Summary {
     pub delivery: Delivery,
     pub delivery_cause: Option<String>,
     pub execution_problem: Option<ExecutionProblem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preference_warning: Option<Box<Error>>,
     pub current: Option<Target>,
     pub recorded_at_ms: u64,
     pub finished_at_ms: Option<u64>,
@@ -384,6 +401,16 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
                     declarations.push(doi);
                 }
             }
+        }
+    }
+    for (version, bib, key) in medical::declarations(p) {
+        if !p.direct_identifiers.contains(&key) {
+            let (provider, purpose) = match key {
+                Identifier::Pmid(_) => ("pubmed", "efetch"),
+                Identifier::EuropePmc(_) => ("europe_pmc", "core"),
+                _ => unreachable!(),
+            };
+            add(version, bib, provider, purpose, LookupTarget::Direct(key));
         }
     }
     for (version, bib) in p
@@ -552,6 +579,16 @@ fn plan(p: &Paper) -> Vec<(Target, bool)> {
                 "exact",
                 LookupTarget::Direct(link.value.clone()),
             );
+        }
+    }
+    for (version, bib) in p
+        .preprints
+        .iter()
+        .map(|d| (&d.primary_identity, &d.bibliography))
+        .chain((!p.is_preprint()).then_some((&p.primary_identity, &p.bibliography)))
+    {
+        for issn in bib.source_numbers() {
+            add(version, bib, "openalex", "source", LookupTarget::Issn(issn));
         }
     }
     targets
@@ -735,7 +772,7 @@ impl Library {
             _ => None,
         };
         tx.commit().map_err(|e| self.problem(e))?;
-        Ok((result, pending))
+        Ok((self.adopt_admission(result), pending))
     }
 
     /// Call inside the writer transaction with the Paper at both boundaries.
@@ -794,6 +831,7 @@ impl Library {
             delivery: Delivery::Recorded,
             delivery_cause: None,
             execution_problem: None,
+            preference_warning: None,
             current: None,
             state: State::Recorded,
             attempts: vec![],
@@ -891,6 +929,41 @@ impl Library {
                 Mode::Refresh(r) => Some(r),
                 _ => None,
             };
+            if let LookupTarget::Issn(number) = &target.key {
+                let lookup = super::sources::SourceLookup {
+                    target: super::sources::SourceTarget::Issn(number.clone()),
+                    limit: 100,
+                };
+                let result = match lookup
+                    .fetch_with_evidence(
+                        self,
+                        client,
+                        wait.clone(),
+                        refresh.is_none().then_some(&*db),
+                    )
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(error) if error.kind == ErrorKind::LibraryStore => return Err(error),
+                    Err(error) => super::sources::SourceResults::registry_error(error),
+                };
+                let tx = db
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|e| self.problem(e))?;
+                let attempt = self.apply_source(&tx, paper_id, target, &lookup, result)?;
+                summary.attempts.push(attempt);
+                next = self.advance(&tx, &mut summary, initial.as_deref(), &wait)?;
+                tx.commit().map_err(|e| self.problem(e))?;
+                if let Some(result) = summary
+                    .attempts
+                    .last()
+                    .and_then(|a| a.source_lookup.as_ref())
+                {
+                    let update = self.adopt_lookup(result);
+                    self.note_preference_failure(db, &mut summary, update)?;
+                }
+                continue;
+            }
             let spellings = || refresh.into_iter().flat_map(Refresh::spellings);
             let mut records: Vec<super::Evidence> = vec![];
             let mut disputed = std::collections::HashSet::new();
@@ -1022,9 +1095,11 @@ impl Library {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| self.problem(e))?;
+            let mut numbers = vec![];
             let mut attempt = Attempt {
                 target,
                 satisfied: vec![],
+                source_lookup: None,
                 status: group.targets[0].status,
                 problem: group.problems.first().copied().map(Problem::Provider),
                 additional_problems: group
@@ -1035,13 +1110,22 @@ impl Library {
                     .map(Problem::Provider)
                     .collect(),
             };
+            // Completion asked EFetch for one PMID. A mixed response cannot
+            // verify that endpoint, even if one row happens to match it.
+            if attempt.target.provider == "pubmed"
+                && group.problems.contains(&crossref::Problem::UnexpectedPmid)
+            {
+                attempt.status = LookupStatus::Failed;
+                records.clear();
+            }
             let original = read_paper(&tx, paper_id)
                 .optional()
                 .map_err(|e| self.problem(e))?;
             if let Some(paper) = original
                 && let Some((current, _)) = plan(&paper)
                     .into_iter()
-                    .find(|(t, _)| t.same_probe(&attempt.target))
+                    .filter(|(t, _)| t.same_probe(&attempt.target))
+                    .min_by_key(|(t, _)| t.version != attempt.target.version)
             {
                 if let Some(first) = records.first()
                     && first.discovery.rxiv.is_some()
@@ -1066,6 +1150,9 @@ impl Library {
                     if let LookupTarget::Direct(
                         key @ (Identifier::EuropePmc(_) | Identifier::Pmid(_)),
                     ) = &attempt.target.key
+                        && !medical::declarations(&paper).any(|(version, _, id)| {
+                            version == &attempt.target.version && &id == key
+                        })
                         && !paper
                             .bibliography
                             .has_preprints
@@ -1102,8 +1189,12 @@ impl Library {
                         attempt.reject(Problem::InsufficientEvidence);
                         continue;
                     }
-                    let result = record.apply_to(&tx, &paper).map_err(|e| self.problem(e))?;
+                    let result = medical::apply(&tx, &paper, &record, &current)
+                        .map_err(|e| self.problem(e))?;
                     match result {
+                        super::Admission::WithWarnings(_) => {
+                            unreachable!("admission still in transaction")
+                        }
                         super::Admission::Conflict(conflict) => {
                             attempt.reject(Problem::Conflict(conflict));
                         }
@@ -1114,6 +1205,9 @@ impl Library {
                         | super::Admission::Created(updated)
                         | super::Admission::Supplemented { paper: updated, .. }
                         | super::Admission::Promoted { paper: updated, .. } => {
+                            if attempt.target.provider == "openalex" {
+                                numbers = updated.bibliography.journal_numbers();
+                            }
                             if attempt.target.provider == "europe_pmc"
                                 && attempt.target.purpose == "reverse"
                             {
@@ -1136,10 +1230,17 @@ impl Library {
                                         || lookup.purpose != attempt.target.purpose)
                                 {
                                     attempt.satisfied.push(Target {
-                                        version: if record.linked_preprints.is_empty() {
-                                            attempt.target.version.clone()
-                                        } else {
-                                            updated.primary_identity.clone()
+                                        version: match &lookup.target {
+                                            LookupTarget::Direct(id) => {
+                                                updated.preprint_of(id).map_or_else(
+                                                    || updated.primary_identity.clone(),
+                                                    |d| d.primary_identity.clone(),
+                                                )
+                                            }
+                                            _ if record.linked_preprints.is_empty() => {
+                                                attempt.target.version.clone()
+                                            }
+                                            _ => updated.primary_identity.clone(),
                                         },
                                         key: lookup.target.clone(),
                                         purpose: lookup.purpose.clone(),
@@ -1176,35 +1277,83 @@ impl Library {
                             observed_at: group.observed_at,
                         },
                     };
-                    super::metadata::record_coverage(&tx, paper, &current.version, &coverage)
+                    let shared = plan(&paper).into_iter().filter_map(|(other, covered)| {
+                        (other != current
+                            && other.same_probe(&current)
+                            && (!covered || refresh.is_some()))
+                        .then_some(other)
+                    });
+                    attempt.satisfied.extend(shared);
+                    let versions = std::iter::once(&current.version)
+                        .chain(attempt.satisfied.iter().map(|other| &other.version));
+                    super::metadata::record_coverage(&tx, paper, versions, &coverage)
                         .map_err(|e| self.problem(e))?;
                 }
-                summary.attempts.push(attempt);
-                let paper = read_paper(&tx, paper_id).map_err(|e| self.problem(e))?;
-                next = summary.next(&paper, initial.as_deref());
             } else {
                 attempt.status = LookupStatus::Failed;
                 attempt.problem = Some(Problem::TargetLost);
-                summary.attempts.push(attempt);
-                next = None;
             }
-            if next.is_some() && wait.cancel.is_cancelled() {
-                summary.state = State::Cancelled;
-                summary.finished_at_ms = Some(now());
-                next = None;
-            } else if next.is_none()
-                || group.problems.contains(&crossref::Problem::Transport(
-                    crate::provider::Failure::BudgetExhausted,
-                ))
-            {
-                next = None;
-                summary.settle();
-            }
-            summary.current = next.clone();
-            self.save_completion(&tx, &summary)?;
+            summary.attempts.push(attempt);
+            next = self.advance(&tx, &mut summary, initial.as_deref(), &wait)?;
             tx.commit().map_err(|e| self.problem(e))?;
+            self.note_preference_failure(db, &mut summary, self.adopt_journal_numbers(numbers))?;
         }
         Ok(summary)
+    }
+
+    fn note_preference_failure(
+        &self,
+        db: &Connection,
+        summary: &mut Summary,
+        update: Result<()>,
+    ) -> Result<()> {
+        if let Err(error) = update
+            && summary.preference_warning.is_none()
+        {
+            summary.preference_warning = Some(Box::new(super::sources::preference_warning(error)));
+            self.save_completion(db, summary)?;
+        }
+        Ok(())
+    }
+
+    fn advance(
+        &self,
+        tx: &Connection,
+        summary: &mut Summary,
+        initial: Option<&[Target]>,
+        wait: &Wait,
+    ) -> Result<Option<Target>> {
+        let attempt = summary.attempts.last().unwrap();
+        let mut next = if matches!(attempt.problem, Some(Problem::TargetLost)) {
+            None
+        } else {
+            let paper = read_paper(tx, summary.paper_id).map_err(|e| self.problem(e))?;
+            summary.next(&paper, initial)
+        };
+        if next.is_some() && wait.cancel.is_cancelled() {
+            summary.state = State::Cancelled;
+            summary.finished_at_ms = Some(now());
+            next = None;
+        } else if next.is_none()
+            || attempt
+                .problem
+                .iter()
+                .chain(&attempt.additional_problems)
+                .any(|p| {
+                    matches!(
+                        p,
+                        Problem::Provider(crossref::Problem::Transport(
+                            crate::provider::Failure::BudgetExhausted
+                        ))
+                    )
+                })
+        {
+            next = None;
+            summary.settle();
+        }
+        summary.current = next.clone();
+        self.save_completion(tx, summary)?;
+        Ok(next)
     }
 
     fn save_completion(&self, db: &Connection, summary: &Summary) -> Result<()> {

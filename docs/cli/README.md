@@ -145,7 +145,137 @@ ai4ld search session show 3795fad7-3b1f-44ab-a55e-14d2c1c7c788
 
 如需整体清理一次调查，运行 `ai4ld search session delete <SESSION_ID>`。成功时返回 `session_id` 和 `"status":"deleted"`，保留其他调查、共享文献、笔记和科研文件。读取或删除不存在的调查时报告 `search_session_not_found` 并退出 1。UUID 格式无效时退出 2。
 
-## 关注来源与 OpenAlex Keyword
+## 管理可选的 OpenAlex 来源名录
+
+```sh
+ai4ld source registry status
+ai4ld source registry check
+ai4ld source registry install
+ai4ld source registry update
+ai4ld source registry remove
+```
+
+完整名录按需安装，独立于应用更新。当前已用[重建制品和受控传输](../../tools/registry/README.md)验证下载和安装，正式分发随发行接入。分发服务不可用时仍可直接在线查来源。
+
+| 命令 | 结果 |
+| --- | --- |
+| `status` | 在本机检查名录是否可读，返回 `not_installed` 或 `installed` 和版次 `release`。 |
+| `check` | 只下载项目清单。可用版次返回 `available`、当前安装版次 `installed`、可用版次 `release` 和字节数 `bytes`。已安装同一版且通过核对时返回 `current`。 |
+| `update` 或 `install` | 首次安装返回 `installed`。替换旧版返回 `updated`、原版次 `previous` 和新版次 `release`。已是当前版时返回 `current`，不重复下载数据库。 |
+| `remove` | 本机移除后返回 `removed`，原本未安装时返回 `not_installed`。 |
+
+下载由执行服务协调，Ctrl-C 可请求取消。清单或制品无效时报告 `invalid_registry`，格式不支持时报告 `unsupported_registry_format`，访问失败或取消时报告 `registry_access` 和原因。通过大小、摘要及数据库有效性检查后才整库替换。下载期间可继续读取旧版。并发变更或过期清单导致本次更新无法应用时报告 `registry_changed`，可用 `status` 复查。更新和移除均保留本机已核实的身份、出版事实和调查历史，不触发全库重查。
+
+替换名录前会检查关注配置。已有配置损坏时会保留旧版并报告错误。若成功安装后自动选号失败，命令仍返回安装结果并给出警告。修复配置后再次执行 `source registry update` 会重新核对缺号期刊，已是当前版时也会核对。
+
+## 查找出版来源
+
+```sh
+ai4ld source lookup --name Nature --limit 5
+ai4ld source lookup --source-id S137773608
+ai4ld source lookup --issn 1476-4687 --session "$session_id"
+ai4ld search show "$search_id"
+ai4ld search sources "$search_id" --offset 0 --limit 20
+ai4ld source known --issn 0028-0836
+```
+
+`source lookup` 从任意有效目录查询 [OpenAlex Sources](https://help.openalex.org/data/sources/attributes/)，无需下载名录。已安装时优先在本机按标识或规范化后的完整名称、别名、缩写精确匹配。命中时 `route` 为 `registry`，`registry_release` 给出版次。名录确无结果或尚未安装时查询在线服务，`route` 为 `online`。查过本机名录的查询仍记录该版次，各条证据单独记录自身出处。名录无效时报告错误，可先更新或移除。
+
+独立查询返回 `sources` 和查证结局。加 `--session` 会保存一次主动查询，返回含 `search_id` 和 `source_lookup` 的检索概要。加 `--background` 需要指定调查，接管后用 `search status`、`wait`、`cancel` 管理。查询不产生文献候选或筛选决定。独立查找和调查内的查证均会保存已核实的来源身份，删除调查后仍可用 `source known` 在本机按标识或规范化完整名称、别名和缩写查找。
+
+- `--name` 本机按 Unicode NFKC、大小写折叠及空白合并匹配，在线按原生文本匹配，返回 `discovery`。显示名称、历史别名和缩写按上游实际提供的值保留。OpenAlex 暂未填充缩写字段，在线名称搜索也不保证覆盖所有旧名。名称相同不证明来源相同。
+- `--source-id` 接受 S 编号或 OpenAlex 规范 URL。`--issn` 接受 ISSN 或 eISSN，用号码过滤列表并核对每条记录。结果的 `issns` 表示载体未明的号码，`issn_l` 是链接号码。数组顺序不能说明印刷版或电子版。仅当托管组织有有效的 OpenAlex 出版者编号（P 编号）时，`publisher` 才保留其名称。托管机构使用 I 编号时，该字段为 `null`。
+- `confirmed` 表示在本次精查及已知证据内可核实目标。`ambiguous` 保留共享号码的 `competing_ids`，`previously_known` 列明本机已有但本次未返回的身份。`empty` 表示本次没有命中。`incomplete` 表示响应不足以确认结论，`failed` 表示访问失败。部分成果随警告返回，未取得有效结果的失败会退出 1，已关联调查时可凭诊断中的 `search_id` 查看原因。
+- `--limit` 默认 25，可设为 1 至 100。按名称只取指定数量。按号码先检查本机名录中全部匹配或在线至多 100 条，再限制显示，上游还有记录时不能判为唯一。`total` 为所用名录或在线服务的匹配数，可能未知，`retrieved` 为取得的原始行数，`limited` 提醒显示或取得量受限。`search sources` 可分页回读全部已保存证据，原生行在前，已知的其他竞争身份在后。
+
+## 关注来源
+
+```sh
+ai4ld source lookup --source-id S137773608
+ai4ld config sources follow --source-id S137773608 --issn 0028-0836
+ai4ld config sources show
+ai4ld config sources follow --source-id S137773608 --issn 1476-4687
+ai4ld config sources unfollow --source-id S137773608
+```
+
+`follow` 按本机已核实的 OpenAlex Source ID 关注期刊。选用一个或多个该刊的 ISSN 或 eISSN，重复执行会替换该刊的选择。例如 Nature 的两个号码都已核实，第一次只选 `0028-0836`，第二次改用 `1476-4687`。只有确实缺号的期刊才可省略 `--issn`，此时只关注该刊的 ID。来源身份尚未核实、类型冲突或号码与期刊不符时，原配置保持不变。
+
+也可从已收录的文献关注期刊。先用 `ai4ld library show "$paper_id"` 核对当前来源和号码。以 Nature 论文为例，可执行 `ai4ld config sources follow --paper "$paper_id" --issn 0028-0836`。每次在 `--paper` 与 `--source-id` 中选一个。`--paper` 接受 UUID 或任一已确认的直接标识，始终采用该文献当前书目已核实的期刊。晋升后即使传入预印本标识，也会核对正式版。来源未决或属于其他类型时无法据此关注。选号规则与按 ID 关注相同，收录本身不会新增关注。
+
+仅按 ID 关注的缺号期刊，在来源查找、安装或更新名录、收录或补充出版记录时，首次取得可靠且无歧义的 ISSN 或 eISSN 后会自动选用这些号码。按同一 Source ID 核对期刊身份，逐个排除有竞争来源的号码。仅凭同名、单独的 ISSN-L、未完成的来源查证或类型冲突的记录不会自动选号。名录更新只在本机核对缺号的关注期刊，不会联网重查文献库。
+
+按号查证还有结果未取得时，单独核实 Source ID 无法排除同号的竞争来源。应再次按该号码完成查证。若来源查找、检索、选入或补全已保存成果，之后自动选号失败，命令仍返回成果并给出警告。检索和补全概要的 `preference_warning` 保留首个选号问题，可用相应的 `wait` 或 `status` 命令复核。
+
+手动或自动选定号码后，新发现的同刊号码不会扩大范围。后续 OpenAlex、PubMed 和 Europe PMC 期刊检索使用更新后的默认范围，仍可用 `--issn` 临时替换或清空。已有调查记录保留提交时的条件、有效范围和结果。
+
+通过 `config sources show` 查看应用级设置。配置变更也返回同样的结果。
+
+- `issn` 是有序的默认期刊范围。可用 `config sources set --issn 0036-8075` 离线直接选号，无须先确定所属来源。
+- `journals` 逐刊列出 `source_id`、关注时的 `name` 和实际选用的 `issn`。直接选号不会自动分配期刊身份。先直接选了某号码，后来又在关注期刊时选用它，`also_by_number` 会标出这种重叠。
+- `shared_issn` 列出本机已知的共用号码和相关 `source_ids`。即使只关注其中一家，按号码检索也可能检出其他来源。没有这项提示并不能证明号码只属于一家。
+
+`unfollow` 取消对指定期刊的关注。其他期刊或独立的按号选择仍需的号码会保留。`config sources set` 只替换指定的完整列表，依输入顺序规范化去重，选项后不传值可清空对应列表。替换默认号码后，各刊保留仍在列表内的选择。移除某刊最后一个选用号码即取消对它的关注，原本仅按 ID 关注的缺号期刊不受影响。关注与取消都保留已核实的来源事实、文献和历史。
+
+OpenAlex、PubMed 和 Europe PMC 的期刊 Keyword 共用提交时的默认号码。`--issn` 后的列表只替换本次范围。显式空列表或空的默认范围都记为 `empty_scope: true`，不会向提供方发请求。`search show` 会保留当时的查询条件和生效范围。
+
+## 查找 OpenAlex 词项
+
+```sh
+ai4ld search concept "$session_id" --provider openalex --vocabulary keyword --prefix 'machine translat' --limit 5
+ai4ld search terms "$search_id" --offset 0 --limit 5
+ai4ld search concept "$session_id" --provider openalex --vocabulary keyword --id keywords/machine-translation
+ai4ld search concept "$session_id" --provider openalex --vocabulary topic --prefix 'natural lang'
+ai4ld search concept "$session_id" --provider openalex --vocabulary topic --id https://openalex.org/T10181 --background
+ai4ld search wait "$search_id"
+ai4ld search terms "$search_id"
+ai4ld search keyword "$session_id" --provider openalex --scope preprint --keyword-id machine-translation --topic-id T10181 --limit 10
+```
+
+每次 `search concept` 返回独立的 `search_id`，用它回读当次词项。默认同步等待，也可用 `--background` 提交后查询状态或取消。一次查词只记一条调查历史，不产生文献候选、筛选决定或补全。另发 `search keyword` 才会按你选定的标识过滤 Works。`search result` 的 `evidence.discovery.openalex` 保留该 Work 自身的 `keywords`、`topics` 和 `primary_topic`，和之前查到的词项分开保存。
+
+- `--prefix` 调用相应词表的[自动补全](https://help.openalex.org/api/autocomplete/)，只取原生建议页。`--limit` 可按原始行顺序再截取，`search terms --limit` 只控制回读页长。`search show` 的 `concept.total` 为已知上游总数，`retrieved` 为收到的原始行数，`valid` 为保存的词项数，`limited` 提醒上游或本次限量导致的截断。
+- `--id` 取一项详情，接受原生标识或 OpenAlex 规范 URI。[Keyword](https://help.openalex.org/data/keywords/) 接受短名和 `keywords/` 路径。形似其他实体编号的短名可用完整路径明确词表。可查名称、别名、说明及带权重和层级的相关主题。[Topic](https://help.openalex.org/data/topics/) 接受 T 编号，保留主题的领域、学科、子学科、同级主题和相关 Keyword。`legacy_keywords` 是原有描述短语，不能当作 Keyword 标识。
+- `completed` 且总数为 0 表示没有命中。身份或词表不符时，`concept.problems` 中的 `unexpected_term` 表示对应项未采用。响应不完整时，已核实的词项仍可回读，`incomplete_fields` 指出缺少或无效的详情字段。同步查询失败时可用诊断中的 `search_id` 检查结局。
+
+词项数据来自 OpenAlex（[CC0、认证及访问限制](https://help.openalex.org/api/authentication/)）。与 Works 和 Sources 共享访问节奏、可选的 Bearer Key 和冷却。匿名查询共享所在网络的[可用额度](https://help.openalex.org/access/example-costs/)。
+
+## 查找 MeSH 描述词
+
+```sh
+ai4ld search concept "$session_id" --provider mesh --vocabulary descriptor --prefix Asthma --limit 5
+ai4ld search terms "$search_id"
+ai4ld search concept "$session_id" --provider mesh --vocabulary descriptor --id D001249
+ai4ld search terms "$search_id"
+ai4ld search show "$search_id"
+ai4ld search keyword "$session_id" --provider pubmed --search '"Asthma/blood"[MeSH Terms]' --issn 0028-0836 --limit 5
+```
+
+每次查词获得新的 `search_id`，可以用 `--background` 后台执行。[NLM Lookup](https://id.nlm.nih.gov/mesh/lookup) 按描述词名称前缀返回建议，采用[原生限量](https://id.nlm.nih.gov/mesh/swagger/swagger.json)（默认 10，范围 1–50）。`concept.total` 为 `null`，达到限量时 `limited: true` 提醒可能截断。按标识查询接受 D 加 6 位或 9 位数字，以及形如 `http://id.nlm.nih.gov/mesh/D001249` 的 HTTP 或 HTTPS URI。
+
+详情按[描述词](https://hhs.github.io/meshrdf/descriptors)和 Lookup 返回的标识核对。查阅 `terms` 中的首选词及其他词形、`aliases` 中的同义词、`tree_numbers` 中的树号、`broader` 和 `narrower` 中的上下位描述词、`related` 中的相关项和 `qualifiers` 中允许的限定词。范围说明 `scope_note` 来自 `preferred_concept` 对应的概念。未直接返回下位词时，按 `broaderDescriptor` [反查直接下位词](https://hhs.github.io/meshrdf/sparql-and-uri-requests)，达到 1,000 项时提示可能截断。附加查证失败时保留已核实的信息，缺项和原因分别见 `incomplete_fields` 与 `search show` 的 `concept.problems`。
+
+查词不增加候选，也不自动生成或扩展 PubMed 查询。自行选用词项并提交原生检索式后，用新的 `search_id` 查看当次 PubMed 检索。每条文献自身的标引见 `search result` 的 `evidence.discovery.mesh`。
+
+MeSH 数据由美国国家医学图书馆（U.S. National Library of Medicine, NLM）提供。历史结果和测试样本可能已过时，NLM 未对本应用作出认可。参见 [MeSH 使用条件](https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html)。AI4ld 匿名访问 `id.nlm.nih.gov`，本机按每秒一次、单请求并发协调，不使用 PubMed 的密钥或配额。NLM 的 [SPARQL 访问政策](https://hhs.github.io/meshrdf/acceptable-use-policy) 限制每个 IP 每分钟 500 次，超过后暂停服务 30 秒。MeSH 遇到 HTTP 429 至少冷却 30 秒，更长的 `Retry-After` 也会保留。
+
+## 查找 LCSH 规范主题词
+
+```sh
+ai4ld search concept "$session_id" --provider lcsh --vocabulary subject --prefix 'Artificial intelligence' --limit 2
+ai4ld search terms "$search_id"
+ai4ld search concept "$session_id" --provider lcsh --vocabulary subject --id sh85008180 --background
+ai4ld search wait "$search_id"
+ai4ld search terms "$search_id"
+ai4ld search show "$search_id"
+```
+
+每次查词返回各自的 `search_id`，不创建文献候选或触发补全。[Suggest 2.0](https://id.loc.gov/views/pages/swagger-api-docs/#suggest-service-2.json) 使用前缀匹配，限定 `collection_LCSHAuthorizedHeadings`，按原生顺序取一页。可以命中变体，`label` 始终是规范标目。默认取 10 项，`--limit` 可指定 1–250。用 `search show` 查看上游总数 `concept.total`、实收行数 `retrieved` 和通过核验的词项数 `valid`。`limited: true` 提醒结果有截断，`search terms --limit` 只控制回读页长。
+
+详情接受 [LCSH 控制号](https://www.loc.gov/marc/lccn_structure.html)（`sh` 加 8 位或 10 位数字）或形如 `http://id.loc.gov/authorities/subjects/sh85008180` 的 HTTP 或 HTTPS URI。按[目标节点](https://id.loc.gov/authorities/subjects/sh85008180.jsonld)核对身份和规范标目。变体见 `aliases`，上下位和相关主题的 URI 见 `broader`、`narrower`、`related`，定义和范围说明见 `definitions`、`scope_notes`。空数组表示没有取得相应内容。已声明的变体节点缺失、关系不属于 LCSH 或说明损坏时保留可核实部分，详见 `incomplete_fields` 和 `concept.problems`。标目冲突或缺少目标节点时不采用该词项。`completed` 且 `concept.total` 为 0 才表示没有命中。
+
+数据由美国国会图书馆的 [Linked Data Service](https://www.loc.gov/apis/additional-apis/linked-data-service/) 提供，其[使用说明](https://id.loc.gov/about/)将数据列为公有领域，按现状提供，未列强制署名条件。词项保留提供方和原始 URI，便于引用与复查。匿名访问 `id.loc.gov`，无需密钥。AI4ld 在本机对该服务每秒最多发起一次请求，并发为一。这是本机限制。HTTP 429 和 503 响应中的有效 `Retry-After` 在重启后仍生效。
+
+## OpenAlex Keyword
 
 ```sh
 ai4ld config sources set --issn 0028-0836 1476-4687 --conference S183492911
@@ -156,13 +286,20 @@ ai4ld search keyword "$session_id" --provider openalex --scope conference --sour
 ai4ld search keyword "$session_id" --provider openalex --scope preprint --search-exact 'machin* AND learning' --limit 10
 ```
 
-`config sources set` 只替换给出的列表。选项后不传值可清空对应列表。应用按输入顺序规范化标识并去重，校验 ISSN / eISSN 校验位和 OpenAlex Source ID 格式。配置不查询来源名录，请使用已核实的标识。名称不能代替标识。实际出版来源保存在书目中，收录和精查不会改变关注来源。
-
 | 范围 | 生效条件 |
 | --- | --- |
-| `journal` | 省略 `--issn` 使用配置，显式传入的列表完全替换默认列表。若列表为空，返回 `empty_scope: true`，不发请求。有范围但线上无结果时，可在已查组中看到 `total: 0`。只接受主位置为指定期刊、ISSN 相符且未标记为提交稿的记录。 |
+| `journal` 按号码 | 未指定列表时使用默认号码。`--issn` 临时替换整个列表。空范围返回 `empty_scope: true`，不发请求。有范围但线上无结果时，已查组显示 `total: 0`。复核期刊主出版位置的 ISSN 或 eISSN，排除提交稿。 |
+| `journal` 按来源 | 用 `--source-id` 选择一个或多个已关注期刊，包括暂时缺号的期刊。按[主出版位置](https://help.openalex.org/data/works/attributes/)的 Source ID 和期刊类型复核，排除提交稿和仅次要位置符合的记录。 |
 | `conference` | 用 `--source-id` 显式选择一个或多个已配置的会议，优先取合格主位置，再按位置顺序取首个合格会议位置，排除提交稿。一次命中最多产生一个候选，其他位置保留为发现线索。 |
 | `preprint` | 单独过滤并复核预印本类型。会议和预印本均不使用期刊列表。 |
+
+按期刊 ID 查询整刊，只用本次选定的 ID，不附加默认号码。即使仅为 Nature 选用了纸本号码，按 ID 也能检出该刊电子版。号码与 ID 不能同时指定，即使 `--issn` 后没有值。提交时仍须有相符的期刊身份依据。可从 `config sources show` 的 `journals` 选取 ID，在同一调查中沿用条件先统计再取回书目。例如已关注 Nature 时可执行
+
+```sh
+ai4ld search count "$session_id" --provider openalex --scope journal --source-id S137773608 --keyword-id machine-learning
+ai4ld search group "$session_id" --provider openalex --scope journal --source-id S137773608 --keyword-id machine-learning --group-by publication_year
+ai4ld search keyword "$session_id" --provider openalex --scope journal --source-id S137773608 --keyword-id machine-learning --limit 20
+```
 
 三类检索均使用 OpenAlex core 语料，排除附属内容。可省略文本只用过滤条件。按[原生检索规则](https://help.openalex.org/api/searching/)，`--search` 使用词干处理，`--search-exact` 保留词形并支持 `machin*` 和 `wom?n`，通配符前的单词片段至少三个字符。两者互斥，均可使用大写 AND、OR、NOT、括号和引号。日期上下界都含当日。已知标识用 `--keyword-id machine-learning`、`--topic-id T10283`、`--primary-topic-id T10283`，同一字段多值取并集，字段间取交集。
 
@@ -171,6 +308,49 @@ ai4ld search keyword "$session_id" --provider openalex --scope preprint --search
 默认同步，`--background` 可交由服务继续执行。`search show` 分开保存请求 `query` 和提交时的 `effective_scope`，修改配置不会改写历史。按[单字段 OR 上限](https://help.openalex.org/api/filtering/)及编码后请求长度拆分，在来源顺序内逐组读取，组内保留原生顺序。各组 `filter`、`total`、`retrieved` 分别表示原生条件、已知上游总数和原始取得量，未查组 `observed_at` 为 0、`total` 为 null。不同组可重叠，不能相加推算全局总数。
 
 `search keyword --limit N` 限制跨页、跨组取得的原始行数，重复和范围复核未通过的行都占用名额。前组可能用完全部名额，后组完全未查。`limited: true` 表示由此提前停止，结果不保证是全范围排序的前 N 篇。`search results --limit` 只调节显示页长。省略取得量会继续[游标分页](https://help.openalex.org/api/paging/)，续页需要 Key。若遇访问限制、超时、游标无进展、总数变化或取消，可在 `groups[].problems` 查看原因。已保存的页仍可查阅。
+
+## OpenAlex Count
+
+```sh
+ai4ld search count "$session_id" --provider openalex --scope journal --issn 0028-0836 1476-4687 --from 2024-01-01 --to 2024-12-31
+ai4ld search count "$session_id" --provider openalex --scope preprint --search-exact 'machin* AND learning' --topic-id T10283 --background
+ai4ld search wait "$search_id"
+ai4ld search show "$search_id"
+ai4ld search counts "$search_id" --offset 0 --limit 25
+```
+
+`search count` 使用与 OpenAlex Keyword 相同的 core 语料、范围、日期、文本和词项过滤。可省略文本，不接受书目排序或取得量上限。每个原生请求只取[第一页](https://help.openalex.org/api/paging/)的[至多一个 Work ID](https://help.openalex.org/api/selecting-fields/)，检查响应与 `meta.count` 是否相符。查询不取书目，不生成候选。上游匹配的 Work 数与本地复核出版位置、版本和候选归并后的数量可能不同。
+
+一次 Count 只记一条历史。`search show` 保留原始 `query` 和提交时的 `effective_scope`。`aggregate.planned` 是计划请求数，`verified` 是已核实计数的请求数。空范围记 `empty_scope: true`，不发请求，`aggregate.work_count` 为 null。非空范围实际查无结果时为 0。`search counts` 按顺序列出每个已结算请求的参数 `params`、时间 `observed_at_ms`、分项 `work_count`、核对用的首个 `sample_work_id` 和 `problem`，`--limit` 只控制本地回读页长。
+
+[每个字段一次最多用 OR 连接 100 个值](https://help.openalex.org/api/filtering/)。拆分后，只有全部分项核实且非零部分互斥时才合计。例如一个 [Work](https://help.openalex.org/data/works/attributes/) 至多有一个主出版来源和一个 Primary Topic。只按互不相交的期刊 Source ID 或主主题拆分时可以相加。同刊多个 ISSN、多个会议位置、Keyword 或 Topic 可能让同一个 Work 在不同请求中命中。若不同请求实际返回相同的首个 Work ID，即使主主题条件互斥，也会报告 `duplicate` 并保留分项。无法排除重叠时，状态为 `partial`，`aggregate.possible_overlap` 为 true，总量为 null。超时、访问受限、预算耗尽或取消时同样保留已核实的分项，总量未知。
+
+## OpenAlex Group
+
+```sh
+ai4ld search group "$session_id" --provider openalex --scope journal --issn 0028-0836 --from 2024-01-01 --to 2024-12-31 --group-by publication_year,type --group-limit 5
+ai4ld search group "$session_id" --provider openalex --scope preprint --topic-id T10283 --group-by primary_topic.id --sort cited_by_count.mean:desc --include-unknown
+ai4ld search group "$session_id" --provider openalex --scope preprint --search-exact 'machin*' --group-by topics.id --all-groups --background
+ai4ld search wait "$search_id"
+ai4ld search show "$search_id"
+ai4ld search group-pages "$search_id" --offset 0 --limit 10
+ai4ld search groups "$search_id" --offset 0 --limit 25
+ai4ld search groups "$search_id" --part 1
+```
+
+当同一字段的分组键与主主题或期刊主来源过滤条件冲突时，`out_of_scope` 标明该分项无法核实。分项结果仍可查阅，不能据此合计 Work 总量或全局排名。
+
+Group 沿用 Count 的语料和全部[过滤条件](https://help.openalex.org/api/filtering/)，直接统计 OpenAlex Work，不取书目，不产生候选。每次 Group 在调查中保存一条历史。原始查询见 `query`，例如 `--sort` 记作 `group_sort`，提交时的生效范围见 `effective_scope`。
+
+用 `--group-by` 按顺序给出一至三个[支持 group_by 的 Works 字段](https://api.openalex.org/properties/works)，用逗号分隔。布尔字段（如 `has_doi`）和主题层级字段（`primary_topic` 或 `topics` 下的 `domain.id`、`field.id`、`subfield.id`）只能单独使用。默认隐藏未知值，`--include-unknown` 请求每层包含未知值。按[原生 Group 规则](https://help.openalex.org/api/grouping/)，各层默认按 `count:desc` 返回前 25 组。可选 `count:asc`、`key:asc`、`key:desc`，或按数值字段的 `mean`、`sum`、`min`、`max` 升序或降序排列。返回的统计量保留原名，例如 `mean_cited_by_count`。
+
+`--group-limit N` 作用于顶层及每个父组下的子组，按[分页文档](https://help.openalex.org/api/paging/)支持的范围取 1 至 100。上游仍可接受的旧页长不作为依赖。默认不续页。只有可分页的单字段分组可以用 `--all-groups` 请求完整分布，此时每页最多 100 组，按原生键序取到 `next_cursor` 为 null，与 `--sort` 和 `--group-limit` 互斥。布尔分组和多层分组不能用游标。续页[需要 Key](https://help.openalex.org/api/authentication/)。缺少 Key、超时、预算耗尽、取消、计数变化或游标无进展时，已经核实的页可以继续回读，不能把已取回的键序前缀当成计数排名。
+
+- `search show` 中的 `aggregate.work_count` 是可核实的 Work 总量，`planned` 和 `verified` 按原生范围计数，同一范围的游标续页不重复累加。一个 Work 可以属于多组，不能用组内计数之和替代总量。空范围不会发请求，实际查无结果时总量为 0。
+- `search group-pages` 按页给出原生范围序号 `part`（从 1 起）、请求参数、观测时间、本范围的 Work 总量、当页顶层组数 `groups_count`、顶层截断风险 `limited` 和未完成原因。布尔字段有时一次返回真、假两组，展示时仍按指定数量截取。概要中的 `retrieved` 为原生页返回的顶层组数之和，`valid` 是各分项保存的顶层组数之和。
+- `search groups` 分页返回顶层分组，每组保留字段、原生键、显示名、计数及下级 `groups`，同名不同键分别列出。子组数见父组的 `groups_count`，父组的 `limited` 提示该层子组可能截断。概要的 `limited` 汇总各层。未知组标有 `unknown`，保留 `unknown`、数值哨兵 `-111` 等原生键。回读命令的 `--limit` 只调节本地页长。
+
+单个原生范围直接回读已保存的组。拆分后，默认只返回可证实的全局分组，也可以用 `--part N` 单独读取分项。`aggregate.groups_count` 只在能给出所请求的全局结果时记录顶层返回组数。若非空范围可能重叠，无法相加得到总量。即使总量可靠，分项任一层可能截断（`possibly_truncated`）、同键显示名冲突或按数值统计量排序但未能核实全局次序（`unconfirmed_ranking`）时，也只保留各分项。原因见 `first_problem`。例如两份榜单的第一名各有 10 篇且主题不同，同一主题在两份榜单都以 9 篇排名第二。只合并各自第一名会漏掉合计 18 篇的全局第一，详见 [ADR 0020](../adr/0020-openalex-aggregate-evidence.md)。
 
 ## bioRxiv 与 medRxiv
 
@@ -459,6 +639,10 @@ ai4ld search wait "$search_id"
 
 ```sh
 ai4ld library list
+ai4ld library sources
+ai4ld library list --source S137773608
+ai4ld library list --source arxiv
+ai4ld library list --source unresolved
 ai4ld library show 'https://doi.org/10.1234/Paper.7'
 ai4ld library show 'pmid:2991' --abstract
 ai4ld library show 'MED:2991'
@@ -467,17 +651,39 @@ ai4ld library show 'pmlr-v300-hirose26a'
 ai4ld library show 'c0452074-63ab-4204-b9c2-555d4bd7b8aa'
 ```
 
-`list` 按收录时间从新到旧返回 JSON 数组，每项包含稳定的文献 UUID（`paper_id`）、题名（`title`）和主要身份（`primary_identity`）。空库返回 `[]`。`show` 按 UUID 或任一已确认的直接标识精确读取一篇文献，另含全部直接标识（`direct_identifiers`）。例如
+`list` 按收录时间从新到旧返回 JSON 数组，每项包含稳定的文献 UUID（`paper_id`）、题名（`title`）和主要身份（`primary_identity`）。空库返回 `[]`。
 
-```json
-{"paper_id":"c0452074-63ab-4204-b9c2-555d4bd7b8aa","title":"边界条件","primary_identity":{"doi":"10.1234/paper.7"},"direct_identifiers":[{"doi":"10.1234/paper.7"}]}
-```
+`library sources` 每组返回来源标识 `source`、已知名称 `name` 和篇数 `count`。把 `source` 传给 `library list --source` 就能按同一规则列举该组文献。有效标识在库中没有对应文献时返回 `[]`。两个命令都只读取本机保留的出版事实，每次按当前证据判断归属，无需安装名录。
+
+- 每篇 Paper 只计入当前书目对应的一组。期刊的多个号码不会重复计数。晋升后按正式版来源统计，正式版来源未决时计入 `unresolved`。
+- 优先按核实的 OpenAlex Source ID 归组。若记录没有这类归属证据，凭原生平台直接标识可归入 `arxiv`、`biorxiv` 或 `medrxiv`。平台名称、DOI 前缀、PMLR 会议名称都不足以推断 Source ID。
+- 缺少可靠标识或存在未消除的歧义时，单列为 `unresolved`。例如 `S7407053284` 和 `S7407061930` 共享 `2698-6752`，有明确出版位置的论文分别计入相应来源，仅有该共享号码的论文列为未决。不能将 ISSN 当作 `--source` 的值。
+
+`show` 按 UUID 或任一已确认的直接标识精确读取一篇文献，另含全部直接标识（`direct_identifiers`）。`source_scopes` 首项对应当前书目，后续项列出其他预印本记录。各项的 `version` 对应该记录的 `primary_identity`，`source` 与分组标识含义相同。当前配置无法读取时，命令仍返回文献并报告警告，`source_scopes` 为 `null`。
+
+| 字段 | 含义 |
+| --- | --- |
+| `followed` | 是否明确关注该期刊或配置了该会议 ID。单独选用号码或预印本类别不会据此建立来源身份。 |
+| `observed_issn` | 该出版记录实际观测到的去重号码。各号码的载体和依据见 `publication_sources`。 |
+| `selected_issn` | 明确关注该期刊时为它选用的号码，可以包含本条记录没有提供的同刊号码。 |
+| `default_issn` | 本条记录的实际号码与当前默认期刊范围的交集。共享号码可能出现在未关注或来源未决的记录中。 |
+
+例如只为 Nature 选用 `0028-0836`，一篇已核实归属 Nature 且仅提供 `1476-4687` 的文献仍显示 `followed: true`，`selected_issn` 为 `["0028-0836"]`，`default_issn` 为空。取消关注后，来源与计数都保留，先前检索的有效范围也不会改变。
 
 有增量书目时，`show` 在 `bibliography` 中给出当前版本的有序作者、出版类型、出版来源和卷期页等信息。加上 `--abstract` 可同时读取已有摘要（`abstract_text`）。列表不含书目详情和摘要。
 
-`source_name`、`issn` 和 `source_id` 表示实际出版来源。字段的 `source` 与题名的 `title_source` 记录证据提供方、来源记录号和观测时间（`observed_at`，Unix 毫秒）。引用数 `citation_counts` 按提供方分别保留较新观测，数值可以下降。`coverage` 只记录对具体目标和用途的可靠命中（`matched`）或确认无结果（`empty`）。缺少记录时不能推断查无结果。CLI 查询只读取本地证据。
+`bibliography.publication_sources` 逐条列出当前出版记录的来源依据。晋升后，这里只列正式版，各条预印本的依据仍在 `preprints[].bibliography.publication_sources` 中。删除原调查后可照常读取。
 
-同一出版来源的多个 ISSN 见 `issns`。`discovery` 按观测保留提供方的原始类型、版本、参考条目、未能完整解析的作者和链接线索。`gaps` 标明不完整的字段。`locations` 中的 `field` 和从 0 开始的 `index` 标识原位置，`target` 和 `version` 标明指向的记录和已知版本。PDF 和落地页链接只表示发现线索，不能证明已取得正文。
+- 每项的 `source` 记录提供方、原生记录号和观测时间（`observed_at`，Unix 毫秒）。`value` 给出来源类型 `kind`、名称、已知的 OpenAlex `source_id`、版本或修订 `version`，以及这次观测的卷、期、页码和文章号。期刊、会议、预印本平台及其他来源分别标为 `journal`、`conference`、`preprint_platform` 和 `other`。
+- `value.issns[]` 按号码及其角色保存。纸本为 `print`，电子版为 `electronic`，ISSN-L 为 `linking`，载体未明为 `unspecified`。同号可兼有多种角色。[OpenAlex 的号码列表和 ISSN-L](https://help.openalex.org/data/sources/attributes/) 分别记录，不按列表顺序分配载体。[PubMed EFetch](https://dtd.nlm.nih.gov/ncbi/pubmed/doc/out/250101/el-ISSN.html) 按 `IssnType` 和 `ISSNLinking` 区分。
+- OpenAlex 位置见 `value.location`，其中 `index` 从 0 开始，`primary` 表示是否为主位置。若主位置未在返回的数组中找到，`index` 为 `null`。普通托管副本仅保留在发现线索中。PMLR 核实会议文章时，出版方事实与 OpenAlex 会议位置各自保留提供方和原生标识。Work 上另一预印本的 DOI 仍归该预印本。
+- `bibliography` 中的 `source_name`、`issn`、`issns`、`source_id` 和卷期页是当前书目采用的字段。存在竞争来源时，请逐项核对 `publication_sources`。共享号码不能消除来源冲突，不相容的卷期页不会拼到一起。
+
+有明确的 OpenAlex 来源 ID 或可靠号码时，`bibliography.source_attribution` 给出按本机当前证据核实的归属，各条预印本书目也分别判断。`basis` 为 `direct` 表示出版记录直接指明唯一来源，为 `issn` 表示所有号码都已完成查证，且只有一个相容来源。两种情况的 `source_id` 给出核实的 ID。若仍缺依据、只有空结果或存在竞争身份，`basis` 为 `unresolved`，`source_id` 为 `null`。`candidate_ids` 列出待核对或已确认的身份。新发现的竞争证据可以使原先按号码归属的文献转为未决。原始位置、卷期页、直接标识和既往查证记录仍保留。
+
+字段的 `source` 与题名的 `title_source` 标明各自依据。引用数 `citation_counts` 按提供方分别保留较新观测，数值可以下降。`coverage` 只记录对具体目标和用途的可靠命中（`matched`）或确认无结果（`empty`）。缺少记录时不能推断查无结果。CLI 查询只读取本地证据。
+
+`discovery` 按观测保留提供方的原始类型、版本、参考条目、未能完整解析的作者和链接线索。`gaps` 标明不完整的字段。`locations` 中的 `field` 和从 0 开始的 `index` 标识原位置，`target` 和 `version` 标明指向的记录和已知版本。PDF 和落地页链接只表示发现线索，不能证明已取得正文。
 
 `show` 的 `timeline` 根据已保存的事件计算两个日期。没有合格证据的日期为 `null`。
 
@@ -539,6 +745,7 @@ ai4ld library refresh "$paper_id" --doi 10.1038/nature12373
 ai4ld library refresh "$paper_id" --reverse 10.3390/su16177745 --wait
 ai4ld library refresh "$paper_id" --openalex-doi 10.7717/peerj.4375
 ai4ld library refresh "$paper_id" --work-id W2741809807
+ai4ld library refresh "$paper_id" --source-issn 1476-4687 --wait
 ai4ld library refresh "$paper_id" --arxiv 1706.03762 --wait
 ai4ld library refresh "$paper_id" --pmlr pmlr-v300-hirose26a --wait
 ai4ld completion history "$paper_id" --limit 20 --offset 0
@@ -546,6 +753,16 @@ ai4ld completion status "$completion_id"
 ai4ld completion wait "$completion_id"
 ai4ld completion cancel "$completion_id"
 ```
+
+具体出版记录有可靠 ISSN 或 eISSN，缺少明确的来源身份时，首次收录或取得新号码会自动按号查证。只有刊名时不触发查证。先核对已安装名录和本机证据，缺少可用结果才按号访问 OpenAlex。按名称、Source ID 或其他号码查到同一期刊，都不能证明本号码只有一家来源。查证独立于关注设置和调查历史。重选、普通回读和名录更新不会发起全库查证。
+
+在 `completion history` 或 `completion wait` 返回的 `attempts` 中，`target.version` 标识出版记录，`target.provider` 为 `openalex`，`target.purpose` 为 `source`，`target.key.issn` 是规范化的目标号码。`source_lookup` 保留当次来源、版次或观测时间，以及缺失和冲突依据。`route` 区分本机证据复用（`known`）、名录（`registry`）和在线查证（`online`）。有来源时，可从 `sources[].observation.record_id` 区分直接查得的 S 编号和提供出版位置的 W 编号。
+
+可靠命中或确认查无才形成对应记录和号码的 `coverage`。查证不完整、`ambiguous_source`、`source_conflict`、失败或取消时保留已有可靠覆盖。可用 `library complete` 补查缺口。指定 `--source-issn` 刷新时，优先重新读取本机名录，未安装或未命中时重新联网查证。即使另有直接来源 ID，也能刷新该记录此前已覆盖的号码。
+
+已收录的预印本用 `PreprintOf` 或 `Preprint of` 明确指出正式 PMID 或 PMCID 时，补全分别通过 PubMed EFetch 或 Europe PMC 的 PMC 来源键查证。正式版用 `PreprintIn` 或 `Preprint in` 指出预印本 PMID 时，补全也会用 EFetch 查证。普通关联编号、推测性匹配、引用和相似性关系不会触发这类补查。声明本身不授予标识。确认目标自身标识、出版角色和归属后，才晋升或补入预印本。Europe PMC 将几个目标分列在没有共同标识的声明里时，需要同一正式记录的自身标识分别印证每组声明。遇到竞争声明、角色冲突或多个 UUID 时，查看 `attempts[].problem` 中的冲突依据。
+
+即使目标尚未绑定，也可以用 `library refresh "$paper_id" --pubmed-pmid 123 --wait` 或 `library refresh "$paper_id" --europe-pmc PMC:PMC456 --wait` 重查适用的声明。`attempts[].target.version` 标明发起查证的记录，查实的书目和命中覆盖归返回的出版记录。多条预印本共同声明一个正式 PMCID 时，确认查无的覆盖分别归各条声明记录。EFetch 未返回所查 PMID 时仍保留缺口，可用 `library complete "$paper_id" --wait` 补查。内部补查不会增改原调查结果。
 
 Europe PMC 对已确认的正式 PMID 查询 MED core，按明确声明查证 PPR。反查的 `reverse` 覆盖归正式记录和该 PMID，预印本的书目及 `core` 覆盖归预印本自身。确认零命中只关闭所查用途的缺口。缺少可用关系字段时反查为 `partial` 并报告 `missing_relation_fields`，失败或不完整的刷新仍保留旧覆盖。已关联预印本时默认不穷尽反查，仍可执行 `library refresh "$paper_id" --europe-pmc-reverse 31012313 --wait`。
 
@@ -575,13 +792,14 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 | `--reverse` | Crossref 正式 DOI 反查 |
 | `--openalex-doi` | OpenAlex 按自身 DOI 查 Work |
 | `--work-id` | OpenAlex 按已关联的 Work ID 精查 |
+| `--source-issn` | OpenAlex 按该出版记录待核实或已有覆盖的 ISSN、eISSN 查来源 |
 | `--biorxiv`、`--medrxiv` | 按已确认或有可靠线索的平台刷新预印本自身 DOI 的全部修订 |
 | `--arxiv` | arXiv 裸号刷新最新版，附 `vN` 重查已有对应精查覆盖的修订 |
 | `--pubmed-doi` | 查证符合条件或曾经查证的期刊正式 DOI |
-| `--pubmed-pmid` | EFetch 已确认的 PMID 或有独立核对依据的 Work 线索 |
+| `--pubmed-pmid` | EFetch 已确认的 PMID、版本声明中的正式版或预印本 PMID、具备独立核对依据的 Work 线索 |
 | `--pubmed-summary` | 按已确认的 PMID 刷新 ESummary |
 | `--europe-pmc-reverse` | 按已确认的正式 PMID 反查预印本 |
-| `--europe-pmc` | 按已知来源键或具备独立核对依据的 PMC 线索刷新 Europe PMC core |
+| `--europe-pmc` | 按已知来源键、版本声明中的正式 PMCID 或具备独立核对依据的 PMC 线索刷新 Europe PMC core |
 | `--pmlr` | PMLR 按已确认的文章键或规范文章 URL 精查 |
 
 普通读取、修改笔记和重启均不发起补全。每批写入时重新核实原 UUID 和记录归属。指定刷新只强制查询所选目标，执行期间新增的适用目标按补缺规则继续处理。已删除的文献即使以相同 DOI 重新收录，也不会接收原补全的迟到证据。内部查证不会在调查中新增 Search。

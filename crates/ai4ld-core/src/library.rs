@@ -16,6 +16,8 @@ mod session;
 pub use session::SearchSession;
 mod deletion;
 pub use deletion::*;
+mod publication_source;
+pub use publication_source::*;
 mod metadata;
 pub use metadata::*;
 pub(crate) mod pmlr;
@@ -96,6 +98,8 @@ pub struct PaperSummary {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Admission {
+    /// A post-commit warning preserves the original admission and its UUID.
+    WithWarnings(Box<crate::Report<Admission>>),
     Created(Paper),
     Reused(Paper),
     Supplemented {
@@ -213,7 +217,20 @@ impl Library {
             return Ok(None);
         };
         let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
-        lookup(&tx, key).map_err(|e| self.problem(e))
+        let mut paper = lookup(&tx, key).map_err(|e| self.problem(e))?;
+        if let Some(paper) = &mut paper {
+            paper
+                .bibliography
+                .attribute_source(&tx)
+                .map_err(|e| self.problem(e))?;
+            for draft in &mut paper.preprints {
+                draft
+                    .bibliography
+                    .attribute_source(&tx)
+                    .map_err(|e| self.problem(e))?;
+            }
+        }
+        Ok(paper)
     }
 
     pub fn match_record(&self, record: Publication<'_>) -> Result<RecordMatch> {
@@ -298,7 +315,7 @@ impl Library {
         let result = admit_record(&tx, record, record.identifiers(), Some(target))
             .map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;
-        Ok(result)
+        Ok(self.adopt_admission(result))
     }
 
     pub fn admit(&self, record: Publication<'_>) -> Result<Admission> {
@@ -317,7 +334,7 @@ impl Library {
         let tx = self.initialize(&mut db)?;
         let result = admit_record(&tx, record, ids, None).map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;
-        Ok(result)
+        Ok(self.adopt_admission(result))
     }
 
     fn writer(&self) -> Result<Connection> {
@@ -480,6 +497,21 @@ fn admit_checked(
         }
     };
 
+    if matches!(
+        &result,
+        Admission::Created(_) | Admission::Supplemented { .. } | Admission::Promoted { .. }
+    ) {
+        if let Some(venue) = record.publication_source() {
+            sources::remember_position(db, &venue, record.source)?;
+        }
+        if let Some(location) = record
+            .metadata
+            .discovery
+            .and_then(|d| d.verified_location.as_ref())
+        {
+            sources::remember_position(db, &location.value, location.source.as_ref())?;
+        }
+    }
     if let Some(citation) = pmlr::Citation::from(record) {
         match &result {
             Admission::Created(p)
@@ -1026,3 +1058,5 @@ pub use evidence::*;
 
 pub mod completion;
 pub mod search;
+
+pub mod sources;

@@ -103,6 +103,16 @@ pub(super) fn work(item: &Value, source: Observation) -> Evidence {
     let authors: Vec<_> = array(&item["author"]).map(author).collect();
     let abstract_text = text(&item["abstract"]).and_then(abstract_text);
     let mut discovery = discovery(item, &doi);
+    for number in array(&item["issn-type"]) {
+        let role = match text(&number["type"]) {
+            Some("print") => IssnRole::Print,
+            Some("electronic") => IssnRole::Electronic,
+            _ => continue,
+        };
+        if let Some(raw) = text(&number["value"]) {
+            SourceNumber::add(&mut discovery.issn_roles, raw, role);
+        }
+    }
     if let Some(raw) = text(&item["DOI"]) {
         discovery.observe_doi(raw, &doi);
     }

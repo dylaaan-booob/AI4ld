@@ -398,11 +398,21 @@ fn map(row: &Value, key: &str, observed_at: u64, queried_doi: Option<&String>) -
     let journal = &journal_info["journal"];
     let source_name = text(journal, "title").or_else(|| text(row, "journalTitle"));
     let mut issns = vec![];
-    for raw in [&journal["issn"], &journal["essn"], &row["journalIssn"]] {
-        if let Some(issn) = raw.as_str().and_then(normalize_issn)
-            && !issns.contains(&issn)
-        {
-            issns.push(issn)
+    for (raw, role) in [
+        (&journal["issn"], IssnRole::Print),
+        (&journal["essn"], IssnRole::Electronic),
+        (&row["journalIssn"], IssnRole::Unspecified),
+    ] {
+        if let Some(issn) = raw.as_str().and_then(normalize_issn) {
+            if role != IssnRole::Unspecified {
+                discovery.issn_roles.push(SourceNumber {
+                    value: issn.clone(),
+                    role,
+                });
+            }
+            if !issns.contains(&issn) {
+                issns.push(issn)
+            }
         }
     }
     let authors: Vec<_> = items(&row["authorList"]["author"])

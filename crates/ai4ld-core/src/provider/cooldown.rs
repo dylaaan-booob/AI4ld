@@ -41,7 +41,7 @@ impl Cooldowns {
     }
 
     pub fn observe(&mut self, name: &str, reply: &Reply, daily: bool) -> Result<(), Failure> {
-        let Some(raw) = reply
+        let raw = reply
             .headers
             .get("retry-after")
             .or_else(|| {
@@ -49,16 +49,19 @@ impl Cooldowns {
                     .then(|| reply.headers.get("x-ratelimit-reset"))
                     .flatten()
             })
-            .and_then(|value| value.to_str().ok())
-        else {
-            return Ok(());
-        };
+            .and_then(|value| value.to_str().ok());
         let now = self.now();
-        let until = raw
-            .parse::<u64>()
-            .ok()
-            .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)))
-            .or_else(|| httpdate::parse_http_date(raw).ok());
+        let mut until = raw.and_then(|raw| {
+            raw.parse::<u64>()
+                .ok()
+                .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)))
+                .or_else(|| httpdate::parse_http_date(raw).ok())
+        });
+        // https://hhs.github.io/meshrdf/acceptable-use-policy
+        // Allow at least the SPARQL recovery period on the shared MeSH host.
+        if name == "mesh" && reply.response.status == 429 {
+            until = until.max(now.checked_add(Duration::from_secs(30)));
+        }
         let Some(until) = until.filter(|t| *t > now) else {
             return Ok(());
         };

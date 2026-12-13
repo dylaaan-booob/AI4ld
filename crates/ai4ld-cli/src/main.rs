@@ -2,6 +2,7 @@ mod note;
 mod provider;
 mod run;
 mod search;
+mod source;
 
 use ai4ld_core as core;
 use clap::{Parser, Subcommand};
@@ -40,6 +41,9 @@ enum Commands {
     /// 访问本机跨项目共享的文献库
     #[command(subcommand)]
     Library(Library),
+    /// 查找出版来源与核实原生标识
+    #[command(subcommand)]
+    Source(source::Source),
     /// 检索文献与管理调查
     #[command(subcommand)]
     Search(search::Search),
@@ -82,16 +86,19 @@ struct RefreshArgs {
     /// 用 OpenAlex 按 DOI 查 Work
     #[arg(long,num_args=1..,value_name="DOI")]
     openalex_doi: Vec<String>,
+    /// 按出版记录的 ISSN 或 eISSN 重新查证 OpenAlex 来源，优先查本机名录
+    #[arg(long,num_args=1..,value_name="ISSN")]
+    source_issn: Vec<String>,
     /// 用 PubMed 核实正式出版记录自身的 DOI
     #[arg(long,num_args=1..,value_name="DOI")]
     pubmed_doi: Vec<String>,
-    /// 用 PubMed EFetch 按 PMID 刷新完整书目
+    /// 用 PubMed EFetch 按 PMID 刷新完整书目，包括版本声明所指的正式版或预印本
     #[arg(long,num_args=1..,value_name="PMID")]
     pubmed_pmid: Vec<String>,
     /// 仅用 PubMed ESummary 更新指定 PMID 的概要
     #[arg(long,num_args=1..,value_name="PMID")]
     pubmed_summary: Vec<String>,
-    /// 用 Europe PMC 来源键（如 MED:31452104）刷新 core
+    /// 用 Europe PMC 来源键刷新 core，含版本声明所指的正式 PMCID（如 PMC:PMC456）
     #[arg(long,num_args=1..,value_name="KEY")]
     europe_pmc: Vec<String>,
     /// 用 Europe PMC 按已确认的正式 PMID 反查预印本
@@ -119,7 +126,7 @@ struct RefreshArgs {
 
 #[derive(Subcommand)]
 enum Library {
-    /// 查证当前缺少可靠覆盖的目标，默认在接管后返回
+    /// 查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
     Complete {
         paper_id: uuid::Uuid,
         /// 同次等待补全结局
@@ -128,9 +135,15 @@ enum Library {
     },
     /// 强制刷新全部或指定目标，包括已有可靠覆盖的目标
     Refresh(Box<RefreshArgs>),
+    /// 按当前书目的出版来源统计文献，未决文献单列为 unresolved。将 source 值传给 library list --source 可列出对应文献
+    Sources,
     /// 列出文献 UUID、题名和主要身份
-    List,
-    /// 按 UUID、正式版或预印本的直接标识读取当前书目、各版本证据及出版时间线
+    List {
+        /// 按 library sources 的 source 值筛选当前书目。可用 OpenAlex Source ID、arxiv、biorxiv、medrxiv 或 unresolved
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// 按 UUID、正式版或预印本的直接标识查看当前书目、各出版记录的来源、关注与默认号码、版本证据及出版时间线
     Show {
         /// 文献 UUID 或直接标识，PMLR 可用完整文章键或出版方文章链接
         key: String,
@@ -157,6 +170,7 @@ struct PaperDetail {
     #[serde(flatten)]
     paper: core::library::Paper,
     timeline: core::library::Timeline,
+    source_scopes: Option<Vec<core::library::RecordScope>>,
 }
 
 #[derive(Subcommand)]
@@ -204,11 +218,30 @@ enum Worktree {
 
 #[derive(Subcommand)]
 enum Sources {
-    /// 读取期刊、会议和预印本类别等关注来源
+    /// 查看默认号码、各刊选用的号码、已知共享号码、会议和预印本类别
     Show,
+    /// 按 --source-id 或 --paper 关注已核实的期刊，或替换该刊选用的号码
+    #[command(group(clap::ArgGroup::new("target").required(true).args(["source_id", "paper"])))]
+    Follow {
+        /// 在本机已知的期刊 OpenAlex Source ID
+        #[arg(long)]
+        source_id: Option<String>,
+        /// 按文献 UUID 或直接标识定位 Paper，关注当前书目已核实的期刊
+        #[arg(long)]
+        paper: Option<String>,
+        /// 选用的一个或多个 ISSN 或 eISSN。仅缺号时可省略，首次核实无歧义的号码后自动纳入，已有选择不扩展
+        #[arg(long, num_args = 1..)]
+        issn: Vec<String>,
+    },
+    /// 取消对期刊的关注，保留其他选择仍需的号码
+    Unfollow {
+        /// 已关注期刊的 OpenAlex Source ID
+        #[arg(long)]
+        source_id: String,
+    },
     /// 替换指定的列表，选项后不提供值表示清空该列表
     Set {
-        /// 期刊的 ISSN 或 eISSN
+        /// 离线替换期刊默认号码，移除某刊最后一个选用号码会取消对该刊的关注
         #[arg(long,num_args=0..,required_unless_present_any=["conference","arxiv","biorxiv","medrxiv"])]
         issn: Option<Vec<String>>,
         /// 会议的 OpenAlex Source ID
@@ -280,15 +313,16 @@ fn main() -> ExitCode {
             };
             let library = core::library::Library::local();
             match command {
-                Library::Complete { paper_id, wait } => print_value(library.and_then(|_| {
+                Library::Complete { paper_id, wait } => print_result(library.and_then(|_| {
                     core::run::complete(paper_id, core::library::completion::Mode::Complete, wait)
                 })),
-                Library::Refresh(args) => print_value(library.and_then(|_| {
+                Library::Refresh(args) => print_result(library.and_then(|_| {
                     let RefreshArgs {
                         paper_id,
                         doi,
                         reverse,
                         openalex_doi,
+                        source_issn,
                         pubmed_doi,
                         pubmed_pmid,
                         pubmed_summary,
@@ -308,6 +342,7 @@ fn main() -> ExitCode {
                                 doi,
                                 reverse,
                                 openalex_doi,
+                                source_issn: source_issn.into(),
                                 pubmed_doi: pubmed_doi.into(),
                                 pubmed_pmid: pubmed_pmid.into(),
                                 pubmed_summary: pubmed_summary.into(),
@@ -327,11 +362,15 @@ fn main() -> ExitCode {
                         wait,
                     )
                 })),
-                Library::List => print_value(library.and_then(|lib| lib.list())),
+                Library::Sources => print_value(library.and_then(|lib| lib.source_counts())),
+                Library::List { source } => print_value(library.and_then(|lib| match source {
+                    Some(key) => lib.list_by_source(&key),
+                    None => lib.list(),
+                })),
                 Library::Show {
                     key,
                     include_abstract,
-                } => print_value(library.and_then(|lib| {
+                } => print_result(library.and_then(|lib| {
                     let mut paper = lib.get(&key)?;
                     if !include_abstract {
                         paper.bibliography.abstract_text = None;
@@ -339,9 +378,17 @@ fn main() -> ExitCode {
                             preprint.bibliography.abstract_text = None;
                         }
                     }
-                    Ok(PaperDetail {
-                        timeline: paper.timeline(),
-                        paper,
+                    let (source_scopes, warnings) = match lib.source_scopes(&paper) {
+                        Ok(scopes) => (Some(scopes), vec![]),
+                        Err(error) => (None, vec![error]),
+                    };
+                    Ok(core::Report {
+                        value: PaperDetail {
+                            timeline: paper.timeline(),
+                            source_scopes,
+                            paper,
+                        },
+                        warnings,
                     })
                 })),
                 Library::Note(command) => command.execute(library, &directory),
@@ -371,10 +418,11 @@ fn main() -> ExitCode {
                     print_value(lib.and_then(|lib| lib.completion_status(completion_id)))
                 }
                 Completion::Wait { completion_id } => {
-                    print_value(lib.and_then(|_| core::run::wait_completion(completion_id)))
+                    print_result(lib.and_then(|_| core::run::wait_completion(completion_id)))
                 }
             }
         }
+        Commands::Source(command) => command.execute(&cli.directory),
         Commands::Search(command) => command.execute(&cli.directory),
         Commands::Run(command) => command.execute(&cli.directory),
         Commands::Project(Project::Register {
@@ -400,6 +448,19 @@ fn main() -> ExitCode {
             };
             let result = match config {
                 Config::Sources(Sources::Show) => return print_value(core::sources()),
+                Config::Sources(Sources::Follow {
+                    source_id,
+                    paper,
+                    issn,
+                }) => {
+                    return print_value(match paper {
+                        Some(key) => core::follow_paper_journal(&key, issn),
+                        None => core::follow_journal(&source_id.expect("required by clap"), issn),
+                    });
+                }
+                Config::Sources(Sources::Unfollow { source_id }) => {
+                    return print_value(core::unfollow_journal(&source_id));
+                }
                 Config::Sources(Sources::Set {
                     issn,
                     conference,
@@ -509,6 +570,10 @@ fn diagnostic(level: &str, error: &core::Error) -> serde_json::Value {
         IndexReadFailed => "index_read_failed",
         IndexUpdateFailed => "index_update_failed",
         LibraryStore => "library_store_error",
+        InvalidRegistry => "invalid_registry",
+        RegistryAccess => "registry_access",
+        RegistryChanged => "registry_changed",
+        UnsupportedRegistryFormat => "unsupported_registry_format",
         SearchInterrupted => "search_interrupted",
         SearchFailed => "search_failed",
         CompletionInterrupted => "completion_interrupted",

@@ -97,3 +97,20 @@ fn publication_pair_guide_and_targeted_refresh_are_local() {
                 .contains("--europe-pmc-reverse")
     }));
 }
+
+#[test]
+fn medical_version_help_distinguishes_declarations_from_reverse_discovery() {
+    let s = Sandbox::new();
+    let help = String::from_utf8(s.cli(".", &["library", "refresh", "--help"]).stdout).unwrap();
+    assert!(help.contains("版本声明") && help.contains("PMC:PMC"));
+    let guide = s.json(".", &["search", "guide"]);
+    for (provider, flag) in [("pubmed", "--pubmed-pmid"), ("europe_pmc", "--europe-pmc")] {
+        assert!(guide.as_array().unwrap().iter().any(|q| {
+            q["provider"] == provider
+                && q["kind"] == "exact"
+                && q["limitations"]
+                    .as_str()
+                    .is_some_and(|v| v.contains(flag) && v.contains("版本声明"))
+        }));
+    }
+}

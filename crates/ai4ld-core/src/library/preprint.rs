@@ -346,6 +346,10 @@ impl Preprint {
         extend(&mut self.arxiv_claims, other.arxiv_claims);
         let prior = &mut self.bibliography;
         let book = &mut other.bibliography;
+        extend(
+            &mut prior.publication_sources,
+            std::mem::take(&mut book.publication_sources),
+        );
         extend(&mut prior.discovery, std::mem::take(&mut book.discovery));
         extend(&mut prior.relations, std::mem::take(&mut book.relations));
         extend(
@@ -397,6 +401,7 @@ impl Preprint {
     fn replace_book(&mut self, book: super::Bibliography) {
         let prior = std::mem::take(&mut *self.bibliography);
         *self.bibliography = super::Bibliography {
+            publication_sources: prior.publication_sources,
             discovery: prior.discovery,
             dates: prior.dates,
             coverage: prior.coverage,

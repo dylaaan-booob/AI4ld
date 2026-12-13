@@ -8,7 +8,7 @@ pub use crossref::crossref_sample;
 mod europe_pmc;
 pub use europe_pmc::{
     europe_pmc_citation_sample, europe_pmc_disputed_sample, europe_pmc_keyword_sample,
-    europe_pmc_sample,
+    europe_pmc_sample, medical_declarations_sample,
 };
 mod opencitations;
 pub use opencitations::opencitations_sample;
@@ -29,7 +29,7 @@ fn search_sample(
     assert_eq!(done.valid, 1);
 }
 
-pub(super) fn delayed_sample(
+pub fn delayed_sample(
     app: &std::path::Path,
     session: uuid::Uuid,
     query: crate::library::search::Query,
@@ -39,7 +39,7 @@ pub(super) fn delayed_sample(
     delayed_sequence(app, session, query, &[], body, before_response)
 }
 
-fn delayed_sequence(
+pub fn delayed_sequence(
     app: &std::path::Path,
     session: uuid::Uuid,
     query: crate::library::search::Query,
@@ -152,4 +152,79 @@ fn verify_first(app: &std::path::Path, session: uuid::Uuid, path: &str, body: &[
             );
             assert_eq!(done.unwrap(), None);
         });
+}
+
+pub fn source_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    lookup: crate::library::sources::SourceLookup,
+    body: &[u8],
+    before_response: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    delayed_sample(
+        app,
+        session,
+        crate::library::search::Query::SourceLookup(lookup),
+        body,
+        before_response,
+    )
+}
+
+pub fn openalex_count_sample(
+    app: &std::path::Path,
+    session: uuid::Uuid,
+    conditions: super::openalex::Keyword,
+    before_last: impl FnOnce(),
+) -> crate::Result<crate::library::search::Summary> {
+    delayed_sequence(
+        app,
+        session,
+        crate::library::search::Query::OpenAlexCount(Box::new(conditions)),
+        &[br#"{"meta":{"count":42,"per_page":1},"results":[{"id":"https://openalex.org/W1"}]}"#],
+        br#"{"meta":{"count":0,"per_page":1},"results":[]}"#,
+        before_last,
+    )
+}
+
+/// Install the standard small fixture or the separately rebuilt CC0 snapshot.
+pub fn registry_sample(app: &std::path::Path, rebuilt: Option<&std::path::Path>) {
+    use crate::registry::fixture::{fixture, fixture_manifest};
+    let (manifest, database) = match rebuilt {
+        Some(path) => (
+            include_bytes!("../../../../../tools/registry/2026-10-14/manifest.json").to_vec(),
+            std::fs::read(path).unwrap(),
+        ),
+        None => {
+            let file = fixture();
+            (
+                serde_json::to_vec(&fixture_manifest(file.path())).unwrap(),
+                std::fs::read(file.path()).unwrap(),
+            )
+        }
+    };
+    install_registry(app, manifest, database);
+}
+
+pub fn previous_registry_sample(app: &std::path::Path) {
+    let file = crate::registry::fixture::fixture_for("2026-10-13");
+    let mut manifest = crate::registry::fixture::fixture_manifest(file.path());
+    manifest.release = "2026-10-13".into();
+    install_registry(
+        app,
+        serde_json::to_vec(&manifest).unwrap(),
+        std::fs::read(file.path()).unwrap(),
+    );
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn install_registry(app: &std::path::Path, manifest: Vec<u8>, database: Vec<u8>) {
+    let (client, mut wire) = fixture::controlled(app);
+    let registry = crate::library::Library::in_app_dir(app).source_registry();
+    let (done, ()) = tokio::join!(registry.update(&client, Wait::default()), async {
+        for body in [manifest, database] {
+            let (_, reply) = wire.recv().await.unwrap();
+            reply.send(Ok(fixture::response(200, &body))).unwrap();
+        }
+    });
+    done.unwrap();
 }

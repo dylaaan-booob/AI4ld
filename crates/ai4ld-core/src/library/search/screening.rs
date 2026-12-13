@@ -180,6 +180,7 @@ impl Library {
                 additional_deliveries: vec![],
             };
             let mut pending = None;
+            let mut numbers = vec![];
             let mut merged = None;
             if let Some((current, result)) = origin {
                 let previous =
@@ -200,6 +201,7 @@ impl Library {
                             let after =
                                 library::read_paper(&tx, paper).map_err(|e| self.problem(e))?;
                             pending = self.record_increment(&tx, before.as_ref(), &after)?;
+                            numbers = after.bibliography.journal_numbers();
                         }
                         if receipt.paper_id.is_none() {
                             receipt.outcome = if outcome == Outcome::InsufficientEvidence {
@@ -243,6 +245,9 @@ impl Library {
                 }
             }
             tx.commit().map_err(|e| self.problem(e))?;
+            if let Err(error) = self.adopt_journal_numbers(numbers) {
+                warnings.push(crate::library::sources::preference_warning(error));
+            }
             if let Some(pending) = pending {
                 let id = pending.completion_id;
                 receipt.completion_id = Some(id);
@@ -422,18 +427,7 @@ pub(super) fn merge(db: &Connection, a: Uuid, b: Uuid) -> rusqlite::Result<Uuid>
 impl Evidence {
     pub(super) fn bind_publication(&mut self, target: &Identifier) {
         match target {
-            Identifier::Pmid(value) | Identifier::Pmcid(value) => {
-                let link = library::Relation {
-                    asserted_by: None,
-                    kind: "PreprintOf".into(),
-                    namespace: if matches!(target, Identifier::Pmid(_)) {
-                        "pmid"
-                    } else {
-                        "pmcid"
-                    }
-                    .into(),
-                    target: value.clone(),
-                };
+            _ if let Some(link) = library::Relation::preprint_of(target) => {
                 if !self.relations.contains(&link) {
                     self.relations.push(link);
                 }
@@ -659,6 +653,7 @@ fn admit(
                     .filter(|p| ids.contains(&p.arxiv) || ids.contains(&p.article));
                 library::admit_checked(db, r, ids, target, checked.cloned())
             })? {
+                Admission::WithWarnings(_) => unreachable!("admission still in transaction"),
                 Admission::Created(p) => {
                     target = Some(p.paper_id);
                     outcome = Outcome::Created;
@@ -847,7 +842,7 @@ impl Library {
         {
             return Ok(Some(*problem));
         }
-        let Some(hit) = hit.filter(|e| {
+        let Some(mut hit) = hit.filter(|e| {
             if publisher.is_some() {
                 pmlr::confirms(&original, e)
             } else {
@@ -856,6 +851,16 @@ impl Library {
         }) else {
             return Ok(groups[0].problems.first().copied());
         };
+        if publisher.is_some() {
+            // Only the verified position belongs to this PMLR article. Work-level
+            // identifiers, bibliographic fields and coverage may describe a draft.
+            hit.discovery.verified_location = original.with_publication(|record| {
+                Some(Box::new(library::Fact {
+                    value: record.publication_source()?,
+                    source: Some(original.source.clone()),
+                }))
+            });
+        }
         let mut db = self
             .open_existing(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
             .ok_or_else(|| self.missing_session(session))?;

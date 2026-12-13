@@ -16,10 +16,13 @@ pub fn cool_services(s: &RunSandbox, duration: Duration) {
         "arxiv-service",
         "crossref-service",
         "europe-pmc-service",
+        "lcsh-service",
+        "mesh-service",
         "ncbi-service",
         "openalex-service",
         "opencitations-service",
         "pmlr-service",
+        "registry-service",
         "rxiv-service",
     ];
     let cooldowns = services

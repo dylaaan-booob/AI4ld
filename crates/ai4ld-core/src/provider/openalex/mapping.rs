@@ -92,7 +92,7 @@ pub(super) fn position(value: &Value) -> PublicationPosition {
     };
     let source = &value["source"];
     let mut issns = vec![];
-    for s in array(&source["issn"]).chain([&source["issn_l"]]) {
+    for s in array(&source["issn"]) {
         if let Some(issn) = s.as_str().and_then(normalize_issn)
             && !issns.contains(&issn)
         {
@@ -104,14 +104,23 @@ pub(super) fn position(value: &Value) -> PublicationPosition {
         doi,
         conflicting_dois: claims,
         version: text(&value["version"]),
-        source_id: source["id"]
-            .as_str()
-            .map(|s| s.strip_prefix("https://openalex.org/").unwrap_or(s))
-            .map(str::to_owned),
+        source_id: source["id"].as_str().and_then(crate::source_id),
         source_name: text(&source["display_name"]),
         source_type: text(&source["type"]),
         issns,
     }
+}
+
+fn issn_roles(location: &Value) -> Vec<SourceNumber> {
+    let source = &location["source"];
+    let mut roles = vec![];
+    for raw in array(&source["issn"]).filter_map(Value::as_str) {
+        SourceNumber::add(&mut roles, raw, IssnRole::Unspecified);
+    }
+    if let Some(raw) = source["issn_l"].as_str() {
+        SourceNumber::add(&mut roles, raw, IssnRole::Linking);
+    }
+    roles
 }
 
 fn locations(item: &Value, positions: &[PublicationPosition], discovery: &mut Discovery) {
@@ -212,13 +221,89 @@ pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<u
         discovery.gaps.push("work_association".into());
     }
     let ids = &item["ids"];
-    let b = if owner { &item["biblio"] } else { &Value::Null };
+    let raw = selected
+        .map(|i| &item["locations"][i])
+        .unwrap_or(primary_value);
+    let venue = if publication_type == Some(PublicationType::Preprint) {
+        preprint_platform(raw, pos)
+    } else {
+        pos.version.as_deref() != Some("submittedVersion")
+            && match pos.source_type.as_deref() {
+                Some("conference") => true,
+                Some("journal" | "book series" | "other") => selected == primary,
+                _ => false,
+            }
+    };
+    // A shared location identifier does not resolve contradictory copies
+    // of its source. Preserve both observations without attaching the Work's
+    // imprint to either of them.
+    let conflict = venue
+        && selected == primary
+        && matches!((&fallback.source_id,&pos.source_id), (Some(a),Some(b)) if a != b);
+    if conflict {
+        discovery.gaps.push("primary_location_source".into());
+        for (location, position, index) in [(primary_value, &fallback, None), (raw, pos, selected)]
+        {
+            discovery.competing_locations.push(PublicationSource {
+                kind: match position.source_type.as_deref() {
+                    Some("journal") => SourceKind::Journal,
+                    Some("conference") => SourceKind::Conference,
+                    Some("repository") if publication_type == Some(PublicationType::Preprint) => {
+                        SourceKind::PreprintPlatform
+                    }
+                    _ => SourceKind::Other,
+                },
+                name: position.source_name.clone(),
+                source_id: position.source_id.clone(),
+                issns: issn_roles(location),
+                version: position.version.clone(),
+                volume: None,
+                issue: None,
+                pages: None,
+                article_number: None,
+                location: Some(SourceLocation {
+                    index,
+                    primary: true,
+                    id: position.id.clone(),
+                    source_type: position.source_type.clone(),
+                    landing_page_url: location["landing_page_url"]
+                        .as_str()
+                        .and_then(crate::provider::stable_url)
+                        .map(Into::into),
+                }),
+            });
+        }
+    }
+    let venue = venue && !conflict;
+    let b = if owner && venue {
+        &item["biblio"]
+    } else {
+        &Value::Null
+    };
     discovery.version = pos.version.clone();
+    if venue {
+        discovery.issn_roles = issn_roles(raw);
+    }
     locations(item, &positions, &mut discovery);
-    let source_id = pos.source_id.clone();
-    let source_name = pos.source_name.clone();
-    let issns = pos.issns.clone();
+    let (source_id, source_name, issns) = if venue {
+        (
+            pos.source_id.clone(),
+            pos.source_name.clone(),
+            pos.issns.clone(),
+        )
+    } else {
+        (None, None, vec![])
+    };
+    use super::vocabulary::related;
+    use crate::provider::concept::Vocabulary;
     discovery.openalex = Some(WorkAssociation {
+        keywords: array(&item["keywords"])
+            .filter_map(|k| related(k, Vocabulary::Keyword))
+            .collect(),
+        topics: array(&item["topics"])
+            .filter_map(|t| related(t, Vocabulary::Topic))
+            .collect(),
+        primary_topic: related(&item["primary_topic"], Vocabulary::Topic).map(Box::new),
         top_doi,
         pmid: match ids["pmid"].as_str().and_then(normalize_pmid) {
             Some(Identifier::Pmid(id)) => Some(id),
@@ -229,6 +314,18 @@ pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<u
             _ => None,
         },
         primary,
+        unindexed_primary: (primary.is_none() && primary_value.is_object()).then(|| {
+            Box::new(SourceLocation {
+                index: None,
+                primary: true,
+                id: fallback.id,
+                source_type: fallback.source_type,
+                landing_page_url: primary_value["landing_page_url"]
+                    .as_str()
+                    .and_then(crate::provider::stable_url)
+                    .map(Into::into),
+            })
+        }),
         selected,
         positions,
         locations_count: item["locations_count"].as_u64(),
@@ -308,10 +405,27 @@ pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<u
             .into_iter()
             .collect(),
     };
-    if owner {
+    if owner && !conflict {
         link_preprints(item, &mut record);
     }
     record
+}
+
+fn preprint_platform(raw: &Value, pos: &PublicationPosition) -> bool {
+    known_preprint_platform(pos)
+        || (pos.source_type.as_deref() == Some("repository")
+            && raw["source"]["is_preprint_repository"] == true)
+}
+
+fn known_preprint_platform(pos: &PublicationPosition) -> bool {
+    pos.source_type.as_deref() == Some("repository")
+        && (matches!(
+            pos.source_id.as_deref(),
+            Some("S4306400194" | "S6309402219")
+        ) || matches!(
+            pos.source_name.as_deref(),
+            Some("bioRxiv" | "medRxiv" | "Preprints.org" | "arXiv")
+        ))
 }
 
 fn is_preprint(raw: &Value, pos: &PublicationPosition, doi: &str) -> bool {
@@ -325,16 +439,8 @@ fn is_preprint(raw: &Value, pos: &PublicationPosition, doi: &str) -> bool {
     ) {
         return false;
     }
-    doi.starts_with("10.48550/arxiv.")
-        || kind == Some("preprint")
-        || (pos.source_type.as_deref() == Some("repository")
-            && (matches!(
-                pos.source_id.as_deref(),
-                Some("S4306400194" | "S6309402219")
-            ) || matches!(
-                pos.source_name.as_deref(),
-                Some("bioRxiv" | "medRxiv" | "Preprints.org" | "arXiv")
-            )))
+    // A general repository flag describes the host, not the relationship.
+    doi.starts_with("10.48550/arxiv.") || kind == Some("preprint") || known_preprint_platform(pos)
 }
 
 // Work-level authors, dates and title describe the published record. Only
@@ -384,8 +490,10 @@ fn link_preprints(item: &Value, article: &mut Evidence) {
         {
             continue;
         }
+        let platform = preprint_platform(raw, pos).then_some(pos);
         let mut discovery = Discovery {
             version: pos.version.clone(),
+            issn_roles: platform.map(|_| issn_roles(raw)).unwrap_or_default(),
             raw_type: text(&raw["raw_type"]),
             locations: article
                 .discovery
@@ -416,9 +524,9 @@ fn link_preprints(item: &Value, article: &mut Evidence) {
             doi: Some(doi.clone()),
             title: None,
             publication_type: Some(PublicationType::Preprint),
-            source_id: pos.source_id.clone(),
-            source_name: pos.source_name.clone(),
-            issns: pos.issns.clone(),
+            source_id: platform.and_then(|p| p.source_id.clone()),
+            source_name: platform.and_then(|p| p.source_name.clone()),
+            issns: platform.map(|p| p.issns.clone()).unwrap_or_default(),
             published_dois: vec![formal.clone()],
             discovery,
             authors: vec![],

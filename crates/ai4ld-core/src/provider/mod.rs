@@ -36,6 +36,8 @@ pub enum Failure {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    RegistryManifest,
+    RegistryArtifact(String),
     RxivInterval(rxiv::Interval, u64),
     RxivExact(rxiv::Server, String),
     Pubmed(pubmed::Utility),
@@ -59,6 +61,11 @@ pub enum Request {
     PmlrArticle(String),
     PmlrVolume(String),
     OpenCitations(opencitations::Direction, String),
+    Lcsh(lcsh::Request),
+    Mesh(mesh::Request),
+    OpenAlexTerms(concept::Lookup),
+    OpenAlexSources(Vec<(String, String)>),
+    OpenAlexSource(String),
     OpenAlexWork(String),
     OpenAlexReferences(String),
     OpenAlexWorks(Vec<(String, String)>),
@@ -121,11 +128,15 @@ impl Coordinator {
             .try_acquire()
             .map_err(|_| Failure::LocalResource)?;
         let access = match request {
-            Request::RxivInterval(..)
+            Request::RegistryManifest
+            | Request::RegistryArtifact(_)
+            | Request::RxivInterval(..)
             | Request::RxivExact(..)
             | Request::EuropePmcKeyword { .. }
             | Request::EuropePmcRelations { .. }
             | Request::EuropePmcExact { .. }
+            | Request::Lcsh(_)
+            | Request::Mesh(_)
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
@@ -201,6 +212,28 @@ impl Shared {
         request: &Request,
         access: &Credentials,
     ) -> Result<reqwest::Request, Failure> {
+        if matches!(
+            request,
+            Request::RegistryManifest | Request::RegistryArtifact(_)
+        ) {
+            const CHANNEL: &str = "https://raw.githubusercontent.com/dylaaan-booob/AI4ld/refs/heads/registry/openalex-sources";
+            let (url, accept) = match request {
+                Request::RegistryManifest => {
+                    (format!("{CHANNEL}/manifest.json"), "application/json")
+                }
+                Request::RegistryArtifact(date) if valid_date(date) => (
+                    format!("{CHANNEL}/{date}/registry.sqlite"),
+                    "application/octet-stream",
+                ),
+                _ => return Err(Failure::InvalidRequest),
+            };
+            return self
+                .client
+                .get(url)
+                .header("accept", accept)
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
         if let Request::RxivInterval(range, cursor) = request {
             return self
                 .client
@@ -217,6 +250,21 @@ impl Shared {
                     "https://api.biorxiv.org/details/{}/{doi}/na/json",
                     server.name()
                 ))
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
+        if let Request::Lcsh(lcsh::Request(url)) = request {
+            return self
+                .client
+                .get(url.clone())
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
+        if let Request::Mesh(mesh::Request(url)) = request {
+            return self
+                .client
+                .get(url.clone())
                 .header("accept", "application/json")
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
@@ -324,20 +372,36 @@ impl Shared {
         }
         let openalex = matches!(
             request,
-            Request::OpenAlexWork(_) | Request::OpenAlexReferences(_) | Request::OpenAlexWorks(_)
+            Request::OpenAlexTerms(_)
+                | Request::OpenAlexSources(_)
+                | Request::OpenAlexSource(_)
+                | Request::OpenAlexWork(_)
+                | Request::OpenAlexReferences(_)
+                | Request::OpenAlexWorks(_)
         );
-        let mut url = Url::parse(if openalex {
-            "https://api.openalex.org/works"
-        } else {
-            "https://api.crossref.org/works"
-        })
+        let mut url = Url::parse(
+            if matches!(
+                request,
+                Request::OpenAlexSources(_) | Request::OpenAlexSource(_)
+            ) {
+                "https://api.openalex.org/sources"
+            } else if openalex {
+                "https://api.openalex.org/works"
+            } else {
+                "https://api.crossref.org/works"
+            },
+        )
         .unwrap();
         match request {
-            Request::RxivInterval(..)
+            Request::RegistryManifest
+            | Request::RegistryArtifact(_)
+            | Request::RxivInterval(..)
             | Request::RxivExact(..)
             | Request::EuropePmcKeyword { .. }
             | Request::EuropePmcRelations { .. }
             | Request::EuropePmcExact { .. }
+            | Request::Lcsh(_)
+            | Request::Mesh(_)
             | Request::PmlrArticle(_)
             | Request::PmlrVolume(_)
             | Request::ArxivExact(_)
@@ -345,13 +409,21 @@ impl Shared {
                 unreachable!()
             }
             Request::Pubmed(_) | Request::OpenCitations(..) => unreachable!(),
+            Request::OpenAlexTerms(lookup) => {
+                if lookup.vocabulary.provider() != "openalex" {
+                    return Err(Failure::InvalidRequest);
+                }
+                url = openalex::vocabulary::url(lookup)
+            }
             Request::OpenAlexReferences(id) => {
                 url.path_segments_mut().unwrap().push(id).push("references");
             }
-            Request::OpenAlexWork(id) | Request::CrossrefDoi(id) => {
+            Request::OpenAlexSource(id) | Request::OpenAlexWork(id) | Request::CrossrefDoi(id) => {
                 url.path_segments_mut().unwrap().push(id);
             }
-            Request::OpenAlexWorks(params) | Request::CrossrefWorks(params) => {
+            Request::OpenAlexSources(params)
+            | Request::OpenAlexWorks(params)
+            | Request::CrossrefWorks(params) => {
                 for (name, value) in params {
                     if matches!(
                         name.to_ascii_lowercase().as_str(),
@@ -455,8 +527,11 @@ mod samples;
 pub use samples::*;
 
 pub mod arxiv;
+pub mod concept;
 pub mod crossref;
 pub mod europe_pmc;
+pub mod lcsh;
+pub mod mesh;
 pub mod openalex;
 pub mod opencitations;
 pub mod pages;
@@ -575,3 +650,12 @@ pub(super) fn invalid(message: &str) -> crate::Error {
         completion_id: None,
     }
 }
+
+#[cfg(test)]
+mod concept_tests;
+
+#[cfg(test)]
+mod mesh_tests;
+
+#[cfg(test)]
+mod lcsh_tests;

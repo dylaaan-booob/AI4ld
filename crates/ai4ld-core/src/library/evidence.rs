@@ -155,7 +155,8 @@ pub fn normalize_issn(value: &str) -> Option<String> {
         };
         total += (8 - i) * usize::from(d);
     }
-    (total % 11 == 0).then(|| format!("{}-{}", &digits[..4], &digits[4..]))
+    // The all-zero placeholder passes the checksum but cannot identify a serial.
+    (total > 0 && total % 11 == 0).then(|| format!("{}-{}", &digits[..4], &digits[4..]))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +208,14 @@ pub struct RxivEntry {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issn_roles: Vec<super::SourceNumber>,
+    /// Different sources asserted for one primary publication position.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub competing_locations: Vec<super::PublicationSource>,
+    /// The OpenAlex conference position confirmed by this publisher response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_location: Option<Box<super::Fact<super::PublicationSource>>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mesh: Vec<MeshHeading>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub europe_pmc: Option<Box<EuropePmcEntry>>,
@@ -233,14 +242,49 @@ pub struct Discovery {
     pub gaps: Vec<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct OpenAlexLabel {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct TopicHierarchy {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<OpenAlexLabel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<OpenAlexLabel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subfield: Option<OpenAlexLabel>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct OpenAlexSubject {
+    #[serde(flatten)]
+    pub name: OpenAlexLabel,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<serde_json::Number>,
+    #[serde(flatten)]
+    pub hierarchy: TopicHierarchy,
+}
+
 /// Indices refer to the upstream locations array, including gaps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkAssociation {
+    /// Assignments made for this Work, independent of any vocabulary lookup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<OpenAlexSubject>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub topics: Vec<OpenAlexSubject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_topic: Option<Box<OpenAlexSubject>>,
     pub top_doi: Option<String>,
     /// The Work can retain these from another version, including a preprint.
     pub pmid: Option<String>,
     pub pmcid: Option<String>,
     pub primary: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unindexed_primary: Option<Box<super::SourceLocation>>,
     pub selected: Option<usize>,
     pub positions: Vec<PublicationPosition>,
     pub locations_count: Option<u64>,

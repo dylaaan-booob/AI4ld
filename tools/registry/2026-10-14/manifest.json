@@ -1,0 +1,15 @@
+{
+  "dataset_id": "openalex-source-registry",
+  "release": "2026-10-14",
+  "license": "CC0-1.0",
+  "rows": {
+    "sources": 268629,
+    "identifiers": 269334,
+    "publishers": 10098,
+    "aliases": 124108,
+    "name_keys": 385909
+  },
+  "format": "allfold-openalex-sources-v2",
+  "bytes": 56803328,
+  "sha256": "120d1d55de9c8fb53e93fa2b138d58214e2cb90c44528cd866c3d6412899899d"
+}
