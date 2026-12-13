@@ -5,7 +5,7 @@ use crate::{
     Error, ErrorKind, Result,
     provider::{
         Coordinator, Wait, arxiv, concept, crossref, europe_pmc, openalex, opencitations, pages,
-        pmlr, pubmed, rxiv,
+        pmlr, pubmed, rxiv, wos,
     },
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -45,6 +45,7 @@ pub enum Query {
         direction: opencitations::Direction,
         limit: Option<u64>,
     },
+    WosKeyword(Box<wos::Keyword>),
     PubmedKeyword(Box<pubmed::Keyword>),
     EuropePmcDoiExact {
         doi: Vec<String>,
@@ -145,6 +146,8 @@ impl ExecutionProblem {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wos: Option<wos::Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aggregate: Option<openalex::Aggregate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -365,6 +368,13 @@ impl Library {
             Query::EuropePmcKeyword(q) => {
                 Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
             }
+            Query::WosKeyword(q) => Some(
+                openalex::Scope::Journal {
+                    source_id: None,
+                    issn: q.issn.clone(),
+                }
+                .resolve(&self.path.with_file_name("config.toml"))?,
+            ),
             Query::PubmedKeyword(q) => Some(
                 openalex::Scope::Journal {
                     source_id: None,
@@ -386,6 +396,14 @@ impl Library {
         db.pragma_update(None, "foreign_keys", true)
             .map_err(|e| self.problem(e))?;
         let summary = Summary {
+            wos: match &plan {
+                Plan::WosKeyword(q) => Some(wos::Report {
+                    native: q.native.clone(),
+                    total: None,
+                    limit: q.limit,
+                }),
+                _ => None,
+            },
             aggregate: match &plan {
                 Plan::Count(q) | Plan::Group(q, _) => Some(openalex::Aggregate {
                     planned: q.aggregate_requests().len(),
@@ -402,6 +420,7 @@ impl Library {
             provider: query.provider().into(),
             kind: query.kind().into(),
             empty_scope: matches!(&plan, Plan::Keyword(q) | Plan::Count(q) | Plan::Group(q,_) if q.empty())
+                || matches!(&plan, Plan::WosKeyword(q) if q.issn.is_empty())
                 || matches!(&plan, Plan::PubmedKeyword(q) if q.empty())
                 || matches!(&plan, Plan::EuropePmcKeyword(q) if q.empty()),
             limited: false,
@@ -1250,6 +1269,7 @@ pub(crate) enum Plan {
     Pmlr(pmlr::Exact),
     PubmedRelations(pubmed::Relations),
     Pubmed(pubmed::Exact),
+    WosKeyword(wos::KeywordPlan),
     PubmedKeyword(pubmed::KeywordPlan),
     Crossref(crossref::Exact),
     OpenAlex(openalex::Exact),
@@ -1269,6 +1289,7 @@ impl Plan {
             | Self::SourceLookup(_)
             | Self::RxivInterval(_)
             | Self::PubmedRelations(_)
+            | Self::WosKeyword(_)
             | Self::PubmedKeyword(_)
             | Self::Count(_)
             | Self::Group(..)
@@ -1295,6 +1316,7 @@ impl Query {
             Self::OpenAlexKeyword(_)
             | Self::ArxivKeyword(_)
             | Self::EuropePmcKeyword(_)
+            | Self::WosKeyword(_)
             | Self::PubmedKeyword(_) => "keyword",
             Self::OpenAlexCitation { .. }
             | Self::OpenCitationsCitation { .. }
@@ -1307,6 +1329,7 @@ impl Query {
 
     fn provider(&self) -> &'static str {
         match self {
+            Self::WosKeyword(_) => "wos",
             Self::Concept(q) => q.vocabulary.provider(),
             Self::RxivInterval(q) => q.server.name(),
             Self::RxivExact { server, .. } => server.name(),
@@ -1355,6 +1378,7 @@ impl Query {
                 return q.plan(scope).map(Plan::Keyword);
             }
             Self::EuropePmcKeyword(q) => return q.plan(scope).map(Plan::EuropePmcKeyword),
+            Self::WosKeyword(q) => return q.plan(scope).map(Plan::WosKeyword),
             Self::PubmedKeyword(q) => return q.plan(scope).map(Plan::PubmedKeyword),
             Self::ArxivKeyword(q) => return q.plan().map(Plan::ArxivKeyword),
             Self::RxivInterval(q) => return q.checked().map(Plan::RxivInterval),
@@ -1446,6 +1470,16 @@ impl Execution<'_> {
             original,
         } = self;
         let result = match exact {
+            Plan::WosKeyword(q) => {
+                summary.state = if q.native.is_none() {
+                    State::Completed
+                } else {
+                    summary.first_problem = Some(pages::Problem::WosServiceMissing);
+                    State::Failed
+                };
+                summary.finished_at_ms = Some(now());
+                library.update_summary(&db, &summary)
+            }
             Plan::Group(q, grouping) => {
                 library
                     .execute_groups(&mut db, &mut summary, (q, grouping), client, wait)
@@ -1602,7 +1636,11 @@ impl Execution<'_> {
         let fetch = async {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
-                Plan::Count(_) | Plan::Group(..) | Plan::Concept(_) | Plan::SourceLookup(_) => {
+                Plan::WosKeyword(_)
+                | Plan::Count(_)
+                | Plan::Group(..)
+                | Plan::Concept(_)
+                | Plan::SourceLookup(_) => {
                     unreachable!("non-bibliographic result")
                 }
                 Plan::Keyword(q) => q.fetch_progress(client, wait, emit).await,

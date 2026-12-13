@@ -97,6 +97,7 @@ pub struct LocationMatch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Problem {
+    WosServiceMissing,
     Transport(Failure),
     InvalidResponse,
     InvalidRegistry,

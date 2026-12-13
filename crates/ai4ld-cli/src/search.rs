@@ -489,7 +489,7 @@ impl AggregateArgs {
 #[derive(clap::Args)]
 pub struct KeywordArgs {
     session_id: Uuid,
-    #[arg(long,value_parser=["openalex","arxiv","pubmed","europe-pmc"])]
+    #[arg(long,value_parser=["openalex","arxiv","pubmed","europe-pmc","wos"])]
     provider: String,
     /// OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 固定 journal
     #[arg(long,value_parser=["journal","conference","preprint"],required_if_eq_any([("provider","openalex"),("provider","europe-pmc")]))]
@@ -513,7 +513,7 @@ pub struct KeywordArgs {
     #[arg(
         long,
         conflicts_with = "search_exact",
-        required_if_eq("provider", "pubmed")
+        required_if_eq_any([("provider", "pubmed"),("provider","wos")])
     )]
     search: Option<String>,
     /// 仅 OpenAlex，保留词形，支持布尔式和通配符
@@ -587,17 +587,27 @@ impl KeywordArgs {
                 )
                 .exit()
         }
-        if matches!(self.provider.as_str(), "pubmed" | "europe-pmc")
+        if matches!(self.provider.as_str(), "pubmed" | "europe-pmc" | "wos")
             && (self.scope.as_deref() == Some("conference")
-                || (self.provider == "pubmed" && self.scope.as_deref() == Some("preprint"))
+                || (self.provider != "europe-pmc" && self.scope.as_deref() == Some("preprint"))
                 || has_openalex_options)
         {
             crate::Cli::command()
                 .error(
                     clap::error::ErrorKind::ArgumentConflict,
-                    "PubMed 只支持期刊，Europe PMC 支持期刊和预印本。均不支持 OpenAlex 专用条件",
+                    "WoS 和 PubMed 只支持期刊，Europe PMC 支持期刊和预印本。均不支持 OpenAlex 专用条件",
                 )
                 .exit()
+        }
+        if self.provider == "wos" {
+            let query = Query::WosKeyword(Box::new(ai4ld_core::provider::wos::Keyword {
+                search: self.search.unwrap_or_default(),
+                issn: self.issn,
+                from: self.from,
+                to: self.to,
+                limit: self.limit,
+            }));
+            return ai4ld_core::run::search(self.session_id, query, self.background);
         }
         if self.provider == "pubmed" {
             let query = Query::PubmedKeyword(Box::new(ai4ld_core::provider::pubmed::Keyword {
