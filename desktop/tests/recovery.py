@@ -54,7 +54,7 @@ class Origin(BaseHTTPRequestHandler):
             return
         if self.path in ("/limited", "/busy", "/backoff-limit"):
             self.send_response(503 if self.path == "/busy" else 429)
-            self.send_header("Retry-After", "1")
+            self.send_header("Retry-After", "2" if self.path == "/backoff-limit" else "1")
             self.send_header("Content-Type", "text/html")
             self.end_headers()
             self.wfile.write(b"<title>Temporarily unavailable</title>")
@@ -146,7 +146,7 @@ def visit(home, server, caller):
                 assert server.times["/other-site"][0] < server.times["/busy"][0]
                 for first, second in (("/limited", "/busy"), ("/busy", "/exhausted")):
                     assert server.times[second][0] - server.times[first][0] >= .99, server.times
-                assert server.times["/backoff"][-1] - server.times["/backoff-limit"][0] >= .99, server.times
+                assert server.times["/backoff"][-1] - server.times["/backoff-limit"][0] >= 1.99, server.times
                 assert server.counts["/invalid"] == 1
                 assert 1 <= server.counts["/one-use?code=sample"] <= 3
                 for path in ("/recover", "/empty", "/exhausted", "/next"):

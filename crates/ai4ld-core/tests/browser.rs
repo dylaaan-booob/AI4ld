@@ -747,6 +747,9 @@ async fn navigation_recovery() {
     assert_eq!(recovered.main_document.status, Some(200));
     let callback = run(safe("one-use?code=sample")).await.unwrap_err();
     assert!(callback.to_string().contains("ERR_EMPTY_RESPONSE"));
+    // Leave the visible error document in place past Chromium's first
+    // automatic reload. The server must not receive another callback.
+    tokio::time::sleep(Duration::from_millis(1250)).await;
     let invalid = run(safe("invalid")).await.unwrap_err();
     assert!(
         invalid.to_string().contains("ERR_INVALID_REDIRECT"),
