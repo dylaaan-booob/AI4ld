@@ -189,8 +189,10 @@ def visit(home, server, caller):
 
 if __name__ == "__main__":
     probe("window")
-    with tempfile.TemporaryDirectory(prefix="recovery-", dir=TEMP_ROOT) as home, \
+    with tempfile.TemporaryDirectory(prefix="recovery-", dir=TEMP_ROOT) as root, \
             ThreadingHTTPServer(("127.0.0.1", 0), Origin) as http:
+        home = Path(root) / "home"
+        home.mkdir()
         http.stopped = threading.Event()
         http.replace = threading.Event()
         http.times = {}
@@ -199,8 +201,11 @@ if __name__ == "__main__":
         http.identities = {}
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
-            visit(Path(home), http, CALLER)
+            visit(home, http, CALLER)
         finally:
             http.shutdown()
+            # Like browser.py, move the finished profile away from the path
+            # where macOS can still publish preferences during cleanup.
+            home.rename(Path(root) / "finished")
             print(http.times)
     print("PASS", EVIDENCE)
