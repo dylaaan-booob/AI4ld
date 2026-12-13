@@ -44,10 +44,11 @@ Usage: ai4ld access [OPTIONS] <COMMAND>
 
 Commands:
   show          查看本机共享的机构和访问服务配置及其版本
-  prepare       重新访问 Direct 入口并同步等待验证结果，后台保留成功页
-  progress      按准备标识读取进度或结局，不会启动新宿主
-  wait          等待指定准备结算，Ctrl-C 只停止本次等待
-  cancel        请求取消指定准备，仍需用 wait 确认实际结束
+  prepare       按所选顺序重新准备一个或多个 Direct 服务，保留成功页
+  retry         释放页面后按原顺序重试已结算批次中未打开的服务
+  progress      按准备标识或批次标识读取进度或结局，不会启动新宿主
+  wait          等待指定准备或批次结算，Ctrl-C 只停止本次等待
+  cancel        请求取消指定准备或整批未完成需求，仍需用 wait 确认实际结束
   open          呈现现有 Direct 服务页，无保留页时先准备。任务占用期间仅可查看
   status        查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
   present       按研究者的选择呈现待介入的原页或弹窗
@@ -94,17 +95,17 @@ Options:
 ## `ai4ld access prepare`
 
 ```text
-重新访问 Direct 入口并同步等待验证结果，后台保留成功页
+按所选顺序重新准备一个或多个 Direct 服务，保留成功页
 
-Usage: ai4ld access prepare [OPTIONS] <ID>
+Usage: ai4ld access prepare [OPTIONS] <ID>...
 
 Arguments:
-  <ID>
+  <ID>...
 
 
 Options:
       --background
-          提交后立即返回，用 latest.id 查询、等待或取消
+          提交后立即返回，用 latest.id 或 batch_id 查询、等待或取消
 
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录
@@ -118,10 +119,37 @@ Options:
           Print help
 ```
 
+## `ai4ld access retry`
+
+```text
+释放页面后按原顺序重试已结算批次中未打开的服务
+
+Usage: ai4ld access retry [OPTIONS] <BATCH>
+
+Arguments:
+  <BATCH>
+
+
+Options:
+      --background
+          提交新批次后立即返回
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --timeout <TIMEOUT>
+          缩短此次调用期限，单位秒，包含排队时间
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld access progress`
 
 ```text
-按准备标识读取进度或结局，不会启动新宿主
+按准备标识或批次标识读取进度或结局，不会启动新宿主
 
 Usage: ai4ld access progress [OPTIONS] <ATTEMPT>
 
@@ -142,7 +170,7 @@ Options:
 ## `ai4ld access wait`
 
 ```text
-等待指定准备结算，Ctrl-C 只停止本次等待
+等待指定准备或批次结算，Ctrl-C 只停止本次等待
 
 Usage: ai4ld access wait [OPTIONS] <ATTEMPT>
 
@@ -163,7 +191,7 @@ Options:
 ## `ai4ld access cancel`
 
 ```text
-请求取消指定准备，仍需用 wait 确认实际结束
+请求取消指定准备或整批未完成需求，仍需用 wait 确认实际结束
 
 Usage: ai4ld access cancel [OPTIONS] <ATTEMPT>
 

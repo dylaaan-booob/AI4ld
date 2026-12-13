@@ -572,3 +572,18 @@ fn detached_preparation_never_relaunches_a_missing_host() {
             .exists()
     );
 }
+
+#[test]
+fn prepare_checks_the_whole_selection_before_starting_the_desktop() {
+    let s = Sandbox::new();
+    let saved = s.json(
+        ".",
+        &["access", "add", "--direct", "https://library.example/books"],
+    );
+    let id = saved["services"][0]["id"].as_str().unwrap();
+    s.failure(
+        ".",
+        &["access", "prepare", id, &uuid::Uuid::new_v4().to_string()],
+        "access_conflict",
+    );
+}

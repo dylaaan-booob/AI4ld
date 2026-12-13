@@ -20,7 +20,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const VERSION: u8 = 10;
+const VERSION: u8 = 11;
 const STARTUP: Duration = Duration::from_secs(20);
 const ENDPOINT: &str = "browser.sock";
 
@@ -109,6 +109,7 @@ pub struct DesktopService {
 pub enum BrowserCommand {
     Reopen,
     Prepare(prepare::Request),
+    Batch(prepare::batch::Command),
     ChangeAccess(crate::access::Change),
     Task(task::TaskCommand),
     Get(GetCommand),
@@ -118,6 +119,7 @@ pub enum BrowserCommand {
 pub enum BrowserReply {
     Reopened,
     Prepared(Box<crate::Result<prepare::Status>>),
+    Batch(Box<crate::Result<prepare::batch::Report>>),
     AccessChanged(Box<crate::Result<crate::access::AccessSettings>>),
     Task(task::TaskReply),
     Get(GetReply),

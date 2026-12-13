@@ -1,5 +1,6 @@
 //! A service attempt runs in the desktop host. Clients only submit or read
 //! short requests, always against the original desktop instance.
+pub mod batch;
 mod intervention;
 use super::{AccessService, Entry, settings};
 use crate::{
@@ -308,6 +309,8 @@ struct State {
     generation: u64,
     ending: bool,
     calls: HashMap<Uuid, (Uuid, Attempt)>,
+    batches: Vec<batch::Record>,
+    queue: std::collections::VecDeque<Uuid>,
     histories: HashMap<Uuid, History>,
     active: HashMap<Uuid, Work>,
 }
@@ -321,6 +324,7 @@ struct History {
 #[derive(Default)]
 struct Work {
     task: Option<TaskId>,
+    executing: bool,
     calls: Vec<Uuid>,
     stop: CancellationToken,
     committing: bool,
@@ -332,6 +336,22 @@ pub struct Session(Arc<Mutex<State>>);
 pub type Impact = HashMap<Uuid, Uuid>;
 
 impl State {
+    fn check_work(&self, id: Uuid) -> Result<()> {
+        if self.unconfirmed(id) {
+            return Err(unknown());
+        }
+        if self
+            .active
+            .get(&id)
+            .is_some_and(|w| w.stop.is_cancelled() || w.committing)
+        {
+            return Err(error(
+                ErrorKind::AccessConflict,
+                "原准备正在结算，请稍后再试",
+            ));
+        }
+        Ok(())
+    }
     fn unconfirmed(&self, id: Uuid) -> bool {
         self.histories
             .get(&id)
@@ -378,6 +398,7 @@ impl State {
     }
 
     fn settle(&mut self, id: Uuid, result: std::result::Result<Target, Failure>) {
+        self.queue.retain(|s| *s != id);
         let work = self.active.remove(&id).unwrap();
         let result = if self.ending {
             Err("浏览器会话已结束".into())
@@ -500,13 +521,7 @@ impl Session {
         true
     }
 
-    fn submit(
-        &self,
-        client: BrowserClient,
-        generation: u64,
-        request: Request,
-        previous: Option<(ServicePage, bool)>,
-    ) -> Result<Uuid> {
+    fn submit(&self, client: BrowserClient, generation: u64, request: Request) -> Result<Uuid> {
         let mut state = self.0.lock().unwrap();
         if state.ending || state.generation != generation {
             return Err(error(
@@ -522,21 +537,24 @@ impl Session {
         if current.revision != request.revision {
             return Err(conflict());
         }
+        state.check_work(id)?;
+        Ok(self.enqueue(&mut state, client, current, request.deadline))
+    }
+
+    fn enqueue(
+        &self,
+        state: &mut State,
+        client: BrowserClient,
+        current: AccessService,
+        deadline: Option<SystemTime>,
+    ) -> Uuid {
+        let id = current.id;
         let call = Uuid::new_v4();
-        if state.unconfirmed(id) {
-            return Err(unknown());
-        }
         let start = !state.active.contains_key(&id);
         let work = state.active.entry(id).or_default();
-        if work.stop.is_cancelled() || work.committing {
-            return Err(error(
-                ErrorKind::AccessConflict,
-                "原准备正在结算，请稍后再试",
-            ));
-        }
         work.calls.push(call);
         let stop = work.stop.clone();
-        let phase = if work.task.is_some() {
+        let phase = if work.executing {
             Outcome::Preparing
         } else {
             Outcome::Queued
@@ -553,7 +571,7 @@ impl Session {
                 },
             ),
         );
-        if let Some(deadline) = request.deadline {
+        if let Some(deadline) = deadline {
             let session = self.clone();
             let done = stop.clone();
             tokio::spawn(async move {
@@ -572,10 +590,11 @@ impl Session {
         });
         history.latest = call;
         if start {
+            state.queue.push_back(id);
             let session = self.clone();
             tokio::spawn(async move {
                 let done = stop.clone();
-                let result = prepare(&client, &current, previous, &session, stop).await;
+                let result = prepare(&client, &current, &session, stop).await;
                 let result = if matches!(service(id),Ok(ref s) if *s==current) {
                     result
                 } else {
@@ -588,7 +607,7 @@ impl Session {
                 done.cancel();
             });
         }
-        Ok(call)
+        call
     }
 
     pub async fn handle(&self, client: BrowserClient, request: Request) -> Result<Status> {
@@ -623,8 +642,7 @@ impl Session {
         let call = if lookup {
             Some(request.id)
         } else if matches!(request.action, Action::Prepare) {
-            let previous = page.as_ref().map(|p| (p.page, p.occupied || p.closing));
-            Some(self.submit(client, generation, request, previous)?)
+            Some(self.submit(client, generation, request)?)
         } else {
             None
         };
@@ -690,37 +708,47 @@ impl From<&str> for Failure {
 async fn prepare(
     client: &BrowserClient,
     service: &AccessService,
-    previous: Option<(ServicePage, bool)>,
     session: &Session,
     stop: CancellationToken,
 ) -> std::result::Result<Target, Failure> {
-    if matches!(previous, Some((_, true))) {
+    // Serialize admission through dispatch, not navigation or verification.
+    loop {
+        if stop.is_cancelled() {
+            return Err("准备已取消".into());
+        }
+        if session.0.lock().unwrap().queue.front() == Some(&service.id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let previous = client
+        .service_page(service.id)
+        .await
+        .map_err(|_| "无法确认服务页")?;
+    if previous.as_ref().is_some_and(|p| p.occupied || p.closing) {
         return Err("服务页占用中或正在关闭，请稍后再试".into());
     }
-    let previous = previous.map(|(page, _)| page);
+    let previous = previous.map(|p| p.page);
     let limit = Duration::from_secs(600);
     let deadline = SystemTime::now() + limit;
     let until = tokio::time::Instant::now() + limit;
     let task = client.begin_task().await.map_err(|_| "无法启动准备任务")?;
-    {
-        let mut state = session.0.lock().unwrap();
-        let State { calls, active, .. } = &mut *state;
-        let work = active.get_mut(&service.id).unwrap();
-        work.task = Some(task);
-        if !stop.is_cancelled() {
-            for call in &work.calls {
-                calls.get_mut(call).unwrap().1.result = Outcome::Preparing;
-            }
-        }
-    }
+    session
+        .0
+        .lock()
+        .unwrap()
+        .active
+        .get_mut(&service.id)
+        .unwrap()
+        .task = Some(task);
     let visit = async {
         let Entry::Direct { url } = &service.entry else {
             return Err("无可用入口".into());
         };
         let page = client
-            .new_task_page(task)
+            .prepare_page(task, previous)
             .await
-            .map_err(|_| "无法创建任务页")?;
+            .map_err(|e| e.to_string())?;
         if !matches!(self::service(service.id),Ok(s) if s==*service) {
             return Err("服务配置已变更".into());
         }
@@ -735,6 +763,18 @@ async fn prepare(
             )
             .await
             .map_err(|_| "无法访问入口")?;
+        {
+            let mut state = session.0.lock().unwrap();
+            state.queue.pop_front();
+            let State { calls, active, .. } = &mut *state;
+            let work = active.get_mut(&service.id).unwrap();
+            work.executing = true;
+            if !stop.is_cancelled() {
+                for call in &work.calls {
+                    calls.get_mut(call).unwrap().1.result = Outcome::Preparing;
+                }
+            }
+        }
         let result = client
             .wait_managed_page_action(op)
             .await

@@ -85,6 +85,7 @@ function action(className: string, text: string, click: () => void) {
 }
 
 function render() {
+  clearSelection();
   const school = schools.find(s => s.idp_entity_id === settings.idp_entity_id);
   element("school-name").textContent = school ? school.name + " · " + school.name_en : "尚未选择机构";
   element("school-id").textContent = school?.idp_entity_id ?? "";
@@ -111,7 +112,10 @@ function render() {
           unlink: linked.map(m => m.revision) })));
     });
     row.append(summary);
-    if (entry.kind === "direct") serviceControls(service, summary, row);
+    if (entry.kind === "direct") {
+      row.prepend(choice(service));
+      serviceControls(service, summary, row);
+    }
     row.append(edit, remove);
     return row;
   }));
@@ -126,6 +130,7 @@ function render() {
     return row;
   }));
   show(overview);
+  void batches();
 }
 
 function filter<T>(search: HTMLInputElement, box: HTMLSelectElement, items: T[],
@@ -276,6 +281,7 @@ function serviceControls(service: Service, summary: HTMLElement, row: HTMLElemen
 window.addEventListener("preparation", () => {
   if (!panel.hidden && !overview.hidden) {
     for (const row of Array.from(list.children)) row.dispatchEvent(new Event("refresh-progress"));
+    if (!submitting) void batches();
   }
 });
 
@@ -500,3 +506,107 @@ button("resolve-paper").onclick = async () => {
     panel.inert = busy = false;
   }
 };
+
+const chosen = new Map<HTMLButtonElement, Service>();
+const prepareBatch = button("prepare-batch");
+const batchesBox = element("batch");
+const batchChoice = select("batch-choice");
+const retryBatch = button("retry-batch");
+const cancelBatch = button("cancel-batch");
+let submitting = false;
+let batchTimer: number | undefined;
+let batchVersion = 0;
+
+function clearSelection() {
+  for (const item of chosen.keys()) {
+    item.setAttribute("aria-pressed", "false");
+    item.textContent = "";
+  }
+  chosen.clear();
+  prepareBatch.textContent = "准备所选服务";
+  prepareBatch.disabled = true;
+}
+
+function choice(service: Service) {
+  const item = action("choose-service", "", () => {
+    if (chosen.has(item)) chosen.delete(item);
+    else chosen.set(item, service);
+    item.setAttribute("aria-pressed", String(chosen.has(item)));
+    item.textContent = "";
+    let index = 0;
+    for (const selected of chosen.keys()) selected.textContent = String(++index);
+    prepareBatch.disabled = chosen.size === 0;
+    prepareBatch.textContent = chosen.size ? `准备所选服务（${chosen.size}）` : "准备所选服务";
+  });
+  item.setAttribute("aria-pressed", "false");
+  item.title = "选择 " + serviceName(service.id).split(" · ")[0];
+  item.setAttribute("aria-label", item.title);
+  return item;
+}
+
+type Batch = {
+  batch_id: string, settled: boolean,
+  items: {service_id:string, latest:{outcome:string, error?:string, target_page_id?:number}}[]
+};
+const phases: Record<string,string> = {
+  Queued: "排队中", Preparing: "正在准备", Opened: "目标已打开", Cancelled: "已取消",
+  Cancelling: "正在取消", TimingOut: "已超时，正在关闭", TimedOut: "准备超时", Unconfirmed: "无法确认准备结局"
+};
+
+function showBatch(report: Batch) {
+  const opened = report.items.filter(item => item.latest.outcome === "Opened").length;
+  element("batch-progress").textContent = `已打开 ${opened} / ${report.items.length}`;
+  element("batch-items").replaceChildren(...report.items.map(({service_id, latest}) => {
+    const row = document.createElement("li");
+    const title = document.createElement("span");
+    title.textContent = serviceName(service_id) + "　";
+    const page = latest.target_page_id ? " · 页面 " + latest.target_page_id : "";
+    row.append(title, (latest.error ?? phases[latest.outcome] ?? latest.outcome) + page);
+    return row;
+  }));
+  retryBatch.hidden = !report.settled || opened === report.items.length;
+  cancelBatch.hidden = !report.items.some(item => ["Queued", "Preparing"].includes(item.latest.outcome));
+  batchesBox.hidden = false;
+}
+
+async function batches(request?: {action:string, id?:string, services?:string[][]}) {
+  if (submitting) return;
+  const version = ++batchVersion;
+  window.clearTimeout(batchTimer);
+  const changing = request && request.action !== "progress";
+  if (changing) {
+    submitting = true;
+    overview.inert = true;
+    error.textContent = "";
+  }
+  try {
+    const submitted = request ? await invoke<Batch>("access_batch", {request}) : undefined;
+    const ids = await invoke<string[]>("access_batches");
+    if (version !== batchVersion) return;
+    const id = submitted?.batch_id ?? ids[0];
+    if (!id) {
+      batchesBox.hidden = true;
+      return;
+    }
+    batchChoice.replaceChildren(...ids.map(key => new Option("批次 " + key.slice(0,8), key)));
+    batchChoice.value = id;
+    if (request?.services) clearSelection();
+    const report = submitted ?? await invoke<Batch>("access_batch", {request:{action:"progress",id}});
+    if (version !== batchVersion) return;
+    showBatch(report);
+    if (!report.settled && !report.items.some(i => i.latest.outcome === "Unconfirmed")) {
+      batchTimer = window.setTimeout(() => {
+        if (!panel.hidden && !overview.hidden) void batches({action:"progress",id});
+      }, 400);
+    }
+  } catch (reason) {
+    if (version === batchVersion) error.textContent = String(reason);
+  } finally {
+    if (changing) submitting = overview.inert = false;
+  }
+}
+
+prepareBatch.onclick = () => batches({action:"submit", services:[...chosen.values()].map(s => [s.id, s.revision])});
+batchChoice.onchange = () => batches({action:"progress",id:batchChoice.value});
+cancelBatch.onclick = () => batches({action:"cancel",id:batchChoice.value});
+retryBatch.onclick = () => batches({action:"retry",id:batchChoice.value});

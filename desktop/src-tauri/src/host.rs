@@ -75,6 +75,22 @@ pub fn serve(app: &AppHandle, service: DesktopService) {
             let client = client.clone();
             async move {
                 match command {
+                    BrowserCommand::Batch(command) => {
+                        let session = app.state::<ai4ld_core::access::prepare::Session>();
+                        let submit = matches!(
+                            command,
+                            ai4ld_core::access::prepare::batch::Command::Submit { .. }
+                                | ai4ld_core::access::prepare::batch::Command::Retry { .. }
+                        );
+                        let result = session.batch(client, command).await;
+                        if submit
+                            && result.is_ok()
+                            && let Some(window) = app.get_webview_window("browser")
+                        {
+                            let _ = window.eval("window.dispatchEvent(new Event('preparation'))");
+                        }
+                        Ok(BrowserReply::Batch(Box::new(result)))
+                    }
                     BrowserCommand::Prepare(request) => {
                         let session = app.state::<ai4ld_core::access::prepare::Session>();
                         let result = session.handle(client, request).await;

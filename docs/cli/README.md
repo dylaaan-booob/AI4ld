@@ -71,6 +71,20 @@ ai4ld access wait "$ATTEMPT"
 - `prepared` 和 `last_success` 表示本次浏览器会话中有无成功记录及其内容。刷新、继续浏览、关闭单页或重新准备失败仍保留该记录。它不能证明论文全文访问权限。
 - `page` 为 `null` 表示没有当前保留页，否则可检查页面编号、`original_document`、`occupied`、`closing` 和当前加载错误。同址刷新也会更换文档。
 
+### 批量准备与重试
+
+```sh
+ai4ld access prepare "$FIRST" "$SECOND" "$THIRD" --background
+ai4ld access progress "$BATCH"
+ai4ld access wait "$BATCH"
+ai4ld access cancel "$BATCH"
+ai4ld access retry "$BATCH"
+```
+
+传入多个不同的服务 UUID 时，宿主按选择顺序安排访问。返回的 `batch_id` 对应上例的 `BATCH`。按同一顺序检查 `items` 中各服务的 `latest`、`last_success` 和 `page`。单项也可用自己的 `latest.id` 查询、等待或取消。`settled` 表示整批调用是否已结算。取消整批只撤回尚未完成的需求。省略 `--background` 会同步等待，`--timeout` 从本次调用开始计时，包含排队。
+
+容量受用户页、服务页、任务页及弹窗影响。准备失败释放名额后，后续项按序补位。已有服务页可在原名额上替换，失败保留旧页。容量不足时，先在桌面关闭不用的用户页或服务页，再对已结算批次执行 `retry`。它按原顺序将本批未取得 `Opened` 的服务提交到新批次，支持 `--background` 和 `--timeout`。再次重试使用新批次的标识。入口发生变化或会话已结束时，请重新核对配置并选择服务。
+
 ### 处理待介入请求
 
 同步等待期间，stderr 的 `intervention_required` 会给出 `service_id`、`request_id`、`revision` 和所需操作。准备仍在进行，先联系研究者。研究者可从桌面待处理列表选择原页或弹窗。也可以按研究者的选择运行以下命令。

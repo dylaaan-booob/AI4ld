@@ -173,6 +173,7 @@ pub enum TaskCommand {
     Poll(PageOperation),
     Begin,
     NewPage(TaskId),
+    NewServicePage(TaskId, Option<ServicePage>),
     PageCapacity(TaskId),
     Finish(TaskId),
     Cancel(TaskId),
@@ -238,7 +239,41 @@ impl BrowserClient {
     /// WouldBlock means the caller can wait_for_page_capacity. Task status
     /// and capacity are checked together again when actually creating.
     pub async fn new_task_page(&self, task: TaskId) -> io::Result<TaskPage> {
-        let page = match self.task(TaskCommand::NewPage(task)).await? {
+        self.create_page(TaskCommand::NewPage(task)).await
+    }
+
+    /// Service admission reserves the eventual retained slot and creates
+    /// a task page under the same host decision. Only retry a refusal that
+    /// definitely did not create a page.
+    pub(crate) async fn prepare_page(
+        &self,
+        task: TaskId,
+        previous: Option<ServicePage>,
+    ) -> io::Result<TaskPage> {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match self
+                    .create_page(TaskCommand::NewServicePage(task, previous))
+                    .await
+                {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        tokio::time::sleep(Duration::from_millis(50)).await
+                    }
+                    result => return result,
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "等待页面容量超时，请释放页面后重试",
+            ))
+        })
+    }
+
+    async fn create_page(&self, command: TaskCommand) -> io::Result<TaskPage> {
+        let page = match self.task(command).await? {
             TaskReply::Created(page) => page,
             TaskReply::Capacity(false) => {
                 return Err(io::Error::new(

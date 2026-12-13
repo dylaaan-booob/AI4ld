@@ -18,6 +18,7 @@ from pathlib import Path
 # Exact libtest invocations per Python scenario, including separate callers.
 BACKGROUND = {
     "managed": [],
+    "batch": ["capacity::batch_competition"],
     "prepare": ["use_prepared_service"],
     "access": ["session_research"],
     "host": ["desktop_caller"] * 8,
@@ -30,6 +31,7 @@ BACKGROUND = {
 }
 FOREGROUND = {
     "managed": [],
+    "batch": ["capacity::batch_competition"],
     "prepare": ["use_prepared_service"],
     "access": ["session_research"],
     "host": ["desktop_caller"] * 2,
