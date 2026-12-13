@@ -41,8 +41,7 @@ pub fn intercept(
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     let mut client = child(s, args);
     let mut incoming = client.accept(&listener);
-    fs::rename(&real, &socket).unwrap();
-    let mut upstream = UnixStream::connect(&socket).unwrap();
+    let mut upstream = UnixStream::connect(&real).unwrap();
     set_handshake_timeouts(&upstream);
     let mut version = [0];
     upstream.read_exact(&mut version).unwrap();
@@ -55,6 +54,8 @@ pub fn intercept(
     assert!(size <= 4 * 1024 * 1024);
     let mut body = vec![0; size];
     incoming.read_exact(&mut body).unwrap();
+    // Keep the proxy endpoint stable through the entire client handshake.
+    fs::rename(&real, &socket).unwrap();
     upstream.write_all(&header).unwrap();
     upstream.write_all(&body).unwrap();
     upstream.read_exact(&mut [0]).unwrap();

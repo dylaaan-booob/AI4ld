@@ -129,7 +129,7 @@ class Article(BaseHTTPRequestHandler):
         if self.path == "/article":
             self.server.loads += 1
             self.wfile.write(b"""<!doctype html><style>body{margin:10%;color:#163f36;font:20px system-ui}</style>
-            <h1>Open Research</h1><p>Unsaved document ID</p><strong></strong>
+            <title>Open Research</title><h1>Open Research</h1><p>Unsaved document ID</p><strong></strong>
             <script>
             const id=crypto.randomUUID();
             document.querySelector('strong').textContent=id;
@@ -181,7 +181,25 @@ def retained(home, env):
                 step("open")
                 doc = http.documents.get(timeout=10).split("/")[2]
                 print("host", app.pid, "document", doc)
-                time.sleep(0.5)
+                first = events.get(timeout=5)
+                assert first.startswith("isolated contexts ")
+                step("new")
+                second = events.get(timeout=5)
+                assert second.startswith("isolated contexts ") and second != first
+                print("pages", first, second)
+                step("first")
+
+                def article_selected():
+                    step("view")
+                    state = json.loads(events.get(timeout=5).removeprefix("view "))
+                    return (
+                        state["selected"] == "Open Research"
+                        and state["address"] == url
+                        and state["tabs"] == ["Open Research", "新标签页"]
+                    )
+
+                wait_for(article_selected)
+                time.sleep(0.3)
                 capture(app.pid, "document")
                 step("hide")
                 wait_for(lambda: not visible(app.pid))
@@ -223,6 +241,7 @@ def retained(home, env):
                     check=True,
                 )
                 wait_for(lambda: visible(app.pid))
+                wait_for(article_selected)
                 http.probe.set()
                 assert http.documents.get(timeout=10) == f"/document/{doc}/reopened"
                 capture(app.pid, "document-reopened")
@@ -231,6 +250,9 @@ def retained(home, env):
                 print("reopened", app.pid, "article loads", http.loads)
                 step("exit")
                 assert app.wait(timeout=10) == 0
+                assert {events.get(timeout=5), events.get(timeout=5)} == {
+                    f"closed {page.split()[-1]}" for page in (first, second)
+                }
                 assert not (home / ".ai4ld/browser.sock").exists()
             finally:
                 if app.poll() is None:
