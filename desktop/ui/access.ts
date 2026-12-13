@@ -393,7 +393,7 @@ function editMapping(current?: Mapping) {
   function update() {
     const journal = type.value === "journal";
     element("mapping-number").hidden = element("discovery").hidden = !journal;
-    element("mapping-id-label").textContent = journal ? "OpenAlex Source ID（同号期刊必填）" : "会议 OpenAlex Source ID";
+    element("mapping-id-label").textContent = journal ? "OpenAlex Source ID（可选，用于区分同号期刊）" : "会议 OpenAlex Source ID";
     discover.disabled = !issn.value.trim();
     button("save-mapping").disabled = !(journal ? issn : id).value.trim() || !services.value;
   }

@@ -75,7 +75,7 @@ pub enum Access {
         /// 期刊 ISSN 或 eISSN，无需关注或选择机构
         #[arg(long)]
         issn: String,
-        /// 同号期刊须指定已核实的 OpenAlex Source ID
+        /// 可用已核实的 OpenAlex Source ID 指定同号期刊
         #[arg(long)]
         source_id: Option<String>,
     },
@@ -99,7 +99,7 @@ pub enum Access {
             conflicts_with = "conference"
         )]
         issn: Option<String>,
-        /// 同号期刊须指定已核实的 OpenAlex Source ID
+        /// 可用已核实的 OpenAlex Source ID 指定同号期刊
         #[arg(long, requires = "issn")]
         source_id: Option<String>,
         /// 手动指定会议 OpenAlex Source ID

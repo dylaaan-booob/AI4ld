@@ -444,7 +444,7 @@ Options:
           期刊 ISSN 或 eISSN，无需关注或选择机构
 
       --source-id <SOURCE_ID>
-          同号期刊须指定已核实的 OpenAlex Source ID
+          可用已核实的 OpenAlex Source ID 指定同号期刊
 
   -h, --help
           Print help
@@ -474,7 +474,7 @@ Options:
           期刊 ISSN 或 eISSN
 
       --source-id <SOURCE_ID>
-          同号期刊须指定已核实的 OpenAlex Source ID
+          可用已核实的 OpenAlex Source ID 指定同号期刊
 
       --conference <CONFERENCE>
           手动指定会议 OpenAlex Source ID

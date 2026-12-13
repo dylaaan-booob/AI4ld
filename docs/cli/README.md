@@ -122,7 +122,7 @@ ai4ld access discover --issn 0028-0836
 ai4ld access discover --issn 2698-6752 --source-id S7407053284
 ```
 
-`discover` 用执行服务匿名访问公开 GOKB。只需提供 ISSN 或 eISSN，同号期刊须用 `--source-id` 指明已核实的来源。本次查询的 `issns` 包含本机可靠确认的同刊号码，与检索选号无关。不查询会议或预印本平台，也不访问产品、机构或登录页。中断只撤回本次需求。
+`discover` 用执行服务匿名访问公开 GOKB。只需提供 ISSN 或 eISSN，同号期刊默认只查询该号码。可用 `--source-id` 指明已核实的来源。本次查询的 `issns` 包含本机可靠确认的同刊号码，与检索选号无关。不查询会议或预印本平台，也不访问产品、机构或登录页。中断只撤回本次需求。
 
 | `status` | 含义 |
 | --- | --- |
@@ -137,7 +137,7 @@ ai4ld access discover --issn 2698-6752 --source-id S7407053284
 
 ### 按来源指定默认服务
 
-`access show` 的 `mappings` 列出来源、服务 UUID 和映射版本。为期刊首次保存时，提供一个可靠的 ISSN 或 eISSN 即可，无需关注、选择机构或取得 OpenAlex 身份。本机已知多个来源共用号码时，用 `--source-id` 选择已核实的期刊。会议直接用 `--conference` 手动指定 OpenAlex Source ID。与已知类型冲突的 ID、预印本平台均不能作为会议使用。
+`access show` 的 `mappings` 列出来源、服务 UUID 和映射版本。为期刊首次保存时，提供一个可靠的 ISSN 或 eISSN 即可，无需关注、选择机构或取得 OpenAlex 身份。本机已知多个来源共用号码时，可以只按该号码指定服务，也可以用 `--source-id` 选择已核实的期刊。会议直接用 `--conference` 手动指定 OpenAlex Source ID。与已知类型冲突的 ID、预印本平台均不能作为会议使用。
 
 ```sh
 ai4ld access map "$ID" --issn 0028-0836

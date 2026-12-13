@@ -2358,10 +2358,20 @@ fn shared_number_offers_distinct_services_until_the_record_identifies_its_journa
     );
     let a = services["services"][0]["id"].as_str().unwrap();
     let b = services["services"][1]["id"].as_str().unwrap();
-    s.failure(
+    let by_number = s.json(".", &["access", "map", a, "--issn", "2698-6752"]);
+    assert_eq!(
+        by_number["mappings"][0]["source"]["issns"],
+        json!(["2698-6752"])
+    );
+    assert!(by_number["mappings"][0]["source"]["source_id"].is_null());
+    assert_eq!(resolve()["default_service_id"], a);
+    s.cli(
         ".",
-        &["access", "map", a, "--issn", "2698-6752"],
-        "config_error",
+        &[
+            "access",
+            "unmap",
+            by_number["mappings"][0]["revision"].as_str().unwrap(),
+        ],
     );
     let map = |id, source| {
         s.json(
@@ -2398,6 +2408,11 @@ fn shared_number_offers_distinct_services_until_the_record_identifies_its_journa
             "--revision",
             rev,
         ],
+    );
+    s.failure(
+        ".",
+        &["access", "map", a, "--issn", "2698-6752"],
+        "access_conflict",
     );
     let choices = resolve();
     assert_eq!(choices["service_ids"], json!([a, b]));
@@ -2582,6 +2597,15 @@ fn conference_service_applies_only_to_the_published_record_and_requires_compatib
 
 #[test]
 fn a_native_print_electronic_pair_applies_without_an_openalex_identity() {
+    check_journal_pair(false);
+}
+
+#[test]
+fn a_later_crossref_pair_extends_a_known_print_source() {
+    check_journal_pair(true);
+}
+
+fn check_journal_pair(known_first: bool) {
     use ai4ld_core::library::{
         Discovery, IssnRole, Library, Metadata, Observation, Publication, PublicationType,
         SourceNumber,
@@ -2589,6 +2613,19 @@ fn a_native_print_electronic_pair_applies_without_an_openalex_identity() {
     let s = RunSandbox::new();
     let app = s.path("Library/Application Support/AI4ld");
     let lib = Library::in_app_dir(&app);
+    let session = lib.create_session(None).unwrap().session_id.to_string();
+    let print_only = || {
+        observe_source(
+            &s,
+            &session,
+            json!({
+                "id":NATURE_ID,"display_name":"Nature","type":"journal","issn":["0028-0836"]
+            }),
+        )
+    };
+    if known_first {
+        print_only();
+    }
     let add = |doi: &str, print: bool| {
         let mut discovery = Discovery::default();
         discovery.issn_roles.push(SourceNumber {
@@ -2654,6 +2691,18 @@ fn a_native_print_electronic_pair_applies_without_an_openalex_identity() {
         ],
     );
     assert_eq!(resolve()["service_ids"], json!([id]));
+    if !known_first {
+        print_only();
+    }
+    assert_eq!(resolve()["default_service_id"], id);
+    observe_source(
+        &s,
+        &session,
+        json!({
+            "id":"S85","display_name":"Other","type":"journal","issn":["1476-4687"]
+        }),
+    );
+    assert_eq!(resolve()["service_ids"], json!([]));
 }
 
 #[test]

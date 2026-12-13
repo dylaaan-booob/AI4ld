@@ -50,27 +50,59 @@ fn identify_journal(
         .ok_or_else(|| Error::new(ErrorKind::Config, "需要有效的期刊 ISSN 或 eISSN", &path))?;
     let library = Library::local()?;
     let known = library.known_sources(&SourceTarget::Issn(issn.clone()))?;
+    let pairs = match pairs {
+        Some(pairs) => pairs,
+        None => pairs.insert(library.journal_pairs()?),
+    };
+    let partner = |n: &str| {
+        let mut matches = pairs.iter().filter_map(|(a, b)| {
+            if a == n {
+                Some(b)
+            } else if b == n {
+                Some(a)
+            } else {
+                None
+            }
+        });
+        let first = matches.next()?;
+        matches.all(|m| m == first).then_some(first)
+    };
+    // The pair itself must be unique in both directions. A shared number
+    // cannot carry identity or introduce a second journal's identifiers.
+    let paired = if known.len() <= 1
+        && let Some(other) = partner(&issn)
+        && partner(other) == Some(&issn)
+    {
+        let evidence = library.known_sources(&SourceTarget::Issn(other.clone()))?;
+        match (known.as_slice(), evidence.as_slice()) {
+            (_, []) => Some((other, None)),
+            ([], [e]) => Some((other, Some(e.source.id.clone()))),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let paired_id = paired.as_ref().and_then(|(_, id)| id.clone());
     let id = match source_id {
         Some(id) => Some(
             crate::source_id(id)
-                .filter(|id| known.iter().any(|e| e.source.id == *id))
+                .filter(|id| {
+                    known.iter().any(|e| e.source.id == *id) || paired_id.as_ref() == Some(id)
+                })
                 .ok_or_else(|| {
                     Error::new(ErrorKind::Config, "请先核实该期刊的来源身份和号码", &path)
                 })?,
         ),
         None => match known.as_slice() {
-            [] => None,
+            [] => paired_id,
             [e] => Some(e.source.id.clone()),
-            _ => {
-                return Err(Error::new(
-                    ErrorKind::Config,
-                    "该号码属于多个来源，请指定期刊 OpenAlex Source ID",
-                    &path,
-                ));
-            }
+            _ => None,
         },
     };
     let mut issns = vec![issn];
+    if let Some((other, _)) = paired {
+        issns.push(other.clone());
+    }
     if let Some(id) = &id {
         for source in library.source_descriptions(id)? {
             if source.kind != "journal" {
@@ -81,32 +113,6 @@ fn identify_journal(
                     issns.push(n);
                 }
             }
-        }
-    } else {
-        if pairs.is_none() {
-            *pairs = Some(library.journal_pairs()?);
-        }
-        let pairs = pairs.as_ref().unwrap();
-        let partner = |n: &str| {
-            let mut matches = pairs.iter().filter_map(|(a, b)| {
-                if a == n {
-                    Some(b)
-                } else if b == n {
-                    Some(a)
-                } else {
-                    None
-                }
-            });
-            let first = matches.next()?;
-            matches.all(|m| m == first).then_some(first)
-        };
-        if let Some(other) = partner(&issns[0])
-            && partner(other) == Some(&issns[0])
-            && library
-                .known_sources(&SourceTarget::Issn(other.clone()))?
-                .is_empty()
-        {
-            issns.push(other.clone());
         }
     }
     Ok(MappingSource::Journal {
