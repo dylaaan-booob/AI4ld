@@ -1,13 +1,13 @@
 mod common;
 #[path = "common/network.rs"]
 mod network;
-use network::{child, hold_for_cancel, service};
+use network::{child, hold_for_cancel};
 #[path = "common/providers.rs"]
 mod providers;
 use providers::{assert_cooled_completion, assert_private_blocked_completion, block_services};
 #[path = "common/run.rs"]
 mod run;
-use run::RunSandbox;
+use run::{RunSandbox, process::Process};
 use serde_json::json;
 use std::fs;
 
@@ -241,6 +241,30 @@ fn background(s: &RunSandbox, session: &str) -> String {
 }
 
 #[test]
+fn panic_before_cancellation_releases_the_background_service() {
+    let mut sample = None;
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let s = RunSandbox::new();
+        let session = cooling(&s);
+        let id = background(&s, &session);
+        run::until(|| s.json(".", &["search", "status", &id])["state"] == "running");
+        let lock =
+            fs::File::open(s.path("Library/Application Support/AI4ld/execution.lock")).unwrap();
+        assert!(matches!(
+            lock.try_lock_shared(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        sample = Some((s.path(""), lock));
+        panic!("before cancel");
+    }))
+    .unwrap_err();
+    assert_eq!(failure.downcast_ref::<&str>(), Some(&"before cancel"));
+    let (home, lock) = sample.unwrap();
+    lock.try_lock_shared().unwrap();
+    assert!(!home.exists());
+}
+
+#[test]
 fn interrupted_wait_leaves_the_executor_and_other_waiters_until_explicit_cancel() {
     let s = RunSandbox::new();
     // Check the control entry point before submitting work.
@@ -316,12 +340,12 @@ fn failed_handoff_preserves_the_query_without_claiming_acceptance() {
 fn lost_runtime_is_detected_even_when_another_runtime_has_started() {
     let s = RunSandbox::new();
     let session = cooling(&s);
-    let mut runtime = service(&s);
+    let mut runtime = Process::service(&s);
     let search = background(&s, &session);
     let wait = child(&s, &["search", "wait", &search]);
     runtime.kill().unwrap();
     runtime.wait().unwrap();
-    let mut successor = service(&s);
+    let mut successor = Process::service(&s);
     let output = wait.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let done: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -391,7 +415,7 @@ fn lost_background_receipt_is_recovered_from_the_record_even_if_execution_failed
         "inaccessible",
     )
     .unwrap();
-    let mut runtime = service(&s);
+    let mut runtime = Process::service(&s);
     let mut pending = serde_json::Value::Null;
     let (client, incoming) = network::intercept(
         &s,

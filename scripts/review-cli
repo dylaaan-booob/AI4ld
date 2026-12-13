@@ -66,7 +66,7 @@ def run_groups(source, env, groups, target):
         label = mode
         if mode == "--offline":
             expected = len(names("--")) - len(names("--", "--ignored"))
-            args = ["--", "--nocapture"] if target else []
+            args = []
         elif mode == "--stress":
             name = "repeated_concurrent_submissions"
             args = ["--test", "run_id", "--", "--ignored", "--exact", name]
@@ -91,11 +91,23 @@ def run_groups(source, env, groups, target):
         if not expected:
             log(f"No tests selected for {label}")
             return result or 2
-        code, passed = run_tests([*command, *args], cwd=source, env=env)
+        if target:
+            # This single probe target streams arbitrary output, including
+            # child libtest summaries. Read only its own completion records.
+            records = Path(env["TMPDIR"]) / "probe.log"
+            code = subprocess.run([*command, "--", "--nocapture", "--logfile", records],
+                                  cwd=source, env=env).returncode
+        else:
+            code, passed, pending = run_tests([*command, *args], cwd=source, env=env)
         log(f"Review group {label}: cargo exit {code}")
         if code:
             result = 1
-        elif passed != expected:
+            continue
+        if target:
+            pending = 0
+            with records.open("rb") as lines:
+                passed = sum(line.startswith(b"ok ") for line in lines)
+        if pending or passed != expected:
             log(f"Review error: incomplete result for {label}, {passed} passed of {expected}")
             return 3
     return result

@@ -12,6 +12,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub fn set_handshake_timeouts(stream: &UnixStream) {
+    let timeout = Some(Duration::from_secs(5));
+    stream.set_read_timeout(timeout).unwrap();
+    stream.set_write_timeout(timeout).unwrap();
+}
+
 pub struct Process {
     child: Child,
     stdout: File,
@@ -22,19 +28,22 @@ pub struct Process {
 #[allow(dead_code)]
 impl Process {
     pub fn spawn(command: &mut Command) -> Self {
+        Self::try_spawn(command).unwrap()
+    }
+
+    pub(super) fn try_spawn(command: &mut Command) -> io::Result<Self> {
         // Large outputs must not fill a pipe while we poll for exit.
-        let stdout = tempfile::tempfile().unwrap();
-        let stderr = tempfile::tempfile().unwrap();
+        let stdout = tempfile::tempfile()?;
+        let stderr = tempfile::tempfile()?;
         let child = command
-            .stdout(stdout.try_clone().unwrap())
-            .stderr(stderr.try_clone().unwrap())
-            .spawn()
-            .unwrap();
-        Self {
+            .stdout(stdout.try_clone()?)
+            .stderr(stderr.try_clone()?)
+            .spawn()?;
+        Ok(Self {
             child,
             stdout,
             stderr,
-        }
+        })
     }
 
     pub fn cli(s: &RunSandbox, cwd: &str, args: &[&str]) -> Self {
@@ -74,12 +83,7 @@ impl Process {
             match listener.accept() {
                 Ok((stream, _)) => {
                     stream.set_nonblocking(false).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(5)))
-                        .unwrap();
-                    stream
-                        .set_write_timeout(Some(Duration::from_secs(5)))
-                        .unwrap();
+                    set_handshake_timeouts(&stream);
                     return stream;
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {

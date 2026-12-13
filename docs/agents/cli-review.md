@@ -37,7 +37,7 @@ scripts/test-offline -p ai4ld-cli --bin ai4ld -- --exact reference::cli_referenc
 scripts/test-offline --workspace
 ```
 
-按 Cargo 目标和 libtest 完整名核对。用 `--test search` 等限定集成目标。过滤词默认按子串匹配，多词取并集。对照 `--ignored --list` 判断哪些需额外条件。枚举、帮助和仅编译不执行测试。实际运行看原始名单，Cargo 成功但没有通过项时 `test-offline` 返回 2。仅在明确更新时执行[参考生成命令](../cli/reference.md)，它先写文件再比较。
+按 Cargo 目标和 libtest 完整名核对。用 `--test search` 等限定集成目标。过滤词默认按子串匹配，多词取并集。对照 `--ignored --list` 判断哪些需额外条件。枚举、帮助和仅编译不执行测试。实际运行看原始名单。Cargo 成功但有测试目标开始后未结算时，`test-offline` 返回 3。全部结算但没有通过项时返回 2。仅在明确更新时执行[参考生成命令](../cli/reference.md)，它先写文件再比较。
 
 [离线脚本](../../scripts/test-offline)与[归档脚本](../../scripts/review-cli)使用锁定的 Cargo 离线解析和[隔离环境](../../scripts/test_env.py)。离线执行由 macOS sandbox-exec 阻断进程树对 IP 的出站连接，含环回 TCP，保留 Unix socket 和受控传输。依赖缺失或沙盒不可用时停止。使用短临时 HOME、TMPDIR 和隔离 Git。各样本按需隔离项目、配置、数据库和进程，核实清理。不得使用个人凭据、科研文件或应用数据。
 
@@ -62,7 +62,7 @@ scripts/review-cli "$sha" --case offline_select_shares_uuid_and_completion_acros
 
 记录 SHA、来源（工作区含本地差异、归档或外加探针）、目标、选择、实际运行条件及退出码。根据原生日志区分通过、失败、中止、忽略、被过滤和未验证。重复选择会再执行，按目标和完整名去重报告。后续组未运行时单列原因。
 
-归档正常完成返回 0。组内 Cargo 失败时记录原始退出码和日志，继续后续组，最终返回 1。用法错误、空选择或名称不唯一停止，返回 2，先前组已失败则仍为 1。归档、准备或枚举失败，或 Cargo 成功但通过数与预期不符，返回 3。不要用后续成功或包装命令的退出码覆盖原始失败。
+归档正常完成返回 0。组内 Cargo 失败时记录原始退出码和日志，继续后续组，最终返回 1。用法错误、空选择或名称不唯一停止，返回 2，先前组已失败则仍为 1。归档、准备或枚举失败，或 Cargo 成功但有目标未结算、通过数与预期不符，返回 3。不要用后续成功或包装命令的退出码覆盖原始失败。
 
 ## 外部证据
 
@@ -78,7 +78,7 @@ scripts/review-cli "$sha" --case offline_select_shares_uuid_and_completion_acros
 
 ## 一次性复现
 
-把复现用例写成仓库外的 Rust 集成测试，执行 `scripts/review-cli "$sha" /绝对路径/probe.rs`。脚本仅向临时副本添加该测试，只运行这个文件中未忽略的用例，不能与其他组混用。核对输出中预期用例的名称和结果。退出时清理副本和构建产物。
+把复现用例写成仓库外的 Rust 集成测试，执行 `scripts/review-cli "$sha" /绝对路径/probe.rs`。脚本仅向临时副本添加该测试，只运行这个文件中未忽略的用例，不能与其他组混用。探针用 `--nocapture` 保留原始日志，用 libtest 的 `--logfile` 独立核对外层通过数，子进程的输出不参与计数。仅此单目标模式依赖该已弃用选项。若工具链不再支持或记录缺失，验收失败。核对输出中预期用例的名称和结果。退出时清理副本和构建产物。
 
 ```rust
 mod common;

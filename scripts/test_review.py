@@ -131,6 +131,41 @@ mod nested {
         self.assertIn("Review error", out)
         self.assertNotIn("test result:", out)
 
+    def test_one_completed_target_does_not_cover_an_unfinished_target(self):
+        (self.cli / "tests/a.rs").write_text("#[test] fn completed() {}")
+        (self.cli / "tests/b.rs").write_text("#[test] fn stopped() { std::process::exit(0); }")
+        out = self.command("scripts/test-offline", "--workspace", code=3)
+        self.assertIn("test completed ... ok", out)
+        self.assertIn("Incomplete", out)
+
+    def test_nested_probe_logs_are_not_outer_results(self):
+        self.commit()
+        probe = self.repo.parent / "probe.rs"
+        for args, log in [
+            ("", 'println!("child output:{}", output)'),
+            ("", 'println!("child output:{}", output.trim())'),
+            ("", r'println!("child output:\n{}", output.trim().lines().last().unwrap())'),
+            ('.arg("--show-output")', 'println!("child output:{}", output)'),
+        ]:
+            for stop, code in [("", 0), ("std::process::exit(0);", 3)]:
+                with self.subTest(args=args, log=log, stop=stop):
+                    probe.write_text(r"""
+#[test]
+fn outer() {
+    if std::env::var_os("INNER").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            ARGS.env("INNER", "1").output().unwrap();
+        assert!(child.status.success());
+        let output = String::from_utf8(child.stdout).unwrap();
+        LOG;
+        STOP
+    }
+}
+""".replace("STOP", stop).replace("LOG", log).replace("ARGS", args))
+                    out = self.command("scripts/review-cli", "HEAD", str(probe), code=code)
+                    self.assertIn("child output:", out)
+                    self.assertIn("test result: ok. 1 passed", out)
+
     def test_no_completion(self):
         self.commit()
         self.command("scripts/test-offline", "--", "--exact", "unknown", code=2)

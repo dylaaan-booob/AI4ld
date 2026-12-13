@@ -1,5 +1,5 @@
 mod common;
-use run::process::Process;
+use run::process::{Process, set_handshake_timeouts};
 #[path = "common/run.rs"]
 mod run;
 
@@ -253,12 +253,7 @@ fn oversized_bursts_of_unfinished_frames_are_cut_off_before_the_read_timeout() {
     // A valid request occupying exactly one full frame must be accepted
     // before testing that concurrent incomplete frames exhaust the budget.
     let mut control = UnixStream::connect(s.path(SOCKET)).unwrap();
-    control
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    control
-        .set_write_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    set_handshake_timeouts(&control);
     let mut version = [0];
     control.read_exact(&mut version).unwrap();
     let mut frame =
@@ -417,14 +412,22 @@ fn a_submission_near_idle_exit_is_served_exactly_once() {
 }
 
 #[test]
-fn failed_handshake_reaps_the_client_and_preserves_the_original_failure() {
+fn panic_during_handshake_reaps_the_client_and_preserves_the_original_failure() {
     let observer = common::Sandbox::new();
     let mut pid = None;
     let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let s = RunSandbox::new();
-        fs::create_dir(s.path(".ai4ld")).unwrap();
-        let _listener = std::os::unix::net::UnixListener::bind(s.path(SOCKET)).unwrap();
-        let client = Process::spawn(s.command("/bin/sleep", ".").arg("2"));
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(s.path(".ai4ld"))
+            .unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(s.path(SOCKET)).unwrap();
+        // Keep the peer open while unwinding so the client cannot exit on EOF.
+        let _connection;
+        let mut client = Process::cli(&s, ROOT, &["run", "start", "--", "/usr/bin/true"]);
+        _connection = client.accept(&listener);
+        assert!(client.try_wait().unwrap().is_none());
         pid = Some(client.id());
         panic!("handshake failed");
     }))

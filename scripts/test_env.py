@@ -33,11 +33,18 @@ def environment(directory):
 def run_tests(command, **options):
     """Stream the original log. Cargo can exit zero without a completed test."""
     passed = 0
+    pending = 0
     with subprocess.Popen(command, stdout=subprocess.PIPE, **options) as process:
         for line in process.stdout:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
-            summary = re.match(rb"^test result: ok\. (\d+) passed;", line)
+            # Match each libtest start to its result. A child can print
+            # its own full run, so count only the outermost summaries.
+            if re.fullmatch(rb"running [0-9]+ tests?\n", line):
+                pending += 1
+            summary = re.match(rb"^test result: (ok|FAILED)\. (\d+) passed;", line)
             if summary:
-                passed += int(summary[1])
-    return process.returncode, passed
+                pending -= 1
+                if pending == 0 and summary[1] == b"ok":
+                    passed += int(summary[2])
+    return process.returncode, passed, pending

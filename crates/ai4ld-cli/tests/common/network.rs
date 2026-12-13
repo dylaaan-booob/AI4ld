@@ -1,5 +1,8 @@
 pub use crate::providers::cool_services;
-use crate::run::{RunSandbox, process::Process};
+use crate::run::{
+    RunSandbox,
+    process::{Process, set_handshake_timeouts},
+};
 use std::time::Duration;
 
 // Keep cancellation tests queued inside the 60s budget. Longer cooling
@@ -10,10 +13,6 @@ pub fn hold_for_cancel(s: &RunSandbox) {
 
 pub fn child(s: &RunSandbox, args: &[&str]) -> Process {
     Process::cli(s, ".", args)
-}
-
-pub fn service(s: &RunSandbox) -> Process {
-    Process::service(s)
 }
 
 // Forward one real request. Read the first reply byte to establish that
@@ -40,12 +39,7 @@ pub fn intercept(
     let mut incoming = client.accept(&listener);
     fs::rename(&real, &socket).unwrap();
     let mut upstream = UnixStream::connect(&socket).unwrap();
-    upstream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    upstream
-        .set_write_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    set_handshake_timeouts(&upstream);
     let mut version = [0];
     upstream.read_exact(&mut version).unwrap();
     recorded();

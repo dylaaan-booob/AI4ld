@@ -18,10 +18,11 @@ scripts/review-cli "$sha" --case failing_hook_keeps_changes_and_reports_actual_n
 scripts/review-cli "$sha" --case both_worktrees_protect_disk_c_without_moving_head_a_or_index_b \
   --case interrupted_settlement_retains_exit_and_completed_evidence \
   --case invalid_clients_are_disconnected_without_interrupting_an_active_run \
-  --case failed_handshake_reaps_the_client_and_preserves_the_original_failure
+  --case panic_during_handshake_reaps_the_client_and_preserves_the_original_failure \
+  --case panic_before_cancellation_releases_the_background_service
 ```
 
-快照需区分 HEAD、暂存区和磁盘三个版本。结算中断后检查确认过的退出结果与已留存证据。验证坏帧先完成正确版本握手，另验握手失败后的进程回收及原始错误。端点替换、服务闲退和并发启动见 `scripts/test-offline -p ai4ld-cli --test runtime`。
+快照需区分 HEAD、暂存区和磁盘三个版本。结算中断后检查确认过的退出结果与已留存证据。验证坏帧先完成正确版本握手，另在真实客户端等待握手、后台 Search 等待取消时分别注入 panic，核对客户端退出、服务锁释放及原始错误。端点替换、服务闲退和并发启动见 `scripts/test-offline -p ai4ld-cli --test runtime`。
 
 ## Run ID
 

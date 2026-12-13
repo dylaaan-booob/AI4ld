@@ -41,6 +41,37 @@ impl RunSandbox {
         self.cleanup().unwrap();
     }
 
+    // The runtime keeps one ownership file per executing request. Use its
+    // UUID to ask the sample CLI to cancel, never signal an inferred PID.
+    fn cancel_requests(&self) -> io::Result<()> {
+        if !self.home().join(".ai4ld/exec.sock").try_exists()? {
+            return Ok(());
+        }
+        let app = self.home().join("Library/Application Support/AI4ld");
+        for entry in fs::read_dir(app)? {
+            let name = entry?.file_name();
+            let Some((kind, id)) = name
+                .to_str()
+                .and_then(|n| n.strip_suffix("-execute.lock"))
+                .and_then(|n| n.split_once('-'))
+            else {
+                continue;
+            };
+            if !matches!(kind, "search" | "completion") || uuid::Uuid::parse_str(id).is_err() {
+                continue;
+            }
+            let output = process::Process::try_spawn(
+                self.command(env!("CARGO_BIN_EXE_ai4ld"), ".")
+                    .args([kind, "cancel", id]),
+            )?
+            .wait_with_output()?;
+            if !output.status.success() {
+                return Err(io::Error::other(format!("cancel {kind} {id}: {output:?}")));
+            }
+        }
+        Ok(())
+    }
+
     fn cleanup(&self) -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(15);
         let pause = |target: &str| {
@@ -53,23 +84,21 @@ impl RunSandbox {
             thread::sleep(Duration::from_millis(25));
             Ok(())
         };
-        if thread::panicking() {
-            // A failed handshake can leave a test listener or stale socket.
-            // Wait for the service owner, not for that path to disappear.
-            let owner = self
-                .home()
-                .join("Library/Application Support/AI4ld/execution.lock");
-            if owner.try_exists()? {
-                let lock = fs::File::open(owner)?;
-                loop {
-                    match lock.try_lock_shared() {
-                        Ok(()) => break,
-                        Err(fs::TryLockError::WouldBlock) => pause("execution service")?,
-                        Err(fs::TryLockError::Error(e)) => return Err(e),
-                    }
+        let owner = self
+            .home()
+            .join("Library/Application Support/AI4ld/execution.lock");
+        if owner.try_exists()? {
+            let lock = fs::File::open(owner)?;
+            loop {
+                match lock.try_lock_shared() {
+                    Ok(()) => break,
+                    Err(fs::TryLockError::WouldBlock) => pause("execution service")?,
+                    Err(fs::TryLockError::Error(e)) => return Err(e),
                 }
             }
-        } else {
+        }
+        // A failed handshake can leave a test listener or stale socket.
+        if !thread::panicking() {
             while self.home().join(".ai4ld/exec.sock").try_exists()? {
                 pause("socket cleanup")?;
             }
@@ -98,12 +127,16 @@ impl RunSandbox {
 
 impl Drop for RunSandbox {
     fn drop(&mut self) {
+        let cancellation = self.cancel_requests();
         if thread::panicking() {
-            if let Err(error) = self.cleanup() {
-                eprintln!("sample cleanup: {error}");
+            for result in [cancellation, self.cleanup()] {
+                if let Err(error) = result {
+                    eprintln!("sample cleanup: {error}");
+                }
             }
         } else {
             self.wait_for_exit();
+            cancellation.unwrap();
         }
     }
 }
