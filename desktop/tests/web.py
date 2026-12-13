@@ -10,6 +10,7 @@ import threading
 from browser import BACKGROUND, CALLER, EVIDENCE, TEMP_ROOT, desktop, wait_for, access_cli, paint_signal, wait_for_button
 
 ARTICLE = """<title>Journal article</title><meta name="citation_doi" content="10.1234/recovery">
+<meta name="citation_pdf_url" content="https://journal.example/body.pdf">
 <meta name="citation_abstract" content="Evidence from the current publication.">
 <meta name="citation_online_date" content="2024/02/29">
 <meta name="citation_publication_date" content="2024-04">
@@ -45,6 +46,12 @@ class Journal(BaseHTTPRequestHandler):
               <h2>Abstract</h2><p>The visible abstract of the current article.</p></section>
               <p>Accepted <time datetime="2024-02-03">3 February 2024</time></p>
               <aside><div class="abstract">Another article</div></aside></article>"""
+        elif mode=="pdf":
+            body = ARTICLE.replace("body.pdf", "private.pdf?X-Amz-Signature=temporary").replace("</article>", """
+              <a href="https://journal.example/usable.pdf">Download PDF</a>
+              <aside><a href="/other.pdf">PDF</a></aside>
+              <form action="/once?token=temporary"><button>PDF</button></form>
+              <a href="/supplement.pdf">PDF</a></article>""")
         elif mode=="optional":
             body = ARTICLE.replace("<article>Journal article</article>", "<div>Journal article</div>") + "<aside><form><input type=password></form></aside>"
         elif mode=="wrong":
@@ -80,6 +87,13 @@ def visit(home, site):
         assert site.paths.count("/article") == 1, site.paths
         assert report["state"] == "completed"
         book = cli("library", "show", paper, "--abstract")["bibliography"]
+        pdf = report["web"]["pdf"]
+        assert pdf["coverage"] == "found"
+        assert pdf["source"]["provider"] == "web"
+        assert pdf["target"] == {"doi":"10.1234/recovery"}
+        assert pdf["source"]["observed_at"] == report["web"]["observed_at"]
+        assert [l["url"] for l in pdf["locations"] if l["kind"]=="pdf"] == ["https://journal.example/body.pdf"]
+        assert book["discovery"][-1]["value"]["pdf"] == pdf
         assert book["abstract_text"]["value"] == "Evidence from the current publication."
         assert [(d["event"]["kind"], d["event"]["date"]) for d in book["dates"]] == [
             ("published_online", {"day": [2024, 2, 29]}), ("published", {"month": [2024, 4]})]
@@ -165,8 +179,20 @@ def visit(home, site):
         assert site.paths.count("/entry")==3 and "/second" not in site.paths
         site.mode="visible"
         visible=complete()
+        assert visible["pdf"]["coverage"] == "missing"
         assert visible["abstract_result"]=="already_present"
         assert visible["dates"][0]["kind"]=="accepted" and visible["dates"][0]["date"]=={"day":[2024,2,3]}
+        site.mode="pdf"
+        saved=complete()
+        assert saved["pdf"]["coverage"]=="partial" and saved["dates"]
+        reread=cli("library","show",paper)["bibliography"]
+        assert reread["discovery"][-1]["value"]["pdf"]==saved["pdf"]
+        assert "temporary" not in json.dumps([saved,reread]) and "private.pdf" not in json.dumps(reread)
+        site.paths.clear()
+        subprocess.run([CALLER, "--ignored", "--exact", "article_pdf_only", "--nocapture"],
+                       cwd=home, env=env, check=True)
+        assert site.paths.count("/article")==1
+        assert not any("pdf" in path or "once" in path for path in site.paths)
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 

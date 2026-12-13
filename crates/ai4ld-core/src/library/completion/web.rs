@@ -3,8 +3,9 @@ use crate::access::prepare::{self, AccessEvidence, Outcome, RecordRecovery, Reco
 use crate::{
     browser::{BrowserClient, task::*},
     library::{
-        EventDate, EventKind, Metadata, Observation, Publication, PublicationEvent, Revision,
-        metadata, normalize_doi,
+        Discovery, EventDate, EventKind, LinkKind, Location, Metadata, Observation, PdfCoverage,
+        PdfDiscoveryFacts, PdfPlatform, Publication, PublicationEvent, Revision, metadata,
+        normalize_doi, pdf::suitable,
     },
 };
 use std::time::{Duration, SystemTime};
@@ -16,6 +17,8 @@ pub struct Report {
     pub problem: Option<Failure>,
     pub intervention: Option<crate::access::prepare::Pending>,
     pub abstract_result: Option<Field>,
+    #[serde(default)]
+    pub pdf: Option<PdfDiscoveryFacts>,
     pub dates_result: Option<Field>,
     pub dates: Vec<PublicationEvent>,
     pub observed_at: Option<u64>,
@@ -140,6 +143,7 @@ impl Report {
             intervention: None,
             abstract_result: None,
             dates_result: None,
+            pdf: None,
             dates: vec![],
             observed_at: None,
             service_id: None,
@@ -157,9 +161,13 @@ impl From<std::io::Error> for Failure {
 #[derive(Deserialize)]
 struct Capture {
     landing: String,
+    #[serde(default)]
+    pdf: serde_json::Value,
+    #[serde(skip)]
+    address: String,
     dois: Vec<String>,
-    abstracts: Vec<String>,
-    dates: Vec<(String, String)>,
+    abstracts: Option<Vec<String>>,
+    dates: Option<Vec<(String, String)>>,
 }
 
 fn parse_date(raw: &str) -> Option<EventDate> {
@@ -202,13 +210,18 @@ impl Report {
         mut paper: Paper,
         capture: Capture,
     ) -> rusqlite::Result<()> {
-        let mut texts = capture.abstracts;
+        let failed = capture.abstracts.is_none();
+        let mut texts = capture.abstracts.unwrap_or_default();
         texts.retain(|s| !s.trim().is_empty());
         texts.sort();
         texts.dedup();
         let text = match texts.as_slice() {
             [] => {
-                self.abstract_result = Some(Field::Missing);
+                self.abstract_result = Some(if failed {
+                    Field::Invalid
+                } else {
+                    Field::Missing
+                });
                 None
             }
             [value] if value.len() <= 65536 => {
@@ -233,9 +246,11 @@ impl Report {
             .revision
             .as_ref()
             .and_then(|r| r.version.strip_prefix('v')?.parse().ok());
-        let count = capture.dates.len();
+        let count = capture.dates.as_ref().map_or(0, Vec::len);
+        let failed = capture.dates.is_none();
         self.dates = capture
             .dates
+            .unwrap_or_default()
             .into_iter()
             .filter_map(|(label, raw)| {
                 let date = parse_date(&raw)?;
@@ -268,7 +283,9 @@ impl Report {
                 })
             })
             .collect();
-        self.dates_result = Some(if count == 0 {
+        self.dates_result = Some(if failed {
+            Field::Invalid
+        } else if count == 0 {
             Field::Missing
         } else if self.dates.len() != count {
             Field::Invalid
@@ -281,9 +298,18 @@ impl Report {
             observed_at: now(),
         };
         self.observed_at = Some(source.observed_at);
+        self.pdf = Some(
+            self.target
+                .pdf(source.clone(), capture.pdf, &capture.address),
+        );
+        let discovery = Discovery {
+            pdf: self.pdf.clone().map(Box::new),
+            ..Default::default()
+        };
         let record = Publication {
             source: Some(&source),
             metadata: Metadata {
+                discovery: Some(&discovery),
                 abstract_text: text,
                 dates: &self.dates,
                 ..Default::default()
@@ -322,9 +348,11 @@ async fn observe(
     client: &BrowserClient,
     page: TaskPage,
     document: &str,
+    pdf_only: bool,
 ) -> Visit<(PageResult, Capture)> {
-    let expression =
-        include_str!("article.js").replace("LANDING", include_str!("../../access/landing.js"));
+    let expression = include_str!("article.js")
+        .replace("PDF_ONLY", if pdf_only { "true" } else { "false" })
+        .replace("LANDING", include_str!("../../access/landing.js"));
     let mut observed = action(
         client,
         page,
@@ -338,8 +366,9 @@ async fn observe(
     if !main.committed || !main.loaded || main.error.is_some() || main.status.is_none() {
         return Err(Failure::PageUnavailable);
     }
-    let capture =
+    let mut capture: Capture =
         serde_json::from_value(observed.value.take()).map_err(|_| Failure::PageUnavailable)?;
+    capture.address = observed.address.clone();
     Ok((observed, capture))
 }
 
@@ -467,7 +496,7 @@ impl Operation<'_> {
                 else {
                     continue;
                 };
-                let Ok((latest, evidence)) = observe(client, page, doc).await else {
+                let Ok((latest, evidence)) = observe(client, page, doc, false).await else {
                     continue;
                 };
                 let waiting = evidence.landing == "authentication";
@@ -530,7 +559,7 @@ impl Operation<'_> {
                 },
             )
             .await?;
-            let (observed, capture) = observe(client, page, &nav.document).await?;
+            let (observed, capture) = observe(client, page, &nav.document, false).await?;
             let (observed, capture) = if capture.landing == "authentication" {
                 self.intervene(client, page, observed.document).await?
             } else {
@@ -545,24 +574,7 @@ impl Operation<'_> {
             self.recover(client).await?;
             from_document = Some(observed.document);
         };
-        let status = observed.main_document.status.unwrap();
-        if !(200..300).contains(&status) {
-            return Err(Failure::Http(status));
-        }
-        if capture.landing != "target" {
-            return Err(Failure::PageUnavailable);
-        }
-        self.target.verify(&capture, &observed.address)?;
-        if !client.task_pages(task).await?.iter().any(|p| {
-            p.page == page
-                && !p.closing
-                && p.document.as_ref() == Some(&observed.document)
-                && p.address == observed.address
-                && p.main_document == observed.main_document
-        }) {
-            return Err(Failure::PageChanged);
-        }
-        Ok(capture)
+        self.target.checked(client, page, observed, capture).await
     }
 
     async fn collect(&mut self) -> Visit<Capture> {
@@ -651,9 +663,16 @@ impl Library {
                 web.abstract_result,
                 Some(Field::Collected | Field::AlreadyPresent)
             ) && matches!(web.dates_result, Some(Field::Collected))
+                && web.pdf.as_ref().is_some_and(|p| {
+                    matches!(p.coverage, PdfCoverage::Missing | PdfCoverage::Found)
+                })
             {
                 State::Completed
-            } else if !web.dates.is_empty()
+            } else if web
+                .pdf
+                .as_ref()
+                .is_some_and(|p| p.locations.iter().any(|l| l.kind == LinkKind::Pdf))
+                || !web.dates.is_empty()
                 || matches!(
                     web.abstract_result,
                     Some(Field::Collected | Field::AlreadyPresent)
@@ -704,4 +723,150 @@ pub async fn respond(
             )
         })?;
     Ok(request)
+}
+
+#[derive(Deserialize)]
+struct Clues {
+    meta: Vec<String>,
+    links: Vec<String>,
+    #[serde(default)]
+    dynamic: bool,
+    #[serde(default)]
+    truncated: bool,
+}
+
+impl Article {
+    fn matches_location(&self, target: &Identifier, url: &str, kind: &LinkKind) -> bool {
+        let version = self.revision.as_ref().map_or("", |r| r.version.as_str());
+        if !matches!(
+            target,
+            Identifier::Arxiv(_)
+                | Identifier::Biorxiv(_)
+                | Identifier::Medrxiv(_)
+                | Identifier::Pmlr(_)
+        ) {
+            return suitable(target, url, self.preprint);
+        }
+        if kind == &LinkKind::Landing {
+            return self.address.as_deref() == Some(url);
+        }
+        match target {
+            Identifier::Arxiv(id) => {
+                url.trim_end_matches(".pdf") == format!("https://arxiv.org/pdf/{id}{version}")
+            }
+            Identifier::Biorxiv(_) | Identifier::Medrxiv(_) => self
+                .address
+                .as_ref()
+                .is_some_and(|a| url == format!("{a}.full.pdf")),
+            Identifier::Pmlr(key) => crate::provider::pmlr::pdf_matches(key, url),
+            _ => false,
+        }
+    }
+
+    fn pdf(&self, source: Observation, raw: serde_json::Value, address: &str) -> PdfDiscoveryFacts {
+        let target = self.identity.as_ref().unwrap();
+        let mut facts = PdfDiscoveryFacts {
+            platform: PdfPlatform::from_url(address),
+            source,
+            target: self.version.clone(),
+            revision: self.revision.clone(),
+            locations: vec![],
+            limitations: vec![],
+            coverage: PdfCoverage::Missing,
+        };
+        let Ok(clues) = serde_json::from_value::<Clues>(raw) else {
+            facts.coverage = PdfCoverage::Failed;
+            facts.limitations.push("document_read".into());
+            return facts;
+        };
+        if clues.dynamic {
+            facts.limitations.push("refresh_document".into());
+        }
+        if clues.truncated {
+            facts.limitations.push("truncated".into());
+        }
+        let landing = vec![address.to_owned()];
+        for (field, urls, kind) in [
+            ("document", landing, LinkKind::Landing),
+            ("citation_pdf_url", clues.meta, LinkKind::Pdf),
+            ("article_link", clues.links, LinkKind::Pdf),
+        ] {
+            for (index, url) in urls.into_iter().enumerate() {
+                if !self.matches_location(target, &url, &kind)
+                    || PdfPlatform::from_url(&url)
+                        .is_some_and(|id| facts.platform.as_ref() != Some(&id))
+                {
+                    if !facts.limitations.iter().any(|s| s == field) {
+                        facts.limitations.push(field.into());
+                    }
+                    continue;
+                }
+                facts.locations.push(Location {
+                    target: Some(target.clone()),
+                    field: field.into(),
+                    index,
+                    kind: kind.clone(),
+                    url,
+                    version: self.revision.as_ref().map(|r| r.version.clone()),
+                });
+            }
+        }
+        if !facts.limitations.is_empty() {
+            facts.coverage = PdfCoverage::Partial;
+        } else if facts.locations.iter().any(|l| l.kind == LinkKind::Pdf) {
+            facts.coverage = PdfCoverage::Found;
+        }
+        facts
+    }
+}
+
+impl Article {
+    /// Inspect an already loaded article on the caller's task. No navigation,
+    /// metadata merge, persistence or ownership transfer.
+    pub async fn collect_pdf(
+        &self,
+        client: &BrowserClient,
+        page: TaskPage,
+        document: &str,
+    ) -> std::result::Result<PdfDiscoveryFacts, Failure> {
+        let record_id = self.address.clone().ok_or(Failure::NoEntry)?;
+        let (observed, capture) = observe(client, page, document, true).await?;
+        let capture = self.checked(client, page, observed, capture).await?;
+        Ok(self.pdf(
+            Observation {
+                provider: "web".into(),
+                record_id,
+                observed_at: now(),
+            },
+            capture.pdf,
+            &capture.address,
+        ))
+    }
+
+    async fn checked(
+        &self,
+        client: &BrowserClient,
+        page: TaskPage,
+        observed: PageResult,
+        capture: Capture,
+    ) -> Visit<Capture> {
+        let status = observed.main_document.status.unwrap();
+        if !(200..300).contains(&status) {
+            return Err(Failure::Http(status));
+        }
+        if capture.landing != "target" {
+            return Err(Failure::PageUnavailable);
+        }
+        self.verify(&capture, &observed.address)?;
+        if !client.task_pages(page.task).await?.iter().any(|p| {
+            p.page == page
+                && !p.closing
+                && p.document.as_ref() == Some(&observed.document)
+                && p.address == observed.address
+                && p.main_document == observed.main_document
+        }) {
+            return Err(Failure::PageChanged);
+        }
+        Ok(capture)
+    }
 }

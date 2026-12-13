@@ -2612,8 +2612,21 @@ mod web_completion {
                     TaskCommand::Poll(op) => {
                         let value = if op.sequence == 1 {serde_json::Value::Null} else {
                             let dois=if url.contains("arxiv.org") {vec![]} else {vec!["10.1234/recovery"]};
-                            serde_json::json!({"landing":"target","dois":dois,
-                                "abstracts":["page"],"dates":[["citation_online_date","2024/02/29"]]})
+                            let meta=if url==ARXIV {
+                                vec!["https://arxiv.org/pdf/2401.10001v1","https://arxiv.org/pdf/2401.10001v2","https://arxiv.org/pdf/2401.10002v2"]
+                            } else if url==PII {
+                                vec!["https://www.sciencedirect.com/science/article/pii/S1234567812345679/pdf",
+                                     "https://www.sciencedirect.com/science/article/pii/S1234567812345678/pdfft?md5=temporary"]
+                            } else {
+                                vec!["https://journal.example/body.pdf","https://journal.example/x.pdf?sig=temporary"]
+                            };
+                            let mut fields=serde_json::json!({"landing":"target","dois":dois,
+                                "pdf":{"meta":meta,"links":[]},
+                                "abstracts":["page"],"dates":[["citation_online_date","2024/02/29"]]});
+                            if let Some(field)=url.strip_prefix("https://journal.example/failed-") {
+                                fields[field]=serde_json::Value::Null;
+                            }
+                            fields
                         };
                         TaskReply::Result(Some(PageResult{main_document,document,address,value,popup:None}))
                     }
@@ -2630,6 +2643,23 @@ mod web_completion {
             let result = Library::local().unwrap().execute_completion(id,Mode::Web,&Coordinator::local().unwrap(),Wait::default()).await.unwrap();
             service.abort();
             result
+        })
+    }
+
+    const PII: &str = "https://www.sciencedirect.com/science/article/pii/S1234567812345678";
+    #[test]
+    fn platform_identity_and_refresh_survive_without_signed_or_other_article_links() {
+        isolated(|| {
+            let paper = admit_recovery_record();
+            let report = during_visit(&paper, PII, |_, _| {}).web.unwrap();
+            let pdf = report.pdf.unwrap();
+            assert_eq!(pdf.locations.len(), 1);
+            assert_eq!(pdf.locations[0].url, PII);
+            assert_eq!(pdf.source.record_id, "https://doi.org/10.1234/recovery");
+            assert_eq!(
+                serde_json::to_value(&pdf).unwrap()["platform"]["pii"],
+                "S1234567812345678"
+            );
         })
     }
 
@@ -2671,6 +2701,20 @@ mod web_completion {
                 .unwrap();
             });
             let saved = lib.get(&id.to_string()).unwrap();
+            let pdf = saved
+                .bibliography
+                .discovery
+                .last()
+                .unwrap()
+                .pdf_discovery()
+                .unwrap();
+            assert_eq!(pdf.target, paper.primary_identity);
+            assert_eq!(pdf.coverage, PdfCoverage::Partial);
+            assert_eq!(
+                pdf.locations.last().unwrap().url,
+                "https://journal.example/body.pdf"
+            );
+            assert!(!serde_json::to_string(&saved).unwrap().contains("temporary"));
             assert_eq!(
                 lib.read_note(id).unwrap().markdown,
                 "independent",
@@ -2684,6 +2728,54 @@ mod web_completion {
                 saved.bibliography.dates[0].event.date,
                 EventDate::Day(2024, 2, 29)
             );
+        });
+    }
+
+    #[test]
+    fn failed_article_fields_leave_other_facts_intact() {
+        isolated(|| {
+            for url in [
+                "https://journal.example/failed-abstracts",
+                "https://journal.example/failed-dates",
+                "https://journal.example/failed-pdf",
+            ] {
+                let paper = admit_recovery_record();
+                let report = during_visit(&paper, url, |_, _| {}).web.unwrap();
+                let book = Library::local()
+                    .unwrap()
+                    .get("10.1234/recovery")
+                    .unwrap()
+                    .bibliography;
+                assert!(report.problem.is_none(), "{report:?}");
+                let facts = book.discovery.last().unwrap().pdf_discovery().unwrap();
+                assert_eq!(facts.coverage == PdfCoverage::Failed, url.ends_with("pdf"));
+                assert_eq!(book.abstract_text.is_none(), url.ends_with("abstracts"));
+                assert_eq!(book.dates.is_empty(), url.ends_with("dates"));
+                let db = Library::local().unwrap();
+                db.delete(
+                    paper.paper_id,
+                    db.delete_preview(paper.paper_id).unwrap().revision,
+                )
+                .unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn pdf_discovery_is_bound_to_the_native_revision() {
+        isolated(|| {
+            let lib = Library::local().unwrap();
+            let paper = draft(&lib);
+            let report = during_visit(&paper, ARXIV, |_, _| {}).web.unwrap();
+            let pdf = report.pdf.unwrap();
+            assert_eq!(pdf.revision.unwrap().version, "v2");
+            let links: Vec<_> = pdf
+                .locations
+                .iter()
+                .filter(|l| l.kind == LinkKind::Pdf)
+                .map(|l| l.url.as_str())
+                .collect();
+            assert_eq!(links, ["https://arxiv.org/pdf/2401.10001v2"]);
         });
     }
 
@@ -2768,4 +2860,44 @@ mod web_completion {
             ));
         });
     }
+}
+
+#[tokio::test]
+#[ignore = "isolated desktop article"]
+async fn article_pdf_only() {
+    use ai4ld_core::{
+        browser::{BrowserClient, task::*},
+        library::{Library, LinkKind, PdfCoverage, completion::web::Article},
+    };
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let lib = Library::local().unwrap();
+    let paper = lib.get("10.1234/recovery").unwrap();
+    let article = Article::current(&paper);
+    let client = BrowserClient::existing().await.unwrap();
+    let task = client.begin_task().await.unwrap();
+    let page = client.new_task_page(task).await.unwrap();
+    let op = client
+        .start_page_action(page, TaskAction::Navigate(article.address.clone().unwrap()))
+        .await
+        .unwrap();
+    let doc = client.wait_page_action(op).await.unwrap();
+    let facts = article
+        .collect_pdf(&client, page, &doc.document)
+        .await
+        .unwrap();
+    assert_eq!(facts.coverage, PdfCoverage::Partial);
+    assert_eq!(
+        facts
+            .locations
+            .iter()
+            .filter(|l| l.kind == LinkKind::Pdf)
+            .map(|l| l.url.as_str())
+            .collect::<Vec<_>>(),
+        ["https://journal.example/usable.pdf"]
+    );
+    assert!(facts.limitations.iter().any(|s| s == "refresh_document"));
+    assert!(!serde_json::to_string(&facts).unwrap().contains("temporary"));
+    assert_eq!(lib.get("10.1234/recovery").unwrap(), paper);
+    client.finish_task(task).await.unwrap();
+    client.wait_task_end(task).await.unwrap();
 }

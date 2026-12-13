@@ -1,12 +1,15 @@
 (() => {
+  const pdfOnly = PDF_ONLY;
   const landing = LANDING;
-  const dois = [], abstracts = [], dates = [];
+  const dois = [];
+  let abstracts = [], dates = [];
   for (const meta of document.head.querySelectorAll("meta[content]")) {
     const key = (meta.name || meta.getAttribute("property") || "").toLowerCase();
     const value = meta.content.trim();
     if (!value) continue;
     if (["citation_doi", "bepress_citation_doi", "prism.doi", "dc.identifier.doi"].includes(key) ||
         key === "dc.identifier" && /^(doi:|https?:\/\/doi.org\/|10\.)/i.test(value)) dois.push(value);
+    if (pdfOnly) continue;
     if (["citation_abstract", "dcterms.abstract", "dc.description.abstract"].includes(key))
       abstracts.push(value);
     if (/^(citation_(publication_|online_|cover_|received_|accepted_)?date|dc\.date|prism\.publicationdate)$/.test(key))
@@ -18,25 +21,29 @@
   const roots = [...document.querySelectorAll("article,main")].filter(el =>
     visible(el) && !el.closest(related) && !el.querySelector("article"));
   // Only inspect the article's own abstract and explicitly labelled dates.
-  if (roots.length === 1) {
+  if (!pdfOnly && roots.length === 1) {
     const root = roots[0];
-    if (!abstracts.length) {
-      for (const el of root.querySelectorAll("#abstract,.abstract,[role=doc-abstract],[itemprop=abstract]")) {
-        if (!visible(el) || el.closest(related) || el.querySelector("article,aside,nav,form")) continue;
-        const text = el.innerText.replace(/^\s*(abstract|摘要)\s*[:：]?\s*/i, "").trim();
-        if (text && !/(?:\.\.\.|…|show more|read more)$/i.test(text)) abstracts.push(text);
+    try {
+      if (!abstracts.length) {
+        for (const el of root.querySelectorAll("#abstract,.abstract,[role=doc-abstract],[itemprop=abstract]")) {
+          if (!visible(el) || el.closest(related) || el.querySelector("article,aside,nav,form")) continue;
+          const text = el.innerText.replace(/^\s*(abstract|摘要)\s*[:：]?\s*/i, "").trim();
+          if (text && !/(?:\.\.\.|…|show more|read more)$/i.test(text)) abstracts.push(text);
+        }
       }
-    }
-    const events = new Map([
-      ["received", "citation_received_date"], ["accepted", "citation_accepted_date"],
-      ["published", "citation_publication_date"], ["published online", "citation_online_date"]
-    ]);
-    for (const el of root.querySelectorAll("time[datetime]")) {
-      if (!visible(el) || el.closest(related)) continue;
-      const label = el.previousSibling?.textContent.trim().toLowerCase().replace(/:$/, "");
-      const key = events.get(label);
-      if (key) dates.push([key, el.dateTime]);
-    }
+    } catch { abstracts = null; }
+    try {
+      const events = new Map([
+        ["received", "citation_received_date"], ["accepted", "citation_accepted_date"],
+        ["published", "citation_publication_date"], ["published online", "citation_online_date"]
+      ]);
+      for (const el of root.querySelectorAll("time[datetime]")) {
+        if (!visible(el) || el.closest(related)) continue;
+        const label = el.previousSibling?.textContent.trim().toLowerCase().replace(/:$/, "");
+        const key = events.get(label);
+        if (key) dates.push([key, el.dateTime]);
+      }
+    } catch { dates = null; }
   }
   // A personal account form in site navigation is not a prerequisite for reading.
   let state = landing;
@@ -47,7 +54,29 @@
     if (passwords.some(el => !optional(el) &&
         (required || !!el.closest("dialog[open],[aria-modal=true]")))) state = "login";
     else if (!required && passwords.length && passwords.every(optional) &&
-        (dois.length || abstracts.length)) state = "target";
+        (dois.length || abstracts?.length)) state = "target";
   }
-  return {landing:state, dois, abstracts, dates};
+  let pdf = null;
+  try {
+    const clues = {meta:[], links:[], truncated:false, dynamic:false};
+    const add = (list, value) => {
+      if (!value || value.length > 4096 || list.length >= 64) { clues.truncated = true; return; }
+      try { list.push(new URL(value, document.baseURI).href); }
+      catch { clues.truncated = true; }
+    };
+    for (const el of document.head.querySelectorAll('meta[name="citation_pdf_url" i]'))
+      add(clues.meta, el.content.trim());
+    if (roots.length === 1) {
+      for (const el of roots[0].querySelectorAll("a[href],button,input[type=submit]")) {
+        if (!visible(el) || el.closest(related+",.supplement,.supplementary,.appendix,[role=doc-endnotes]")) continue;
+        const label = (el.getAttribute("aria-label") || el.innerText || el.value || "").trim();
+        if (!/^(?:(?:download|view|full text)\s+)?pdf(?:\s*\([\d. ]+[km]b\))?$/i.test(label)) continue;
+        if (el.tagName !== "A" || el.closest("form") || !/^https?:/i.test(el.href)
+            || el.getAttribute("href").trim().startsWith("#")) clues.dynamic = true;
+        else add(clues.links, el.href);
+      }
+    }
+    pdf = clues;
+  } catch { /* Preserve independently collected metadata. */ }
+  return {landing:state, dois, abstracts, dates, pdf};
 })()
