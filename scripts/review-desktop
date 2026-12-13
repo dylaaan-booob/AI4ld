@@ -20,6 +20,7 @@ from pathlib import Path
 # Exact libtest invocations per Python scenario, including separate callers.
 BACKGROUND = {
     "web": ["web_completion_article"],
+    "wos": [],
     "mixed": ["concurrent_record_recovery"],
     "portal": [],
     "managed": ["concurrent_record_recovery"],
@@ -172,9 +173,13 @@ def prepare(source, env, artifacts, report, timeout):
         if not (os.access(host, os.X_OK) and b"AI4LD_TEST_URL" in host.read_bytes()
                 and (app / "Contents/Frameworks/Chromium Embedded Framework.framework").is_dir()):
             raise ValueError("missing or wrong desktop-test bundle")
-        build("cargo", "build", "--locked", "--offline", "-p", "ai4ld-cli")
         artifacts.mkdir()
         shutil.move(str(app), artifacts / "AI4ld.app")
+        # Only the isolated WoS caller may treat the local fixture as Core Collection.
+        build("cargo", "build", "--locked", "--offline", "-p", "ai4ld-cli",
+              "-p", "ai4ld-core", "--features", "ai4ld-core/test-support")
+        shutil.copy2(source / CLI, artifacts / "ai4ld-loopback")
+        build("cargo", "build", "--locked", "--offline", "-p", "ai4ld-cli")
         shutil.copy2(source / CLI, artifacts / "ai4ld")
         for name, flags in [("browser", []), ("research", ["--features", "test-support"])]:
             records = output("cargo", "test", "--locked", "--offline", "-p", "ai4ld-core",
@@ -187,7 +192,7 @@ def prepare(source, env, artifacts, report, timeout):
 
 def install(source, artifacts):
     # Each invocation owns its executable paths, including detached hosts.
-    for path in (APP, CLI, CLI.with_name("browser"), CLI.with_name("research")):
+    for path in (APP, CLI, CLI.with_name("ai4ld-loopback"), CLI.with_name("browser"), CLI.with_name("research")):
         target = source / path
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
@@ -363,7 +368,7 @@ def review(args, plan, cache, report, root):
         ["node", "-v"], ["npm", "--version"], ["sysctl", "-n", "machdep.cpu.brand_string"]]}
     # The app and native callers are independent of the Python scenarios.
     identity = dict(inputs=digest(source, ("docs/", "scripts/", "desktop/tests/")), tools=tools,
-                    feature=FEATURES, cef=env["CEF_PATH"])
+                    feature=FEATURES, loopback_cli="ai4ld-core/test-support", cef=env["CEF_PATH"])
     context = dict(source=origin, commit=commit, python=sys.version, runner=digest(Path(__file__)),
                    runner_env=digest(Path(test_env.__file__)), sample_env=digest(source / "scripts/test_env.py"),
                    build=identity, samples=digest(source / "desktop/tests"))

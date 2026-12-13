@@ -637,7 +637,11 @@ pub async fn search(session_id: Uuid, query: Query, background: bool) -> Result<
         let mut error = search_error(
             search_id,
             ErrorKind::SearchFailed,
-            "检索未完成，请按检索 ID 查看分组和已保存结果",
+            if matches!(problem, crate::provider::pages::Problem::WosServiceMissing) {
+                "请先添加 Web of Science CARSI 访问服务"
+            } else {
+                "检索未完成，请按检索 ID 查看分组和已保存结果"
+            },
         );
         error.cause = Some(serde_json::to_string(&problem).unwrap());
         if matches!(value.state, SearchState::Failed | SearchState::Cancelled) {

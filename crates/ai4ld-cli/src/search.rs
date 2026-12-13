@@ -40,7 +40,7 @@ pub enum Search {
         #[arg(long)]
         background: bool,
     },
-    /// 按原生条件检索 OpenAlex Works、arXiv、PubMed 或 Europe PMC
+    /// 按原生条件检索 OpenAlex Works、arXiv、PubMed、Europe PMC 或 WoS Core Collection
     Keyword(Box<KeywordArgs>),
     /// 按 OpenAlex Keyword 的原生条件统计匹配的 Work，不创建文献候选
     Count(Box<AggregateArgs>),
@@ -489,9 +489,9 @@ impl AggregateArgs {
 #[derive(clap::Args)]
 pub struct KeywordArgs {
     session_id: Uuid,
-    #[arg(long,value_parser=["openalex","arxiv","pubmed","europe-pmc"])]
+    #[arg(long,value_parser=["openalex","arxiv","pubmed","europe-pmc","wos"])]
     provider: String,
-    /// OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 固定 journal
+    /// OpenAlex 和 Europe PMC 必填。Europe PMC 可选 journal 或 preprint（SRC:PPR）。arXiv 固定 preprint，PubMed 和 WoS 固定 journal
     #[arg(long,value_parser=["journal","conference","preprint"],required_if_eq_any([("provider","openalex"),("provider","europe-pmc")]))]
     scope: Option<String>,
     /// arXiv 类别，例如 cs.LG。可单独查询，不自动套用关注来源
@@ -509,17 +509,17 @@ pub struct KeywordArgs {
     /// 仅 OpenAlex。期刊可按 ID 只查指定的已关注期刊，与 --issn 互斥。会议须指定已配置的 ID
     #[arg(long,num_args=1..)]
     source_id: Vec<String>,
-    /// Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
+    /// WoS 高级检索式（必填，整体分组后与 IS 相交，需 Web of Science CARSI 服务）、Europe PMC 原生表达式（整体加括号）、OpenAlex 文本、arXiv 原生表达式（ti:、au:、ANDNOT）或 PubMed 原生表达式（必填，支持词组、布尔、字段和 MeSH）
     #[arg(
         long,
         conflicts_with = "search_exact",
-        required_if_eq("provider", "pubmed")
+        required_if_eq_any([("provider", "pubmed"),("provider","wos")])
     )]
     search: Option<String>,
     /// 仅 OpenAlex，保留词形，支持布尔式和通配符
     #[arg(long)]
     search_exact: Option<String>,
-    /// 出版日期下界（Europe PMC 用 FIRST_PDATE，PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
+    /// WoS 的 DOP 须同时提供起止日，含首尾，精度取决于原生记录。出版日期下界（Europe PMC 用 FIRST_PDATE，PubMed 用 [dp]），arXiv 按 GMT 提交日期，含当日
     #[arg(long, value_name = "YYYY-MM-DD")]
     from: Option<String>,
     /// 出版日期上界，arXiv 按 GMT 提交日期，含当日
@@ -587,17 +587,27 @@ impl KeywordArgs {
                 )
                 .exit()
         }
-        if matches!(self.provider.as_str(), "pubmed" | "europe-pmc")
+        if matches!(self.provider.as_str(), "pubmed" | "europe-pmc" | "wos")
             && (self.scope.as_deref() == Some("conference")
-                || (self.provider == "pubmed" && self.scope.as_deref() == Some("preprint"))
+                || (self.provider != "europe-pmc" && self.scope.as_deref() == Some("preprint"))
                 || has_openalex_options)
         {
             crate::Cli::command()
                 .error(
                     clap::error::ErrorKind::ArgumentConflict,
-                    "PubMed 只支持期刊，Europe PMC 支持期刊和预印本。均不支持 OpenAlex 专用条件",
+                    "WoS 和 PubMed 只支持期刊，Europe PMC 支持期刊和预印本。均不支持 OpenAlex 专用条件",
                 )
                 .exit()
+        }
+        if self.provider == "wos" {
+            let query = Query::WosKeyword(Box::new(ai4ld_core::provider::wos::Keyword {
+                search: self.search.unwrap_or_default(),
+                issn: self.issn,
+                from: self.from,
+                to: self.to,
+                limit: self.limit,
+            }));
+            return ai4ld_core::run::search(self.session_id, query, self.background);
         }
         if self.provider == "pubmed" {
             let query = Query::PubmedKeyword(Box::new(ai4ld_core::provider::pubmed::Keyword {
@@ -663,6 +673,12 @@ impl Search {
                     "scope":"查询各类型出版来源。名称、别名和缩写用于发现，按 Source ID 或 ISSN、eISSN 核实。source known 只读本机证据",
                     "execution":"source registry status 查看本机名录。先在已安装名录精确查找，未安装或确无命中时联网。--session 记入调查，search sources 分页读取，不产生文献候选",
                     "limitations":"限量 1 至 100，默认 25。按号码核对本地全部或在线至多 100 条及本机已知竞争身份。名录无效时请先更新或移除。ISSN-L 单列，不按数组顺序判定载体"
+                },{
+                    "provider":"wos","kind":"keyword","required":["search"],
+                    "usage":"search keyword <SESSION_ID> --provider wos --search EXPR [--scope journal] [--issn [ISSN...]] [--from YYYY-MM-DD --to YYYY-MM-DD] [--limit N] [--background]",
+                    "scope":"Web of Science Core Collection 原生高级检索式整体分组后与 IS 相交。默认采用提交时的期刊号码，--issn 替换为指定列表，空范围不访问",
+                    "execution":"按需使用 Web of Science CARSI 服务，独立于期刊映射。search show 核对 wos.native、wos.total 和 retrieved",
+                    "limitations":"DOP 起止日须成对提供，含首尾，同日用单日。原生日期可能只有年或月。命中总量不表示已导出，--limit 按原始记录计"
                 },{
                     "provider":"openalex","kind":"keyword",
                     "usage":"search keyword <SESSION_ID> --provider openalex --scope journal|conference|preprint [--issn [ISSN...] | --source-id ID...] [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--sort KEYS] [--limit N] [--background]",

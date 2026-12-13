@@ -84,7 +84,7 @@ pub enum Access {
         /// 已有服务的 UUID
         #[arg(required_unless_present = "carsi")]
         service_id: Option<Uuid>,
-        /// 明确为期刊新建 CARSI 服务并保存映射，使用目录中的完整 production
+        /// 按完整 production 复用 CARSI 服务并保存期刊映射，尚未配置时新建服务
         #[arg(
             long,
             requires = "issn",
@@ -166,7 +166,7 @@ pub struct Input {
         conflicts_with_all = ["carsi", "product_tenant_id", "gale_location_id", "institution_resource_url", "institution_revision"]
     )]
     direct: Option<String>,
-    /// 目录中的完整 production。模板缺参时使用 Portal
+    /// 目录中的完整 production，每个产品限一个服务。模板缺参时使用 Portal
     #[arg(long, value_name = "PRODUCTION")]
     carsi: Option<String>,
     /// 智通达纸电全链一体化平台的公开 tenant ID

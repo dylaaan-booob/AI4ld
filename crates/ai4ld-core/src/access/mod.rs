@@ -268,6 +268,26 @@ impl AccessSettings {
         self.validate_mappings(path)
     }
 
+    pub(crate) fn carsi_service(&self, name: &str) -> Option<&AccessService> {
+        self.services
+            .iter()
+            .find(|s| matches!(&s.entry, Entry::Carsi {production,..} if production == name))
+    }
+
+    fn check_product(&self, entry: &Entry, own: Option<Uuid>, path: &Path) -> Result<()> {
+        if let Entry::Carsi { production, .. } = entry
+            && let Some(existing) = self.carsi_service(production)
+            && Some(existing.id) != own
+        {
+            return Err(Error::new(
+                ErrorKind::AccessConflict,
+                format!("该产品已有访问服务 {}，请修改原服务", existing.id),
+                path,
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn apply(&mut self, change: Change, path: &Path) -> Result<()> {
         let index = |id, revision| {
             self.services
@@ -298,17 +318,23 @@ impl AccessSettings {
                 source_id,
                 revision,
             } => {
-                let service_id = Uuid::new_v4();
-                self.services.push(AccessService {
-                    id: service_id,
-                    revision: Uuid::new_v4(),
-                    entry: Entry::Carsi {
-                        production,
-                        product_tenant_id: None,
-                        gale_location_id: None,
-                        institution_resource_url: None,
-                    },
-                });
+                let service_id = self
+                    .carsi_service(&production)
+                    .map(|s| s.id)
+                    .unwrap_or_else(|| {
+                        let service_id = Uuid::new_v4();
+                        self.services.push(AccessService {
+                            id: service_id,
+                            revision: Uuid::new_v4(),
+                            entry: Entry::Carsi {
+                                production,
+                                product_tenant_id: None,
+                                gale_location_id: None,
+                                institution_resource_url: None,
+                            },
+                        });
+                        service_id
+                    });
                 self.map(
                     MappingTarget::Journal { issn, source_id },
                     service_id,
@@ -357,6 +383,7 @@ impl AccessSettings {
                 institution_revision,
             } => {
                 check_school(&entry, institution_revision)?;
+                self.check_product(&entry, None, path)?;
                 self.services.push(AccessService {
                     id: Uuid::new_v4(),
                     revision: Uuid::new_v4(),
@@ -371,6 +398,7 @@ impl AccessSettings {
             } => {
                 check_school(&entry, institution_revision)?;
                 let i = index(id, revision)?;
+                self.check_product(&entry, Some(id), path)?;
                 if self.services[i].entry != entry {
                     self.services[i] = AccessService {
                         id,

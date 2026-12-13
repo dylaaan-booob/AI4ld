@@ -5,7 +5,7 @@ use crate::{
     Error, ErrorKind, Result,
     provider::{
         Coordinator, Wait, arxiv, concept, crossref, europe_pmc, openalex, opencitations, pages,
-        pmlr, pubmed, rxiv,
+        pmlr, pubmed, rxiv, wos,
     },
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -45,6 +45,7 @@ pub enum Query {
         direction: opencitations::Direction,
         limit: Option<u64>,
     },
+    WosKeyword(Box<wos::Keyword>),
     PubmedKeyword(Box<pubmed::Keyword>),
     EuropePmcDoiExact {
         doi: Vec<String>,
@@ -146,6 +147,8 @@ impl ExecutionProblem {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wos: Option<wos::Report>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aggregate: Option<openalex::Aggregate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_lookup: Option<SourceReport>,
@@ -223,6 +226,8 @@ pub enum MatchStatus {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Candidate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wos: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<pages::Problem>,
     pub match_status: MatchStatus,
@@ -247,6 +252,9 @@ pub struct RelationPosition {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SearchResult {
+    /// Jointly verified identities, distinct from this occurrence's own fields.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wos_identifiers: Vec<Identifier>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending_identity: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -272,6 +280,7 @@ impl SearchResult {
     // but cannot supply a link for conflict checks, merging or admission.
     fn can_bind(&self, evidence: &Evidence) -> bool {
         !self.pending_identity
+            && !(evidence.discovery.wos.is_some() && self.conflict.is_some())
             && !(evidence.source.provider == "crossref"
                 && matches!(
                     self.conflict.as_ref().map(|c| &c.reason),
@@ -365,6 +374,13 @@ impl Library {
             Query::EuropePmcKeyword(q) => {
                 Some(q.scope.resolve(&self.path.with_file_name("config.toml"))?)
             }
+            Query::WosKeyword(q) => Some(
+                openalex::Scope::Journal {
+                    source_id: None,
+                    issn: q.issn.clone(),
+                }
+                .resolve(&self.path.with_file_name("config.toml"))?,
+            ),
             Query::PubmedKeyword(q) => Some(
                 openalex::Scope::Journal {
                     source_id: None,
@@ -386,6 +402,14 @@ impl Library {
         db.pragma_update(None, "foreign_keys", true)
             .map_err(|e| self.problem(e))?;
         let summary = Summary {
+            wos: match &plan {
+                Plan::WosKeyword(q) => Some(wos::Report {
+                    native: q.native.clone(),
+                    total: None,
+                    limit: q.limit,
+                }),
+                _ => None,
+            },
             aggregate: match &plan {
                 Plan::Count(q) | Plan::Group(q, _) => Some(openalex::Aggregate {
                     planned: q.aggregate_requests().len(),
@@ -402,6 +426,7 @@ impl Library {
             provider: query.provider().into(),
             kind: query.kind().into(),
             empty_scope: matches!(&plan, Plan::Keyword(q) | Plan::Count(q) | Plan::Group(q,_) if q.empty())
+                || matches!(&plan, Plan::WosKeyword(q) if q.issn.is_empty())
                 || matches!(&plan, Plan::PubmedKeyword(q) if q.empty())
                 || matches!(&plan, Plan::EuropePmcKeyword(q) if q.empty()),
             limited: false,
@@ -773,9 +798,15 @@ fn classify(
     evidence: &Evidence,
     conflict: Option<IdentityConflict>,
 ) -> rusqlite::Result<()> {
-    let ids = evidence.with_publication(|record| record.identifiers());
+    let ids = if evidence.discovery.wos.is_some() {
+        result.wos_identifiers.clone()
+    } else {
+        evidence.with_publication(|record| record.identifiers())
+    };
     let current = if let Some(conflict) = conflict {
         RecordMatch::Conflict(conflict)
+    } else if evidence.discovery.wos.is_some() {
+        evidence.with_publication(|record| super::resolve(db, ids.clone(), record, None, None))?
     } else {
         resolve(db, evidence)?
     };
@@ -803,7 +834,11 @@ fn classify(
         db,
         summary.session_id,
         result.result_id,
-        &ids,
+        if evidence.discovery.wos.is_some() && result.conflict.is_some() {
+            &[]
+        } else {
+            &ids
+        },
         paper.as_ref().map(|p| p.paper_id),
         result.conflict.is_none().then_some(evidence),
         None,
@@ -816,7 +851,14 @@ fn classify(
                 // A native key may already match. Don't install aliases while the DOI is disputed.
                 result.paper_id = Some(paper.paper_id);
             } else {
-                match evidence.apply_to(db, &paper)? {
+                let applied = if evidence.discovery.wos.is_some() {
+                    evidence.with_publication(|r| {
+                        super::admit_record(db, r, ids, Some(paper.paper_id))
+                    })?
+                } else {
+                    evidence.apply_to(db, &paper)?
+                };
+                match applied {
                     super::Admission::Conflict(c) => {
                         result.conflict = Some(c);
                         summary.confirmed -= 1;
@@ -829,6 +871,9 @@ fn classify(
                 }
             }
         }
+    }
+    if result.conflict.is_some() {
+        result.wos_identifiers.clear();
     }
     if result.can_bind(evidence) {
         revisions::index(
@@ -874,6 +919,11 @@ fn save_page(
     crossref_batch: bool,
 ) -> rusqlite::Result<HashMap<Uuid, super::Paper>> {
     let mut before = HashMap::new();
+    let mut bindings = if summary.wos.is_some() {
+        batch::wos_bindings(db, summary.session_id, &page.rows)?
+    } else {
+        HashMap::new()
+    };
     let plain = relations.is_empty();
     let rows = page
         .rows
@@ -887,6 +937,7 @@ fn save_page(
         );
     for (index, (row, link)) in rows.enumerate() {
         let mut result = SearchResult {
+            wos_identifiers: vec![],
             pending_identity: false,
             relation: link.as_ref().map(|r| RelationPosition {
                 group: r.group,
@@ -923,14 +974,26 @@ fn save_page(
             }
         }
         if let Some(evidence) = &row.evidence {
-            summary.valid += 1;
             result.title = evidence.title.clone();
+        }
+        if let Some(evidence) = &row.evidence
+            && !(evidence.discovery.wos.is_some() && row.problem.is_some())
+        {
+            summary.valid += 1;
             if let Some(revisions) = revisions.as_deref_mut() {
                 revisions.retain(result.result_id, evidence);
             } else if crossref_batch {
                 batch::stage(db, summary, &mut result, evidence)?;
             } else {
-                let conflict = if evidence.discovery.rxiv.is_some() && page.rows.len() > 1 {
+                let conflict = if evidence.discovery.wos.is_some() {
+                    match bindings.remove(&index).unwrap() {
+                        Ok(ids) => {
+                            result.wos_identifiers = ids;
+                            None
+                        }
+                        Err(c) => Some(c),
+                    }
+                } else if evidence.discovery.rxiv.is_some() && page.rows.len() > 1 {
                     let targets = page
                         .rows
                         .iter()
@@ -1206,6 +1269,9 @@ fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
         None => vec![],
     };
     Ok(Candidate {
+        wos: records
+            .iter()
+            .find_map(|e| e.discovery.wos.as_ref()?.accession.clone()),
         problems,
         match_status,
         session_id: row.get(0)?,
@@ -1250,6 +1316,7 @@ pub(crate) enum Plan {
     Pmlr(pmlr::Exact),
     PubmedRelations(pubmed::Relations),
     Pubmed(pubmed::Exact),
+    WosKeyword(wos::KeywordPlan),
     PubmedKeyword(pubmed::KeywordPlan),
     Crossref(crossref::Exact),
     OpenAlex(openalex::Exact),
@@ -1269,6 +1336,7 @@ impl Plan {
             | Self::SourceLookup(_)
             | Self::RxivInterval(_)
             | Self::PubmedRelations(_)
+            | Self::WosKeyword(_)
             | Self::PubmedKeyword(_)
             | Self::Count(_)
             | Self::Group(..)
@@ -1295,6 +1363,7 @@ impl Query {
             Self::OpenAlexKeyword(_)
             | Self::ArxivKeyword(_)
             | Self::EuropePmcKeyword(_)
+            | Self::WosKeyword(_)
             | Self::PubmedKeyword(_) => "keyword",
             Self::OpenAlexCitation { .. }
             | Self::OpenCitationsCitation { .. }
@@ -1307,6 +1376,7 @@ impl Query {
 
     fn provider(&self) -> &'static str {
         match self {
+            Self::WosKeyword(_) => "wos",
             Self::Concept(q) => q.vocabulary.provider(),
             Self::RxivInterval(q) => q.server.name(),
             Self::RxivExact { server, .. } => server.name(),
@@ -1355,6 +1425,7 @@ impl Query {
                 return q.plan(scope).map(Plan::Keyword);
             }
             Self::EuropePmcKeyword(q) => return q.plan(scope).map(Plan::EuropePmcKeyword),
+            Self::WosKeyword(q) => return q.plan(scope).map(Plan::WosKeyword),
             Self::PubmedKeyword(q) => return q.plan(scope).map(Plan::PubmedKeyword),
             Self::ArxivKeyword(q) => return q.plan().map(Plan::ArxivKeyword),
             Self::RxivInterval(q) => return q.checked().map(Plan::RxivInterval),
@@ -1446,6 +1517,52 @@ impl Execution<'_> {
             original,
         } = self;
         let result = match exact {
+            Plan::WosKeyword(q) if q.export.is_none() => {
+                if let Some(native) = q.native {
+                    let watch = async {
+                        loop {
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            if let Err(error) = library.read_summary(&db, summary.search_id) {
+                                break error;
+                            }
+                        }
+                    };
+                    let query = wos::query::search(&native, &wait);
+                    tokio::pin!(query);
+                    let result = tokio::select! {
+                        error = watch => {
+                            // Let the provider settle its owned task before returning.
+                            wait.cancel.cancel();
+                            let _ = query.await;
+                            return Err(error);
+                        }
+                        result = &mut query => result,
+                    };
+                    match result {
+                        Ok(total) => {
+                            summary.wos.as_mut().unwrap().total = Some(total);
+                            if total == 0 {
+                                summary.state = State::Completed;
+                            } else {
+                                summary.first_problem = Some(pages::Problem::WosNotExported);
+                                summary.state = State::Partial;
+                            }
+                        }
+                        Err(problem) => {
+                            summary.first_problem = Some(problem);
+                            summary.state = if wait.cancel.is_cancelled() {
+                                State::Cancelled
+                            } else {
+                                State::Failed
+                            };
+                        }
+                    }
+                } else {
+                    summary.state = State::Completed;
+                }
+                summary.finished_at_ms = Some(now());
+                library.update_summary(&db, &summary)
+            }
             Plan::Group(q, grouping) => {
                 library
                     .execute_groups(&mut db, &mut summary, (q, grouping), client, wait)
@@ -1602,6 +1719,7 @@ impl Execution<'_> {
         let fetch = async {
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
+                Plan::WosKeyword(q) => q.export.unwrap().deliver(&q.issn, q.limit, now(), emit),
                 Plan::Count(_) | Plan::Group(..) | Plan::Concept(_) | Plan::SourceLookup(_) => {
                     unreachable!("non-bibliographic result")
                 }
@@ -1639,6 +1757,9 @@ impl Execution<'_> {
         }
         let finish =
             |tx: &Connection, summary: &mut Summary, groups: &[pages::Group]| -> Result<()> {
+                if let Some(wos) = &mut summary.wos {
+                    wos.total = groups.first().and_then(|g| g.total);
+                }
                 summary.limited = groups.iter().any(|g| g.limited);
                 summary.first_problem = groups.iter().flat_map(|g| &g.problems).next().copied();
                 summary.state = if groups.iter().any(|g| {

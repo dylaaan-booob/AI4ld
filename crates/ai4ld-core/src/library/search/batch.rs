@@ -267,3 +267,90 @@ pub(super) fn settle(
          FROM search_results WHERE search_id=?1",[summary.search_id], |r|Ok((r.get(0)?,r.get(1)?,r.get::<_,i64>(2)? as u64)))?;
     Ok(before)
 }
+
+// Check every connected set of direct identifiers against the same owners
+// before any of its occurrences can supplement an existing publication.
+type Binding = std::result::Result<Vec<Identifier>, IdentityConflict>;
+
+pub(super) fn wos_bindings(
+    db: &Connection,
+    session: Uuid,
+    rows: &[pages::Row],
+) -> rusqlite::Result<HashMap<usize, Binding>> {
+    let mut adjacency: HashMap<Identifier, Vec<usize>> = HashMap::new();
+    let mut keys = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        if let Some(e) = &row.evidence
+            && row.problem.is_none()
+        {
+            let ids = e.with_publication(|r| r.identifiers());
+            for id in &ids {
+                adjacency.entry(id.clone()).or_default().push(i);
+            }
+            keys.insert(i, ids);
+        }
+    }
+    let mut candidates = db.prepare(
+        "SELECT current_id FROM candidate_identities JOIN candidates USING(candidate_id,session_id)
+        WHERE session_id=?1 AND identity=?2",
+    )?;
+    let mut bindings = HashMap::new();
+    for i in 0..rows.len() {
+        if !keys.contains_key(&i) {
+            continue;
+        }
+        let mut pending = vec![i];
+        let mut members = vec![];
+        let mut ids = vec![];
+        while let Some(j) = pending.pop() {
+            let Some(neighbors) = keys.remove(&j) else {
+                continue;
+            };
+            members.push(j);
+            for key in neighbors {
+                if let Some(adjacent) = adjacency.remove(&key) {
+                    pending.extend(adjacent);
+                    ids.push(key);
+                }
+            }
+        }
+        let conflict = if super::super::inconsistent(&ids) {
+            Some(IdentityConflict {
+                reason: super::super::ConflictReason::IncompatibleIdentifier,
+                owners: ids
+                    .iter()
+                    .map(|key| Ok((key.clone(), super::super::owner(db, key)?)))
+                    .collect::<rusqlite::Result<_>>()?,
+            })
+        } else {
+            let mut existing = HashSet::new();
+            for key in &ids {
+                if let Some(candidate) = candidates
+                    .query_row(params![session, key], |r| r.get::<_, Uuid>(0))
+                    .optional()?
+                {
+                    existing.insert(candidate);
+                }
+            }
+            let mut observations = members
+                .iter()
+                .map(|&j| rows[j].evidence.clone().unwrap())
+                .collect::<Vec<_>>();
+            for candidate in existing {
+                observations.extend(screening::evidence(db, candidate)?);
+            }
+            match screening::resolve_set(db, &observations)? {
+                RecordMatch::Conflict(c) => Some(c),
+                _ => None,
+            }
+        };
+        let binding = match conflict {
+            Some(c) => Err(c),
+            None => Ok(ids),
+        };
+        for j in members {
+            bindings.insert(j, binding.clone());
+        }
+    }
+    Ok(bindings)
+}
