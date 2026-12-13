@@ -815,13 +815,20 @@ fn classify(
             }
         }
     }
-    revisions::index(
-        db,
-        summary.session_id,
-        candidate,
-        evidence,
-        result.conflict.is_some(),
-    )?;
+    let withdrawn = evidence.source.provider == "crossref"
+        && matches!(
+            result.conflict.as_ref().map(|c| &c.reason),
+            Some(super::ConflictReason::TargetMismatch)
+        );
+    if !withdrawn {
+        revisions::index(
+            db,
+            summary.session_id,
+            candidate,
+            evidence,
+            result.conflict.is_some(),
+        )?;
+    }
     result.candidate_id = Some(candidate);
     result.first = first;
     summary.new_candidates += u64::from(first);
@@ -1134,7 +1141,13 @@ fn unresolved_doi(evidence: &Evidence, problem: Option<pages::Problem>) -> bool 
 fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
     let evidence: Evidence = decode(row, 4)?;
     let records = screening::evidence(db, row.get(1)?)?;
-    let resolved = match revisions::conflict(db, row.get(0)?, &records, None)? {
+    let result: SearchResult = decode(row, 5)?;
+    let conflict = if records.is_empty() {
+        result.conflict
+    } else {
+        revisions::conflict(db, row.get(0)?, &records, None)?
+    };
+    let resolved = match conflict {
         Some(c) => RecordMatch::Conflict(c),
         None => screening::resolve_set(db, &records)?,
     };
@@ -1144,7 +1157,6 @@ fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
         RecordMatch::Matched(p) => (MatchStatus::Matched, Some(p.paper_id), None),
         RecordMatch::Conflict(c) => (MatchStatus::Conflict, None, Some(c)),
     };
-    let result: SearchResult = decode(row, 5)?;
     let problems = match result.problem {
         Some(problem)
             if let Some(position) = &result.relation

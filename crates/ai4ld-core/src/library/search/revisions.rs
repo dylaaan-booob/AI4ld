@@ -10,13 +10,13 @@ use std::collections::HashSet;
 // keys for running searches instead of snapshotting every Paper on each request.
 pub(in crate::library) fn withdraw(db: &Connection, id: Uuid) -> rusqlite::Result<()> {
     let mut stmt = db.prepare("SELECT identity FROM identities WHERE paper_id=?1")?;
-    for key in stmt.query_map([id], |r| r.get::<_, Identifier>(0))? {
-        if let Identifier::Doi(doi) = key? {
-            db.execute("INSERT OR IGNORE INTO withdrawn_revisions
-                SELECT search_id,?1 FROM searches
-                WHERE json_extract(summary,'$.state')='running' AND json_extract(summary,'$.provider')='crossref'",
-                [Sha256::digest(doi).as_slice()])?;
-        }
+    // Hash the canonical, namespaced identity. For example, a has-preprint
+    // DOI can resolve to an arXiv ID with no DOI stored on the Paper.
+    for key in stmt.query_map([id], |r| r.get::<_, String>(0))? {
+        db.execute("INSERT OR IGNORE INTO withdrawn_revisions
+            SELECT search_id,?1 FROM searches
+            WHERE json_extract(summary,'$.state')='running' AND json_extract(summary,'$.provider')='crossref'",
+            [Sha256::digest(key?).as_slice()])?;
     }
     Ok(())
 }
@@ -167,6 +167,13 @@ pub(super) fn conflict(
     response: Option<(Uuid, &[pages::Row])>,
 ) -> rusqlite::Result<Option<IdentityConflict>> {
     let page = response.map_or(&[][..], |(_, page)| page);
+    let withdrawn = match response {
+        Some((search, _)) => db
+            .prepare("SELECT doi_hash FROM withdrawn_revisions WHERE search_id=?1")?
+            .query_map([search], |r| r.get::<_, Vec<u8>>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?,
+        None => HashSet::new(),
+    };
     let mut checked = HashSet::new();
     let mut related = records.to_vec();
     let mut offset = 0;
@@ -174,25 +181,30 @@ pub(super) fn conflict(
     while offset < related.len() {
         let e = &related[offset];
         offset += 1;
-        if e.publication_type.is_none() {
-            continue;
-        }
-        if let Some((search, _)) = response {
-            for key in endpoints(e) {
-                if let Identifier::Doi(doi) = &key
-                    && db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM withdrawn_revisions
-                         WHERE search_id=?1 AND doi_hash=?2)",
-                        params![search, Sha256::digest(doi).as_slice()],
-                        |r| r.get::<_, bool>(0),
-                    )?
-                {
+        if !withdrawn.is_empty() {
+            let mut keys = e.with_publication(|r| {
+                let mut keys = r.identifiers();
+                keys.extend(r.published_targets(&keys));
+                keys.extend(r.preprint_targets());
+                keys.extend(r.revision_targets());
+                keys
+            });
+            // The owner may be reachable only through its own declaration,
+            // even one first observed on the replacement while we waited.
+            if let RecordMatch::Matched(paper) = resolve(db, e)? {
+                keys.extend(paper.direct_identifiers);
+            }
+            for key in keys {
+                if withdrawn.contains(Sha256::digest(encode(&key)?).as_slice()) {
                     return Ok(Some(IdentityConflict {
                         reason: library::ConflictReason::TargetMismatch,
                         owners: vec![(key.clone(), library::owner(db, &key)?)],
                     }));
                 }
             }
+        }
+        if e.publication_type.is_none() {
+            continue;
         }
         let mut candidates = peers(db, session, e)?;
         // A declaration reserves no identity, but an unobserved DOI cannot
