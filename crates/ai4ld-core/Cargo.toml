@@ -13,6 +13,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 libc = "0.2"
+fastrand = "2"
 rusqlite = { version = "0.44", default-features = false, features = ["uuid"] }
 uuid = { version = "1", features = ["v4","serde"] }
 tokio = { version = "1", features = ["io-util", "net", "process", "rt", "macros", "time", "sync", "signal"] }
@@ -22,6 +23,8 @@ caseless = "0.2"
 unicode-normalization = "0.1"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 form_urlencoded = "1"
+percent-encoding = "2"
+base64 = "0.23"
 httpdate = "1"
 bytes = "1"
 tokio-util = "0.7"

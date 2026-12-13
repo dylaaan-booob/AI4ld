@@ -1,9 +1,12 @@
+mod access;
 mod browser;
+mod credentials;
 #[cfg(feature = "desktop-test")]
 mod fixture;
 mod host;
 
-use browser::BrowserSession;
+use browser::{BrowserSession, session::End};
+use std::{cell::Cell, fs, io, os::unix::fs::MetadataExt, path::Path, rc::Rc};
 use tauri::{Manager, WebviewWindow};
 use tauri_runtime_cef::{Cef, SandboxPolicy};
 
@@ -17,18 +20,29 @@ async fn page(window: WebviewWindow, action: browser::PageAction) -> Result<(), 
 #[tauri_runtime_cef::cef_entry_point]
 fn main() {
     if let Err(error) = start() {
-        eprintln!("无法启动桌面宿主：{error}");
+        eprintln!("桌面宿主错误：{error}");
         std::process::exit(1);
     }
 }
 
 fn start() -> std::io::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(ai4ld_core::run::SERVICE_MODE.as_ref()) {
+        #[cfg(feature = "desktop-test")]
+        return ai4ld_core::provider::serve_gokb_sample();
+        #[cfg(not(feature = "desktop-test"))]
+        return ai4ld_core::run::serve();
+    }
     let background = std::env::args_os().any(|arg| arg == "--background");
     let Some(owner) = host::claim(background)? else {
         return Ok(());
     };
     let root = owner.root().to_owned();
+    let profile = root.join("Literature");
+    fs::create_dir_all(&profile)?;
+    let opened = fs::File::open(&profile)?;
     let service = owner.service()?;
+    let reset = Rc::new(Cell::new(false));
+    let on_exit = reset.clone();
     let runtime = Cef::default()
         .root_cache_path(&root)
         .sandbox(SandboxPolicy::Required)
@@ -44,7 +58,11 @@ fn start() -> std::io::Result<()> {
     tauri::Builder::default()
         .runtime(runtime)
         .setup(move |app| {
-            BrowserSession::initialize(app.handle(), &root.join("Literature"))?;
+            let handle = app.handle().clone();
+            app.manage(ai4ld_core::access::prepare::Session::with_authenticator(
+                move |action| credentials::dispatch(&handle, action),
+            ));
+            BrowserSession::initialize(app.handle(), &profile)?;
             let builder =
                 tauri::WebviewWindowBuilder::new(app, "browser", tauri::WebviewUrl::default())
                     .title("AI4ld")
@@ -79,6 +97,15 @@ fn start() -> std::io::Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             page,
+            credentials::xmu_credentials,
+            access::access_catalog,
+            access::access_settings,
+            access::access_service,
+            access::access_batches,
+            access::access_batch,
+            access::access_resolve,
+            access::access_discover,
+            access::cancel_discovery,
             browser::sync_pages,
             browser::resize_page,
             browser::session::end_session,
@@ -87,14 +114,16 @@ fn start() -> std::io::Result<()> {
         ])
         .build(tauri::generate_context!())
         .unwrap()
-        .run(|app, event| match event {
+        .run(move |app, event| match event {
             tauri::RunEvent::Reopen { .. } => {
                 if let Err(error) = host::reopen(app) {
                     eprintln!("无法显示窗口：{error}");
                 }
             }
             tauri::RunEvent::ExitRequested { api, .. } => {
-                if !BrowserSession::can_exit(app) {
+                if let Some(action) = BrowserSession::exit_action(app) {
+                    on_exit.set(action == End::Reset);
+                } else {
                     api.prevent_exit();
                     if let Err(error) = BrowserSession::request_quit(app) {
                         eprintln!("无法退出浏览器：{error}");
@@ -113,5 +142,31 @@ fn start() -> std::io::Result<()> {
             }
             _ => {}
         });
+    // The CEF runtime returns from run() only after cef::shutdown(). Keep
+    // DesktopHost's endpoint and root cache locks through profile removal.
+    if reset.get()
+        && let Err(error) = remove_profile(&owner.root().join("Literature"), opened)
+    {
+        #[cfg(not(feature = "desktop-test"))]
+        {
+            use objc2_foundation::ns_string;
+            let alert = objc2_app_kit::NSAlert::new(objc2::MainThreadMarker::new().unwrap());
+            alert.setMessageText(ns_string!("文献浏览数据未能完整重置"));
+            alert.setInformativeText(ns_string!("浏览器已经退出，网站数据可能仍然保留。"));
+            alert.runModal();
+        }
+        return Err(io::Error::other(format!(
+            "文献浏览数据未能完整重置：{error}"
+        )));
+    }
     Ok(())
+}
+
+fn remove_profile(path: &Path, opened: fs::File) -> io::Result<()> {
+    let original = opened.metadata()?;
+    let current = path.symlink_metadata()?;
+    if !current.is_dir() || (original.dev(), original.ino()) != (current.dev(), current.ino()) {
+        return Err(io::Error::other("文献浏览数据目录已更换"));
+    }
+    fs::remove_dir_all(path)
 }

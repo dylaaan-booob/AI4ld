@@ -14,6 +14,7 @@ pub fn cool_except(s: &RunSandbox, duration: Duration, allowed: &[&str]) {
         "arxiv-service",
         "crossref-service",
         "europe-pmc-service",
+        "gokb-service",
         "lcsh-service",
         "mesh-service",
         "ncbi-service",

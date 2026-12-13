@@ -1,0 +1,297 @@
+use super::carsi::{PortalReason, Route, VisitError};
+use super::{AccessService, Action, Request, authentication_page, error, http_error, service};
+use crate::{
+    ErrorKind,
+    browser::{BrowserClient, task::*},
+};
+use reqwest::Url;
+use serde::Serialize;
+use std::time::Duration;
+use uuid::Uuid;
+
+#[derive(Serialize)]
+pub struct Receipt {
+    service_id: Uuid,
+    request_id: InterventionId,
+    action: InterventionAction,
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn respond(
+    id: Uuid,
+    request: InterventionId,
+    revision: InterventionRevision,
+    action: InterventionAction,
+) -> crate::Result<Receipt> {
+    let status = Request::new(id, Action::Status)?;
+    let client = BrowserClient::existing()
+        .await
+        .map_err(|_| error(ErrorKind::Runtime, "无法连接原桌面宿主"))?;
+    let latest = status.send(&client).await?.latest;
+    if !latest.is_some_and(|attempt| {
+        attempt
+            .interventions
+            .iter()
+            .any(|p| p.id == request && p.revision == revision)
+    }) {
+        return Err(error(
+            ErrorKind::AccessConflict,
+            "介入请求已更新或结束，请重新查看",
+        ));
+    }
+    client
+        .respond_at(request, revision, action)
+        .await
+        .map_err(|_| error(ErrorKind::Runtime, "无法确认介入操作，请查看当前请求和反馈"))?;
+    Ok(Receipt {
+        service_id: id,
+        request_id: request,
+        action,
+    })
+}
+
+async fn observe(
+    client: &BrowserClient,
+    page: TaskPage,
+    document: &str,
+) -> std::io::Result<PageResult> {
+    let op = client
+        .start_page_action(
+            page,
+            TaskAction::Evaluate {
+                document: document.into(),
+                expression: include_str!("../landing.js").into(),
+            },
+        )
+        .await?;
+    client.wait_managed_page_action(op).await
+}
+
+fn blocked(
+    observed: &PageResult,
+    route: Option<&Route>,
+    initial: bool,
+) -> Result<bool, VisitError> {
+    let main = &observed.main_document;
+    if !main.committed || !main.loaded || main.error.is_some() || main.status.is_none() {
+        return Err("未确认目标主文档".into());
+    }
+    if observed.value == "authentication" {
+        return Ok(true);
+    }
+    if let Some(reason) = http_error(main) {
+        if initial
+            && let Some(route) = route
+            && route.portal.is_none()
+            && let Some(status @ (404 | 410)) = main.status
+            && Url::parse(&observed.address).is_ok_and(|u| u.origin() == route.address.origin())
+        {
+            return Err(VisitError::Portal(PortalReason::Refused(status)));
+        }
+        return Err(reason.into());
+    }
+    if let Some(route) = route
+        && route.portal.is_some()
+    {
+        return Ok(!["/resource/resource.php", "/wxds"]
+            .iter()
+            .any(|path| super::portal::official(route, &observed.address, path)));
+    }
+    if observed.value != "target" {
+        return Err("无法确认目标页面内容".into());
+    }
+    let authentication = authentication_page(&observed.address);
+    if let Some(route) = route {
+        let url = Url::parse(&observed.address).map_err(|_| "未确认目标地址")?;
+        if route.initiator(&url) {
+            return Err(if initial {
+                VisitError::Portal(PortalReason::Initiator)
+            } else {
+                "认证后仍停留在发起页".into()
+            });
+        }
+        let path = url.path().to_ascii_lowercase();
+        if authentication
+            || Url::parse(&route.idp).is_ok_and(|idp| idp.host() == url.host())
+            || path.starts_with("/idp/profile/")
+            || path.split('/').any(|part| part == "shibagent.aspx")
+            || url.host_str() == Some("wayf.springernature.com")
+        {
+            return Ok(true);
+        }
+        if let Err(reason) = route.landing(&url) {
+            return Err(if initial {
+                reason
+            } else {
+                "认证后目标主机与服务不符".into()
+            });
+        }
+    }
+    Ok(authentication)
+}
+
+fn applicable(expected: &AccessService) -> Result<(), String> {
+    if matches!(service(expected.id), Ok(s) if &s == expected) {
+        Ok(())
+    } else {
+        Err("服务配置已变更".into())
+    }
+}
+
+pub(super) async fn verify(
+    client: &BrowserClient,
+    page: TaskPage,
+    result: PageResult,
+    service: &AccessService,
+    route: Option<&Route>,
+    flow: &mut super::auth::Flow<'_>,
+) -> Result<(TaskPage, String), VisitError> {
+    let result = match route {
+        Some(route) => {
+            flow.advance(client, page, result, service, &route.idp)
+                .await?
+        }
+        None => result,
+    };
+    let mut observed = observe(client, page, &result.document)
+        .await
+        .map_err(|_| "无法核实当前文档")?;
+    if !blocked(&observed, route, !flow.dispatched)? {
+        return Ok((page, observed.document));
+    }
+    let step = format!("准备服务 · {}", &service.id.to_string()[..8]);
+    let reason = "请研究者在原页完成登录或验证";
+    loop {
+        applicable(service)?;
+        let request = client
+            .request_intervention(page, &observed.document, &step, reason)
+            .await
+            .map_err(|_| "无法在当前页面请求介入")?;
+        loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let snapshot = client
+                .interventions(page.task)
+                .await
+                .map_err(|_| "介入任务已取消或结束")?
+                .into_iter()
+                .find(|r| r.id == request.id && r.page == page)
+                .ok_or("介入请求已撤回")?;
+            let pages = client
+                .task_pages(page.task)
+                .await
+                .map_err(|_| "无法确认介入页面")?;
+            let current = pages
+                .iter()
+                .find(|p| p.page == page && !p.closing)
+                .ok_or("介入页面已关闭")?;
+            if current.main_document.error.is_some() {
+                return Err("介入页面加载失败".into());
+            }
+            let Some(document) = current
+                .document
+                .clone()
+                .filter(|_| current.main_document.loaded)
+            else {
+                continue;
+            };
+            // A navigation can invalidate the observation while it is in flight.
+            let Ok(latest) = observe(client, page, &document).await else {
+                continue;
+            };
+            // The page may have begun loading a new main frame between the
+            // snapshot and Evaluate. Only re-observe, never repeat the action.
+            if !latest.main_document.committed || !latest.main_document.loaded {
+                continue;
+            }
+            applicable(service)?;
+            if let Some(route) = route {
+                let step = super::auth::inspect(client, page, &latest, &route.idp).await?;
+                if matches!(step.as_str(), "terms" | "release") && observed.document != document {
+                    // A manual login reached consent. End input on this exact
+                    // request before automating the newly committed page.
+                    if snapshot.presented {
+                        if client.resolve_intervention(&snapshot, true).await.is_err() {
+                            continue;
+                        }
+                    } else {
+                        client
+                            .withdraw_intervention(snapshot.id)
+                            .await
+                            .map_err(|_| "介入请求已撤回")?;
+                    }
+                    let next = flow
+                        .advance(client, page, latest, service, &route.idp)
+                        .await?;
+                    observed = observe(client, page, &next.document)
+                        .await
+                        .map_err(|_| "无法核实当前文档")?;
+                    if !blocked(&observed, Some(route), false)? {
+                        return Ok((page, observed.document));
+                    }
+                    break;
+                }
+            }
+            if snapshot.document != document {
+                if snapshot.presented {
+                    continue;
+                }
+                // A hidden page navigated on its own. Its request still belongs to the old Document.
+                client
+                    .withdraw_intervention(snapshot.id)
+                    .await
+                    .map_err(|_| "介入请求已撤回")?;
+                if !blocked(&latest, route, false)? {
+                    return Ok((page, document));
+                }
+                observed = latest;
+                break;
+            }
+            let waiting = blocked(&latest, route, false)?;
+            // A manual authentication popup can itself become the resource.
+            // Only consider live children of this exact intervention, never a URL match alone.
+            if route.is_some() && snapshot.presented {
+                let mut target = (!waiting).then_some((page, document.clone()));
+                for child in pages.iter().filter(|p| {
+                    !p.closing
+                        && p.popup.as_ref().is_some_and(|origin| {
+                            origin.source == PopupSource::Intervention(snapshot.id)
+                        })
+                }) {
+                    let Some(doc) = child
+                        .document
+                        .as_deref()
+                        .filter(|_| child.main_document.loaded)
+                    else {
+                        continue;
+                    };
+                    let Ok(candidate) = observe(client, child.page, doc).await else {
+                        continue;
+                    };
+                    if matches!(blocked(&candidate, route, false), Ok(false))
+                        && target.replace((child.page, candidate.document)).is_some()
+                    {
+                        return Err("多个页面到达目标，无法确认服务页".into());
+                    }
+                }
+                if let Some(target) = target {
+                    applicable(service)?;
+                    if client.resolve_intervention(&snapshot, true).await.is_ok() {
+                        return Ok(target);
+                    }
+                    continue;
+                }
+            }
+            if waiting && !snapshot.review_requested {
+                continue;
+            }
+            if client
+                .resolve_intervention(&snapshot, !waiting)
+                .await
+                .is_ok()
+                && !waiting
+            {
+                return Ok((page, document));
+            }
+        }
+    }
+}

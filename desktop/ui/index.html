@@ -17,7 +17,9 @@
   </section>
   <header>
     <nav><div id="tabs"></div><button id="new" title="新建页面">+</button>
+      <button id="access" aria-controls="access-panel" aria-expanded="false">机构访问</button>
       <button id="clear">清理会话</button><button id="exit">退出浏览器</button>
+      <button id="reset">完整重置</button>
     </nav>
     <form>
       <button type="button" id="back" title="后退" disabled>
@@ -35,5 +37,107 @@
     </form>
   </header>
   <section id="requests" aria-label="待处理"></section>
+  <section id="access-panel" aria-label="机构访问" hidden>
+    <div class="settings">
+      <div class="row">
+        <h2>机构访问</h2>
+        <button id="refresh-access">重新读取</button>
+        <button id="close-access">完成</button>
+      </div>
+      <p id="access-error" role="alert"></p>
+      <div id="access-overview">
+        <div class="row">
+          <div class="summary"><strong id="school-name"></strong><div id="school-id"></div></div>
+          <button id="edit-credentials">厦门大学凭据</button>
+          <button id="choose-school">选择机构</button>
+        </div>
+        <div class="row">
+          <h3>访问服务</h3>
+          <button id="prepare-batch" class="primary" disabled>准备所选服务</button>
+          <button id="new-service">添加服务</button>
+        </div>
+        <section id="batch" hidden>
+          <div class="row">
+            <select id="batch-choice" aria-label="准备批次"></select>
+            <span id="batch-progress" role="status"></span>
+            <button id="cancel-batch" class="danger" hidden>取消批次</button>
+            <button id="retry-batch" hidden>重试未完成项</button>
+          </div>
+          <ol id="batch-items"></ol>
+        </section>
+        <div id="service-list"></div>
+        <div class="row">
+          <h3>来源默认服务</h3><button id="new-mapping">指定服务</button>
+        </div>
+        <div id="mapping-list"></div>
+        <div class="row">
+          <input id="lookup-paper" type="search" placeholder="文献 UUID、DOI 或其他直接标识" aria-label="文献标识">
+          <button id="resolve-paper">查适用服务</button>
+        </div>
+        <div id="paper-services" aria-live="polite"></div>
+      </div>
+      <div id="mapping-editor" hidden>
+        <div class="row">
+          <h3>指定默认服务</h3>
+          <select id="mapping-kind" aria-label="来源类型">
+            <option value="journal">期刊</option><option value="conference">会议</option>
+          </select>
+        </div>
+        <label id="mapping-number">ISSN 或 eISSN<input id="mapping-issn" placeholder="0028-0836"></label>
+        <label><span id="mapping-id-label"></span><input id="mapping-id" placeholder="S137773608"></label>
+        <div id="discovery">
+          <div class="row"><button id="discover">查询 GOKB</button></div>
+          <div id="discovery-result" aria-live="polite"></div>
+        </div>
+        <label>访问服务<select id="mapping-service"></select></label>
+        <div class="row">
+          <button class="cancel-access">取消</button>
+          <button id="save-mapping" class="primary">保存映射</button>
+        </div>
+      </div>
+      <div id="credential-editor" hidden>
+        <h3>厦门大学凭据</h3>
+        <p id="credential-status" role="status"></p>
+        <label>账号<input id="xmu-user" autocomplete="off" spellcheck="false"></label>
+        <label>密码<input id="xmu-password" type="password" autocomplete="off"></label>
+        <div class="row">
+          <button id="delete-credentials" class="danger" hidden>删除凭据</button>
+          <button class="cancel-access">返回</button>
+          <button id="save-credentials" class="primary">保存凭据</button>
+        </div>
+      </div>
+      <div id="school-editor" hidden>
+        <h3>选择机构</h3>
+        <input id="school-search" type="search" placeholder="中英文机构名或 IdP Entity ID" aria-label="查找机构">
+        <select id="schools" size="5" aria-label="机构"></select>
+        <p id="school-details"></p>
+        <p id="school-impact">更换或移除机构将清除原校专用参数，保留服务和文献浏览数据。</p>
+        <div class="row">
+          <button id="clear-school" class="danger">移除机构</button>
+          <button class="cancel-access">取消</button><button id="save-school" class="primary">保存机构</button>
+        </div>
+      </div>
+      <div id="service-editor" hidden>
+        <div class="row">
+          <h3 id="service-heading"></h3>
+          <select id="entry-kind" aria-label="访问方式"><option value="carsi">CARSI</option><option value="direct">Direct</option></select>
+        </div>
+        <div id="carsi-fields">
+          <input id="product-search" type="search" placeholder="中英文产品名" aria-label="查找产品">
+          <select id="products" size="5" aria-label="CARSI 产品"></select>
+          <p id="product-details"></p>
+          <label id="parameter-field" hidden><span></span><input id="parameter" autocomplete="off"></label>
+        </div>
+        <label id="direct-field" hidden>公开 HTTP(S) 入口
+          <input id="direct-url" type="url" autocomplete="off" placeholder="https://library.example/catalog">
+          请勿输入账号、密码或一次性链接。
+        </label>
+        <div class="row">
+          <button class="cancel-access">取消</button>
+          <button id="save-service" class="primary">保存服务</button>
+        </div>
+      </div>
+    </div>
+  </section>
 </body>
 </html>

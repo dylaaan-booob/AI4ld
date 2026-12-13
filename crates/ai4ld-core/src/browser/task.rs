@@ -37,6 +37,20 @@ identity!(InterventionId);
 identity!(InterventionRevision);
 identity!(ServiceGeneration);
 
+impl std::str::FromStr for InterventionId {
+    type Err = uuid::Error;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse().map(Self)
+    }
+}
+
+impl std::str::FromStr for InterventionRevision {
+    type Err = uuid::Error;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse().map(Self)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskPage {
     pub task: TaskId,
@@ -52,8 +66,17 @@ pub enum TaskStatus {
     Cancelled,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum TaskAction {
+    /// In-process only. Never accepted from a BrowserClient.
+    #[serde(skip)]
+    Institution {
+        document: String,
+        address: String,
+        function: String,
+        step: String,
+        credentials: Option<(String, String)>,
+    },
     Navigate(String),
     /// Trigger one native popup with a transient user gesture. The script
     /// runs as an async function body. Await any work before opening.
@@ -82,8 +105,19 @@ pub struct PageOperation {
     pub sequence: i32,
 }
 
+/// Main-frame evidence from this page only. A missing status means the
+/// original response could not be verified, even after a successful load.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MainDocument {
+    pub committed: bool,
+    pub status: Option<u16>,
+    pub loaded: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageResult {
+    pub main_document: MainDocument,
     /// Creation does not guarantee the page still exists. Query task_pages
     /// for its live document before acting on it.
     pub popup: Option<TaskPage>,
@@ -113,6 +147,7 @@ pub struct PopupOrigin {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskPageState {
+    pub main_document: MainDocument,
     pub popup: Option<PopupOrigin>,
     pub page: TaskPage,
     pub address: String,
@@ -133,18 +168,23 @@ pub enum TaskCommand {
     Acquire(TaskId, ServicePage),
     Service(Uuid),
     Release(ServicePage),
+    Present(ServicePage),
     RequestIntervention(TaskPage, String, String, String),
     Interventions(TaskId),
     Respond(InterventionId, InterventionAction),
+    RespondAt(InterventionId, InterventionRevision, InterventionAction),
     ResolveIntervention(InterventionId, InterventionRevision, bool),
     WithdrawIntervention(InterventionId),
     Ready(TaskPage),
     Pages(TaskId),
     Close(TaskPage),
     Start(TaskPage, TaskAction),
+    StartCarsi(TaskPage, TaskAction, std::time::SystemTime),
     Poll(PageOperation),
     Begin,
     NewPage(TaskId),
+    ReserveService(TaskId),
+    NewServicePage(TaskId, Option<ServicePage>),
     PageCapacity(TaskId),
     Finish(TaskId),
     Cancel(TaskId),
@@ -164,6 +204,7 @@ pub enum TaskReply {
     Pages(Vec<TaskPageState>),
     Closing,
     Accepted(PageOperation),
+    CoolingUntil(std::time::SystemTime),
     Result(Option<PageResult>),
     Started(TaskId),
     Created(TaskPage),
@@ -210,7 +251,64 @@ impl BrowserClient {
     /// WouldBlock means the caller can wait_for_page_capacity. Task status
     /// and capacity are checked together again when actually creating.
     pub async fn new_task_page(&self, task: TaskId) -> io::Result<TaskPage> {
-        let page = match self.task(TaskCommand::NewPage(task)).await? {
+        self.create_page(TaskCommand::NewPage(task)).await
+    }
+
+    /// Queue for a retained slot without consuming a temporary browser
+    /// while an earlier service establishes the institution's login.
+    pub(crate) async fn reserve_service(&self, task: TaskId) -> io::Result<()> {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match self.task(TaskCommand::ReserveService(task)).await? {
+                    TaskReply::Capacity(true) => return Ok(()),
+                    TaskReply::Capacity(false) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await
+                    }
+                    _ => return Err(unexpected()),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "等待页面容量超时，请释放页面后重试",
+            ))
+        })
+    }
+
+    /// Service admission reserves the eventual retained slot and creates
+    /// a task page under the same host decision. Only retry a refusal that
+    /// definitely did not create a page.
+    pub(crate) async fn prepare_page(
+        &self,
+        task: TaskId,
+        previous: Option<ServicePage>,
+    ) -> io::Result<TaskPage> {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match self
+                    .create_page(TaskCommand::NewServicePage(task, previous))
+                    .await
+                {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        tokio::time::sleep(Duration::from_millis(50)).await
+                    }
+                    result => return result,
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "等待页面容量超时，请释放页面后重试",
+            ))
+        })
+    }
+
+    async fn create_page(&self, command: TaskCommand) -> io::Result<TaskPage> {
+        let page = match self.task(command).await? {
             TaskReply::Created(page) => page,
             TaskReply::Capacity(false) => {
                 return Err(io::Error::new(
@@ -251,6 +349,40 @@ impl BrowserClient {
         match self.task(TaskCommand::Close(page)).await? {
             TaskReply::Closing => Ok(()),
             _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn start_carsi_entry(
+        &self,
+        page: TaskPage,
+        mut action: TaskAction,
+        limit: Duration,
+    ) -> io::Result<(PageOperation, std::time::SystemTime)> {
+        loop {
+            let deadline = std::time::SystemTime::now() + limit;
+            if let TaskAction::RepeatableNavigation {
+                deadline: until, ..
+            } = &mut action
+            {
+                *until = deadline;
+            }
+            match self
+                .task(TaskCommand::StartCarsi(page, action.clone(), deadline))
+                .await?
+            {
+                TaskReply::Accepted(operation) => return Ok((operation, deadline)),
+                // The host has not started a navigation. Keep the same turn
+                // until dispatch, even when a later response extends cooldown.
+                TaskReply::CoolingUntil(until) => {
+                    tokio::time::sleep(
+                        until
+                            .duration_since(std::time::SystemTime::now())
+                            .unwrap_or_default(),
+                    )
+                    .await;
+                }
+                _ => return Err(unexpected()),
+            }
         }
     }
 
@@ -406,6 +538,21 @@ impl BrowserClient {
         }
     }
 
+    pub(crate) async fn respond_at(
+        &self,
+        id: InterventionId,
+        revision: InterventionRevision,
+        action: InterventionAction,
+    ) -> io::Result<()> {
+        match self
+            .task(TaskCommand::RespondAt(id, revision, action))
+            .await?
+        {
+            TaskReply::Responded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
     pub async fn present_intervention(&self, id: InterventionId) -> io::Result<()> {
         self.respond(id, InterventionAction::Present).await
     }
@@ -457,6 +604,7 @@ pub struct ServicePage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServicePageState {
+    pub main_document: MainDocument,
     pub page: ServicePage,
     pub address: String,
     pub document: Option<String>,
@@ -508,6 +656,13 @@ impl BrowserClient {
     ) -> io::Result<TaskPage> {
         match self.task(TaskCommand::Acquire(task, target)).await? {
             TaskReply::Created(page) => Ok(page),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn present_service_page(&self, target: ServicePage) -> io::Result<()> {
+        match self.task(TaskCommand::Present(target)).await? {
+            TaskReply::Responded => Ok(()),
             _ => Err(unexpected()),
         }
     }

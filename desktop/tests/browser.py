@@ -28,6 +28,44 @@ LAUNCH = [EXE, "--background"] if BACKGROUND else [EXE]
 SANDBOX = ctypes.CDLL("/usr/lib/libsandbox.dylib").sandbox_check
 
 
+def access_cli(home, env, *, trace=False):
+    command = [DESKTOP.parent / "target/debug/ai4ld", "access"]
+
+    def access(*args, failure=None):
+        result = subprocess.run([*command, *args], cwd=home, env=env,
+                                text=True, capture_output=True, timeout=15)
+        diagnostics = [json.loads(line) for line in result.stderr.splitlines()]
+        if trace:
+            print(args[0], result.stdout.strip(), diagnostics)
+        if failure is not None:
+            assert result.returncode == 1 and not result.stdout, result.stderr
+            if not trace:
+                assert len(diagnostics) == 1, diagnostics
+            assert diagnostics[-1]["code"] == failure, diagnostics
+            return diagnostics[-1]
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    return command, access
+
+
+def check_native_headers(kind, headers):
+    # Only the browser identification fields on synthetic loopback requests.
+    import re
+    agent = headers.get("User-Agent", "")
+    brands = headers.get("Sec-CH-UA")
+    platform = headers.get("Sec-CH-UA-Platform")
+    print("native", kind, agent, brands, platform)
+    version = re.search(r"Chrome/(\d+)\.", agent)
+    assert version and "Macintosh" in agent and "Electron" not in agent
+    if kind != "GET":
+        assert brands and platform
+    if brands is not None:
+        assert f'"Chromium";v="{version.group(1)}"' in brands
+    if platform is not None:
+        assert platform == '"macOS"'
+
+
 def wait_for(condition):
     for _ in range(150):
         if condition():
@@ -36,14 +74,42 @@ def wait_for(condition):
     raise AssertionError(condition)
 
 
-# Report after two rendering opportunities. Buttons must be under the CEF
-# mouse coordinates before a test sends input.
+# A task page can finish loading behind the settings panel while its
+# native view is only one pixel high. Wait for the real CEF click point.
 def paint_signal(button=False):
-    ready = "document.elementFromPoint(60,50)?.tagName === 'BUTTON'" if button else "document.body"
-    return f"""<script>addEventListener('pageshow', () =>
-      requestAnimationFrame(() => requestAnimationFrame(() => {{
-        if ({ready}) fetch('/painted'+location.pathname)
-      }})))</script>""".encode()
+    if not button:
+        return b"""<script>addEventListener('pageshow', () =>
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (document.body) fetch('/painted'+location.pathname)
+          })))</script>"""
+    return b"""<script>addEventListener('pageshow', () => {
+      let ready = false;
+      function check() {
+        const hit = document.elementFromPoint(60,50);
+        const clickable = document.visibilityState === 'visible' &&
+          hit?.matches('button:enabled') &&
+          hit.checkVisibility({opacityProperty:true,visibilityProperty:true});
+        if (clickable && ready) {
+          fetch('/painted'+location.pathname);
+          return;
+        }
+        ready = clickable;
+        requestAnimationFrame(check);
+      }
+      requestAnimationFrame(check);
+    })</script>"""
+
+
+def wait_for_button(ui, server, page, path):
+    try:
+        wait_for(lambda: "/painted" + path in server.paths)
+    except AssertionError:
+        state = ui.view()
+        ui.step(f"height {page}")
+        print("button not ready", path, "selected", state.get("selected"),
+              "available", state["available"], "settings open", bool(state["access"]),
+              "document requests", server.paths.count(path))
+        raise
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -232,6 +298,22 @@ class Desktop:
     def view(self):
         self.step("view")
         return self.views.get(timeout=5)
+
+    def confirm_preparations(self, items):
+        # A queued entry can acquire a task or reach the capacity limit
+        # between preview and confirmation. Recheck each changed preview.
+        summary = f"{len(items)} 项服务准备"
+        wait_for(lambda: summary in self.view()["prompt"])
+        preview = self.view()["prompt"]
+        while True:
+            assert summary in preview and all(item["latest"]["id"][:8] in preview for item in items), preview
+            self.step("confirm")
+            wait_for(lambda: self.view()["prompt"] != preview)
+            preview = self.view()["prompt"]
+            if "等待浏览器" in preview:
+                return
+            assert "占用已变化" in preview, preview
+            print("updated preview", preview)
 
     def screenshot(self, name):
         print("view", name, json.dumps(self.view(), ensure_ascii=False))

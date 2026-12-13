@@ -45,6 +45,7 @@ pub fn reopen(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn serve(app: &AppHandle, service: DesktopService) {
+    let client = service.client();
     let check = app.clone();
     let handler = app.clone();
     async_runtime::spawn(service.run(
@@ -71,8 +72,50 @@ pub fn serve(app: &AppHandle, service: DesktopService) {
         },
         move |command| {
             let app = handler.clone();
+            let client = client.clone();
             async move {
                 match command {
+                    BrowserCommand::CredentialStatus => {
+                        Ok(BrowserReply::CredentialStatus(crate::credentials::status()))
+                    }
+                    BrowserCommand::Batch(command) => {
+                        let session = app.state::<ai4ld_core::access::prepare::Session>();
+                        let submit = matches!(
+                            command,
+                            ai4ld_core::access::prepare::batch::Command::Submit { .. }
+                                | ai4ld_core::access::prepare::batch::Command::Retry { .. }
+                        );
+                        let result = session.batch(client, command).await;
+                        if submit
+                            && result.is_ok()
+                            && let Some(window) = app.get_webview_window("browser")
+                        {
+                            let _ = window.eval("window.dispatchEvent(new Event('preparation'))");
+                        }
+                        Ok(BrowserReply::Batch(Box::new(result)))
+                    }
+                    BrowserCommand::Prepare(request) => {
+                        let session = app.state::<ai4ld_core::access::prepare::Session>();
+                        let result = session.handle(client, request).await;
+                        if result.is_ok()
+                            && matches!(
+                                request.action,
+                                ai4ld_core::access::prepare::Action::Prepare
+                            )
+                            && let Some(window) = app.get_webview_window("browser")
+                        {
+                            let _ = window.eval("window.dispatchEvent(new Event('preparation'))");
+                        }
+                        Ok(BrowserReply::Prepared(Box::new(result)))
+                    }
+                    BrowserCommand::ChangeAccess(change) => {
+                        let handle = app.clone();
+                        app.run_on_main_thread_blocking(move || {
+                            BrowserSession::change_access(&handle, change)
+                        })
+                        .map_err(|e| e.to_string())
+                        .map(|result| BrowserReply::AccessChanged(Box::new(result)))
+                    }
                     BrowserCommand::Task(command) => {
                         let handle = app.clone();
                         app.run_on_main_thread_blocking(move || {

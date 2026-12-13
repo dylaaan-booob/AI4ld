@@ -11,11 +11,12 @@ struct Settings {
     research_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sources: Option<SourceSettings>,
+    access: Option<crate::access::AccessSettings>,
     #[serde(flatten)]
     other: toml::Table,
 }
 
-fn config_path() -> Result<PathBuf> {
+pub(crate) fn config_path() -> Result<PathBuf> {
     storage::app_dir()
         .map(|app| app.join("config.toml"))
         .map_err(|e| Error {
@@ -36,8 +37,21 @@ fn read(path: &Path) -> Result<Settings> {
         Err(e) => Err(e),
     }
     .map_err(|e| Error::new(ErrorKind::Config, "无法读取配置", path).because(e))?;
-    let settings: Settings = toml::from_str(&contents)
-        .map_err(|e| Error::new(ErrorKind::Config, "无法解析配置", path).because(e))?;
+    let settings: Settings = toml::from_str(&contents).map_err(|e| {
+        // TOML's diagnostic quotes input lines, including rejected URLs and form values.
+        let error = Error::new(ErrorKind::Config, "无法解析配置", path);
+        if let Some(span) = e.span() {
+            let line = contents
+                .bytes()
+                .take(span.start)
+                .filter(|b| *b == b'\n')
+                .count()
+                + 1;
+            error.because(format!("请检查第 {line} 行"))
+        } else {
+            error
+        }
+    })?;
     if settings
         .research_dir
         .as_ref()
@@ -432,4 +446,40 @@ pub(crate) fn change_sources<T>(
     let contents = toml::to_string(&settings).map_err(|e| error().because(e))?;
     storage::publish(path, contents.as_bytes()).map_err(|e| error().because(e))?;
     Ok(output)
+}
+
+pub(crate) fn access_settings(
+    change: Option<crate::access::Change>,
+    check: impl FnOnce(&[uuid::Uuid]) -> Result<()>,
+) -> Result<crate::access::AccessSettings> {
+    let path = config_path()?;
+    let _lock = if change.is_some() {
+        Some(
+            storage::write_lock(&path)
+                .map_err(|e| Error::new(ErrorKind::Config, "无法锁定配置", &path).because(e))?,
+        )
+    } else {
+        None
+    };
+    let mut config = read(&path)?;
+    let current = config.access.get_or_insert_default();
+    current.validate(&path)?;
+    if let Some(change) = change {
+        let old = current.clone();
+        current.apply(change, &path)?;
+        current.validate(&path)?;
+        if *current != old {
+            let affected = old
+                .services
+                .iter()
+                .filter(|s| !current.services.contains(s))
+                .map(|s| s.id)
+                .collect::<Vec<_>>();
+            check(&affected)?;
+            let error = || Error::new(ErrorKind::Config, "无法保存访问配置，原配置保持不变", &path);
+            let contents = toml::to_string(&config).map_err(|_| error())?;
+            storage::publish(&path, contents.as_bytes()).map_err(|e| error().because(e))?;
+        }
+    }
+    Ok(config.access.unwrap())
 }

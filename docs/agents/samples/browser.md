@@ -29,23 +29,91 @@ scripts/review-desktop HEAD --all
 
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
+| access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
+| prepare | Direct 跨站跳转、页面关联、等待介入、同址复核、取消和保留旧页 | 首次打开、回到原页、关闭再开、原页与弹窗介入 |
+| authentication | 合成厦大登录、拒绝、人工接手、Shibboleth、凭据变更和存储失败 | 仅截取未输入账号密码的桌面设置 |
+| portal | 首次选校、资源筛选与查询、精确会话失效、原页和弹窗访问 | 仅后台 |
+| wayfless | CARSI 模板编码、跨站跳转、错误落点、原页认证与换校保护 | 从机构页面打开弹窗，保留弹窗中的实际目标 |
+| mixed | 同机构混合批次、站点冷却、共享会话失效、取消与按需恢复 | 选择 CARSI 和 Direct，检查逐项进度和取消 |
+| batch | Direct 批次、失败补位、释放重试、占用、弹窗与取消 | 核对逐项结果、选择顺序和批次操作 |
+| managed | CLI 托管、共享、取消、超时、配置保护、会话清理与重置、宿主失联 | 准备进度与影响预览 |
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
 | task | 连续建页、等待中断和取消 | 用户页焦点、任务占用、隐藏后继续 |
 | popup | 取消后迟到创建和实际关闭 | opener、表单、子 Frame、原生中止、焦点 |
 | service | 保留、替换、取消、重启 | 用户操作和使用权切换 |
 | recovery | 导航恢复、退避、替换、请求次数 | 同一恢复用例在取图后隐藏窗口继续 |
+| reset | 清理、退出和完整重置后的网站数据与认证缓存，目录更换 | 预览、影响变更与确认界面 |
 | browser、intervention、capacity、session | 不自动切换至前台 | 多页浏览、人工接手、混合容量、会话清理与退出 |
+
+`access` 复用 `session_research` 的受控 Crossref 记录。通过 GUI 为印刷号指定默认服务，核对电子号、CLI 回读与文献适用服务，检查删除确认、解除映射以及调查和出版记录保持不变。前台对照 `access-product.png` 与 `access-settings.png`。
 
 实施者先在后台选测。由一名验收者合并需要前台的场景，一次传入多个 `--case`。仅在需要两类检查时用 `--all`，它先后台再前台。前台会显示并激活样本窗口，需允许按窗口截图。同一用户的多个工作树共用验收锁。不要逐票重复整套前台检查。
 
 ### 制品与记录
 
-- 构建使用隔离源码和临时 HOME。测试包显式开启 `desktop-test`，核对宿主、测试驱动和 CEF Framework。普通调试包不参与验收。样本在短临时目录使用独立 HOME、CFFIXED_USER_HOME、TMPDIR 和 Profile。采用 Mock 密钥存储、限制域名解析并关闭浏览器后台联网，不能据此宣称完全阻断外网。
+- 构建使用隔离源码和临时 HOME。测试包显式开启 `desktop-test`，核对宿主、测试驱动和 CEF Framework。普通调试包不参与验收。样本在短临时目录使用独立 HOME、CFFIXED_USER_HOME、TMPDIR 和 Profile。默认采用 Mock 密钥存储、限制域名解析并关闭浏览器后台联网，不能据此宣称完全阻断外网。
 - `~/Library/Caches/AI4ld-Review/` 只保留一套可复用制品与依赖缓存。核对构建输入、工具链、特性和制品摘要后复用。用 `--rebuild` 强制重建；在没有验收运行时可移除该目录。
 - 每次运行输出独立的 `Evidence` 目录，位于 `~/Library/Logs/AI4ld-Review/`。用 `run.json`、`build.json` 和 `results.json` 对照提交、制品来源与选测结果。在各模式和场景目录中核对 `run.log`、退出码、原生 libtest 记录和截图。Python 必须启用断言。Rust 用例按完整名称及实际执行次数逐项核对，沿用 CLI 探针的 `--logfile` 机制。
 - 若原记录与待验提交、工具、制品、运行条件和目的仍相符，传 `--reuse <原 Evidence 目录>` 引用完整的成功结果。复测只选受影响场景，保留首次失败和复测两份记录。不同提交间按[阶段规则](../cli-review.md#按阶段选测)判断原证据的适用范围。
 - 前台自动检查通过后仍需查看截图。对照对应的 PID、窗口、页面状态、地址、正文及实际交互结果。图像空白或缺失时仅重验受影响的场景。工具查询失败或证据不全不能证明窗口不可见。GET 取消后分别记录宿主存活、端点和窗口状态，并与主动呈现的样本对照。
+
+## 机构与访问服务配置
+
+用 `scripts/test-offline -p ai4ld-cli --test access` 核对本机目录、服务和配置。目录构建与可复查例外见[维护说明](../../../tools/carsi/README.md)。
+
+| 样本 | 判据 |
+| --- | --- |
+| institutions_are_searchable_offline_in_both_languages、fixed_products_keep_complete_names_and_only_runtime_evidence | 中英文、Entity ID、全量计数、五字段、完整产品名、无协议地址与停止服务原因 |
+| direct_service_edits_are_shared_across_worktrees_and_keep_identity、changing_institution_keeps_services_and_drops_only_school_parameters | 跨工作树重读、服务 UUID、过期写入、换校后专用参数和文献 Profile |
+| only_applicable_public_parameters_can_be_saved_for_a_catalog_product、direct_entries_reject_private_and_transient_addresses_without_echoing_secrets、public_search_terms_are_distinct_from_authorization_parameters、direct_and_carsi_inputs_cannot_be_mixed | 模板参数、合法公开查询、编码后的敏感参数、本地地址和诊断脱敏 |
+| concurrent_writers_merge_independent_changes_and_reject_stale_edits、failed_publication_preserves_the_original_configuration、malformed_access_settings_do_not_echo_form_values_or_get_overwritten | 两个 CLI 争改同一服务时只接受一个版本，保留并发新增服务和关注偏好。阻止建立临时文件后原配置仍可用 |
+
+`scripts/review-desktop HEAD --case access` 在隔离宿主中操作受信任设置，按英文选校后从 CLI 读取 IdP，搜索 VIP-CSTJ 并保存。CLI 更新服务后，旧编辑应收到冲突。刷新设置后核对 Direct 入口，移除并通过 CLI 复核。集中前台验收时加 `--foreground`，查看 `access-product.png` 和 `access-settings.png`。再为共用号码的两个来源分别配置环回服务，在文献查询结果中选择第二项并准备。核对实际到站请求，确认配置保持不变。
+
+`preparing_an_unknown_service_fails_before_starting_a_browser` 和 `prepare_checks_the_whole_selection_before_starting_the_desktop` 通过正式 CLI 核对未知服务在启动宿主前即被拒绝。
+
+`scripts/review-desktop HEAD --case prepare` 通过正式 CLI 和受信任设置操作同一 Direct 服务。仅在 `desktop-test` 包中，原生导航派发前将合成地址 `http://entry.test:端口` 的主机替换为 `127.0.0.1`。本机站点返回 302 跳转到 localhost，正式配置仍拒绝本地地址字面量。样本不验证公网 DNS、代理或机构登录。
+
+对照实际入口请求、跨站主文档、同步进度与页面编号。200 登录表单等待介入时取消和普通 403 失败都应保留旧页，原址刷新和关闭不改历史。再次从 GUI 准备后，用 `use_prepared_service` 独占已保留页，核对 CLI 报告占用、拒绝替换且没有再次请求入口。集中前台检查 `direct-opened.png`、`direct-status.png`、`direct-reopened.png` 和 `direct-occupied.png`。
+
+前台 `prepare` 和 `wayfless` 在介入页关闭设置面板、恢复页面高度后，等待连续两帧在实际 CEF 点击坐标命中可见按钮。等待超时时记录选页、可用高度和文档请求次数。
+
+同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。两个 CLI 调用共享一次介入时，第一次点击取消必须说明会影响所有等待方，确认后两次调用均应收到实际取消结果。前台对照 `prepare-cancel-all.png`。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
+
+`scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 Web of Science 跳转、GALE、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。检查错误主机、未跳离的发起页、入口 404、410 和 403，缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
+
+`scripts/review-desktop HEAD --case portal` 使用隐藏宿主、桌面设置和 CLI。合成门户通过原生 XHR 模拟页面自身的筛选和查询，检查延迟控件、遮罩、隐藏模板、误回 HTML 的脚本、无关请求、混合数组、缺少 res、尾随空格、多 ID、资源与详情 ID 不一致及详情重定向。核对首次选校及介入后接续、查询期间原页重新加载、迟到登录跳转、相似地址、详情页失效、原页换文档、空白弹窗后跳转、即时竞争、验证期间原页后到的竞争目标和未抵达目标。用站点收到的点击信号和最终服务页编号核实结果。测试包将控件等待缩至 3 秒。配合 `wayfless` 核对转入门户前的入口次数。两个样本均只访问环回站点。
+
+`scripts/review-desktop HEAD --case mixed` 用两个重叠批次核对同机构的串行阶段。首项环回响应 429 后检查 Retry-After 等待、Direct 独立成功及共享服务只访问一次。首次打开后让一个服务保持在途，另一个服务的筛选请求返回登录页。对照调试包的 `carsi-delay`、`carsi-entry` 和服务器 `received` 记录，核对实际入口间隔、未发起原因、在途结算与保留页。入口和目标均限环回。再从桌面准备混合批次，两个文献任务用 `concurrent_record_recovery` 共享在途服务。取消批次后两项任务仍取得同一页面，待发项未访问。后台在六个保留页下批量替换四个服务，确认首项有空间打开门户详情。再对照清理、完整重置、延后关闭和重启，检查已准备状态失效。前台集中检查 `mixed-progress.png`。
+
+`scripts/review-desktop HEAD --case batch` 先保留两个用户页，按与配置列表不同的顺序提交八个 Direct 服务。对照环回服务器收到的请求，检查慢响应、单项 HTTP 403、按序补位、容量不足时未派发和释放后的重试。用 `capacity::batch_competition` 占用服务页并创建任务页与弹窗，核对占用期间拒绝替换、等待可取消。桌面设置读取 CLI 批次，重试未完成项，重新选择并取消新批次。集中前台对照 `batch-retry.png` 和 `batch-progress.png`。
+
+## 机构认证与系统钥匙串
+
+`scripts/review-desktop HEAD --case authentication` 使用后台测试包的内存存储和合成身份。通过桌面设置保存、更新和删除凭据，核对 CLI 只读状态，模拟钥匙串读写失败。对照普通配置、命令输出和诊断，检查日志不含表单、凭据和临时查询内容。前台只在输入前截取 `credentials-empty.png`。
+
+环回站点用 `127.0.0.1` 表示当前机构，`localhost` 表示另一来源。对照原页、入口、表单实际到达次数及最终结果。检查旧入口在发出前被改写、密码登录切换、凭据拒绝、额外验证、缺少凭据、跨来源表单、非可信页面、其他机构、Direct、等待中变更凭据及取消。让主文档提交后丢失动作回执，核实表单没有再次提交。用站点放行模拟人工登录完成，核实同一页继续通过 Shibboleth 条款及属性释放。在 `portal` 样本中另查选校后进入厦大 CAS、回到资源页后访问产品，以及登录拒绝后未点击 Visit、未访问下一项 CARSI 入口且 Direct 成功。该样本不验证公网、学校 TLS、订阅权限或研究者真实登录。
+
+单独执行 `scripts/review-desktop HEAD --case authentication --system-keychain` 时，在隔离 HOME 内通过 Security.framework 创建独立的临时 macOS 钥匙串，使用本次随机生成的唯一 `org.ai4ld.review.<UUID>` 项。通过 GUI 保存并更新合成身份，完整重置后重启宿主，核对原文献 Profile 已移除、旧凭据仍可在环回页面使用，再由 GUI 删除并确认未保存。最后仅删除本次建立的临时钥匙串。测试包不能访问生产项。此模式不参与默认组、前台组或结果复用。
+
+适配依据为 Allfold 固定提交 [336f47f2 的认证实现](https://github.com/dylaaan-booob/allfold/tree/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/auth)及其 [Browser 运行样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/browser-runtime.test.cjs)。本项目以 Rust、CEF 和浏览器原生表单实现相应行为，未引入 Electron 代码。Allfold 许可见[随附文本](../../../tools/carsi/LICENSE-Allfold.txt)。
+
+## 期刊访问途径发现
+
+从正式 CLI 进入执行服务，不需要机构、Provider 密钥或 CEF。离线运行 `scripts/test-offline -p ai4ld-cli --test gokb`。`gokb_worker` 只由这些样本在临时 HOME 内启动。它在共享 Coordinator 的传输边界提供[公开接口结构](../../research/verification-gokb.md)的合成响应，并记录实际收到的匿名请求参数。
+
+| 样本 | 判据 |
+| --- | --- |
+| discovery_uses_public_runtime_even_without_provider_credentials_and_obeys_cooldown、interrupting_a_shared_lookup_cancels_only_the_interrupted_cli | 无效号码本地拒绝，私有配置不可读时仍遵守冷却。两个同号 CLI 共用查询，中断其中之一，另一个完整取得结果 |
+| discovery_for_a_shared_number_does_not_traverse_competing_identities、empty_discovery_checks_both_numbers_even_when_only_one_is_selected_for_search、unique_product_preserves_current_associations_and_verified_route_without_saving | 仅按共享号码查证，不扩大到不同来源的其他号码。印刷号和电子号独立查证，空结果、Current TIPP 及路由目标可核对，查询不写配置 |
+| ambiguous_journals_keep_all_products_and_explain_conflicts_books_and_unavailable_entries | 多 UUID、多个平台、同 Host 多产品、连字符全名、电子书、冲突、停用产品及无协议目录地址 |
+| incomplete_pages_never_suggest_even_when_the_first_hundred_tipps_share_one_platform、empty_records_from_an_unexpected_media_type_are_not_no_results | 对照第 101 条 TIPP，核验缺页、记录类型、重复 UUID、总量、偏移、关联、媒体类型 |
+| rejects_false_identifiers_windows_and_associations_without_overwriting_a_concurrent_mapping、explicit_choice_creates_and_maps_a_service_atomically_and_rejects_late_saves、conference_mapping_rejects_journal_only_parameters | 命名空间、错误响应、超窗、平台错误、跨期刊 TIPP 冲突与并发保存。旧版本不能额外创建服务，会议拒绝期刊专用参数 |
+
+`scripts/review-desktop HEAD --case access` 在原有运行结束后，由桌面测试包冷启动受控执行服务。查询期间手选其他入口，再核对迟到的建议、资源包和实际选择。空配置时只有点击保存才会创建服务和映射。集中前台验收时查看 `access-discovery.png`。不访问任何真实服务页面。
+
+仅需重新验证公开 GOKB 时用 `scripts/review-cli HEAD --case online_gokb_nature_journal_platforms`。不得与其他 GOKB 联网验证并发。检查[独立联网记录](../../research/verification-gokb.md)后再决定是否需复测。
 
 ## 主动浏览
 
@@ -71,6 +139,15 @@ scripts/test-offline -p ai4ld-cli --test runtime
 - 隔离 HOME 内的配套应用指向该调试包。6 个独立 Rust 进程并发连接，比较实际 PID 和实例 UUID。每个进程发起一个地址不同的原生 GET，核对响应及服务端收到的完整路径列表，确保各到达一次。通过 AppKit 和 Core Graphics 采样前台应用及屏幕窗口。重复启动应用应显示原窗口。强制结束样本宿主后重新连接，原客户端不得操作新实例。用新客户端打开任务页后，核对旧任务和旧页引用不能取消或关闭新页面。
 - 打开本地合成文献页和第二个用户页，选中第一页并记录当前 Document 生成的随机值。触发关闭窗口请求，核实屏幕上无宿主窗口，再运行隔离的 Managed Run 并等待执行服务进程消失。通过 macOS `open` 重新显示同一 PID 的窗口，核对两页和选中状态，此时允许页面回传随机值并核实文献只加载一次。截图见 `background-reopened.png`、`document.png` 和 `document-reopened.png`。
 
+### 托管服务准备
+
+- 运行 `scripts/test-offline -p ai4ld-cli --test access`。其中 `detached_preparation_never_relaunches_a_missing_host` 核对按调用标识查询、等待和取消都不会重启宿主。
+- 运行 `scripts/test-offline -p ai4ld-core --test browser -- --exact managed_preparation_settles_only_after_native_closure unconfirmed_service_does_not_prevent_batch_cancellation_or_hide_other_results`。通过原生 IPC 和受控任务回执验证调用期限、迟到关闭、未确认结局、跨会话取消和配置占用。批次中首项无法确认时，其他项仍可取消并取得实际结局。这里的页面回执来自测试端。
+- 运行 `scripts/review-desktop HEAD --case managed --case prepare`。用隔离的 Direct 环回站点暂缓响应，检查 CLI 返回后 GUI 可看到准备，等待时 Ctrl-C 不撤销需求，同步调用 Ctrl-C 只撤销自己的需求。检查 GUI 取消、超时与原生关闭之间的状态和重新准备后的旧回执。修改入口或删除服务应拒绝尚未结算的准备和占用中的服务页。换校与仅修改映射均应保留 Direct 页。
+- `recovery_requires_a_definite_barrier_and_target_record` 核对公开访问、单独 403、可选登录、权限未知、目标记录不适用和共享会话失效。上述托管离线样本同时检查恢复调用撤回及等待原生保留回执期间加入共享。
+- `managed` 中，GUI 发起准备后让 CLI 加入，重新打开设置并撤回 GUI 的调用，确认 CLI 仍在等待。宿主重启后运行 `concurrent_record_recovery`，让两个 Rust 调用从同一篇合成期刊记录发起恢复，再从 CLI 主动准备。核对三个不同调用标识、一次入口请求、同一目标页和代次。再次遇阻时不得循环准备，显式重新准备必须产生新代次。
+- 在准备进行中确认清理和完整重置，延迟原生关闭，检查新的 Prepare 被拒绝。清理后同一宿主可以再次准备，重置或崩溃后新宿主不能恢复旧状态或重发访问。前台对照 `managed-progress.png`、`managed-clear.png` 和 `managed-reset.png`。
+
 ## 后台任务页
 
 `task` 脚本使用隔离 HOME、临时 Profile 和环回 HTTP，单独运行 Core 的 `immediate_task_navigation`、`task_caller` 和 `task_interrupt`。默认离线组忽略这些用例。
@@ -89,12 +166,18 @@ scripts/test-offline -p ai4ld-cli --test runtime
 - `BrowserGet::wait()` 可以撤回等待后继续调用。慢响应超过 5 秒，仍只收到一次请求。`cancel()` 返回取消是否已受理，最终结局以 OnRequestComplete 为准。用服务端连接关闭和再次取消核实。宿主另存最近 16 项 GET 完成结果，超出保留范围或失去原实例时报告无法确认。
 - 在无可见窗口时冷启动，丢弃发起回执后向原实例查询。再让宿主在另一请求到达后异常退出，核对每项均只到达一次。另起前台样本，在独立 Profile 中先用 GET 写入合成 Cookie，核对标签页仍为空。打开文献页，核对双向 Cookie、缓存资源实际请求次数、受信任 UI 与业务 Context 隔离，以及 GET 前后的当前选页。截图为 `native-get.png`。
 
-## 任务导航恢复
+## 主文档与任务导航恢复
 
-`recovery` 样本通过隔离 HOME 和环回 HTTP 运行 Core 的 `navigation_recovery`。恢复后的任务页截图为 `recovery.png`。
+通过 `BrowserClient` 读取 `task_pages`、`service_page` 的当前快照，或 `page_result` 的操作完成快照。`main_document` 记录顶层文档的提交、原始 HTTP 状态、加载与网络失败。核实目标时同时核对页面、`document`、`committed`、`loaded` 和 `error`。`status` 缺失表示无法确认原始响应。HTTP 错误页也可加载完成，是否存在阻断性认证由业务核对。单独保留页面不会补齐原始证据。
+
+`recovery` 样本通过隔离 HOME 和环回 HTTP 运行 Core 的 `navigation_recovery`，后台还运行 `main_document`。恢复后的任务页截图为 `recovery.png`。
 
 - 只有业务确认目标可重复访问后，才用 `TaskAction::RepeatableNavigation` 指定网址和绝对截止时间。入口点击先用 `Evaluate` 在原 Document 执行一次。取得并核实目标后，把该 Document 作为 `from_document` 交给后续导航。未确认的导航继续用 `Navigate`。页面自行提交的表单可通过 `task_pages` 查看主 Frame 的实际加载错误。
-- 仅在直接导航出现连接重置、连接或网络超时、网络切换错误，且实际 GET、请求标识、Frame、loader 和原生失败回执一致时，等待 500 毫秒再尝试一次。重定向后失败直接交还业务。按 `document` 日志中的 loader 核对宿主尝试次数，同时核对服务端各次到达的时间。初次故障后放行可恢复，持续断开时返回两次失败原因。已经过期时不发起，等待中到期不再导航，在途超时用服务端连接关闭验证。
+- 后台样本对照原生弹窗 202 与子 Frame 200、空白弹窗经 `127.0.0.1` 和 `localhost` 两次跳转后的 403、同文档改址及随后同址新文档 404。图片断连不算主文档失败。测试包暂扣 410 原响应，在下一次真实加载完成后才投递旧响应与新提交，核对前一页状态无法确认、后一页仍为 200、所有主页面各请求一次。
+- 核对环回站点收到的浏览器标识。此版 CEF 的页面、弹窗及重定向请求带有 Chrome/154、Chromium 154 和 macOS Client Hints。无页面 GET 带有 Chrome/154，未观察到这两项 Client Hints。保留 CEF 原生行为。
+- 仅在直接导航出现连接关闭、空响应、连接重置、连接或网络超时、网络切换错误，且实际 GET、请求标识、Frame、loader 和原生失败回执一致时，随机等待 450–650 毫秒再尝试一次。重定向后失败、无效重定向及已识别的一次性回调直接交还业务。按 `document` 日志中的 loader 核对宿主尝试次数，同时核对服务端各次到达的时间。初次故障后放行可恢复，持续断开时返回两次失败原因。已经过期时不发起，等待中到期不再导航，在途超时用服务端连接关闭验证。
+- Chromium 的[网络错误页自动重载](https://github.com/chromium/chromium/blob/154.0.8037.98/components/error_page/content/browser/net_error_auto_reloader.cc)可能先于业务冷却结束。任务页主框架加载失败后，宿主在下一次 UI 调度中核对任务、操作、loader 和失败状态，再调用 [CEF StopLoad](https://github.com/chromiumembedded/cef/blob/14c5a08/libcef/browser/browser_host_base.cc)。让一次性回调错误页停留超过 1 秒，检查没有第二个 Document。另一页设置 2 秒冷却时，核对 `host retry /backoff` 只出现一次，且环回站点在冷却后才收到恢复请求。
+- HTTP 429 与 503 的原文档交还业务检查。按浏览器会话和响应来源（协议、主机、端口）记录冷却，支持 `Retry-After` 秒数或 HTTP 日期，无有效值时等待 1 秒。可重复导航在原期限内等待并在实际重试前再次检查，普通 `Navigate` 在冷却中直接报告未派发。样本核对跨页冷却、其他站点先行、等待中取消、期限不足，以及退避中其他页面延长冷却且原失败回执迟到。
 - 比较一次性 GET、已收到正文的 POST 和来源不明的导航。此构建在响应头中给出两个冲突的 Content-Length 时，GET 和 POST 各到达一次。服务器在收到请求后未返回任何字节就重置 TCP 连接时，单个 loader 的一次 Document 请求在服务器端也可能出现 2–3 次，实测包括 POST。宿主没有另发导航。业务不能根据宿主的尝试次数推断服务器只处理了一次。
 - 在等待恢复时用调试包触发原生重载。即使相同网址的新 Document 也失败，旧计时器也不能再发导航。再检查同址新页面成功、取消并实际关闭两种情况。调试包会在 700 毫秒后再次投递原始失败回执，核对新文档操作结果、关闭事件与服务器记录。
 
@@ -150,3 +233,11 @@ scripts/test-offline -p ai4ld-cli --test runtime
 - 确认后一并取消当前浏览器工作。检查容量等待结束、新任务和新 GET 被拒绝、原 GET 的实际取消结果及连接关闭。测试构建延后任务页关闭，在此期间放行原脚本的迟到响应。对照 `session-draining.png`、`late` 和十个浏览器各自的 `closed` 记录。清理完成后在同一实例核对任务终态、待介入列表和服务页，再打开文献页（`session-continued.png`）。
 - 从工具栏确认退出（`session-quit.png`），检查已观察到的 Helper、宿主和端点都已退出或释放。用同一 Profile 重启，再在原生 GET 和服务页并存时强制结束测试宿主并重启。两次重启后均核对旧引用失效和旧页未恢复。强制结束时原 GET 的结果无法确认。实测清理后新页可读到持久 Cookie、会话 Cookie 和 localStorage，正常重启后只保留持久 Cookie 和 localStorage。两次新页的 sessionStorage 均为空。
 - 使用受控 Crossref 样本与 CLI 选入一篇合成文献，阻断后续联网补全。分阶段比对同一调查的检索历史、结果、候选决定、同一 Paper 的详情和已完成 Run 的结果与日志。另一项运行跨过清理、退出、重启和强制终止，最后自行完成并核实日志。浏览器任务的终态只表示宿主已处理相应资源，科研业务仍自行结算。本样本未接入机构认证和 Prepare 成功判断。
+
+## 完整重置文献浏览数据
+
+`reset` 只使用隔离 HOME、测试包和环回 HTTP。关闭窗口保留原会话。清理会话、退出浏览器和完整重置都先预览影响，确认后关闭相关页面、取消相关任务并等待原生操作结束。完整重置退出宿主，待 CEF 关闭后在宿主仍持有根目录锁时核对并删除 `Chromium/Literature`。下次按需启动会创建新目录。
+
+- 用同一站点设置持久 Cookie、会话 Cookie、localStorage 和 sessionStorage，访问可缓存资源，并完成合成的 HTTP Basic 认证。用未指定凭据的同源请求检查是否复用认证缓存。服务器只记录是否收到认证字段。清理后重新打开页面，除标签页自己的 sessionStorage 外仍能使用这些数据。普通退出后重新启动，持久 Cookie、localStorage 和可缓存资源仍在。完整重置后重新启动，所有旧值消失，原缓存资源再次到达服务器。
+- 用 `session_research` 建立合成科研记录并启动无关 Run。用 `capacity::reset_profile` 在预览后加入任务页、弹窗、服务页和原生 GET。确认旧预览时必须重新核对。第二次确认后检查 GET 结局和连接关闭、新工作被拒绝、延迟原生关闭期间目录保留。按标识核对四页的 OnBeforeClose、宿主与 Helper 退出、配置与其他 Profile 保留。通过 CLI 复查 Paper、Search Session、已完成 Run 和仍活动的 Run。重启后拒绝旧任务与服务页引用。前台对照 `reset-preview.png` 和 `reset-changed.png`。
+- 在预览后用另一个实体目录替换文献 Profile。检查宿主报告失败并保留替换目录。测试包跳过失败时的原生警告框，用进程退出码和目录内容核对。

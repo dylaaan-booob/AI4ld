@@ -3,7 +3,7 @@ mod get;
 pub mod task;
 pub use get::*;
 
-use crate::{local_ipc as ipc, storage};
+use crate::{access::prepare, local_ipc as ipc, storage};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
@@ -20,7 +20,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const VERSION: u8 = 7;
+const VERSION: u8 = 11;
 const STARTUP: Duration = Duration::from_secs(20);
 const ENDPOINT: &str = "browser.sock";
 
@@ -108,6 +108,10 @@ pub struct DesktopService {
 #[derive(Serialize, Deserialize)]
 pub enum BrowserCommand {
     Reopen,
+    CredentialStatus,
+    Prepare(prepare::Request),
+    Batch(prepare::batch::Command),
+    ChangeAccess(crate::access::Change),
     Task(task::TaskCommand),
     Get(GetCommand),
 }
@@ -115,6 +119,10 @@ pub enum BrowserCommand {
 #[derive(Serialize, Deserialize)]
 pub enum BrowserReply {
     Reopened,
+    CredentialStatus(crate::access::credentials::Status),
+    Prepared(Box<crate::Result<prepare::Status>>),
+    Batch(Box<crate::Result<prepare::batch::Report>>),
+    AccessChanged(Box<crate::Result<crate::access::AccessSettings>>),
     Task(task::TaskReply),
     Get(GetReply),
 }
@@ -128,6 +136,10 @@ enum Request {
 }
 
 impl DesktopService {
+    pub fn client(&self) -> BrowserClient {
+        BrowserClient(self.instance.clone())
+    }
+
     pub async fn run<R, F, H, T>(self, ready: R, handle: H) -> io::Result<()>
     where
         R: Fn() -> F + Clone + Send + Sync + 'static,
@@ -234,7 +246,7 @@ impl BrowserClient {
         Ok(socket)
     }
 
-    async fn execute(&self, command: BrowserCommand) -> io::Result<BrowserReply> {
+    pub(crate) async fn execute(&self, command: BrowserCommand) -> io::Result<BrowserReply> {
         let mut socket = self.original().await?;
         let id = Uuid::new_v4();
         let request = (self.instance(), id, Request::Execute(command));

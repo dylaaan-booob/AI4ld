@@ -120,6 +120,9 @@ pub fn drive(app: &AppHandle) {
                     }}"#, step == "exit"),
                 "view" => r#"window.__TAURI_INTERNALS__.invoke('ui_state', {view: {
                     width: innerWidth,
+                    access: document.querySelector('#access-panel:not([hidden])')?.innerText ?? "",
+                    mappingChoice: document.querySelector('#mapping-service')?.value,
+                    setting: document.querySelector('#access')?.textContent,
                     buttonsVisible: ["keep", "confirm"].every(id => {
                         const button = document.getElementById(id);
                         const r = button.getBoundingClientRect();
@@ -137,13 +140,47 @@ pub fn drive(app: &AppHandle) {
                     tabs: [...document.querySelectorAll('.tab .title')].map(t => t.textContent),
                     selected: document.querySelector('.selected .title')?.textContent,
                 }})"#.into(),
+                "expand-evidence" => "document.querySelector('#discovery-result details summary')?.click()".into(),
+                "choose-mixed" => r#"{
+                    const choices=[...document.querySelectorAll('.choose-service')];
+                    for(const tail of ["Web of Science","NATURE","/direct"]) choices.find(b=>b.title.endsWith(tail))?.click();
+                }"#.into(),
+                "choose-batch" => r#"{
+                    const choices=[...document.querySelectorAll('.choose-service')];
+                    for(const tail of ["/journal/0","/journal/1"]) choices.find(b=>b.title.endsWith(tail)).click();
+                }"#.into(),
+                "sample-previous" => "document.querySelector('#xmu-user').value='sample-user';document.querySelector('#xmu-password').value='prior-pass'".into(),
+                "sample-account" => "document.querySelector('#xmu-user').value='sample-user';document.querySelector('#xmu-password').value='sample-pass'".into(),
+                "edit-credentials" | "save-credentials" | "delete-credentials" |
+                "prepare-batch" | "cancel-batch" | "retry-batch" |
+                "access" | "choose-school" | "save-school" | "new-service" | "save-service" |
+                "discover" | "new-mapping" | "save-mapping" | "resolve-paper" |
+                "cancel-prepare" | "open-service" | "prepare-service" | "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>
+                    format!("document.querySelector('#{step},.{step}')?.click()"),
+                "choose-paper-service" => r#"{
+                    const box = document.querySelector('#paper-services select');
+                    box.selectedIndex = 2;
+                    box.dispatchEvent(new Event('change'));
+                }"#.into(),
+                "prepare-paper-service" => "document.querySelector('#paper-services .prepare-service')?.click()".into(),
+                "choose-existing" => "{const box = document.getElementById('mapping-service'); box.value=box.querySelector('option[value]:not([value=\"\"])').value; box.dispatchEvent(new Event('change'));}".into(),
+                "find-school" | "find-product" | "enter-journal" | "enter-paper" | "shared-paper" => {
+                    let (id, query) = match step.as_str() {
+                        "find-school" => ("school-search", "Xiamen University"),
+                        "find-product" => ("product-search", "VIP-CSTJ"),
+                        "enter-journal" => ("mapping-issn", "0028-0836"),
+                        "shared-paper" => ("lookup-paper", "10.1234/shared"),
+                        _ => ("lookup-paper", "10.1234/example"),
+                    };
+                    format!("{{const input = document.getElementById('{id}');input.value='{query}';input.dispatchEvent(new Event('input'));}}")
+                }
                 "cancel_request" => "document.querySelector('.cancel-request')?.click()".into(),
                 "review" => "document.querySelector('.review')?.click()".into(),
                 "present" => "document.querySelector('.present')?.click()".into(),
                 "focus" => "document.querySelector('.selected .title')?.focus()".into(),
                 "first" => "document.querySelector('.tab .title')?.click()".into(),
                 "second" => "document.querySelectorAll('.tab .title')[1]?.click()".into(),
-                "clear" | "keep" | "confirm" | "new" | "back" | "forward" | "reload" => format!("document.querySelector('#{step}')?.click()"),
+                "clear" | "reset" | "keep" | "confirm" | "new" | "back" | "forward" | "reload" => format!("document.querySelector('#{step}')?.click()"),
                 "close_second" => "document.querySelectorAll('.tab .close')[1]?.click()".into(),
                 "close" => "document.querySelector('.selected .close')?.click()".into(),
                 _ => panic!("unknown step"),
@@ -198,3 +235,10 @@ mod popup {
     }
 }
 pub use popup::hold_chooser;
+
+pub fn loopback_entry(mut url: tauri::Url) -> tauri::Url {
+    if url.host_str() == Some("entry.test") && url.scheme() == "http" && url.port().is_some() {
+        url.set_host(Some("127.0.0.1")).unwrap();
+    }
+    url
+}

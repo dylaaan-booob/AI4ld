@@ -7,7 +7,7 @@ edition = "2024"
 publish = false
 
 [features]
-desktop-test = []
+desktop-test = ["ai4ld-core/test-support"]
 
 [dependencies]
 ai4ld-core = { path = "../../crates/ai4ld-core" }
@@ -16,8 +16,12 @@ tauri = { version = "=3.0.0-alpha.6", features = [] }
 tauri-runtime-cef = "=3.0.0-alpha.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+security-framework = "3"
+fastrand = "2"
+httpdate = "1"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSRunningApplication", "NSApplication"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSRunningApplication", "NSApplication", "NSAlert"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }
 
 [build-dependencies]
 tauri-build = { version = "=3.0.0-alpha.4", features = [] }

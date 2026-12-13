@@ -16,6 +16,146 @@ ai4ld config set research-dir "$HOME/科研 项目/文献"
 
 即使显式选择 `~/Research`，也会保存该选择。显式目录后来失效时，查询仍返回已保存的路径，可以再次设置来重建目录。配置读取、解析或保存失败时报 `config_error`，保留原配置和已建立的目录。
 
+## 机构和访问服务
+
+在任意目录通过 `access` 查本机目录和公开配置。这些操作不启动桌面宿主，不访问学校、产品或登录页。配置与桌面“机构访问”共用，保存在 `config.toml` 的 `[access]` 节，跨项目和工作树生效。
+
+```sh
+ai4ld access institutions 厦门大学
+ai4ld access products 'ASCE E-books'
+ai4ld access show
+ai4ld access institution 'https://idp.xmu.edu.cn/idp/shibboleth'
+ai4ld access add --carsi 'ASCE电子书'
+ai4ld access add --direct 'https://library.example/catalog?lang=zh'
+```
+
+省略查找条件可列出完整[固定目录](../../tools/carsi/README.md)。按中英文名或 IdP Entity ID 查机构，用完整的 `idp_entity_id` 选定。按 `product_name` 或 `production` 查 CARSI 产品，用完整的 `production` 配置服务。`url` 只提供目录证据，可能没有协议。`unavailable_reason` 非空的产品保留不可用原因。可用产品没有 WAYFless 模板或缺少专用参数时，从 Portal 进入。模板所需 IdP 来自所选机构，Statista 的嵌套目标也使用该身份。直接提供原始公开参数，应用按模板编码。Gale location 和机构资源网址各编码一次，产品 tenant 编码两次，Statista 使用 Base64 编码后的 IdP 构造嵌套目标。
+
+变更后返回与 `show` 同形的最新配置。下例中 `SCHOOL_REV` 取自 `institution_revision`，首次选择机构可省略版本。换校或取消选择时清除原校专用参数，保留服务和文献浏览数据。仅在适用产品上填写公开的 `--gale-location-id`、`--product-tenant-id` 或 `--institution-resource-url`。服务 `ID` 和 `REV` 分别取自 `services` 中目标项的 `id` 和 `revision`。修改会替换完整入口，未提供的专用参数一并移除。
+
+```sh
+ai4ld access add --carsi GALE数据库 --gale-location-id demo --institution-revision "$SCHOOL_REV"
+ai4ld access update "$ID" --revision "$REV" --direct 'https://library.example/journals'
+ai4ld access remove "$ID" --revision "$NEW_REV"
+ai4ld access institution --clear --revision "$SCHOOL_REV"
+```
+
+若收到 `access_conflict`，重新查看当前配置再决定是否修改。保存机构专用参数需核对机构版本。服务 UUID 在修改入口后保持不变。更换机构会更新 CARSI 服务的版本。更新或移除入口会释放失效的保留页。相关服务正在准备或页面被占用时，先等待或取消并确认结算，再保存配置。单独修改映射不影响服务页。并发修改其他服务或其他设置会合并。
+
+只提供稳定、公开的 HTTP(S) 入口和公开机构标识。不要在命令行或配置中输入账号、密码、临时票据、含签名的链接或回调信息。离线校验会拒绝用户信息、片段、明显的临时参数及本地和私有地址字面量，无法核实 DNS 结果或识别任意私密字符串。配置服务不表示取得订阅权限。
+
+### 厦门大学凭据
+
+研究者可以在桌面应用的「机构访问」中保存、完整更新或删除厦门大学账号和密码。两项内容一起保存在系统钥匙串，独立于 Provider 配置和文献浏览数据。换校后仍可删除。清理会话和重置浏览数据都不会删除凭据。
+
+`ai4ld access credential-status` 按需连接或后台启动桌面宿主，只查询状态。`configured` 为是否已保存，无法读取时为 `null`。`available` 表示当前选中了厦门大学且能读取已保存的凭据，无法据此确定账号有效或机构已登录。`action` 提示需要检查钥匙串（`check_keychain`）、选择厦门大学（`select_xmu`）、保存凭据或手动登录（`save_or_sign_in`），无需处理时为 `null`。
+
+已选厦门大学时，CARSI 准备只在可信的厦大登录页面尝试使用已保存的凭据。其他机构登录由研究者接手。适用的机构身份提供方页面可继续确认 Shibboleth 必需条款和身份属性释放。Direct 不使用这套专项处理。没有可用凭据、需要额外验证或无法确认表单时，请研究者在原页操作。若机构明确拒绝凭据，准备以 `institution_credentials_rejected` 结束，请先由研究者核对账号和密码。
+
+### 准备和打开服务
+
+在配有 AI4ld.app 的 Mac 上，以下命令按需连接或后台启动桌面宿主。将 `ID` 换成 `access show` 中 CARSI 或 Direct 服务的 UUID。
+
+```sh
+ai4ld access prepare "$ID"
+ai4ld access status "$ID"
+ai4ld access open "$ID"
+
+ai4ld access prepare "$ID" --background --timeout 120
+ai4ld access progress "$ATTEMPT"
+ai4ld access cancel "$ATTEMPT"
+ai4ld access wait "$ATTEMPT"
+```
+
+`prepare` 在共享的文献浏览数据中重新访问入口，同步等待并将进度逐行写入 stderr。检查最新主文档的实际响应、加载和认证障碍后，成功才替换旧页。准备本身不会激活窗口。`open` 请求呈现服务页，成功呈现时返回 `presented: true`。已有页面时保留当前浏览位置，任务占用期间仅可查看。没有保留页才发起准备。`status` 只读取状态。
+
+CARSI 服务按当前机构使用 WAYFless 入口。仅当目标主机能由目录、模板或适用的机构资源网址核实，且主文档已加载、HTTP 为 2xx 并已离开认证页面，才返回 `Opened`。同名页面和仍停留在 IdP 的页面不足以证明成功。缺模板或缺少必需参数时直接进入 CARSI Portal。明确落错平台，或尚未派发认证动作且同源入口返回 404 或 410 时，先关闭原入口，再从新页面进入 Portal。断连、认证失败或回执不明时不会自动重放入口。
+
+Portal 首次进入时可能需要选择机构或人工登录。进入资源阶段后，程序按完整的 `production` 核对筛选和搜索结果。请区分门户尚未初始化、请求未完成、响应损坏、未找到产品和多个资源 ID 匹配。出现 `carsi_session_expired` 表示本次门户页、详情页或对应资源请求回到了官方登录入口，本次准备停止。访问资源时可能沿用详情页或打开新窗口。无法确认唯一目标时不会再次点击。成功后仅保留实际到达的服务页。
+
+`--background` 在宿主受理后返回。用结果里的 `latest.id` 作为 `ATTEMPT`，它标识这次调用，和服务 UUID 不同。`progress` 查看这次调用，`wait` 等待它结束，两者和 `cancel` 都不会启动新宿主。普通同步准备收到 Ctrl-C 时请求取消本次调用。中断 `wait` 只停止等待。人工等待计入单服务默认 600 秒的执行期限，`--timeout` 可以指定更早的调用期限（秒）。
+
+`latest.outcome` 中的 `Queued` 和 `Preparing` 表示排队与执行。`Cancelling` 和 `TimingOut` 表示已请求结束，等待 `settled: true` 后再核对 `Cancelled`、`TimedOut`、`Failed` 或 `Opened`。多个调用共用一次准备时，各调用保留自己的标识，撤回其中一项不影响其他需求。此时 `settled` 只表达该调用已结束。`Unconfirmed` 表示无法确认原生操作结束，请检查浏览器会话。批次会继续等待其余项，保留全部结果和 `settled: false`。取消批次时也会继续撤回其余需求。清理会话会撤销本会话的已准备状态，仍可在原宿主上按准备标识查已结束的调用。
+
+提交或读取成功时退出 0，stdout 返回业务状态。准备结果为 `Failed` 时另有 `prepare_failed` 诊断。服务不存在、桌面宿主无法连接或无法确认结果时退出 1，stdout 为空。发现失联时请先核实状态，避免重复访问。
+
+- `status` 中的 `latest` 表示当前或最近一次准备。按准备标识操作时，`latest` 对应指定调用。成功时 `outcome` 为 `Opened`，`target_opened` 为真，`target_page_id` 标识当时核实的实际页面。失败时另看 `error`。
+- `prepared` 和 `last_success` 表示本次浏览器会话中有无成功记录及其内容。刷新、继续浏览、关闭单页或重新准备失败仍保留该记录。它不能证明论文全文访问权限。
+- `page` 为 `null` 表示没有当前保留页，否则可检查页面编号、`original_document`、`occupied`、`closing` 和当前加载错误。同址刷新也会更换文档。
+
+### 批量准备与重试
+
+```sh
+ai4ld access prepare "$FIRST" "$SECOND" "$THIRD" --background
+ai4ld access progress "$BATCH"
+ai4ld access wait "$BATCH"
+ai4ld access cancel "$BATCH"
+ai4ld access retry "$BATCH"
+```
+
+传入多个不同的服务 UUID 时，宿主按选择顺序安排访问。返回的 `batch_id` 对应上例的 `BATCH`。按同一顺序检查 `items` 中各服务的 `latest`、`last_success` 和 `page`。单项也可用自己的 `latest.id` 查询、等待或取消。`settled` 表示整批调用是否已结算。取消整批只撤回尚未完成的需求。省略 `--background` 会同步等待，`--timeout` 从本次调用开始计时，包含排队。
+
+可以混选 CARSI 和 Direct。对同一机构，重叠的批次、单项准备和按需恢复先按顺序尝试 CARSI 服务。不可用的产品注明原因，单个产品失败后继续。首次取得 `Opened` 后，每次发起下一项前随机等待 0–1 秒，已发出的访问可以并行。站点冷却和页面容量也可能延长等待。Direct 独立进行。
+
+机构明确拒绝凭据（`institution_credentials_rejected`）或确认 CARSI 资源访问会话失效（`carsi_session_expired`）时，本轮尚未发起的 CARSI 项逐项说明停止原因。`latest.reason` 给出上述稳定代码，`latest.dispatched` 表明该项是否已派发。已发出的访问按实际结果结算。检查原因后可手动重试。显式准备会重新访问入口，同一服务已有准备正在进行时共享这次访问。
+
+容量受用户页、服务页、任务页及弹窗影响。准备失败释放名额后，后续项按序补位。已有服务页可在原名额上替换，失败保留旧页。容量不足时，先在桌面关闭不用的用户页或服务页，再对已结算批次执行 `retry`。它按原顺序将本批未取得 `Opened` 的服务提交到新批次，支持 `--background` 和 `--timeout`。再次重试使用新批次的标识。入口发生变化或会话已结束时，请重新核对配置并选择服务。
+
+### 处理待介入请求
+
+同步等待期间，stderr 的 `intervention_required` 会给出 `service_id`、`request_id`、`revision` 和所需操作。准备仍在进行，先联系研究者。研究者可从桌面待处理列表选择原页或弹窗。也可以按研究者的选择运行以下命令。
+
+```sh
+ai4ld access present "$ID" "$REQUEST" "$REVISION"
+ai4ld access status "$ID"
+ai4ld access review "$ID" "$REQUEST" "$CURRENT_REVISION"
+```
+
+从 `latest.interventions` 取请求的 `id` 与最新 `revision`。呈现、换文档和复核都可能更新版本，旧版本失效。同步诊断和请求的 `feedback` 会说明仍需处理的情况。操作回执只表明请求已受理。继续后由原任务检查当前文档，障碍解除后才继续准备。隐藏窗口保留请求，不延长准备期限。
+
+主动准备与文献任务按需发起的恢复可以共享同一项准备。`access cancel "$ATTEMPT"` 只撤回指定调用。研究者在介入页确认取消任务时，所有等待方都会收到该任务的实际结局。
+
+### 查询期刊的 CARSI 候选
+
+```sh
+ai4ld access discover --issn 0028-0836
+ai4ld access discover --issn 2698-6752 --source-id S7407053284
+```
+
+`discover` 用执行服务匿名访问公开 GOKB。只需提供 ISSN 或 eISSN，同号期刊默认只查询该号码。可用 `--source-id` 指明已核实的来源。本次查询的 `issns` 包含本机可靠确认的同刊号码，与检索选号无关。不查询会议或预印本平台，也不访问产品、机构或登录页。中断只撤回本次需求。
+
+| `status` | 含义 |
+| --- | --- |
+| `no_results` | 已查完全部号码，未找到期刊 |
+| `unresolved` | 查到期刊，未找到可靠产品 |
+| `ambiguous` | 多个期刊身份或多个候选产品，需要核对 |
+| `unique` | 一个期刊、一个可靠产品，`suggestion` 提供该产品的 `production` |
+
+检查 `candidates` 中的产品全名、目录 Host、已核实的路由目标和匹配依据。按 `evidence[].platform_uuid` 对照 `platforms` 与 `tipps`，再按 `journal_uuid` 查 `journals`。每条 Current TIPP 保留资源包名称和 UUID。Host 冲突、电子书及停用产品不能作为可靠建议。联网失败、分页不完整或关联矛盾时命令失败，stdout 为空。所有查询均不更改配置，也不证明订阅权限。
+
+研究者决定采用产品后，可在下一步用已有服务 UUID 指定映射。要同时新建服务并保存映射，执行 `ai4ld access map --issn 0028-0836 --carsi NATURE`。如已有映射，需传入原映射的 `--revision`。版本冲突时不会额外创建服务。
+
+### 按来源指定默认服务
+
+`access show` 的 `mappings` 列出来源、服务 UUID 和映射版本。为期刊首次保存时，提供一个可靠的 ISSN 或 eISSN 即可，无需关注、选择机构或取得 OpenAlex 身份。本机已知多个来源共用号码时，可以只按该号码指定服务，也可以用 `--source-id` 选择已核实的期刊。会议直接用 `--conference` 手动指定 OpenAlex Source ID。与已知类型冲突的 ID、预印本平台均不能作为会议使用。
+
+```sh
+ai4ld access map "$ID" --issn 0028-0836
+ai4ld access map "$ID" --issn 2698-6752 --source-id S7407053284
+ai4ld access map "$ID" --conference "$CONFERENCE_ID"
+ai4ld access resolve "$PAPER"
+```
+
+映射记录保存时确认的号码。解析文献时同时采用本机后来核实的号码，包括同一 OpenAlex 期刊身份下的其他 ISSN 和同一出版证据中明确配对的印刷号、电子号。单独的 ISSN-L 或共享号码不能用来合并期刊。修改映射使用已有映射的 `revision`，解除映射保留服务。每个来源至多一个默认服务。换校、取消关注均保留映射。移除服务前先核对它的全部映射，逐项通过 `--unlink` 确认一并解除。若其他进程改变了关联，重新读取后再决定。
+
+```sh
+ai4ld access map "$OTHER_ID" --issn 0028-0836 --revision "$MAPPING_REV"
+ai4ld access unmap "$NEW_MAPPING_REV"
+ai4ld access remove "$ID" --revision "$REV" --unlink "$REV_A" --unlink "$REV_B"
+```
+
+`resolve` 接受文献 UUID 或直接标识，先返回当前书目，再列其余出版记录。逐条按 `version` 核对实际来源，`source_id` 仍可未决，`issns` 仅列该记录观察到的期刊号码。排除明确冲突的来源后，`service_ids` 返回去重的服务 UUID。只有一个时 `default_service_id` 为该 UUID。多个时请研究者选择。空列表表示没有适用的默认服务。配置不影响出版事实、检索范围或调查历史，也不能证明有权访问某篇文献。公开访问无需配置。
+
 ## Provider 访问配置
 
 从任意有效目录运行以下命令。设置对本机当前用户的所有调查和补全生效。正在运行的执行服务为每次新请求读取当前配置，已发出的请求和它的重试沿用原访问条件。

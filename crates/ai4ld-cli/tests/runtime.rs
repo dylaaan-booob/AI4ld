@@ -197,7 +197,7 @@ fn invalid_clients_are_disconnected_without_interrupting_an_active_run() {
             .unwrap();
         let mut version = [0];
         client.read_exact(&mut version).unwrap();
-        assert_eq!(version, [11]);
+        assert_eq!(version, [12]);
         let payload = match frame {
             None => vec![255],
             Some(bytes) => [version.as_slice(), bytes].concat(),
@@ -466,7 +466,7 @@ fn endpoint_replaced_during_handshake_receives_no_submission() {
     fs::remove_file(&path).unwrap();
     let _other = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    connection.write_all(&[11]).unwrap();
+    connection.write_all(&[12]).unwrap();
     assert_eq!(connection.read(&mut [0]).unwrap(), 0);
     common::Sandbox::failure_output(client.wait_with_output().unwrap(), "runtime_error");
     fs::remove_file(path).unwrap();

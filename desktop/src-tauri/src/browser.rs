@@ -2,22 +2,18 @@ mod get;
 pub mod session;
 mod task;
 use ai4ld_core::browser::task::{
-    InterventionAction, InterventionId, PopupOrigin, ServicePage, TaskCommand, TaskId,
+    InterventionAction, InterventionId, InterventionRevision, PopupOrigin, ServicePage,
+    TaskCommand, TaskId,
 };
 use cef::*;
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use std::{path::Path, sync::Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
-#[derive(serde::Serialize)]
 struct Page {
-    #[serde(skip)]
     browser: Browser,
-    #[serde(rename = "occupied", serialize_with = "occupied")]
     owner: Option<TaskId>,
-    #[serde(skip)]
     service: Option<ServicePage>,
-    #[serde(skip)]
     control: Option<task::Control>,
     id: i32,
     address: String,
@@ -28,11 +24,26 @@ struct Page {
     closing: bool,
 }
 
-fn occupied<S: serde::Serializer>(
-    owner: &Option<TaskId>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_bool(owner.is_some())
+impl Page {
+    fn view(&self) -> serde_json::Value {
+        let managed = self.control.is_some() || self.owner.is_some();
+        let address = if managed {
+            ai4ld_core::access::display_address(&self.address)
+        } else {
+            self.address.clone()
+        };
+        // Chromium may use the destination itself as a provisional title.
+        let title =
+            if managed && (self.title.contains("://") || self.title.contains(['?', '#', '='])) {
+                ""
+            } else {
+                &self.title
+            };
+        serde_json::json!({
+            "id":self.id, "address":address, "title":title, "occupied":self.owner.is_some(),
+            "error":self.error, "back":self.back, "forward":self.forward, "closing":self.closing
+        })
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -40,6 +51,7 @@ fn occupied<S: serde::Serializer>(
 pub enum PageAction {
     Respond {
         request: InterventionId,
+        revision: InterventionRevision,
         action: InterventionAction,
     },
     New,
@@ -300,7 +312,7 @@ fn layout(session: std::sync::MutexGuard<'_, BrowserSession>) {
 fn publish(app: &AppHandle) {
     let state = app.state::<Mutex<BrowserSession>>();
     let session = state.lock().unwrap();
-    let detail = serde_json::json!({"pages": session.pages, "selected": session.selected,
+    let detail = serde_json::json!({"pages": session.pages.iter().map(Page::view).collect::<Vec<_>>(), "selected": session.selected,
         "requests": session.interventions, "ending": session.ending,
         "manual": session.selected.is_some_and(|id| session.manual_request(id).is_some())
     });
@@ -335,7 +347,13 @@ wrap_load_handler! {
             update(&self.app, browser.as_deref(), |page| {
                 page.back = back != 0;
                 page.forward = forward != 0;
-                if loading != 0 { page.error.clear(); }
+                if loading != 0 {
+                    page.error.clear();
+                } else if !page.error.is_empty()
+                    && let (Some(task), Some(control)) = (page.owner, &page.control)
+                {
+                    control.stop_auto_reload(&self.app, ai4ld_core::browser::task::TaskPage { task, id: page.id });
+                }
             });
         }
 
@@ -377,10 +395,42 @@ wrap_focus_handler! {
     }
 }
 
+wrap_request_handler! {
+    struct InstitutionNavigation {app: AppHandle}
+    impl RequestHandler {
+        fn resource_request_handler(&self, _browser:Option<&mut Browser>, frame: Option<&mut Frame>,
+            _request:Option<&mut Request>, navigation:i32, download:i32, _initiator:Option<&CefString>,
+            _disable:Option<&mut i32>) -> Option<ResourceRequestHandler> {
+            (navigation!=0 && download==0 && frame.is_some_and(|f|f.is_main()!=0))
+                .then(|| UpgradeLogin::new(self.app.clone()))
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    struct UpgradeLogin {app: AppHandle}
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(&self, browser:Option<&mut Browser>, _frame:Option<&mut Frame>,
+            request:Option<&mut Request>, _callback:Option<&mut Callback>) -> ReturnValue {
+            if let (Some(browser), Some(request)) = (browser,request)
+                && CefString::from(&request.method()).to_string()=="GET"
+                && let Some(task) = self.app.state::<Mutex<BrowserSession>>().lock().unwrap().pages.iter()
+                    .find(|p|p.id==browser.identifier() && !p.closing).and_then(|p|p.owner)
+                && let Some(url) = self.app.state::<ai4ld_core::access::prepare::Session>().upgrade_cas(
+                    task,&CefString::from(&request.url()).to_string())
+            {
+                request.set_url(Some(&CefString::from(url.as_str())));
+            }
+            ReturnValue::CONTINUE
+        }
+    }
+}
+
 // Not a Tauri webview. No custom protocol factories, preload or command dispatcher.
 wrap_client! {
     struct LiteratureClient { app: AppHandle, occupied: bool, origin: Option<PopupOrigin> }
     impl Client {
+        fn request_handler(&self)->Option<RequestHandler> { self.occupied.then(||InstitutionNavigation::new(self.app.clone())) }
         fn dialog_handler(&self) -> Option<DialogHandler> {
             self.occupied.then(BackgroundDialogs::new)
         }
@@ -409,7 +459,6 @@ wrap_client! {
 
 impl BrowserSession {
     pub fn initialize(app: &AppHandle, path: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(path)?;
         app.manage(Mutex::new(Self::default()));
         let settings = RequestContextSettings {
             cache_path: path
@@ -442,10 +491,17 @@ impl BrowserSession {
             return Err("浏览器尚未就绪或正在结束会话".into());
         }
         let target = match &action {
-            PageAction::Respond { request, action } => {
+            PageAction::Respond {
+                request,
+                revision,
+                action,
+            } => {
                 drop(session);
-                return Self::task(window.app_handle(), TaskCommand::Respond(*request, *action))
-                    .map(|_| ());
+                return Self::task(
+                    window.app_handle(),
+                    TaskCommand::RespondAt(*request, *revision, *action),
+                )
+                .map(|_| ());
             }
             PageAction::New | PageAction::Select { .. } => None,
             PageAction::Navigate { id, .. } => *id,

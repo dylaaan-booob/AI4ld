@@ -10,6 +10,7 @@
 Usage: ai4ld [OPTIONS] <COMMAND>
 
 Commands:
+  access      查找机构和 CARSI 产品，管理跨项目共享的访问服务
   context     返回当前目录、科研项目、工作树和工作区笔记位置
   project     管理科研项目
   worktree    管理当前科研项目的工作树
@@ -32,6 +33,568 @@ Options:
 
   -V, --version
           Print version
+```
+
+## `ai4ld access`
+
+```text
+查找机构和 CARSI 产品，管理跨项目共享的访问服务
+
+Usage: ai4ld access [OPTIONS] <COMMAND>
+
+Commands:
+  show               查看本机共享的机构和访问服务配置及其版本
+  credential-status  向桌面宿主查询厦门大学凭据状态。仅研究者可在桌面设置中管理凭据
+  prepare            按顺序重新准备一个或多个服务，可混选 CARSI 和 Direct，保留成功页
+  retry              释放页面后按原顺序重试已结算批次中未打开的服务
+  progress           按准备标识或批次标识读取进度或结局，不会启动新宿主
+  wait               等待指定准备或批次结算，Ctrl-C 只停止本次等待
+  cancel             请求取消指定准备或整批未完成需求，仍需用 wait 确认实际结束
+  open               呈现现有服务页，无保留页时先准备。任务占用期间仅可查看
+  status             查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
+  present            按研究者的选择呈现待介入的原页或弹窗
+  review             请求复核当前介入页面，结果见同步进度或 status
+  institution        选择机构或清除选择，换校时清除原校专用参数并保留服务
+  add                添加独立访问服务，返回最新配置
+  update             替换指定服务的完整入口，保留服务 UUID
+  discover           按期刊已知 ISSN 和 eISSN 查询公开 GOKB，比较 CARSI 候选。不会保存或验证订阅
+  map                为来源指定默认服务，无需先关注或选择机构
+  resolve            按文献各条出版记录查适用服务。多个服务时请研究者选择，公开访问无需配置
+  unmap              解除某一来源的服务映射，保留服务
+  remove             移除指定访问服务，同时解除确认过的来源映射
+  products           按正式产品名或 production 查找本机 CARSI 产品。url 仅作目录证据
+  institutions       按中英文名称或 IdP Entity ID 查找机构，省略条件列出整个本机目录
+  help               Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access show`
+
+```text
+查看本机共享的机构和访问服务配置及其版本
+
+Usage: ai4ld access show [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access credential-status`
+
+```text
+向桌面宿主查询厦门大学凭据状态。仅研究者可在桌面设置中管理凭据
+
+Usage: ai4ld access credential-status [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access prepare`
+
+```text
+按顺序重新准备一个或多个服务，可混选 CARSI 和 Direct，保留成功页
+
+Usage: ai4ld access prepare [OPTIONS] <ID>...
+
+Arguments:
+  <ID>...
+
+
+Options:
+      --background
+          提交后立即返回，用 latest.id 或 batch_id 查询、等待或取消
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --timeout <TIMEOUT>
+          缩短本次调用期限，单位秒。单服务执行最长 600 秒，含人工等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access retry`
+
+```text
+释放页面后按原顺序重试已结算批次中未打开的服务
+
+Usage: ai4ld access retry [OPTIONS] <BATCH>
+
+Arguments:
+  <BATCH>
+
+
+Options:
+      --background
+          提交新批次后立即返回
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --timeout <TIMEOUT>
+          缩短此次调用期限，单位秒，包含排队时间
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access progress`
+
+```text
+按准备标识或批次标识读取进度或结局，不会启动新宿主
+
+Usage: ai4ld access progress [OPTIONS] <ATTEMPT>
+
+Arguments:
+  <ATTEMPT>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access wait`
+
+```text
+等待指定准备或批次结算，Ctrl-C 只停止本次等待
+
+Usage: ai4ld access wait [OPTIONS] <ATTEMPT>
+
+Arguments:
+  <ATTEMPT>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access cancel`
+
+```text
+请求取消指定准备或整批未完成需求，仍需用 wait 确认实际结束
+
+Usage: ai4ld access cancel [OPTIONS] <ATTEMPT>
+
+Arguments:
+  <ATTEMPT>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access open`
+
+```text
+呈现现有服务页，无保留页时先准备。任务占用期间仅可查看
+
+Usage: ai4ld access open [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access status`
+
+```text
+查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
+
+Usage: ai4ld access status [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access present`
+
+```text
+按研究者的选择呈现待介入的原页或弹窗
+
+Usage: ai4ld access present [OPTIONS] <ID> <REQUEST> <REVISION>
+
+Arguments:
+  <ID>
+          访问服务 UUID
+
+  <REQUEST>
+          同步诊断的 request_id 或 status 中待介入请求的 id
+
+  <REVISION>
+          同一请求的最新 revision
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access review`
+
+```text
+请求复核当前介入页面，结果见同步进度或 status
+
+Usage: ai4ld access review [OPTIONS] <ID> <REQUEST> <REVISION>
+
+Arguments:
+  <ID>
+          访问服务 UUID
+
+  <REQUEST>
+          同步诊断的 request_id 或 status 中待介入请求的 id
+
+  <REVISION>
+          同一请求的最新 revision
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access institution`
+
+```text
+选择机构或清除选择，换校时清除原校专用参数并保留服务
+
+Usage: ai4ld access institution [OPTIONS] [IDP_ENTITY_ID]
+
+Arguments:
+  [IDP_ENTITY_ID]
+          来自 institutions 的完整 IdP Entity ID
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --clear
+          取消选择机构
+
+      --revision <REVISION>
+          show 中的 institution_revision，首次选择可以省略
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access add`
+
+```text
+添加独立访问服务，返回最新配置
+
+Usage: ai4ld access add [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --direct <URL>
+          公开 HTTP(S) 入口，不得含账号、密钥或一次性信息
+
+      --carsi <PRODUCTION>
+          目录中的完整 production。模板缺参时使用 Portal
+
+      --product-tenant-id <PRODUCT_TENANT_ID>
+          智通达纸电全链一体化平台的公开 tenant ID
+
+      --institution-resource-url <INSTITUTION_RESOURCE_URL>
+          龙源电子阅览室的公开 HTTP(S) 机构资源地址
+
+      --gale-location-id <GALE_LOCATION_ID>
+          GALE数据库的公开 location ID
+
+      --institution-revision <INSTITUTION_REVISION>
+          保存机构专用参数时提供 show 中的 institution_revision
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access update`
+
+```text
+替换指定服务的完整入口，保留服务 UUID
+
+Usage: ai4ld access update [OPTIONS] --revision <REVISION> <ID>
+
+Arguments:
+  <ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --revision <REVISION>
+          show 中该服务的 revision
+
+      --direct <URL>
+          公开 HTTP(S) 入口，不得含账号、密钥或一次性信息
+
+      --carsi <PRODUCTION>
+          目录中的完整 production。模板缺参时使用 Portal
+
+      --product-tenant-id <PRODUCT_TENANT_ID>
+          智通达纸电全链一体化平台的公开 tenant ID
+
+      --institution-resource-url <INSTITUTION_RESOURCE_URL>
+          龙源电子阅览室的公开 HTTP(S) 机构资源地址
+
+      --gale-location-id <GALE_LOCATION_ID>
+          GALE数据库的公开 location ID
+
+      --institution-revision <INSTITUTION_REVISION>
+          保存机构专用参数时提供 show 中的 institution_revision
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access discover`
+
+```text
+按期刊已知 ISSN 和 eISSN 查询公开 GOKB，比较 CARSI 候选。不会保存或验证订阅
+
+Usage: ai4ld access discover [OPTIONS] --issn <ISSN>
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --issn <ISSN>
+          期刊 ISSN 或 eISSN，无需关注或选择机构
+
+      --source-id <SOURCE_ID>
+          可用已核实的 OpenAlex Source ID 指定同号期刊
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access map`
+
+```text
+为来源指定默认服务，无需先关注或选择机构
+
+Usage: ai4ld access map [OPTIONS] [SERVICE_ID]
+
+Arguments:
+  [SERVICE_ID]
+          已有服务的 UUID
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --carsi <PRODUCTION>
+          明确为期刊新建 CARSI 服务并保存映射，使用目录中的完整 production
+
+      --issn <ISSN>
+          期刊 ISSN 或 eISSN
+
+      --source-id <SOURCE_ID>
+          可用已核实的 OpenAlex Source ID 指定同号期刊
+
+      --conference <CONFERENCE>
+          手动指定会议 OpenAlex Source ID
+
+      --revision <REVISION>
+          修改已有映射时提供 show 中该映射的 revision
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access resolve`
+
+```text
+按文献各条出版记录查适用服务。多个服务时请研究者选择，公开访问无需配置
+
+Usage: ai4ld access resolve [OPTIONS] <PAPER>
+
+Arguments:
+  <PAPER>
+          文献 UUID 或直接标识
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access unmap`
+
+```text
+解除某一来源的服务映射，保留服务
+
+Usage: ai4ld access unmap [OPTIONS] <REVISION>
+
+Arguments:
+  <REVISION>
+          show 中该映射的 revision
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access remove`
+
+```text
+移除指定访问服务，同时解除确认过的来源映射
+
+Usage: ai4ld access remove [OPTIONS] --revision <REVISION> <ID>
+
+Arguments:
+  <ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --unlink <MAPPING_REVISION>
+          确认一并解除的映射版本，对该服务的每个 mapping 重复指定
+
+      --revision <REVISION>
+          show 中该服务的 revision
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access products`
+
+```text
+按正式产品名或 production 查找本机 CARSI 产品。url 仅作目录证据
+
+Usage: ai4ld access products [OPTIONS] [QUERY]
+
+Arguments:
+  [QUERY]
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access institutions`
+
+```text
+按中英文名称或 IdP Entity ID 查找机构，省略条件列出整个本机目录
+
+Usage: ai4ld access institutions [OPTIONS] [QUERY]
+
+Arguments:
+  [QUERY]
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
 ```
 
 ## `ai4ld context`

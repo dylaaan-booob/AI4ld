@@ -19,6 +19,15 @@ fn interval(rate: u32) -> Duration {
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
+        // Public GOKB discovery, one request at a time across callers.
+        if matches!(request, Request::Gokb(_)) {
+            return Self {
+                service: "gokb-service",
+                pool: "gokb".into(),
+                rates: vec![("gokb".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
         // Local courtesy limit for the project's raw GitHub files.
         if matches!(
             request,

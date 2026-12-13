@@ -21,11 +21,14 @@ dependencies = [
 name = "ai4ld-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
  "caseless",
+ "fastrand",
  "form_urlencoded",
  "httpdate",
  "libc",
+ "percent-encoding",
  "quick-xml 0.42.0",
  "regex",
  "reqwest",
@@ -50,8 +53,12 @@ version = "0.1.0"
 dependencies = [
  "ai4ld-core",
  "cef",
+ "fastrand",
+ "httpdate",
  "objc2",
  "objc2-app-kit",
+ "objc2-foundation",
+ "security-framework",
  "serde",
  "serde_json",
  "tauri",

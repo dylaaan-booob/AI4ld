@@ -5,20 +5,33 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Mutex,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use tauri::{AppHandle, Manager};
 
 #[derive(Default)]
 pub(super) struct Tasks {
     pub(super) live: HashMap<TaskId, TaskStatus>,
+    reservations: HashSet<TaskId>,
     // A client can drop its polling future without notifying the host.
     // Only report its last capacity check, never infer a live waiter.
     pub(super) capacity_denied: HashSet<TaskId>,
     recent: VecDeque<(TaskId, TaskStatus)>,
+    pub(super) cooldowns: HashMap<String, SystemTime>,
 }
 
 impl Tasks {
+    fn cooldown(&self, address: &str) -> Option<SystemTime> {
+        let origin = tauri::Url::parse(address)
+            .ok()?
+            .origin()
+            .ascii_serialization();
+        self.cooldowns
+            .get(&origin)
+            .copied()
+            .filter(|until| *until > SystemTime::now())
+    }
+
     fn status(&self, id: TaskId) -> Result<TaskStatus, String> {
         self.live
             .get(&id)
@@ -45,6 +58,7 @@ impl BrowserSession {
             .iter()
             .filter(|p| p.owner.is_none() || p.service.is_some())
             .count()
+            + self.tasks.reservations.len()
             >= RETAINED_LIMIT
         {
             return Err("页面容量不足，请先关闭不用的用户页和服务页".into());
@@ -126,6 +140,18 @@ impl BrowserSession {
     }
 
     pub(super) fn closed_intervention(&mut self, id: i32) -> Vec<Browser> {
+        // The opener can still be waiting when a manual verification popup closes.
+        if let Some(PopupSource::Intervention(request)) = self
+            .pages
+            .iter()
+            .find(|page| page.id == id)
+            .and_then(|page| page.control.as_ref()?.origin.as_ref())
+            .map(|origin| origin.source)
+            && let Some(request) = self.interventions.iter_mut().find(|r| r.id == request)
+        {
+            request.review_requested = false;
+            request.revision = InterventionRevision::new_v4();
+        }
         let Some(index) = self.interventions.iter().position(|r| r.page.id == id) else {
             return Vec::new();
         };
@@ -156,6 +182,7 @@ impl BrowserSession {
         };
         if !self.pages.iter().any(|p| p.owner == Some(id)) {
             self.tasks.live.remove(&id);
+            self.tasks.reservations.remove(&id);
             self.tasks.capacity_denied.remove(&id);
             if self.tasks.recent.len() == 16 {
                 self.tasks.recent.pop_front();
@@ -170,6 +197,15 @@ impl BrowserSession {
         if !session.ready() {
             return Err("浏览器尚未就绪或正在退出".into());
         }
+        let entry = match &command {
+            TaskCommand::StartCarsi(page, _, deadline) => {
+                if session.tasks.status(page.task)? != TaskStatus::Active {
+                    return Err("准备任务已结束".into());
+                }
+                Some(*deadline)
+            }
+            _ => None,
+        };
         match command {
             TaskCommand::RequestIntervention(page, document, step, reason) => {
                 let (_, control) = session.held(page)?;
@@ -194,6 +230,18 @@ impl BrowserSession {
                 drop(session);
                 super::publish(app);
                 Ok(TaskReply::Requested(request))
+            }
+            TaskCommand::RespondAt(id, revision, action) => {
+                if !session
+                    .interventions
+                    .iter()
+                    .any(|r| r.id == id && r.revision == revision)
+                {
+                    return Err("介入请求已更新或结束，请重新查看".into());
+                }
+                // Both checks run on the same UI turn as the action.
+                drop(session);
+                Self::task(app, TaskCommand::Respond(id, action))
             }
             TaskCommand::Respond(id, InterventionAction::Review) => {
                 let request = session
@@ -280,6 +328,10 @@ impl BrowserSession {
                 });
                 drop(session);
                 let result = browser.and_then(|browser| {
+                    let window = app.get_webview_window("browser").ok_or("未找到浏览窗口")?;
+                    window
+                        .eval("window.dispatchEvent(new Event('service-presented'))")
+                        .map_err(|_| "无法切换到介入页面")?;
                     crate::host::reopen(app)?;
                     super::input(&browser, true)?;
                     Ok(browser)
@@ -365,7 +417,9 @@ impl BrowserSession {
                     old.service = None;
                     Some(host)
                 } else {
-                    session.check_retention()?;
+                    if !session.tasks.reservations.remove(&page.task) {
+                        session.check_retention()?;
+                    }
                     None
                 };
                 let retained = ServicePage {
@@ -380,11 +434,28 @@ impl BrowserSession {
                 }
                 Ok(TaskReply::Retained(retained))
             }
+            TaskCommand::Present(target) => {
+                let id = session
+                    .pages
+                    .iter()
+                    .find(|p| p.service == Some(target) && !p.closing)
+                    .ok_or("服务页已关闭或替换")?
+                    .id;
+                drop(session);
+                let window = app.get_webview_window("browser").ok_or("未找到浏览窗口")?;
+                Self::apply(&window, super::PageAction::Select { id })?;
+                window
+                    .eval("window.dispatchEvent(new Event('service-presented'))")
+                    .map_err(|e| e.to_string())?;
+                crate::host::reopen(app)?;
+                Ok(TaskReply::Responded)
+            }
             TaskCommand::Service(service) => {
                 let current = session.pages.iter().find_map(|p| {
                     let page = p.service.filter(|s| s.service == service)?;
                     let control = p.control.as_ref()?;
                     Some(ServicePageState {
+                        main_document: control.main_document(),
                         page,
                         address: p.address.clone(),
                         document: control.context.clone(),
@@ -435,14 +506,52 @@ impl BrowserSession {
                 session.tasks.live.insert(id, TaskStatus::Active);
                 Ok(TaskReply::Started(id))
             }
-            TaskCommand::PageCapacity(task) | TaskCommand::NewPage(task) => {
-                let available = session.task_capacity(task)?;
+            TaskCommand::PageCapacity(task)
+            | TaskCommand::NewPage(task)
+            | TaskCommand::ReserveService(task)
+            | TaskCommand::NewServicePage(task, _) => {
+                let mut available = if matches!(command, TaskCommand::ReserveService(_)) {
+                    if session.tasks.status(task)? != TaskStatus::Active {
+                        return Err("准备任务已结束".into());
+                    }
+                    true
+                } else {
+                    session.task_capacity(task)?
+                };
+                if let TaskCommand::NewServicePage(_, Some(old)) = command {
+                    session.idle_service(old)?;
+                } else if matches!(
+                    command,
+                    TaskCommand::NewServicePage(_, None) | TaskCommand::ReserveService(_)
+                ) && !session.tasks.reservations.contains(&task)
+                {
+                    if let Err(error) = session.check_retention() {
+                        // An admitted service may fail, or a closing browser
+                        // may release its slot. Never evict a retained page.
+                        if session.tasks.reservations.is_empty()
+                            && !session
+                                .pages
+                                .iter()
+                                .any(|p| p.closing && (p.owner.is_none() || p.service.is_some()))
+                        {
+                            return Err(error);
+                        }
+                        available = false;
+                    } else if available {
+                        session.tasks.reservations.insert(task);
+                    }
+                }
                 if available {
                     session.tasks.capacity_denied.remove(&task);
                 } else {
                     session.tasks.capacity_denied.insert(task);
                 }
-                if !available || matches!(command, TaskCommand::PageCapacity(_)) {
+                if !available
+                    || matches!(
+                        command,
+                        TaskCommand::PageCapacity(_) | TaskCommand::ReserveService(_)
+                    )
+                {
                     return Ok(TaskReply::Capacity(available));
                 }
                 drop(session);
@@ -463,6 +572,11 @@ impl BrowserSession {
                     .iter()
                     .filter(|p| p.owner == Some(task))
                     .map(|p| TaskPageState {
+                        main_document: p
+                            .control
+                            .as_ref()
+                            .map(Control::main_document)
+                            .unwrap_or_default(),
                         popup: p.control.as_ref().and_then(|c| c.origin.clone()),
                         page: TaskPage { task, id: p.id },
                         address: p.address.clone(),
@@ -498,7 +612,7 @@ impl BrowserSession {
                 host.close_browser(1);
                 Ok(TaskReply::Closing)
             }
-            TaskCommand::Start(page, action) => {
+            TaskCommand::Start(page, action) | TaskCommand::StartCarsi(page, action, _) => {
                 if session.has_intervention(page) && !matches!(action, TaskAction::Evaluate { .. })
                 {
                     return Err("正在等待人工介入".into());
@@ -507,6 +621,24 @@ impl BrowserSession {
                     && session.used_pages() >= PAGE_LIMIT
                 {
                     return Err("弹窗容量不足，请先关闭不再使用的页面".into());
+                }
+                let cooldown = match &action {
+                    TaskAction::Navigate(address) if entry.is_none() => {
+                        if session.tasks.cooldown(address).is_some() {
+                            return Err("站点冷却中，未发起导航".into());
+                        }
+                        None
+                    }
+                    TaskAction::Navigate(address)
+                    | TaskAction::RepeatableNavigation { address, .. } => {
+                        session.tasks.cooldown(address)
+                    }
+                    _ => None,
+                };
+                if entry.is_some()
+                    && let Some(until) = cooldown
+                {
+                    return Ok(TaskReply::CoolingUntil(until));
                 }
                 let (browser, control) = session.held(page)?;
                 let host = browser.host().ok_or("页面不可用")?;
@@ -530,8 +662,19 @@ impl BrowserSession {
                         return Err(error.into());
                     }
                 }
+                if let Some(until) = cooldown {
+                    control.defer(app, operation, until);
+                    return Ok(TaskReply::Accepted(operation));
+                }
                 drop(session);
-                if host.send_dev_tools_message(Some(&message)) == 0 {
+                let send = || host.send_dev_tools_message(Some(&message)) != 0;
+                let sent = match entry {
+                    Some(deadline) => app
+                        .state::<ai4ld_core::access::prepare::Session>()
+                        .dispatch_carsi(page.task, deadline, send),
+                    None => send(),
+                };
+                if !sent {
                     state.lock().unwrap().held(page)?.1.result =
                         Some(Err("浏览器拒绝页面操作".into()));
                     return Err("浏览器拒绝页面操作".into());
@@ -814,7 +957,10 @@ impl BrowserSession {
             result: None,
             frame: Value::Null,
             target: None,
-            loaded: None,
+            navigation: Navigation::default(),
+            early: HashMap::new(),
+            #[cfg(feature = "desktop-test")]
+            held_events: Vec::new(),
         });
         for message in [
             json!({"id":5,"method":"Network.enable"}),
@@ -883,10 +1029,96 @@ pub(super) struct Control {
     result: Option<Result<PageResult, String>>,
     frame: Value,
     target: Option<String>,
-    loaded: Option<String>,
+    navigation: Navigation,
+    // A popup can already have child frames before getFrameTree identifies its root.
+    early: HashMap<String, Navigation>,
+    #[cfg(feature = "desktop-test")]
+    held_events: Vec<Value>,
+}
+
+#[derive(Default)]
+struct Navigation {
+    frame: String,
+    loader: String,
+    request: Option<String>,
+    evidence: MainDocument,
+    pending_context: Option<String>,
+    cooldown: Option<(String, SystemTime)>,
+}
+
+fn cooldown(response: &Value) -> Option<(String, SystemTime)> {
+    if !matches!(response["status"].as_u64(), Some(429 | 503)) {
+        return None;
+    }
+    let origin = tauri::Url::parse(response["url"].as_str()?)
+        .ok()?
+        .origin()
+        .ascii_serialization();
+    let now = SystemTime::now();
+    let until = response["headers"]
+        .as_object()?
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+        .and_then(|(_, v)| v.as_str())
+        .map(str::trim)
+        .and_then(|raw| {
+            raw.parse::<u64>()
+                .ok()
+                .and_then(|s| now.checked_add(Duration::from_secs(s)))
+                .or_else(|| httpdate::parse_http_date(raw).ok())
+        })
+        .unwrap_or(now + Duration::from_secs(1));
+    Some((origin, until))
+}
+
+impl Navigation {
+    fn matches(&self, frame: &Value) -> bool {
+        frame["id"] == self.frame && frame["loaderId"] == self.loader
+    }
 }
 
 impl Control {
+    // CEF defers navigation actions taken inside OnLoadingStateChange.
+    // Schedule our own check so an old error cannot stop a newer navigation.
+    pub(super) fn stop_auto_reload(&self, app: &AppHandle, page: TaskPage) {
+        let operation = PageOperation {
+            page,
+            sequence: self.sequence,
+        };
+        post_task(
+            ThreadId::UI,
+            Some(&mut StopAutoReload::new(
+                app.clone(),
+                operation,
+                self.navigation.loader.clone(),
+            )),
+        );
+    }
+
+    fn commit(&mut self, frame: &Value) {
+        if self.frame.is_null() {
+            self.navigation = self
+                .early
+                .remove(frame["id"].as_str().unwrap_or_default())
+                .unwrap_or_default();
+            self.early.clear();
+        }
+        self.frame = frame.clone();
+        if !self.navigation.matches(frame) {
+            self.navigation = Navigation {
+                frame: frame["id"].as_str().unwrap_or_default().into(),
+                loader: frame["loaderId"].as_str().unwrap_or_default().into(),
+                ..Default::default()
+            };
+        }
+    }
+
+    fn main_document(&self) -> MainDocument {
+        let mut evidence = self.navigation.evidence.clone();
+        evidence.committed = self.navigation.matches(&self.frame) && self.context.is_some();
+        evidence
+    }
+
     fn ready(&self) -> Result<bool, String> {
         self.subscriptions.clone().map(|count| count == 6)
     }
@@ -933,8 +1165,32 @@ impl Control {
             _ => None,
         };
         let popup = matches!(action, TaskAction::OpenPopup { .. });
-        let evaluating = popup || matches!(action, TaskAction::Evaluate { .. });
+        let evaluating = popup
+            || matches!(
+                action,
+                TaskAction::Evaluate { .. } | TaskAction::Institution { .. }
+            );
         let message = match action {
+            TaskAction::Institution {
+                document,
+                address,
+                function,
+                step,
+                credentials,
+            } => {
+                if self.context.as_ref() != Some(&document)
+                    || self.frame["url"] != address
+                    || !self.navigation.matches(&self.frame)
+                    || !self.main_document().loaded
+                {
+                    return Err("认证文档已失效".into());
+                }
+                json!({"id":id,"method":"Runtime.callFunctionOn","params":{
+                    "functionDeclaration": function,"uniqueContextId":document,
+                    "arguments":[{"value":address},{"value":step},{"value":credentials}],
+                    "returnByValue":true
+                }})
+            }
             TaskAction::OpenPopup {
                 document,
                 expression,
@@ -963,6 +1219,9 @@ impl Control {
                 if !matches!(url.scheme(), "https" | "http") {
                     return Err("请输入 HTTP 或 HTTPS 网址".into());
                 }
+                // Isolated, synthetic Direct entries must never depend on DNS or proxies.
+                #[cfg(feature = "desktop-test")]
+                let url = crate::fixture::loopback_entry(url);
                 if let Some(deadline) = deadline {
                     recovery = Some(Recovery {
                         address: url.to_string(),
@@ -988,7 +1247,7 @@ impl Control {
     fn observe(&mut self, message: &Value, app: &AppHandle, page: Option<TaskPage>) {
         if let Some(1..=6) = message["id"].as_i64() {
             if message["id"] == 6 && self.frame.is_null() {
-                self.frame = message["result"]["frameTree"]["frame"].clone();
+                self.commit(&message["result"]["frameTree"]["frame"]);
             }
             if let Some(error) = message["error"]["message"].as_str() {
                 self.subscriptions = Err(format!("任务页初始化失败：{error}"));
@@ -1003,11 +1262,59 @@ impl Control {
         {
             if !recovery.waiting {
                 recovery.observe(message);
-            } else if recovery.replaced(message) {
+            } else if recovery.replaced(message, &self.frame) {
                 self.result = Some(Err("导航已被替换".into()));
             }
         }
         match message["method"].as_str() {
+            Some("Network.requestWillBeSent" | "Network.responseReceived")
+                if params["type"] == "Document"
+                    && (self.frame.is_null() || params["frameId"] == self.frame["id"]) =>
+            {
+                let (Some(frame), Some(loader), Some(request)) = (
+                    params["frameId"].as_str(),
+                    params["loaderId"].as_str(),
+                    params["requestId"].as_str(),
+                ) else {
+                    return;
+                };
+                let start = message["method"] == "Network.requestWillBeSent";
+                let nav = if self.frame.is_null() {
+                    self.early.entry(frame.to_owned()).or_default()
+                } else {
+                    &mut self.navigation
+                };
+                if start || nav.loader.is_empty() {
+                    *nav = Navigation {
+                        frame: frame.into(),
+                        loader: loader.into(),
+                        request: Some(request.into()),
+                        ..Default::default()
+                    };
+                }
+                if !start
+                    && nav.frame == frame
+                    && nav.loader == loader
+                    && nav.request.as_deref().is_none_or(|id| id == request)
+                {
+                    nav.request = Some(request.into());
+                    nav.cooldown = cooldown(&params["response"]);
+                    nav.evidence.status = params["response"]["status"]
+                        .as_u64()
+                        .filter(|code| (100..600).contains(code))
+                        .map(|code| code as u16);
+                }
+            }
+            Some("Network.loadingFailed")
+                if params["type"] == "Document"
+                    && self
+                        .navigation
+                        .request
+                        .as_ref()
+                        .is_some_and(|id| params["requestId"] == *id) =>
+            {
+                self.navigation.evidence.error = params["errorText"].as_str().map(String::from);
+            }
             Some("Page.frameNavigated") if params["frame"]["parentId"].is_null() => {
                 self.invalidate();
                 if self.result.is_none()
@@ -1018,21 +1325,45 @@ impl Control {
                 {
                     self.result = Some(Err("导航已被替换".into()));
                 }
-                self.frame = params["frame"].clone();
-                self.loaded = None;
+                self.commit(&params["frame"]);
+                self.context = self.navigation.pending_context.take();
+            }
+            Some("Page.navigatedWithinDocument") if params["frameId"] == self.frame["id"] => {
+                self.frame["url"] = params["url"].clone();
             }
             Some("Page.lifecycleEvent")
                 if params["name"] == "load" && params["frameId"] == self.frame["id"] =>
             {
-                self.loaded = params["loaderId"].as_str().map(String::from);
+                if params["loaderId"] == self.navigation.loader {
+                    self.navigation.evidence.loaded = true;
+                }
             }
             Some("Runtime.executionContextCreated")
                 if params["context"]["auxData"]["isDefault"] == true
                     && params["context"]["auxData"]["frameId"] == self.frame["id"] =>
             {
-                self.context = params["context"]["uniqueId"].as_str().map(String::from);
+                let context = params["context"]["uniqueId"].as_str().map(String::from);
+                if self.navigation.matches(&self.frame) {
+                    self.context = context;
+                } else {
+                    // A new default world can arrive before its frame commit.
+                    // Keep it with the provisional loader until both agree.
+                    self.navigation.pending_context = context;
+                }
             }
-            Some("Runtime.executionContextsCleared") => self.invalidate(),
+            Some("Runtime.executionContextsCleared") => {
+                self.navigation.pending_context = None;
+                self.invalidate();
+            }
+            Some("Runtime.executionContextDestroyed")
+                if self
+                    .navigation
+                    .pending_context
+                    .as_ref()
+                    .is_some_and(|id| params["executionContextUniqueId"] == *id) =>
+            {
+                self.navigation.pending_context = None;
+            }
             Some("Inspector.detached" | "Inspector.targetCrashed") => {
                 self.context = None;
                 if self.sequence != 10 && self.outcome().is_none() {
@@ -1045,7 +1376,10 @@ impl Control {
             {
                 self.invalidate()
             }
+            // A duplicate failed reply can arrive while another page's
+            // Retry-After is still delaying this operation's only retry.
             None if message["id"] == self.sequence + i32::from(self.prior_failure.is_some())
+                && !self.recovery.as_ref().is_some_and(|r| r.waiting)
                 && self.result.is_none() =>
             {
                 let reply = &message["result"];
@@ -1054,7 +1388,6 @@ impl Control {
                     .or_else(|| message["error"]["message"].as_str())
                 {
                     if let Some(recovery) = &mut self.recovery
-                        && !recovery.waiting
                         && recovery.confirmed(reply, error)
                         && let Some(page) = page
                     {
@@ -1065,8 +1398,12 @@ impl Control {
                         };
                         if post_delayed_task(
                             ThreadId::UI,
-                            Some(&mut Retry::new(app.clone(), operation)),
-                            500,
+                            Some(&mut Dispatch::new(
+                                app.clone(),
+                                operation,
+                                recovery.address.clone(),
+                            )),
+                            fastrand::i64(450..=650),
                         ) != 0
                         {
                             return;
@@ -1077,6 +1414,14 @@ impl Control {
                         None => error.into(),
                     }));
                 } else if self.evaluating {
+                    #[cfg(feature = "desktop-test")]
+                    if reply["result"]["value"] == "submitted"
+                        && std::env::var_os("AI4LD_TEST_AUTH_RECEIPT").is_some()
+                    {
+                        println!("authentication receipt dropped");
+                        self.result = Some(Err("认证动作回执丢失".into()));
+                        return;
+                    }
                     if !reply["exceptionDetails"].is_null() {
                         self.result = Some(Err("页面脚本执行失败".into()));
                     } else {
@@ -1093,10 +1438,33 @@ impl Control {
         }
         if let Some(target) = &self.target
             && self.result.is_none()
-            && self.loaded.as_ref() == Some(target)
+            && self.navigation.matches(&self.frame)
+            && self.navigation.evidence.loaded
             && self.frame["loaderId"] == target.as_str()
         {
             self.complete(Value::Null);
+        }
+    }
+
+    fn defer(&mut self, app: &AppHandle, operation: PageOperation, until: SystemTime) {
+        let Some(recovery) = &mut self.recovery else {
+            return;
+        };
+        let wait = until.duration_since(SystemTime::now()).unwrap_or_default();
+        let delay = wait.as_millis().min(i32::MAX as u128) as i64 + 1;
+        recovery.waiting = true;
+        if until >= recovery.deadline
+            || post_delayed_task(
+                ThreadId::UI,
+                Some(&mut Dispatch::new(
+                    app.clone(),
+                    operation,
+                    recovery.address.clone(),
+                )),
+                delay,
+            ) == 0
+        {
+            self.result = Some(Err("无法在导航时限内等待站点冷却，未发起导航".into()));
         }
     }
 
@@ -1122,6 +1490,7 @@ impl Control {
     fn complete(&mut self, value: Value) {
         if let Some(document) = &self.context {
             self.result = Some(Ok(PageResult {
+                main_document: self.main_document(),
                 popup: None,
                 address: self.frame["url"].as_str().unwrap_or_default().to_owned(),
                 document: document.clone(),
@@ -1160,7 +1529,8 @@ wrap_dev_tools_message_observer! {
                 let mut session = state.lock().unwrap();
                 // The observer follows the native page, including idle time and
                 // subsequent tasks. CDP sequence numbers never reset on handoff.
-                if let Some(current) = session.pages.iter_mut().find(|p| p.id == self.page.id && !p.closing)
+                let BrowserSession { pages, tasks, .. } = &mut *session;
+                if let Some(current) = pages.iter_mut().find(|p| p.id == self.page.id && !p.closing)
                     && let Some(control) = &mut current.control
                 {
                     let holder = current.owner.map(|task| TaskPage {task, id: current.id});
@@ -1172,7 +1542,31 @@ wrap_dev_tools_message_observer! {
                         // Exercise loss of the renderer without crashing macOS helpers.
                         control.observe(&json!({"method":"Inspector.targetCrashed"}), &self.app, holder);
                     }
+                    #[cfg(feature="desktop-test")]
+                    if std::env::var_os("AI4LD_TEST_NAVIGATION").is_some() {
+                        let p = &message["params"];
+                        if (message["method"] == "Network.responseReceived" && p["response"]["url"].as_str().is_some_and(|url| url.ends_with("/unobserved")))
+                            || (message["method"] == "Page.frameNavigated" && p["frame"]["url"].as_str().is_some_and(|url| url.ends_with("/reordered")))
+                        {
+                            control.held_events.push(message);
+                            return 1;
+                        }
+                    }
                     control.observe(&message, &self.app, holder);
+                    #[cfg(feature="desktop-test")]
+                    if control.held_events.len() == 2 && message["method"] == "Page.lifecycleEvent"
+                        && message["params"]["name"] == "load" && message["params"]["frameId"] == control.frame["id"] {
+                        println!("late response and commit after load");
+                        for held in std::mem::take(&mut control.held_events) {
+                            control.observe(&held, &self.app, holder);
+                        }
+                    }
+                    if let Some((origin, until)) = control.navigation.cooldown.take() {
+                        let now = SystemTime::now();
+                        tasks.cooldowns.retain(|_, t| *t > now);
+                        let current = tasks.cooldowns.entry(origin).or_insert(until);
+                        *current = (*current).max(until);
+                    }
                     if previous != control.context {
                         let current = control.context.clone();
                         let manual = session.manual_request(self.page.id);
@@ -1183,6 +1577,7 @@ wrap_dev_tools_message_observer! {
                             request.review_requested = false;
                             if Some(request.page) == holder {
                                 if request.presented {
+                                    request.feedback.clear();
                                     if let Some(current) = current { request.document = current; }
                                 } else {
                                     request.feedback = "原文档已失效".into();
@@ -1201,6 +1596,33 @@ wrap_dev_tools_message_observer! {
 
 fn navigate(id: i32, address: &str) -> Value {
     json!({"id":id, "method":"Page.navigate", "params":{"url":address}})
+}
+
+// Defense in depth for recognized one-use redirects. All other URLs
+// still require explicit authorization by the calling workflow.
+fn reusable(address: &str) -> bool {
+    let Ok(url) = tauri::Url::parse(address) else {
+        return false;
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let path = format!("{}/", url.path().to_ascii_lowercase());
+    ![
+        "/shibboleth.sso/saml/",
+        "/shibboleth.sso/saml2/",
+        "/idp/profile/",
+        "/saml/sso/",
+        "/saml2/sso/",
+    ]
+    .iter()
+    .any(|segment| path.contains(segment))
+        && !url.query_pairs().any(|(key, _)| {
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "code" | "ticket" | "samlrequest" | "samlresponse" | "relaystate" | "execution"
+            )
+        })
 }
 
 struct Recovery {
@@ -1247,10 +1669,20 @@ impl Recovery {
     }
 
     // A replacement can be in flight while the old error page is still visible.
-    fn replaced(&self, message: &Value) -> bool {
+    fn replaced(&self, message: &Value, current: &Value) -> bool {
         let p = &message["params"];
         let Some((id, frame)) = &self.request else {
-            return false;
+            return match message["method"].as_str() {
+                Some("Page.frameStartedNavigating" | "Page.navigatedWithinDocument") => {
+                    p["frameId"] == current["id"]
+                }
+                Some("Network.requestWillBeSent") => {
+                    p["type"] == "Document" && p["frameId"] == current["id"]
+                }
+                Some("Page.frameNavigated") => p["frame"]["parentId"].is_null(),
+                Some("Runtime.executionContextsCleared") => true,
+                _ => false,
+            };
         };
         match message["method"].as_str() {
             Some("Page.frameStartedNavigating" | "Network.requestWillBeSent") => {
@@ -1265,9 +1697,12 @@ impl Recovery {
 
     fn confirmed(&self, reply: &Value, error: &str) -> bool {
         self.failure.as_deref() == Some(error)
+            && reusable(&self.address)
             && matches!(
                 error,
-                "net::ERR_CONNECTION_RESET"
+                "net::ERR_CONNECTION_CLOSED"
+                    | "net::ERR_EMPTY_RESPONSE"
+                    | "net::ERR_CONNECTION_RESET"
                     | "net::ERR_TIMED_OUT"
                     | "net::ERR_CONNECTION_TIMED_OUT"
                     | "net::ERR_NETWORK_CHANGED"
@@ -1279,29 +1714,43 @@ impl Recovery {
 }
 
 wrap_task! {
-    struct Retry { app: AppHandle, operation: PageOperation }
+    struct Dispatch { app: AppHandle, operation: PageOperation, address: String }
     impl Task {
         fn execute(&self) {
             let state = self.app.state::<Mutex<BrowserSession>>();
             let mut session = state.lock().unwrap();
+            let cooldown = session.tasks.cooldown(&self.address);
             let Ok((browser, control)) = session.held(self.operation.page) else { return };
             if control.sequence != self.operation.sequence || !control.busy() { return }
             if control.recovery.as_ref().is_some_and(|r| SystemTime::now() >= r.deadline) {
                 control.expire();
                 return;
             }
-            let Some(recovery) = control.recovery.take() else { return };
-            if !recovery.request.as_ref().is_some_and(|(id, frame)| {
-                control.frame["loaderId"] == id.as_str() && control.frame["id"] == frame.as_str()
-            })
-                || control.context.is_none()
-                || control.frame["unreachableUrl"] != recovery.address
-            {
-                control.result = Some(Err(recovery.failure.unwrap()));
+            if let Some(until) = cooldown {
+                control.defer(&self.app, self.operation, until);
                 return;
             }
-            control.prior_failure = recovery.failure;
-            let message = navigate(control.sequence + 1, &recovery.address).to_string();
+            let Some(recovery) = control.recovery.as_mut() else { return };
+            if !recovery.waiting { return }
+            if let Some((id, frame)) = &recovery.request {
+                if control.frame["loaderId"] != id.as_str() || control.frame["id"] != frame.as_str()
+                    || control.context.is_none() || control.frame["unreachableUrl"] != recovery.address {
+                    control.result = Some(Err(recovery.failure.take().unwrap()));
+                    return;
+                }
+                #[cfg(feature="desktop-test")]
+                if std::env::var_os("AI4LD_TEST_NAVIGATION").is_some()
+                    && let Ok(url) = tauri::Url::parse(&self.address)
+                    && url.host_str() == Some("127.0.0.1")
+                {
+                    println!("host retry {}", url.path());
+                }
+                control.prior_failure = recovery.failure.take();
+                control.recovery = None;
+            } else {
+                recovery.waiting = false;
+            }
+            let message = navigate(control.sequence + i32::from(control.prior_failure.is_some()), &self.address).to_string();
             let host = browser.host();
             drop(session);
             if !host.is_some_and(|host| host.send_dev_tools_message(Some(message.as_bytes())) != 0)
@@ -1309,6 +1758,30 @@ wrap_task! {
                 && control.sequence == self.operation.sequence && control.busy()
             {
                 control.result = Some(Err("浏览器拒绝页面操作".into()));
+            }
+        }
+    }
+}
+
+wrap_task! {
+    struct StopAutoReload { app: AppHandle, operation: PageOperation, loader: String }
+    impl Task {
+        fn execute(&self) {
+            let state = self.app.state::<Mutex<BrowserSession>>();
+            let session = state.lock().unwrap();
+            let Some(page) = session.pages.iter().find(|p| p.id == self.operation.page.id &&
+                p.owner == Some(self.operation.page.task) && !p.closing && !p.error.is_empty())
+            else { return };
+            let Some(control) = &page.control else { return };
+            if control.sequence != self.operation.sequence || control.navigation.loader != self.loader {
+                return;
+            }
+            let browser = page.browser.clone();
+            drop(session);
+            // Chromium's NetErrorAutoReloader resets on NavigationStopped.
+            // Only the task decides whether and when another attempt is safe.
+            if browser.is_loading() == 0 {
+                browser.stop_load();
             }
         }
     }
@@ -1323,6 +1796,7 @@ wrap_task! {
             let Ok((browser, control)) = session.held(self.operation.page) else { return };
             if control.sequence != self.operation.sequence || !control.busy() { return }
             control.expire();
+            if control.recovery.as_ref().is_some_and(|r| r.waiting) { return }
             let browser = browser.clone();
             drop(session);
             browser.stop_load();
@@ -1330,7 +1804,7 @@ wrap_task! {
     }
 }
 
-// Re-deliver the actual failed Page.navigate reply after the original backoff.
+// Re-deliver the actual failed Page.navigate reply after the initial jittered delay.
 #[cfg(feature = "desktop-test")]
 wrap_task! {
     struct LateError { app: AppHandle, page: TaskPage, message: Value }
