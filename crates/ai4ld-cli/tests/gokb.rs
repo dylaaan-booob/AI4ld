@@ -1,5 +1,8 @@
 mod common;
 #[allow(dead_code)]
+#[path = "common/providers.rs"]
+mod providers;
+#[allow(dead_code)]
 #[path = "common/run.rs"]
 mod run;
 use run::RunSandbox;
@@ -16,11 +19,7 @@ fn discovery_uses_public_runtime_even_without_provider_credentials_and_obeys_coo
     let s = RunSandbox::new();
     let app = s.path("Library/Application Support/AI4ld");
     fs::write(app.join("private"), "blocked").unwrap();
-    fs::write(
-        app.join("provider-cooldowns.json"),
-        json!({"gokb-service":SystemTime::now()+Duration::from_secs(120)}).to_string(),
-    )
-    .unwrap();
+    providers::block_services(&s);
     s.failure(
         ".",
         &["access", "discover", "--issn", "0028-0830"],
