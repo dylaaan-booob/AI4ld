@@ -1,0 +1,200 @@
+// Only the isolated desktop acceptance build reads these steps.
+use std::io::BufRead;
+use tauri::{AppHandle, Manager};
+
+// Both ends run on the CEF UI thread. The script releases these native
+// closes only after observing the actual event needed by the sample.
+thread_local! {
+    static DEFERRED: std::cell::RefCell<Vec<cef::Browser>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn defer_close(browser: cef::Browser) {
+    DEFERRED.with_borrow_mut(|browsers| browsers.push(browser));
+}
+
+fn release_closes() {
+    use cef::{ImplBrowser, ImplBrowserHost};
+    for browser in DEFERRED.with(|browsers| browsers.take()) {
+        if let Some(host) = browser.host() {
+            host.close_browser(1);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn ui_state(view: serde_json::Value) {
+    println!("view {view}");
+}
+
+pub fn drive(app: &AppHandle) {
+    let Ok(url) = std::env::var("AI4LD_TEST_URL") else {
+        return;
+    };
+    let window = app.get_webview_window("browser").unwrap();
+    std::thread::spawn(move || {
+        for step in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Some(id) = step.strip_prefix("swap ") {
+                let id = id.parse().unwrap();
+                window
+                    .run_on_main_thread(move || {
+                        use cef::ImplBrowser;
+                        cef::browser_host_get_browser_by_identifier(id)
+                            .unwrap()
+                            .reload();
+                    })
+                    .unwrap();
+                continue;
+            }
+            if let Some(id) = step.strip_prefix("height ") {
+                let id = id.parse().unwrap();
+                window
+                    .run_on_main_thread(move || {
+                        use cef::{ImplBrowser, ImplBrowserHost};
+                        use objc2_app_kit::NSView;
+                        let browser = cef::browser_host_get_browser_by_identifier(id).unwrap();
+                        let host = browser.host().unwrap();
+                        // The live CEF browser owns this NSView on the main thread.
+                        let view =
+                            unsafe { host.window_handle().cast::<NSView>().as_ref() }.unwrap();
+                        println!("height {id} {}", view.frame().size.height);
+                    })
+                    .unwrap();
+                continue;
+            }
+            if let Some(id) = step.strip_prefix("article ") {
+                let id = id.parse().unwrap();
+                window
+                    .run_on_main_thread(move || {
+                        use cef::{ImplBrowser, ImplBrowserHost, MouseButtonType, MouseEvent};
+                        let page = cef::browser_host_get_browser_by_identifier(id).unwrap();
+                        let point = MouseEvent {
+                            x: 60,
+                            y: 50,
+                            ..Default::default()
+                        };
+                        for up in [0, 1] {
+                            page.host().unwrap().send_mouse_click_event(
+                                Some(&point),
+                                MouseButtonType::LEFT,
+                                up,
+                                1,
+                            );
+                        }
+                    })
+                    .unwrap();
+                continue;
+            }
+            let js = match step.as_str() {
+                "release_closes" => {
+                    window.run_on_main_thread(release_closes).unwrap();
+                    continue;
+                }
+                "native_quit" => {
+                    window.run_on_main_thread(|| {
+                        objc2_app_kit::NSApplication::sharedApplication(
+                            objc2::MainThreadMarker::new().unwrap()
+                        ).terminate(None);
+                    }).unwrap();
+                    continue;
+                }
+                "narrow" | "restore" => {
+                    let (width, height) = if step == "narrow" { (560., 320.) } else { (1050., 730.) };
+                    window.set_size(tauri::LogicalSize::new(width, height)).unwrap();
+                    continue;
+                }
+                "reload_ui" => "location.reload()".into(),
+                "quit" => "document.querySelector('#exit').click()".into(),
+                "hide" => {
+                    window.close().unwrap();
+                    continue;
+                }
+                "open" | "redirect" | "details" | "inline" => {
+                    let address = if step == "open" { url.clone() } else { url.replace("/paper", &format!("/{step}")) };
+                    format!("document.querySelector('input').value={};document.querySelector('form').requestSubmit()", serde_json::to_string(&address).unwrap())
+                },
+                "fail" => "document.querySelector('input').value='http://127.0.0.1:1/blocked';document.querySelector('form').requestSubmit()".into(),
+                "exit" | "exit_on_failure" => format!(r#"
+                    if ({} || document.querySelector('output').value.includes('ERR_UNSAFE_PORT')) {{
+                      window.addEventListener('session', () => document.querySelector('#confirm').click(), {{ once:true }});
+                      document.querySelector('#exit').click();
+                    }}"#, step == "exit"),
+                "view" => r#"window.__TAURI_INTERNALS__.invoke('ui_state', {view: {
+                    width: innerWidth,
+                    buttonsVisible: ["keep", "confirm"].every(id => {
+                        const button = document.getElementById(id);
+                        const r = button.getBoundingClientRect();
+                        return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === button;
+                    }),
+                    available: innerHeight - Math.ceil(document.body.getBoundingClientRect().height),
+                    address: document.querySelector('input').value,
+                    requests: [...document.querySelectorAll('#requests > div')].map(r=>r.textContent),
+                    prompt: document.querySelector('#session:not([hidden])')?.innerText ?? "",
+                    reason: document.querySelector('output').value,
+                    focused: document.activeElement?.matches('.selected .title'),
+                    back: document.querySelector('#back')?.matches(':enabled'),
+                    forward: document.querySelector('#forward')?.matches(':enabled'),
+                    reload: document.querySelector('#reload')?.matches(':enabled'),
+                    tabs: [...document.querySelectorAll('.tab .title')].map(t => t.textContent),
+                    selected: document.querySelector('.selected .title')?.textContent,
+                }})"#.into(),
+                "cancel_request" => "document.querySelector('.cancel-request')?.click()".into(),
+                "review" => "document.querySelector('.review')?.click()".into(),
+                "present" => "document.querySelector('.present')?.click()".into(),
+                "focus" => "document.querySelector('.selected .title')?.focus()".into(),
+                "first" => "document.querySelector('.tab .title')?.click()".into(),
+                "second" => "document.querySelectorAll('.tab .title')[1]?.click()".into(),
+                "clear" | "keep" | "confirm" | "new" | "back" | "forward" | "reload" => format!("document.querySelector('#{step}')?.click()"),
+                "close_second" => "document.querySelectorAll('.tab .close')[1]?.click()".into(),
+                "close" => "document.querySelector('.selected .close')?.click()".into(),
+                _ => panic!("unknown step"),
+            };
+            window.eval(js).unwrap();
+        }
+    });
+}
+
+pub fn check_context(window: &tauri::WebviewWindow, browser: &cef::Browser) {
+    use cef::{ImplBrowser, ImplBrowserHost, ImplRequestContext};
+    use tauri_runtime_cef::WebviewCefExt;
+    let id = browser.identifier();
+    let mut business = browser.host().unwrap().request_context().unwrap();
+    window
+        .with_cef_webview(move |ui| {
+            let trusted = ui.browser().host().unwrap().request_context().unwrap();
+            if trusted.is_sharing_with(Some(&mut business)) == 0
+                && cef::CefString::from(&trusted.cache_path())
+                    .to_string()
+                    .is_empty()
+                && cef::CefString::from(&business.cache_path())
+                    .to_string()
+                    .ends_with("/Chromium/Literature")
+            {
+                println!("isolated contexts {id}");
+            }
+        })
+        .unwrap();
+}
+
+mod popup {
+    use cef::*;
+
+    wrap_task! {
+        struct DismissChooser { callback: FileDialogCallback }
+        impl Task {
+            fn execute(&self) {
+                self.callback.cancel();
+                println!("chooser dismissed");
+            }
+        }
+    }
+
+    pub fn hold_chooser(callback: &FileDialogCallback) {
+        println!("chooser pending");
+        post_delayed_task(
+            ThreadId::UI,
+            Some(&mut DismissChooser::new(callback.clone())),
+            1500,
+        );
+    }
+}
+pub use popup::hold_chooser;

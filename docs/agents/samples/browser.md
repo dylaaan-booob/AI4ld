@@ -1,0 +1,142 @@
+# 文献浏览
+
+## 构建桌面应用
+
+在 Apple Silicon macOS 的图形会话下构建。普通 CLI、执行服务与 Core 仍由根工作区构建和离线验证。桌面应用单独锁定 Cargo 和 npm 依赖，直接引用同一份 Core 源码。首次构建需要联网准备依赖和 CEF 发行包，或提供已核实的缓存。
+
+本次实测采用 macOS 27.2.1、Xcode 27.2、Rust 1.100.1、Node 24.21、npm 12.2 和 Python 3.9。Tauri 3.0.0-alpha.6、tauri-runtime-cef 3.0.0-alpha.7 及 Tauri CLI 3.0.0-alpha.6 搭配 cef 154.5.0、CEF 154.0.34（Chromium 154.0.8037.98）。在仓库根目录执行
+
+```sh
+cd desktop
+export CEF_PATH="$PWD/cef"
+npm ci
+npm run bundle -- --debug
+```
+
+使用完整的 `src-tauri/target/debug/bundle/macos/AI4ld.app`。原生沙箱要求 Framework 与 Helper 位于应用包内。正常构建会使用当前用户的应用数据。不要用日常环境运行验收样本。
+
+## 隔离桌面验收
+
+以下命令在同一 `desktop/` 目录执行。测试构建会覆盖上一步的调试应用。需要能通过 `screencapture` 按窗口截图。脚本使用 Python 默认断言，勿加 `-O`。
+
+```sh
+npm run bundle -- --debug --features desktop-test && python3 tests/browser.py
+```
+
+`desktop-test` 只为受控样本启用。它通过标准输入接收固定步骤，驱动受信任页面的表单和按钮，并输出原生事件。脚本为两次启动分配同一临时 HOME、CFFIXED_USER_HOME、TMPDIR 与独立应用数据。测试使用 Mock 密钥存储，限制外部域名解析，关闭后台联网，仅加载 127.0.0.1 的合成页面。此检查需要环回 HTTP，不能加入默认离线脚本，也不能据此声称完全阻断了外网。
+
+- 等待受信任页面加载和业务 Request Context 初始化。核对请求、子 Frame、存储共享关系、原生浏览器标识及各 Helper 的 macOS 沙箱状态。截图保存在 `src-tauri/target/browser/`。
+- Tauri 的 macOS Renderer Helper 仍会暴露 `window.ipc`。文献页由单独的 CEF Client 管理，不注册 Tauri 协议或命令处理器。样本核对主文档与子 Frame 都没有 Tauri API，并确认两者发出的传输消息在原生边界被丢弃。此阶段拒绝未托管的弹窗。
+- 在第一页有未完成请求时打开第二页，等重定向请求到达后切回第一页，再放行两个响应。对照 `page.png`、`background.png` 与 `switched.png`，核对选页、内容、标题、地址和按钮焦点。检查两页各自的历史状态、前进与后退（`history.png`）、刷新请求次数和同一文档内的 `pushState`。
+- 同文档样本用 CEF 原生鼠标事件点击文献页按钮，后退能回到原地址，文档只请求一次。本次对照中，页面在定时器里自动执行 `pushState` 时，CEF 报告可后退，但点击后退后地址没有改变。历史操作遵循 CEF 的原生结果。
+- 分别关闭后台页、当前页（`closed.png`），再带着两页退出。用 CEF 的浏览器标识将每页和实际 OnBeforeClose 配对。等待进程返回 0，并核实已观察到的子进程全部结束。重启时检查旧页没有自动加载。核对 `reopened.png` 和 `failure.png` 中的受控访问结果与错误原因。
+- 用本地同源站点检查两页间的 Cookie 和 localStorage 共享、sessionStorage 隔离。核对同一可缓存资源在两页与重启后都能读到，服务器只收到一次请求。重启后检查持久 Cookie 与 localStorage 保留、会话 Cookie 和显式过期的 Cookie 不再发送。
+- 测试范围不含真实机构、外网认证、系统钥匙串或正式签名发布。默认离线测试与普通构建另按[工作区离线检查](../cli-review.md#工作区离线检查)执行。可用 `cargo tree --locked --offline -p ai4ld-cli` 和 `otool -L target/debug/ai4ld` 核对普通 CLI 依赖和链接。
+
+## 桌面宿主连接与重开
+
+Rust 调用方使用 `ai4ld_core::browser::BrowserClient::connect().await`。它在私有的 `~/.ai4ld/browser.sock` 上连接已有实例。仅冷启动时按顺序从 `~/Applications`、调用程序旁、`/Applications` 定位 `AI4ld.app`。现有客户端的操作只发往原实例。若回执丢失，只向原实例查询相同操作 ID，宿主在内存中保留最近 16 项完成结果。找不到结果时明确报告无法确认。执行服务继续独立使用 `~/.ai4ld/exec.sock`。
+
+在仓库根目录执行离线样本。浏览器测试覆盖启动失败、端点与根缓存目录排他、就绪及身份核对、转发完整请求后丢弃回执。执行服务测试还覆盖并发收帧上限、握手期间端点被替换、并发冷启动和闲退。
+
+```sh
+scripts/test-offline -p ai4ld-core --test browser
+scripts/test-offline -p ai4ld-cli --test runtime
+```
+
+真实宿主验收需要上文的 `desktop-test` 调试包、环回 HTTP 和图形会话。使用默认 Cargo target 目录，在仓库根目录执行
+
+```sh
+cargo build --offline --locked -p ai4ld-cli
+python3 desktop/tests/host.py
+```
+
+- 隔离 HOME 内的配套应用指向该调试包。6 个独立 Rust 进程并发连接，比较实际 PID 和实例 UUID。每个进程发起一个地址不同的原生 GET，核对响应及服务端收到的完整路径列表，确保各到达一次。通过 AppKit 和 Core Graphics 采样前台应用及屏幕窗口。重复启动应用应显示原窗口。强制结束样本宿主后重新连接，原客户端不得操作新实例。用新客户端打开任务页后，核对旧任务和旧页引用不能取消或关闭新页面。
+- 打开本地合成文献页和第二个用户页，选中第一页并记录当前 Document 生成的随机值。触发关闭窗口请求，核实屏幕上无宿主窗口，再运行隔离的 Managed Run 并等待执行服务进程消失。通过 macOS `open` 重新显示同一 PID 的窗口，核对两页和选中状态，此时允许页面回传随机值并核实文献只加载一次。截图见 `src-tauri/target/browser/` 下的 `background-reopened.png`、`document.png` 和 `document-reopened.png`。
+
+## 后台任务页
+
+使用前述 `desktop-test` 调试包，在仓库根目录执行 `python3 desktop/tests/task.py`。脚本使用隔离 HOME、临时 Profile 和环回 HTTP，单独运行 Core 的 `immediate_task_navigation`、`task_caller` 和 `task_interrupt`。默认离线组忽略这些用例。
+
+- Rust 调用方通过 `BrowserClient::begin_task` 取得当前实例内的任务标识。`new_task_page` 创建主、辅页，等待原生事件订阅就绪。连续 12 次建页后立即导航，核对实际请求数与销毁记录。初版在订阅就绪前导航，实测会漏掉主 Frame 提交事件。
+- `start_page_action` 提交导航或指定 Document 的脚本操作。用返回的操作标识查询 `page_result`，仅保留页面最近一次操作的结果，文档替换会使旧引用失效。检查 302 最终地址、页面内随机值、同 URL 新文档、脚本等待中重新加载和跨任务冲突。对照 `task-background.png`、`task-held.png` 检查焦点、选页和只读状态，再隐藏窗口继续操作。用被阻止的端口制造辅助页失败，通过 `close_task_page` 单独关闭并核对主页面仍在。
+- `wait_page_action` 收到 SIGINT 时请求取消当前任务，独立托管工作使用 `wait_managed_page_action`，中断只撤回等待。让页面脚本等待本地响应，托管样本等待超过 5 秒后中断，再显式调用 `cancel_task`。调试样本让正在等待响应的脚本先交付真实迟到回执，再于 CEF 主线程发起关闭。普通包不等待这类测试回执。对照 `cancel`、`late`、`closed` 和实际任务状态。
+- 业务在成功或失败后使用 `finish_task`，有在途页面操作时拒绝提前结束。取消或正常结束后，用 `wait_task_end` 核实所有临时页面的实际关闭。宿主在内存中另存最近 16 项任务终态。浏览器任务结束只说明页面资源的处理结果，科研结果仍由相应业务结算。
+
+## 不依赖页面的 GET
+
+从仓库根目录执行 `python3 desktop/tests/get.py`，使用上述 `desktop-test` 调试包和环回 HTTP。脚本调用 Core 的忽略样本 `native_get`，另用测试端直接发送一帧请求，模拟丢失回执。
+
+- Rust 调用方用 `BrowserClient::start_get(url, limit)` 发起单次 HTTP(S) GET。原生请求使用文献 Request Context。遇到重定向时返回状态码和 CEF 解析的目标，由调用方决定是否继续。核对目标没有自动访问、503 未重试、缺少 Location 的 302 不误报为重定向。
+- 核对二进制正文、512 KiB 上限、实际超限和正文短于声明长度。上限针对 CEF 交付的字节，给 4 MiB 本地消息中的 JSON 编码和元数据留出空间。超限或中途断开都不交付部分正文。
+- `BrowserGet::wait()` 可以撤回等待后继续调用。慢响应超过 5 秒，仍只收到一次请求。`cancel()` 返回取消是否已受理，最终结局以 OnRequestComplete 为准。用服务端连接关闭和再次取消核实。宿主另存最近 16 项 GET 完成结果，超出保留范围或失去原实例时报告无法确认。
+- 在无可见窗口时冷启动，丢弃发起回执后向原实例查询。再让宿主在另一请求到达后异常退出，核对每项均只到达一次。重启后先用 GET 写入合成 Cookie，核对标签页仍为空。打开文献页，核对双向 Cookie、缓存资源实际请求次数、受信任 UI 与业务 Context 隔离，以及 GET 前后的当前选页。截图为 `src-tauri/target/browser/native-get.png`。
+
+## 任务导航恢复
+
+在仓库根目录执行 `python3 desktop/tests/recovery.py`，使用上文的 `desktop-test` 调试包。样本通过隔离 HOME 和环回 HTTP 运行 Core 的 `navigation_recovery`。恢复后的任务页截图为 `src-tauri/target/browser/recovery.png`。
+
+- 只有业务确认目标可重复访问后，才用 `TaskAction::RepeatableNavigation` 指定网址和绝对截止时间。入口点击先用 `Evaluate` 在原 Document 执行一次。取得并核实目标后，把该 Document 作为 `from_document` 交给后续导航。未确认的导航继续用 `Navigate`。页面自行提交的表单可通过 `task_pages` 查看主 Frame 的实际加载错误。
+- 仅在直接导航出现连接重置、连接或网络超时、网络切换错误，且实际 GET、请求标识、Frame、loader 和原生失败回执一致时，等待 500 毫秒再尝试一次。重定向后失败直接交还业务。按 `document` 日志中的 loader 核对宿主尝试次数，同时核对服务端各次到达的时间。初次故障后放行可恢复，持续断开时返回两次失败原因。已经过期时不发起，等待中到期不再导航，在途超时用服务端连接关闭验证。
+- 比较一次性 GET、已收到正文的 POST 和来源不明的导航。此构建在响应头中给出两个冲突的 Content-Length 时，GET 和 POST 各到达一次。服务器在收到请求后未返回任何字节就重置 TCP 连接时，单个 loader 的一次 Document 请求在服务器端也可能出现 2–3 次，实测包括 POST。宿主没有另发导航。业务不能根据宿主的尝试次数推断服务器只处理了一次。
+- 在等待恢复时用调试包触发原生重载。即使相同网址的新 Document 也失败，旧计时器也不能再发导航。再检查同址新页面成功、取消并实际关闭两种情况。调试包会在 700 毫秒后再次投递原始失败回执，核对新文档操作结果、关闭事件与服务器记录。
+
+## 原生弹窗
+
+从仓库根目录执行 `python3 desktop/tests/popup.py`，使用上述隔离的 `desktop-test` 应用包、临时 HOME 和合成站点。该脚本运行 Core 的 `native_popup` 和 `cancel_during_popup_creation` 两项忽略样本。
+
+- 在任务页的当前 Document 上提交 `TaskAction::OpenPopup`。脚本作为异步函数体执行，需要延迟触发时在函数内显式等待。一次操作只接收一个原生弹窗。只有这个动作提供短暂的用户手势，普通 `Evaluate` 保持原有权限。通过 `PageResult.popup` 取得创建的页面标识，通过 `task_pages` 核对其来源、地址和当前 Document。页面创建后可能继续导航或自行关闭。
+- 检查原生 `window.open`、链接默认的 `noopener`、先开空白页再跳转、子 Frame 表单 POST 和 303 重定向。核对实际发起 Frame、操作编号、请求次数、表单正文和 Cookie。检查弹窗及其子 Frame 均无 Tauri API，原生层丢弃两者的 IPC 消息。核实 Helper 沙箱、后台弹窗与用户页的选择及焦点，截图见 `src-tauri/target/browser/popup.png`。
+- 让测试包暂缓取消文件选择回调，触发 [CEF 的真实创建中止路径](https://github.com/chromiumembedded/cef/blob/14c5a08/libcef/browser/browser_info_manager.cc#L239-L260)，不打开系统选择器或读取文件。检查 OnBeforePopupAborted、调用方错误、未访问目标及原页后续操作。正常创建后单独关闭发起页，核对弹窗的原 Document 仍可操作。
+- 在测试包的 OnBeforePopup 中安排任务取消，延后发起页的原生关闭，检查实际迟到的 OnAfterCreated 和两页各自的 OnBeforeClose。普通构建不注入这一时序。检查任务终态、用户页存续及宿主退出。
+
+## 人工介入
+
+用上述隔离的 `desktop-test` 构建在仓库根目录执行 `python3 desktop/tests/intervention.py`。脚本运行 Core 的 `intervention` 和 `intervention_races` 两个忽略样本。需要图形会话、临时 Profile 和环回 HTTP。脚本通过受信任 UI 的实际按钮与 CEF 鼠标事件完成操作。
+
+- 业务通过 `BrowserClient::request_intervention` 指定任务页、当前 Document、步骤和原因。另一调用方可以在同步等待期间并发使用 `wait_for_intervention`，也可以用 `interventions` 查询该任务的所有请求。撤回观察不改变任务。研究者选择处理后，GUI 或 `present_intervention` 呈现原页。对照 `intervention-pending.png`、`intervention-entry.png` 和 `intervention-popup.png`，核对两个任务独立等待、用户页焦点、隐藏重开及访问次数。两项请求都已进入等待后，在隐藏期间重新加载受信任 UI，检查新监听器能同步当前任务、请求和选页，原文献不重载。
+- 点击继续或 `review_intervention` 只提出复核请求。业务读取最新快照，核实后将该快照与结论交给 `resolve_intervention`。未通过时保留等待，也可以在业务自动确认后直接通过。核对原 Document 中的随机值及同一任务继续执行的结果。人工点击创建的原生弹窗由同一请求接管，核实真实 opener 和实际点击。对照 `intervention-manual.png`、`intervention-resumed.png` 和本地请求记录，确认继续执行后人工输入失效。
+- 调用方自行确定期限，用 `withdraw_intervention` 撤回请求。取消任务可用 `cancel_intervention`，再用 `wait_task_end` 核实实际结束。复核期间取消、同址 Document 被替换、人工导航、弹窗自行关闭时检查旧结果失效。呈现失败由直接调用返回，也通过请求的 `feedback` 提供给业务。该样本没有接入真实认证或机构服务。
+
+## 服务页
+
+从仓库根目录执行 `python3 desktop/tests/service.py`。使用上述 `desktop-test` 应用、隔离 HOME 与环回 HTTP。业务以 UUID 区分访问服务，自行核实目标后调用 `retain_service_page`，传入实际任务页和 Document。首次保留传 `None`，替换传先前取得的 `ServicePage`。本接口不判断 Prepare 是否成功，也不推导访问权限。
+
+- `service_page` 检查普通目标在任务结束后仍可通过 `acquire_service_page` 借用。使用原 Document 执行操作，最后通过 `release_service_page` 请求关闭，核对 OnBeforeClose。请求关闭后、原生销毁前，查询仍可见 `closing`。
+- `service_popup` 核对入口和辅助页确已关闭，弹窗原 Document 中的随机值仍可读取，目标只访问一次。占用期间其他任务不能取得、释放或替换目标。结束后替换，检查旧引用、迟到的保留决定和其他服务。
+- `service_control` 通过原生鼠标事件、按钮和服务端请求检查任务占用期间的只读状态。比较 `service-held.png` 和 `service-idle.png`。任务完成或在操作间隙取消时归还使用权，之后可刷新、关闭。空闲期也跟踪实际 Document 的变化，刷新后最近一次任务操作的成功结局保持不变。
+- `service_cancel` 用同网址新文档拒绝过期的保留决定。让页面脚本等待本地响应，接受取消后才放行。取消有在途操作的页面会关闭它，以免把仍有副作用的文档交给后续任务。核对迟到回执、真实关闭、任务终态及服务页消失。
+- `service_restart` 检查脚本失败后服务页仍在，刷新后核实 `last_operation` 仍保留原脚本的具体错误，与当前加载错误独立。重启相同 Profile 后，合成持久 Cookie 仍可发送，服务页不会恢复。为同一服务重新保留页面，旧引用不能释放新目标。
+
+## 页面容量
+
+在仓库根目录执行 `python3 desktop/tests/capacity.py`。脚本在上述隔离的 `desktop-test` 调试包和环回 HTTP 站点上运行 Core 忽略样本 `capacity::mixed_pages`。2026-12-13 在 Apple M5、24 GiB 统一内存、macOS 27.2.1 和上文所列版本上运行。每个阶段到达后等待 200 毫秒，用 `ps` 采样宿主及直接子进程，包括受信任 UI。
+
+| 文献页面 | 进程总数 | Renderer 数 | RSS 合计（MiB） |
+| --- | ---: | ---: | ---: |
+| 未打开 | 6 | 2 | 679 |
+| 1 个用户页、5 个服务页 | 12 | 8 | 1391 |
+| 再加入 2 个待介入任务、1 个活动任务和 1 个新任务，各用 1 页 | 16 | 12 | 1860 |
+| 两个活动任务并发各开 1 个同源弹窗 | 16 | 12 | 1870 |
+
+这组轻量页面每增加一个独立页面，进程 RSS 合计平均增加约 118 MiB。两个同源弹窗未增加渲染进程。RSS 会重复计算共享内存，采样也不代表峰值。按已实测可并行工作的规模，文献浏览器总上限取 12。用户页和服务页合计最多 6 个，给上述四项工作留出空间。使用量达到 10 后只允许新弹窗，避免普通建页占掉最后两个名额。跨站、复杂页面和其他硬件的开销可能不同。
+
+- `new_task_page` 遇到临时竞争返回 `WouldBlock`。调用方可用 `wait_for_page_capacity` 等待最多 20 秒，随时撤回。等待只查询，不预占名额。实际建页时宿主重新核对任务与容量。若即使其他活动任务全部完成，也必须处理待介入任务或释放已有页面，立即说明原因。样本核对等待期间转为人工阻塞、撤回等待、取消任务和刚获得可用状态时取消。
+- 用文件选择器触发真实创建中止，核对目标未被访问。早期在满载后切换到借用的服务页，文件选择器偶尔未进入待处理状态。现用首个任务页，在保留前确认选择器待处理才触发弹窗。测试包重复投递实际中止与创建回调，检查仍可开满两窗且各只访问一次。满额后检查人工点击与业务操作均未访问额外目标。对照 `capacity.png` 中两个介入请求和容量反馈。
+- 隐藏后向真实页面的观察器注入 `Inspector.targetCrashed`，未实际使渲染进程崩溃。取消有未返回脚本的任务，放行环回响应，核对 `late` 事件、关闭中的页面、真实 OnBeforeClose 和剩余名额。取消、迟到结果和请求关闭都不能提前取得名额，原生销毁后仅能再建一页。
+
+## 清理会话和退出浏览器
+
+使用上述 `desktop-test` 应用包，在仓库根目录执行
+
+```sh
+cargo build --offline --locked -p ai4ld-cli
+python3 desktop/tests/session.py
+```
+
+脚本单独启用 Core 的 `test-support` 来运行 `session_research`、`capacity::clear_session` 和 `capacity::session_restart`。同一临时 HOME 内，文献页使用环回 HTTP，普通 CLI 和执行服务沿用离线 IP 限制。截图保存在 `desktop/src-tauri/target/browser/session-*.png`。
+
+- 在两个用户页、一个服务页、待介入任务、脚本等待中的任务、等待页面容量的任务和无页面 GET 同时存在时隐藏窗口，经 AppKit 的 `terminate:` 请求退出。对照 `session-native.png` 与工具栏的 `session-preview.png`。两次选择保留现状后核对原页、请求和在途状态。核对任务短标识、待介入步骤、页面数量及 GET 站点。等待容量的观察者可以直接撤回，所以只展示宿主上次检查时容量不足的事实。用同数目的新任务替换等待者，验证旧确认失效，核对 `session-changed.png` 中的新增标记。对比受信任 UI 剩余高度和原生文献页 NSView 的实际高度，在普通窗口和最小窗口（`session-narrow.png`）检查多行提示和操作按钮的可见性。
+- 确认后一并取消当前浏览器工作。检查容量等待结束、新任务和新 GET 被拒绝、原 GET 的实际取消结果及连接关闭。测试构建延后任务页关闭，在此期间放行原脚本的迟到响应。对照 `session-draining.png`、`late` 和十个浏览器各自的 `closed` 记录。清理完成后在同一实例核对任务终态、待介入列表和服务页，再打开文献页（`session-continued.png`）。
+- 从工具栏确认退出（`session-quit.png`），检查已观察到的 Helper、宿主和端点都已退出或释放。用同一 Profile 重启，再在原生 GET 和服务页并存时强制结束测试宿主并重启。两次重启后均核对旧引用失效和旧页未恢复。强制结束时原 GET 的结果无法确认。实测清理后新页可读到持久 Cookie、会话 Cookie 和 localStorage，正常重启后只保留持久 Cookie 和 localStorage。两次新页的 sessionStorage 均为空。
+- 使用受控 Crossref 样本与 CLI 选入一篇合成文献，阻断后续联网补全。分阶段比对同一调查的检索历史、结果、候选决定、同一 Paper 的详情和已完成 Run 的结果与日志。另一项运行跨过清理、退出、重启和强制终止，最后自行完成并核实日志。浏览器任务的终态只表示宿主已处理相应资源，科研业务仍自行结算。本样本未接入机构认证和 Prepare 成功判断。

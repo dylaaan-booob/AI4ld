@@ -1,0 +1,218 @@
+import { invoke } from "@tauri-apps/api/core";
+
+type Page = { occupied: boolean, id: number, address: string, title: string, back: boolean, forward: boolean, error: string, closing: boolean };
+type Intervention = { id: string, step: string, reason: string, page: { id: number }, presented: boolean, review_requested: boolean, feedback: string };
+const requests = document.querySelector<HTMLElement>("#requests")!;
+const form = document.querySelector("form")!;
+const address = document.querySelector("input")!;
+const status = document.querySelector("output")!;
+const back = document.querySelector<HTMLButtonElement>("#back")!;
+const forward = document.querySelector<HTMLButtonElement>("#forward")!;
+const reload = document.querySelector<HTMLButtonElement>("#reload")!;
+const tabs = document.querySelector("#tabs")!;
+type End = "Clear" | "Quit";
+type TaskUse = { status: string, pages: number, sites: string[], steps: string[], capacity_denied: boolean };
+type Impact = { pages: number[], tasks: Record<string, TaskUse>, requests: string[], gets: Record<string, string | null>, services: unknown[] };
+const work = document.querySelector("#work")!;
+let preview: Impact | undefined;
+const header = document.querySelector("header")!;
+const prompt = document.querySelector<HTMLElement>("#session")!;
+const keep = document.querySelector<HTMLButtonElement>("#keep")!;
+const confirmSession = document.querySelector<HTMLButtonElement>("#confirm")!;
+let selected: Page | undefined;
+let ending = false;
+
+async function act(type: string, id = selected?.id, url?: string) {
+  status.value = "";
+  try {
+    await invoke("page", { action: { type, id, address: url } });
+  } catch (error) {
+    if (id === selected?.id) status.title = status.value = String(error);
+  }
+}
+
+back.onclick = () => act("back");
+forward.onclick = () => act("forward");
+reload.onclick = () => act("reload");
+form.onsubmit = event => {
+  event.preventDefault();
+  if (selected?.occupied) {
+    address.value = selected.address;
+    return;
+  }
+  act("navigate", selected?.id, address.value);
+};
+document.querySelector<HTMLButtonElement>("#new")!.onclick = () => act("new");
+
+function addTab(id: number) {
+  const tab = document.createElement("div");
+  tab.className = "tab";
+  const title = document.createElement("button");
+  title.className = "title";
+  title.onclick = () => act("select", id);
+  const close = document.createElement("button");
+  close.className = "close";
+  close.textContent = "×";
+  close.onclick = () => act("close", id);
+  tab.append(title, close);
+  tabs.append(tab);
+  return {tab, title, close};
+}
+
+const controls = new Map<number, ReturnType<typeof addTab>>();
+
+window.addEventListener("pages", event => {
+  const state = (event as CustomEvent<{pages: Page[], selected: number | null, requests: Intervention[], manual:boolean, ending: End | null}>).detail;
+  if (state.ending) {
+    ending = true;
+    work.replaceChildren();
+    prompt.querySelector("strong")!.textContent = state.ending === "Quit" ? "正在退出浏览器" : "正在清理会话";
+    prompt.querySelector("span")!.textContent = "等待浏览器操作结束和页面关闭…";
+    keep.hidden = confirmSession.hidden = true;
+  } else if (ending) {
+    ending = false;
+    hidePrompt();
+    address.value = "";
+    address.focus();
+  }
+  const previous = selected;
+  selected = state.pages.find(p => p.id === state.selected);
+  const occupied = !!selected?.occupied;
+  address.readOnly = occupied;
+  form.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled = occupied;
+  back.disabled = occupied || !selected?.back || selected.closing;
+  forward.disabled = occupied || !selected?.forward || selected.closing;
+  reload.disabled = occupied || !selected || selected.closing || selected.address === "about:blank";
+  const changed = previous?.id !== selected?.id;
+  if (changed || selected?.address !== previous?.address) {
+    address.value = selected?.address === "about:blank" ? "" : selected?.address ?? "";
+    if (!address.value) address.focus();
+  }
+  const manual = state.manual;
+  requests.replaceChildren(...state.requests.map(request => {
+    const row = document.createElement("div");
+    const step = document.createElement("strong");
+    step.title = step.textContent = request.step;
+    const reason = document.createElement("span");
+    reason.title = reason.textContent = request.reason;
+    const respond = (action: string) => invoke("page", {action: {type:"respond", request:request.id, action}})
+      .catch(error => status.title = status.value = String(error));
+    const present = document.createElement("button");
+    present.className = "present";
+    present.disabled = !state.pages.some(p => p.id === request.page.id && !p.closing);
+    present.textContent = request.presented ? "返回页面" : "处理";
+    present.onclick = () => respond("present");
+    row.append(step, reason);
+    if (request.feedback) row.append(request.feedback);
+    if (!request.presented || request.page.id !== selected?.id) row.append(present);
+    if (request.presented) {
+      const review = document.createElement("button");
+      review.className = "review";
+      review.disabled = request.review_requested;
+      review.textContent = request.review_requested ? "复核中" : "继续";
+      review.onclick = () => respond("review");
+      row.append(review);
+    }
+    const cancel = document.createElement("button");
+    cancel.className = "cancel-request";
+    cancel.textContent = "取消任务";
+    cancel.onclick = () => respond("cancel");
+    row.append(cancel);
+    return row;
+  }));
+  status.title = status.value = manual ? "" : occupied ? "任务占用中，仅可查看" : selected?.error ? "加载失败 " + selected.error : "";
+  const open = new Set(state.pages.map(page => page.id));
+  for (const [id, item] of controls) {
+    if (!open.has(id)) {
+      item.tab.remove();
+      controls.delete(id);
+    }
+  }
+  for (const page of state.pages) {
+    const item = controls.get(page.id) ?? addTab(page.id);
+    controls.set(page.id, item);
+    const {tab, title, close} = item;
+    tab.classList.toggle("selected", page === selected);
+    title.textContent = page.address === "about:blank" ? "新标签页" : page.title || page.address;
+    if (page.occupied) title.textContent = "任务 · " + title.textContent;
+    title.title = title.textContent;
+    title.setAttribute("aria-pressed", String(page === selected));
+    close.title = "关闭 " + title.textContent;
+    close.setAttribute("aria-label", close.title);
+    title.disabled = page.closing;
+    close.disabled = page.closing || page.occupied;
+    if (page.occupied) close.title = "任务占用中，无法关闭";
+  }
+  if (changed) tabs.querySelector(".selected")?.scrollIntoView({ inline: "nearest" });
+});
+
+function hidePrompt() {
+  preview = undefined;
+  prompt.hidden = true;
+  header.hidden = requests.inert = false;
+}
+
+function endSession(action: End, confirmed?: Impact) {
+  if (confirmed) keep.disabled = confirmSession.disabled = true;
+  invoke("end_session", { action, confirmed }).catch(error => {
+    keep.disabled = confirmSession.disabled = false;
+    if (prompt.hidden) status.title = status.value = String(error);
+    else prompt.querySelector("span")!.textContent = String(error);
+  });
+}
+document.querySelector<HTMLButtonElement>("#clear")!.onclick = () => endSession("Clear");
+document.querySelector<HTMLButtonElement>("#exit")!.onclick = () => endSession("Quit");
+keep.onclick = hidePrompt;
+window.addEventListener("session", event => {
+  const { action, impact, changed } = (event as CustomEvent<{ action: End, impact: Impact, changed: boolean }>).detail;
+  const label = action === "Quit" ? "退出浏览器" : "清理会话";
+  const { pages, services, requests: pending } = impact;
+  const tasks = Object.keys(impact.tasks).sort();
+  const gets = Object.keys(impact.gets).sort();
+  function row(kind: string, id: string, description: string, added: boolean) {
+    const item = document.createElement("li");
+    const label = document.createElement("b");
+    label.textContent = kind + " " + id.slice(0, 8);
+    item.append(label, " ", description);
+    if (changed && added) {
+      const tag = document.createElement("em");
+      tag.textContent = "新增";
+      item.append(tag);
+    }
+    return item;
+  }
+  const rows = tasks.map(id => {
+    const task = impact.tasks[id];
+    const parts = [];
+    if (task.status !== "Active") parts.push(task.status === "Cancelling" ? "正在取消" : "正在结束");
+    if (task.steps.length) parts.push("待介入 · " + task.steps.join("、"));
+    if (task.capacity_denied) parts.push("上次申请时页面容量不足");
+    if (task.pages) parts.push(task.pages + " 个页面", ...task.sites);
+    return row("任务", id, parts.join(" · ") || "尚未使用页面", !preview?.tasks[id]);
+  });
+  for (const id of gets) {
+    rows.push(row("GET", id, impact.gets[id] ?? "正在请求", !(id in (preview?.gets ?? {}))));
+  }
+  work.replaceChildren(...rows);
+  preview = impact;
+  const summary = [`将关闭 ${pages.length} 个页面` + (services.length ? `（含 ${services.length} 个服务页）` : "")];
+  if (tasks.length) summary.push(`${tasks.length} 项任务` + (pending.length ? `（${pending.length} 项待介入）` : ""));
+  if (gets.length) summary.push(`${gets.length} 项 GET`);
+  prompt.querySelector("strong")!.textContent = changed ? "占用已变化" : label + "？";
+  prompt.querySelector("span")!.textContent = summary.join(" · ");
+  header.hidden = requests.inert = true;
+  keep.disabled = confirmSession.disabled = false;
+  prompt.hidden = keep.hidden = confirmSession.hidden = false;
+  confirmSession.textContent = tasks.length || gets.length ? "一并取消，" + label : label;
+  confirmSession.onclick = () => endSession(action, impact);
+  keep.focus();
+  work.querySelector("em")?.scrollIntoView({ block: "nearest" });
+});
+
+invoke("sync_pages").catch(error => status.title = status.value = String(error));
+
+// CEF sits above the webview. Include wrapped confirmation text and pending rows.
+new ResizeObserver(() => {
+  const height = Math.ceil(document.body.getBoundingClientRect().height);
+  invoke("resize_page", { height }).catch(error => status.title = status.value = String(error));
+}).observe(document.body);

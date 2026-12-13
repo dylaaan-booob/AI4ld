@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "ai4ld-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+desktop-test = []
+
+[dependencies]
+ai4ld-core = { path = "../../crates/ai4ld-core" }
+cef = { version = "=154.5.0", default-features = false }
+tauri = { version = "=3.0.0-alpha.6", features = [] }
+tauri-runtime-cef = "=3.0.0-alpha.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSRunningApplication", "NSApplication"] }
+
+[build-dependencies]
+tauri-build = { version = "=3.0.0-alpha.4", features = [] }
+
+[profile.dev]
+debug = 0

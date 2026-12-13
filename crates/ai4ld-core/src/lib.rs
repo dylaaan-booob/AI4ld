@@ -1,8 +1,10 @@
+pub mod browser;
 mod config;
 mod create;
 mod git;
 mod index;
 pub mod library;
+mod local_ipc;
 pub mod provider;
 mod register;
 pub mod registry;
@@ -15,6 +17,7 @@ pub use config::*;
 pub use create::*;
 pub use index::list_projects;
 pub use register::*;
+pub use storage::app_dir;
 pub use workspace::*;
 pub use worktree_create::*;
 

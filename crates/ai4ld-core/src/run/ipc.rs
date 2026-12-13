@@ -6,6 +6,10 @@ use crate::{
         search::{Delivery, Query, State as SearchState, Summary},
         sources::{SourceLookup, SourceReceipt, SourceResults},
     },
+    local_ipc::{
+        HANDSHAKE, bind, client, handshake, lock_file, receive, remove_socket, send, socket_path,
+        startup_lock,
+    },
     provider::{CancellationToken, Coordinator, Wait},
     registry::RegistryStatus,
     storage,
@@ -13,10 +17,9 @@ use crate::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::HashMap,
-    env, fs,
+    env,
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
+    path::Path,
     process::Stdio,
     sync::{
         Arc,
@@ -26,10 +29,10 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
+    net::UnixStream,
     process::Command,
     signal::unix::Signal,
-    sync::{Mutex, Semaphore, watch},
+    sync::{Mutex, watch},
     task::JoinSet,
     time::{sleep, timeout},
 };
@@ -39,120 +42,12 @@ pub const SERVICE_MODE: &str = "--execution-runtime";
 const VERSION: u8 = 11;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
-const MAX_FRAME: usize = 4 * 1024 * 1024;
-// Charge the prefix and payload while reading only. A slow sender cannot
-// reserve unbounded frame buffers, and executing a Run consumes no permits.
-static FRAME_BYTES: Semaphore = Semaphore::const_new(32 * 1024 * 1024);
-const HANDSHAKE: Duration = Duration::from_secs(5);
-
-fn socket_path() -> io::Result<PathBuf> {
-    let dir = storage::home_dir()?.join(".ai4ld");
-    match fs::DirBuilder::new().mode(0o700).create(&dir) {
-        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
-        _ => {}
-    }
-    let meta = dir.symlink_metadata()?;
-    // SAFETY: geteuid has no arguments or preconditions.
-    if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "需要当前用户私有的服务目录",
-        ));
-    }
-    let path = dir.join("exec.sock");
-    std::os::unix::net::SocketAddr::from_pathname(&path)
-        .map_err(|_| io::Error::other("执行服务套接字路径过长"))?;
-    Ok(path)
-}
-
-fn check_peer(socket: &UnixStream) -> io::Result<()> {
-    let peer = socket.peer_cred()?;
-    // SAFETY: geteuid has no arguments or preconditions.
-    if peer.uid() != unsafe { libc::geteuid() } {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "本地连接属于其他用户",
-        ));
-    }
-    Ok(())
-}
-
-async fn check_version(socket: &mut UnixStream) -> io::Result<()> {
-    if socket.read_u8().await? != VERSION {
-        return Err(io::Error::other("服务协议版本不一致"));
-    }
-    Ok(())
-}
-
-async fn send<T: Serialize>(socket: &mut UnixStream, value: &T) -> io::Result<()> {
-    let frame = serde_json::to_vec(value)?;
-    if frame.len() > MAX_FRAME {
-        return Err(io::Error::other("本地消息过大"));
-    }
-    socket.write_u32(frame.len() as u32).await?;
-    socket.write_all(&frame).await
-}
-
-async fn receive<T: DeserializeOwned>(socket: &mut (impl AsyncReadExt + Unpin)) -> io::Result<T> {
-    let size = socket.read_u32().await? as usize;
-    if size > MAX_FRAME {
-        return Err(io::Error::other("本地消息过大"));
-    }
-    let _budget = FRAME_BYTES
-        .try_acquire_many((size + size_of::<u32>()) as u32)
-        .map_err(|_| io::Error::other("本地消息接收缓冲区已满"))?;
-    let mut frame = vec![0; size];
-    socket.read_exact(&mut frame).await?;
-    Ok(serde_json::from_slice(&frame)?)
-}
-
-fn socket_identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
-    let meta = match path.symlink_metadata() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        result => result?,
-    };
-    // SAFETY: geteuid has no arguments or preconditions.
-    if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::geteuid() } {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "服务端点不属于当前用户或不是套接字",
-        ));
-    }
-    Ok(Some((meta.dev(), meta.ino())))
-}
-
-fn remove_socket(path: &Path, identity: (u64, u64)) -> io::Result<()> {
-    if socket_identity(path)? == Some(identity) {
-        fs::remove_file(path)?;
-    }
-    Ok(())
-}
-
-fn lock_file(name: &str) -> io::Result<fs::File> {
-    let dir = storage::app_dir()?;
-    fs::create_dir_all(&dir)?;
-    fs::File::options()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dir.join(name))
-}
 
 async fn connect(path: &Path, start_service: bool) -> io::Result<UnixStream> {
     // Serialize cold starts through readiness, never through launch or settlement.
-    let startup = lock_file("execution-start.lock")?;
-    loop {
-        match startup.try_lock() {
-            Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock) => sleep(Duration::from_millis(10)).await,
-            Err(fs::TryLockError::Error(error)) => return Err(error),
-        }
-    }
-    socket_identity(path)?;
-    let mut socket = match UnixStream::connect(path).await {
-        Ok(socket) => socket,
+    let _startup = startup_lock("execution-start.lock").await?;
+    match client(path, VERSION).await {
+        Ok(socket) => Ok(socket),
         Err(err)
             if start_service
                 && matches!(
@@ -172,20 +67,10 @@ async fn connect(path: &Path, start_service: bool) -> io::Result<UnixStream> {
             if !matches!(service.stdout.take().unwrap().read_u8().await, Ok(VERSION)) {
                 return Err(io::Error::other("执行服务未就绪，已有实例可能仍在运行"));
             }
-            UnixStream::connect(path).await?
+            client(path, VERSION).await
         }
-        Err(err) => return Err(err),
-    };
-    check_peer(&socket)?;
-    check_version(&mut socket).await?;
-    if path.symlink_metadata()?.mode() & 0o077 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "需要当前用户私有的服务端点",
-        ));
+        Err(err) => Err(err),
     }
-    socket.write_u8(VERSION).await?;
-    Ok(socket)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -248,7 +133,11 @@ async fn request_socket(request: Request) -> io::Result<UnixStream> {
             | Request::Completion(_)
             | Request::Verify { .. }
     );
-    let mut socket = timeout(HANDSHAKE, connect(&socket_path()?, start_service)).await??;
+    let mut socket = timeout(
+        HANDSHAKE,
+        connect(&socket_path("exec.sock")?, start_service),
+    )
+    .await??;
     timeout(HANDSHAKE, send(&mut socket, &request)).await??;
     Ok(socket)
 }
@@ -273,10 +162,8 @@ async fn handle(
     searches: ActiveRequests,
     completions: ActiveRequests,
 ) -> io::Result<()> {
-    check_peer(&socket)?;
     let request: Request = timeout(HANDSHAKE, async {
-        socket.write_u8(VERSION).await?;
-        check_version(&mut socket).await?;
+        handshake(&mut socket, VERSION).await?;
         receive(&mut socket).await
     })
     .await??;
@@ -498,23 +385,12 @@ pub async fn serve() -> io::Result<()> {
     if unsafe { libc::setsid() } == -1 {
         return Err(io::Error::last_os_error());
     }
-    let path = socket_path()?;
+    let path = socket_path("exec.sock")?;
     // Keep ownership even when the socket is unlinked during an active Run.
     let owner = lock_file("execution.lock")?;
     let startup = lock_file("execution-start.lock")?;
     owner.try_lock()?;
-    if let Some(identity) = socket_identity(&path)? {
-        match UnixStream::connect(&path).await {
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-                remove_socket(&path, identity)?
-            }
-            Err(e) => return Err(e),
-            Ok(_) => return Err(io::Error::other("执行服务端点正在使用")),
-        }
-    }
-    let listener = UnixListener::bind(&path)?;
-    let identity = socket_identity(&path)?.ok_or_else(|| io::Error::other("执行服务端点已失效"))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let (listener, identity) = bind(&path).await?;
     io::stdout().write_all(&[VERSION])?;
     io::stdout().flush()?;
     let runs = ActiveRuns::default();
