@@ -4,7 +4,7 @@ var previous: pid_t = -1
 var windows = Set<Int>()
 while true {
   autoreleasepool {
-    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+    guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier else { exit(2) }
     if previous != front {
       print("front", front)
       previous = front

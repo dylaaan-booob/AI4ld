@@ -8,7 +8,7 @@
 - [PubMed、Europe PMC、OpenCitations 与医学版本声明](samples/biomedical.md)
 - [OpenAlex 词项、MeSH、LCSH、Count 与 Group](samples/discovery.md)
 - [出版来源、名录、关注期刊、检索范围与调查接续](samples/sources.md)
-- [桌面宿主、User Page、文献浏览数据与原生销毁](samples/browser.md)
+- [桌面宿主、后台选测和集中前台验收](samples/browser.md)
 
 按风险选择能区分不同失败原因的样本。先确认请求、目标集合或故障已到达预期阶段，再看结局。新增或改名时更新相应业务页，用原生枚举核对选择。迁移 API 或计划联网时先查[外部证据](#外部证据)。
 
