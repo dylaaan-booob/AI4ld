@@ -210,8 +210,10 @@ async fn desktop_caller() {
     let home = std::env::home_dir().unwrap();
     assert!(home.join("AI4LD_DESKTOP_SAMPLE").is_file());
     let client = BrowserClient::connect().await.unwrap();
-    println!("host {} {}", client.pid(), client.instance());
     if env::var_os("WAIT_FOR_RESTART").is_some() {
+        let previous = client.begin_task().await.unwrap();
+        let old_page = client.new_task_page(previous).await.unwrap();
+        println!("host {} {}", client.pid(), client.instance());
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).unwrap();
         assert!(
@@ -222,6 +224,17 @@ async fn desktop_caller() {
                 .to_string()
                 .contains("失效")
         );
+        let replacement = BrowserClient::existing().await.unwrap();
+        let task = replacement.begin_task().await.unwrap();
+        let page = replacement.new_task_page(task).await.unwrap();
+        assert_ne!(task, previous);
+        assert!(replacement.cancel_task(previous).await.is_err());
+        assert!(replacement.close_task_page(old_page).await.is_err());
+        assert_eq!(replacement.task_pages(task).await.unwrap()[0].page, page);
+        replacement.finish_task(task).await.unwrap();
+        replacement.wait_task_end(task).await.unwrap();
+    } else {
+        println!("host {} {}", client.pid(), client.instance());
     }
 }
 
