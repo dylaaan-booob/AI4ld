@@ -409,7 +409,6 @@ wrap_client! {
 
 impl BrowserSession {
     pub fn initialize(app: &AppHandle, path: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(path)?;
         app.manage(Mutex::new(Self::default()));
         let settings = RequestContextSettings {
             cache_path: path

@@ -1,0 +1,126 @@
+use crate::print_value;
+use ai4ld_core::access::{self, Change, Entry};
+use clap::Subcommand;
+use std::process::ExitCode;
+use uuid::Uuid;
+
+#[derive(Subcommand)]
+pub enum Access {
+    /// 查看本机共享的机构和访问服务配置及其版本
+    Show,
+    /// 选择机构或清除选择，换校时清除原校专用参数并保留服务
+    Institution {
+        /// 来自 institutions 的完整 IdP Entity ID
+        #[arg(required_unless_present = "clear")]
+        idp_entity_id: Option<String>,
+        /// 取消选择机构
+        #[arg(long, conflicts_with = "idp_entity_id")]
+        clear: bool,
+        /// show 中的 institution_revision，首次选择可以省略
+        #[arg(long)]
+        revision: Option<Uuid>,
+    },
+    /// 添加独立访问服务，返回最新配置
+    Add(Input),
+    /// 替换指定服务的完整入口，保留服务 UUID
+    Update {
+        id: Uuid,
+        /// show 中该服务的 revision
+        #[arg(long)]
+        revision: Uuid,
+        #[command(flatten)]
+        input: Input,
+    },
+    /// 移除指定访问服务
+    Remove {
+        id: Uuid,
+        /// show 中该服务的 revision
+        #[arg(long)]
+        revision: Uuid,
+    },
+    /// 按正式产品名或 production 查找本机 CARSI 产品。url 仅作目录证据
+    Products { query: Option<String> },
+    /// 按中英文名称或 IdP Entity ID 查找机构，省略条件列出整个本机目录
+    Institutions { query: Option<String> },
+}
+
+#[derive(clap::Args)]
+pub struct Input {
+    /// 公开 HTTP(S) 入口，不得含账号、密钥或一次性信息
+    #[arg(
+        long,
+        value_name = "URL",
+        required_unless_present = "carsi",
+        conflicts_with_all = ["carsi", "product_tenant_id", "gale_location_id", "institution_resource_url", "institution_revision"]
+    )]
+    direct: Option<String>,
+    /// 目录中的完整 production。模板缺参时使用 Portal
+    #[arg(long, value_name = "PRODUCTION")]
+    carsi: Option<String>,
+    /// 智通达纸电全链一体化平台的公开 tenant ID
+    #[arg(long, requires = "carsi")]
+    product_tenant_id: Option<String>,
+    /// 龙源电子阅览室的公开 HTTP(S) 机构资源地址
+    #[arg(long, requires = "carsi")]
+    institution_resource_url: Option<String>,
+    /// GALE数据库的公开 location ID
+    #[arg(long, requires = "carsi")]
+    gale_location_id: Option<String>,
+    /// 保存机构专用参数时提供 show 中的 institution_revision
+    #[arg(long, requires = "carsi")]
+    institution_revision: Option<Uuid>,
+}
+
+impl Input {
+    fn entry(self) -> Entry {
+        if let Some(url) = self.direct {
+            Entry::Direct { url }
+        } else {
+            Entry::Carsi {
+                production: self.carsi.unwrap(),
+                gale_location_id: self.gale_location_id,
+                product_tenant_id: self.product_tenant_id,
+                institution_resource_url: self.institution_resource_url,
+            }
+        }
+    }
+}
+
+impl Access {
+    pub fn execute(self) -> ExitCode {
+        match self {
+            Self::Institution {
+                idp_entity_id,
+                revision,
+                ..
+            } => print_value(access::change(Change::Institution {
+                idp_entity_id,
+                revision: revision.unwrap_or_default(),
+            })),
+            Self::Show => print_value(access::settings()),
+            Self::Add(input) => print_value(access::change(Change::Add {
+                institution_revision: input.institution_revision,
+                entry: input.entry(),
+            })),
+            Self::Update {
+                id,
+                revision,
+                input,
+            } => print_value(access::change(Change::Update {
+                id,
+                revision,
+                institution_revision: input.institution_revision,
+                entry: input.entry(),
+            })),
+            Self::Remove { id, revision } => {
+                print_value(access::change(Change::Remove { id, revision }))
+            }
+            Self::Products { query } => {
+                print_value(Ok(access::products(&query.unwrap_or_default())))
+            }
+            Self::Institutions { query } => {
+                print_value(Ok(access::institutions(&query.unwrap_or_default())))
+            }
+        }
+    }
+}

@@ -16,6 +16,34 @@ ai4ld config set research-dir "$HOME/科研 项目/文献"
 
 即使显式选择 `~/Research`，也会保存该选择。显式目录后来失效时，查询仍返回已保存的路径，可以再次设置来重建目录。配置读取、解析或保存失败时报 `config_error`，保留原配置和已建立的目录。
 
+## 机构和访问服务
+
+在任意目录通过 `access` 查本机目录和公开配置。这些操作不启动桌面宿主，不访问学校、产品或登录页。配置与桌面“机构访问”共用，保存在 `config.toml` 的 `[access]` 节，跨项目和工作树生效。
+
+```sh
+ai4ld access institutions 厦门大学
+ai4ld access products 'ASCE E-books'
+ai4ld access show
+ai4ld access institution 'https://idp.xmu.edu.cn/idp/shibboleth'
+ai4ld access add --carsi 'ASCE电子书'
+ai4ld access add --direct 'https://library.example/catalog?lang=zh'
+```
+
+省略查找条件可列出完整[固定目录](../../tools/carsi/README.md)。按中英文名或 IdP Entity ID 查机构，用完整的 `idp_entity_id` 选定。按 `product_name` 或 `production` 查 CARSI 产品，用完整的 `production` 配置服务。`url` 只提供目录证据，可能没有协议。`unavailable_reason` 非空的产品保留不可用原因。可用产品没有 WAYFless 模板或缺少专用参数时，从 Portal 进入。模板所需 IdP 来自所选机构，Statista 的嵌套目标也使用该身份。
+
+变更后返回与 `show` 同形的最新配置。下例中 `SCHOOL_REV` 取自 `institution_revision`，首次选择机构可省略版本。换校或取消选择时清除原校专用参数，保留服务和文献浏览数据。仅在适用产品上填写公开的 `--gale-location-id`、`--product-tenant-id` 或 `--institution-resource-url`。服务 `ID` 和 `REV` 分别取自 `services` 中目标项的 `id` 和 `revision`。修改会替换完整入口，未提供的专用参数一并移除。
+
+```sh
+ai4ld access add --carsi GALE数据库 --gale-location-id demo --institution-revision "$SCHOOL_REV"
+ai4ld access update "$ID" --revision "$REV" --direct 'https://library.example/journals'
+ai4ld access remove "$ID" --revision "$NEW_REV"
+ai4ld access institution --clear --revision "$SCHOOL_REV"
+```
+
+若收到 `access_conflict`，重新查看当前配置再决定是否修改。保存机构专用参数需核对机构版本。服务 UUID 在修改入口后保持不变。更换机构会更新 CARSI 服务的版本。并发修改其他服务或其他设置会合并。
+
+只提供稳定、公开的 HTTP(S) 入口和公开机构标识。不要在命令行或配置中输入账号、密码、临时票据、含签名的链接或回调信息。离线校验会拒绝用户信息、片段、明显的临时参数及本地和私有地址字面量，无法核实 DNS 结果或识别任意私密字符串。配置服务不表示取得订阅权限。
+
 ## Provider 访问配置
 
 从任意有效目录运行以下命令。设置对本机当前用户的所有调查和补全生效。正在运行的执行服务为每次新请求读取当前配置，已发出的请求和它的重试沿用原访问条件。

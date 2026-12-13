@@ -19,7 +19,8 @@ serde_json = "1"
 fastrand = "2"
 httpdate = "1"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSRunningApplication", "NSApplication"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSRunningApplication", "NSApplication", "NSAlert"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }
 
 [build-dependencies]
 tauri-build = { version = "=3.0.0-alpha.4", features = [] }

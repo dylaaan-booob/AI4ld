@@ -1,3 +1,4 @@
+import "./access";
 import { invoke } from "@tauri-apps/api/core";
 
 type Page = { occupied: boolean, id: number, address: string, title: string, back: boolean, forward: boolean, error: string, closing: boolean };
@@ -10,7 +11,8 @@ const back = document.querySelector<HTMLButtonElement>("#back")!;
 const forward = document.querySelector<HTMLButtonElement>("#forward")!;
 const reload = document.querySelector<HTMLButtonElement>("#reload")!;
 const tabs = document.querySelector("#tabs")!;
-type End = "Clear" | "Quit";
+const labels = { Clear: "清理会话", Quit: "退出浏览器", Reset: "完整重置" };
+type End = keyof typeof labels;
 type TaskUse = { status: string, pages: number, sites: string[], steps: string[], capacity_denied: boolean };
 type Impact = { pages: number[], tasks: Record<string, TaskUse>, requests: string[], gets: Record<string, string | null>, services: unknown[] };
 const work = document.querySelector("#work")!;
@@ -66,7 +68,7 @@ window.addEventListener("pages", event => {
   if (state.ending) {
     ending = true;
     work.replaceChildren();
-    prompt.querySelector("strong")!.textContent = state.ending === "Quit" ? "正在退出浏览器" : "正在清理会话";
+    prompt.querySelector("strong")!.textContent = "正在" + labels[state.ending];
     prompt.querySelector("span")!.textContent = "等待浏览器操作结束和页面关闭…";
     keep.hidden = confirmSession.hidden = true;
   } else if (ending) {
@@ -86,7 +88,7 @@ window.addEventListener("pages", event => {
   const changed = previous?.id !== selected?.id;
   if (changed || selected?.address !== previous?.address) {
     address.value = selected?.address === "about:blank" ? "" : selected?.address ?? "";
-    if (!address.value) address.focus();
+    if (!address.value && document.querySelector<HTMLElement>("#access-panel")!.hidden) address.focus();
   }
   const manual = state.manual;
   requests.replaceChildren(...state.requests.map(request => {
@@ -162,10 +164,14 @@ function endSession(action: End, confirmed?: Impact) {
 }
 document.querySelector<HTMLButtonElement>("#clear")!.onclick = () => endSession("Clear");
 document.querySelector<HTMLButtonElement>("#exit")!.onclick = () => endSession("Quit");
+document.querySelector<HTMLButtonElement>("#reset")!.onclick = () => endSession("Reset");
 keep.onclick = hidePrompt;
 window.addEventListener("session", event => {
   const { action, impact, changed } = (event as CustomEvent<{ action: End, impact: Impact, changed: boolean }>).detail;
-  const label = action === "Quit" ? "退出浏览器" : "清理会话";
+  const label = labels[action];
+  prompt.querySelector("small")!.textContent = action === "Reset"
+    ? "退出并删除文献网站数据和认证缓存，保留机构凭据、设置和科研数据"
+    : action === "Quit" ? "保留科研数据，网站数据按浏览器规则保存" : "浏览器继续运行，保留网站数据和科研数据";
   const { pages, services, requests: pending } = impact;
   const tasks = Object.keys(impact.tasks).sort();
   const gets = Object.keys(impact.gets).sort();

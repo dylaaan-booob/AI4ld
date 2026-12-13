@@ -120,6 +120,8 @@ pub fn drive(app: &AppHandle) {
                     }}"#, step == "exit"),
                 "view" => r#"window.__TAURI_INTERNALS__.invoke('ui_state', {view: {
                     width: innerWidth,
+                    access: document.querySelector('#access-panel:not([hidden])')?.innerText ?? "",
+                    setting: document.querySelector('#access')?.textContent,
                     buttonsVisible: ["keep", "confirm"].every(id => {
                         const button = document.getElementById(id);
                         const r = button.getBoundingClientRect();
@@ -137,13 +139,20 @@ pub fn drive(app: &AppHandle) {
                     tabs: [...document.querySelectorAll('.tab .title')].map(t => t.textContent),
                     selected: document.querySelector('.selected .title')?.textContent,
                 }})"#.into(),
+                "access" | "choose-school" | "save-school" | "new-service" | "save-service" |
+                "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>
+                    format!("document.querySelector('#{step},.{step}')?.click()"),
+                "find-school" | "find-product" => {
+                    let (id, query) = if step == "find-school" { ("school-search", "Xiamen University") } else { ("product-search", "VIP-CSTJ") };
+                    format!("{{const input = document.getElementById('{id}');input.value='{query}';input.dispatchEvent(new Event('input'));}}")
+                }
                 "cancel_request" => "document.querySelector('.cancel-request')?.click()".into(),
                 "review" => "document.querySelector('.review')?.click()".into(),
                 "present" => "document.querySelector('.present')?.click()".into(),
                 "focus" => "document.querySelector('.selected .title')?.focus()".into(),
                 "first" => "document.querySelector('.tab .title')?.click()".into(),
                 "second" => "document.querySelectorAll('.tab .title')[1]?.click()".into(),
-                "clear" | "keep" | "confirm" | "new" | "back" | "forward" | "reload" => format!("document.querySelector('#{step}')?.click()"),
+                "clear" | "reset" | "keep" | "confirm" | "new" | "back" | "forward" | "reload" => format!("document.querySelector('#{step}')?.click()"),
                 "close_second" => "document.querySelectorAll('.tab .close')[1]?.click()".into(),
                 "close" => "document.querySelector('.selected .close')?.click()".into(),
                 _ => panic!("unknown step"),

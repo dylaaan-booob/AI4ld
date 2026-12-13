@@ -1,3 +1,4 @@
+mod access;
 mod note;
 mod provider;
 mod run;
@@ -30,6 +31,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// 查找机构和 CARSI 产品，管理跨项目共享的访问服务
+    #[command(subcommand)]
+    Access(access::Access),
     /// 返回当前目录、科研项目、工作树和工作区笔记位置
     Context,
     /// 管理科研项目
@@ -422,6 +426,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Commands::Access(command) => command.execute(),
         Commands::Source(command) => command.execute(&cli.directory),
         Commands::Search(command) => command.execute(&cli.directory),
         Commands::Run(command) => command.execute(&cli.directory),
@@ -557,6 +562,7 @@ fn diagnostic(level: &str, error: &core::Error) -> serde_json::Value {
         ResearchDirRegistration => "research_dir_registration",
         ResearchDirInRepository => "research_dir_in_repository",
         Config => "config_error",
+        AccessConflict => "access_conflict",
         InvalidBranchName => "invalid_branch_name",
         BranchAlreadyExists => "branch_already_exists",
         InvalidStartPoint => "invalid_start_point",

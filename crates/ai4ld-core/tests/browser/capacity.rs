@@ -407,3 +407,67 @@ async fn session_restart() {
         assert!(restarted.release_service_page(held).await.is_err());
     }
 }
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn reset_profile() {
+    use ai4ld_core::browser::GetOutcome;
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    pause("start");
+    let client = BrowserClient::existing().await.unwrap();
+    let (entry, document) = navigate(&client, "/entry").await;
+    let open = client
+        .start_page_action(
+            entry,
+            TaskAction::OpenPopup {
+                document,
+                expression: "window.open('/popup')".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let popup = client.wait_page_action(open).await.unwrap().popup.unwrap();
+    let (page, doc) = navigate(&client, "/service").await;
+    let held = client
+        .retain_service_page(Uuid::new_v4(), None, page, &doc)
+        .await
+        .unwrap();
+    let url = env::var("AI4LD_TEST_URL").unwrap();
+    let get = client
+        .start_get(url.replace("/paper", "/slow"), 20)
+        .await
+        .unwrap();
+    pause(&format!("occupied {} {} {}", entry.id, popup.id, page.id));
+    assert_eq!(
+        client.task_status(entry.task).await.unwrap(),
+        TaskStatus::Active
+    );
+    assert_eq!(client.task_pages(entry.task).await.unwrap().len(), 2);
+    assert!(
+        timeout(Duration::from_millis(100), get.wait())
+            .await
+            .is_err()
+    );
+    pause("confirm");
+    assert!(matches!(get.wait().await.unwrap(), GetOutcome::Cancelled));
+    assert!(client.begin_task().await.is_err());
+    assert!(client.start_get(url, 20).await.is_err());
+    for task in [entry.task, page.task] {
+        assert_eq!(
+            client.task_status(task).await.unwrap(),
+            TaskStatus::Cancelling
+        );
+    }
+    pause("cancelled");
+    let restarted = BrowserClient::existing().await.unwrap();
+    assert_ne!(client.instance(), restarted.instance());
+    assert!(client.task_status(entry.task).await.is_err());
+    assert!(
+        restarted
+            .service_page(held.service)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(restarted.release_service_page(held).await.is_err());
+}

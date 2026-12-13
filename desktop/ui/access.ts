@@ -1,0 +1,181 @@
+import { invoke } from "@tauri-apps/api/core";
+import "./access.css";
+
+type School = { name: string, name_en: string, idp_entity_id: string };
+type Product = { production: string, product_name: string, url: string, wayfless_url_template: string | null, unavailable_reason: string | null };
+const fields = {
+  product_tenant_id: "产品 tenant ID",
+  gale_location_id: "Gale location ID",
+  institution_resource_url: "机构资源 URL",
+};
+type Field = keyof typeof fields;
+type Carsi = { kind: "carsi", production: string } & Partial<Record<Field, string | null>>;
+type Service = { id: string, revision: string, entry: Carsi | { kind: "direct", url: string } };
+type Settings = { idp_entity_id: string | null, institution_revision: string, services: Service[] };
+
+const element = (id: string) => document.getElementById(id)!;
+const input = (id: string) => element(id) as HTMLInputElement;
+const button = (id: string) => element(id) as HTMLButtonElement;
+const select = (id: string) => element(id) as HTMLSelectElement;
+const panel = element("access-panel");
+const error = element("access-error");
+const overview = element("access-overview");
+const schoolEditor = element("school-editor");
+const serviceEditor = element("service-editor");
+const list = element("service-list");
+const kind = select("entry-kind");
+const parameter = input("parameter");
+let schools: School[], products: Product[], settings: Settings;
+let editing: Service | undefined;
+let busy = false;
+
+function show(view: HTMLElement) {
+  error.textContent = "";
+  for (const part of [overview, schoolEditor, serviceEditor]) part.hidden = part !== view;
+  panel.scrollTop = 0;
+}
+
+async function load(change: object | null = null) {
+  if (busy) return;
+  busy = true;
+  panel.inert = true;
+  try {
+    if (!schools) [schools, products] = await invoke<[School[], Product[]]>("access_catalog");
+    settings = await invoke<Settings>("access_settings", { change });
+    render();
+  } catch (reason) {
+    error.textContent = String(reason);
+    panel.scrollTop = 0;
+  } finally {
+    panel.inert = busy = false;
+  }
+}
+
+function toggle() {
+  if (busy) return;
+  panel.hidden = !panel.hidden;
+  button("access").setAttribute("aria-expanded", String(!panel.hidden));
+  if (!panel.hidden) {
+    overview.hidden = schoolEditor.hidden = serviceEditor.hidden = true;
+    void load();
+  }
+}
+button("access").onclick = toggle;
+button("close-access").onclick = toggle;
+button("refresh-access").onclick = () => load();
+document.querySelectorAll<HTMLButtonElement>(".cancel-access").forEach(b => b.onclick = () => render());
+
+function action(className: string, text: string, click: () => void) {
+  const b = document.createElement("button");
+  b.className = className;
+  b.textContent = text;
+  b.onclick = click;
+  return b;
+}
+
+function render() {
+  const school = schools.find(s => s.idp_entity_id === settings.idp_entity_id);
+  element("school-name").textContent = school ? school.name + " · " + school.name_en : "尚未选择机构";
+  element("school-id").textContent = school?.idp_entity_id ?? "";
+  button("choose-school").textContent = school ? "更换机构" : "选择机构";
+  list.replaceChildren(...settings.services.map(service => {
+    const { entry, id, revision } = service;
+    const row = document.createElement("div");
+    row.className = "row";
+    const summary = document.createElement("div");
+    summary.className = "summary";
+    const name = document.createElement("strong");
+    const detail = document.createElement("div");
+    const product = entry.kind === "carsi" ? products.find(p => p.production === entry.production) : null;
+    name.textContent = entry.kind === "direct" ? entry.url : entry.production;
+    detail.textContent = (product ? "CARSI · " + (product.unavailable_reason ?? product.product_name) : "Direct") + " · " + id.slice(0, 8);
+    summary.title = id;
+    summary.append(name, detail);
+    const edit = action("edit-service", "修改", () => editService(service));
+    const remove = action("remove-service danger", "移除", () => {
+      row.replaceChildren(summary, action("cancel-access", "取消", render),
+        action("delete-service danger", "确认移除", () => load({ action: "remove", id, revision })));
+    });
+    row.append(summary, edit, remove);
+    return row;
+  }));
+  show(overview);
+}
+
+function filter<T>(search: HTMLInputElement, box: HTMLSelectElement, items: T[],
+                   label: (item: T) => string, value: (item: T) => string,
+                   selected: string | null, update: () => void) {
+  function populate() {
+    const q = search.value.trim().toLowerCase();
+    const options = items.filter(item => (label(item) + " " + value(item)).toLowerCase().includes(q))
+      .map(item => new Option(label(item), value(item)));
+    box.replaceChildren(...options);
+    box.selectedIndex = options.length ? 0 : -1;
+    if (!q && selected) box.value = selected;
+    update();
+  }
+  box.onchange = update;
+  search.value = "";
+  search.oninput = populate;
+  populate();
+  search.focus();
+}
+
+button("choose-school").onclick = () => {
+  show(schoolEditor);
+  const box = select("schools");
+  button("clear-school").hidden = element("school-impact").hidden = !settings.idp_entity_id;
+  filter(input("school-search"), box, schools, s => s.name + " · " + s.name_en,
+    s => s.idp_entity_id, settings.idp_entity_id, () => {
+      element("school-details").textContent = box.value || "未找到机构";
+      button("save-school").disabled = !box.value || box.value === settings.idp_entity_id;
+    });
+};
+function setSchool(id: string | null) {
+  void load({ action: "institution", revision: settings.institution_revision, idp_entity_id: id });
+}
+button("save-school").onclick = () => setSchool(select("schools").value);
+button("clear-school").onclick = () => setSchool(null);
+
+function editService(current?: Service) {
+  editing = current;
+  const entry = current?.entry;
+  show(serviceEditor);
+  element("service-heading").textContent = current ? "修改服务" : "添加服务";
+  kind.value = entry?.kind ?? "carsi";
+  input("direct-url").value = entry?.kind === "direct" ? entry.url : "";
+  filter(input("product-search"), select("products"), products,
+    p => p.production === p.product_name ? p.production : p.production + " · " + p.product_name,
+    p => p.production, entry?.kind === "carsi" ? entry.production : null, () => {
+      const product = products.find(p => p.production === select("products").value);
+      const field = (Object.keys(fields) as Field[]).find(f => product?.wayfless_url_template?.includes("{" + f + "}"));
+      const route = product?.unavailable_reason ?? (product?.wayfless_url_template ? "WAYFless" : "Portal");
+      element("product-details").textContent = product ? product.production + " · " + route + " · " + product.url : "未找到产品";
+      element("parameter-field").hidden = !field;
+      parameter.name = field ?? "";
+      parameter.value = field && entry?.kind === "carsi" && entry.production === product?.production ? entry[field] ?? "" : "";
+      parameter.disabled = !settings.idp_entity_id;
+      if (field) {
+        element("parameter-field").querySelector("span")!.textContent = fields[field] + "（可选）";
+        parameter.placeholder = settings.idp_entity_id ? "留空时从 Portal 进入" : "选择机构后可填写，留空时从 Portal 进入";
+      }
+      displayKind();
+    });
+  if (kind.value === "direct") input("direct-url").focus();
+}
+function displayKind() {
+  const direct = kind.value === "direct";
+  element("direct-field").hidden = !direct;
+  element("carsi-fields").hidden = direct;
+  button("save-service").disabled = !direct && !select("products").value;
+}
+kind.onchange = displayKind;
+button("new-service").onclick = () => editService();
+button("save-service").onclick = () => {
+  const entry = kind.value === "direct"
+    ? { kind: "direct", url: input("direct-url").value }
+    : { kind: "carsi", production: select("products").value,
+        ...(parameter.name && parameter.value.trim() ? { [parameter.name]: parameter.value.trim() } : {}) };
+  const change = editing ? { action: "update", id: editing.id, revision: editing.revision } : { action: "add" };
+  void load({ ...change, entry, institution_revision: settings.institution_revision });
+};
