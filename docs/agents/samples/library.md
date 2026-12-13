@@ -25,6 +25,17 @@ scripts/test-offline -p ai4ld-core --lib -- exact_consumers_cancel retry_after_s
 
 Core 的受控对照验证共享请求中单个订阅者退出和跨重启冷却。验证 Provider 接入还要核对该服务的原生请求、回复及其在调查或补全中的去向。
 
+## 自动补全接续网页
+
+```sh
+scripts/test-offline -p ai4ld-cli --test completion -- automatic::
+scripts/test-offline -p ai4ld-cli --test search -- arxiv::offline_arxiv_revision_select_refresh_and_history_across_processes
+```
+
+[自动补全样本](../../../crates/ai4ld-cli/tests/completion/automatic.rs)由正式 CLI 跨进程提交、查询、等待和取消。对照首次选入已覆盖的 arXiv 记录、已有 v1 摘要后 Search 取得缺摘要的 v2，以及 API 有失败时的实际网页目标。用两个调查先后选入相同 DOI，阻塞文章页后再增加期刊号，核对并发访问次数、删除调查后的结算、重访和并发摘要写入。执行器失联时检查各阶段及重启后的已提交事实。
+
+常规 `RunSandbox` 和通用联网样本在隔离 HOME 中阻止启动已安装的桌面应用。只有需要测试宿主的样本单独准备端点。两个忽略的辅助进程由父样本启动，分别提供受控 API 和文章页 IPC。它们不执行真实 CEF 或机构登录。[桌面验收](browser.md)另行核对真实渲染和页面操作。
+
 ## 按需联网
 
 | 完整名 | 独立观察 |

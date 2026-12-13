@@ -26,7 +26,17 @@ async fn formal_pmid_promotes_the_draft_and_covers_the_article_efetch_and_summar
     let mut history = lib.completion_history(id, Page::default()).unwrap();
     assert_eq!(history.len(), 1);
     let (done, urls) = probe(&lib, id, history.pop().unwrap().mode, &[(200, ARTICLE)]).await;
-    assert_eq!(done.state, State::Completed, "{done:?}");
+    assert_eq!(done.api_state, Some(State::Completed));
+    assert_eq!(done.state, State::Partial, "{done:?}");
+    let web = done.web.unwrap();
+    assert_eq!(
+        web.target.address.as_deref(),
+        Some("https://pubmed.ncbi.nlm.nih.gov/123/")
+    );
+    assert!(matches!(
+        web.problem,
+        Some(crate::library::completion::web::Failure::HostUnavailable)
+    ));
     assert_eq!(urls[0].path(), "/entrez/eutils/efetch.fcgi");
     assert!(urls[0].query_pairs().any(|(k, v)| k == "id" && v == "123"));
     let article = lib.get("pmid:123").unwrap();
@@ -134,10 +144,12 @@ async fn a_new_pmcid_declaration_reuses_only_confirmed_empty_then_refresh_promot
             {"type":"Comment on","source":"MED","id":"123"}]}}));
     search(&lib, s, &["PPR:PPR1"], &[plain]).await;
     let id = select(&lib, s).await;
-    assert!(
-        lib.completion_history(id, Page::default())
-            .unwrap()
-            .is_empty()
+    let initial = lib.completion_history(id, Page::default()).unwrap();
+    assert_eq!(initial.len(), 1);
+    assert!(initial[0].current.is_none());
+    assert_eq!(
+        initial[0].delivery,
+        crate::library::completion::Delivery::Blocked
     );
     let row = draft(
         "PPR1",
@@ -147,7 +159,8 @@ async fn a_new_pmcid_declaration_reuses_only_confirmed_empty_then_refresh_promot
         search(&lib, s, &["PPR:PPR1"], std::slice::from_ref(&row)).await;
     }
     let mut history = lib.completion_history(id, Page::default()).unwrap();
-    assert_eq!(history.len(), 1);
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].completion_id, initial[0].completion_id);
     let (failed, urls) = probe(
         &lib,
         id,

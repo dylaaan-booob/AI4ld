@@ -77,9 +77,9 @@ enum Completion {
         #[command(flatten)]
         page: search::Pagination,
     },
-    /// 读取补全交付状态、目标进度与执行结局
+    /// 读取补全交付状态、API 和网页阶段的进度与结局
     Status { completion_id: uuid::Uuid },
-    /// 等待补全结算，中断等待不取消执行
+    /// 等待整次补全结算，包括自动接续的网页阶段。中断等待不取消执行
     Wait { completion_id: uuid::Uuid },
 }
 
@@ -167,14 +167,14 @@ enum Library {
         #[arg(long)]
         wait: bool,
     },
-    /// 查证当前缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
+    /// 仅用 API 查证缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
     Complete {
         paper_id: uuid::Uuid,
         /// 同次等待补全结局
         #[arg(long)]
         wait: bool,
     },
-    /// 强制刷新全部或指定目标，包括已有可靠覆盖的目标
+    /// 仅用 API 强制刷新全部或指定目标，包括已有可靠覆盖的目标
     Refresh(Box<RefreshArgs>),
     /// 按当前书目的出版来源统计文献，未决文献单列为 unresolved。将 source 值传给 library list --source 可列出对应文献
     Sources,

@@ -209,6 +209,9 @@ pub enum Search {
     },
     /// 按顺序逐项选入共享文献库，成功后返回 UUID，自动补全另行执行
     ///
+    /// 用回执中的 completion_id 查询或等待。自动补全在 API 查证后检查当前书目，
+    /// 仍缺摘要且有可靠入口时访问文章页。无待查 API 目标时也可能接续。
+    ///
     /// PMLR 会议文章与 arXiv 预印本有明确线索时，按需查证官方卷和同一次修订。
     /// conference.status 为 unresolved 时仍可独立收录，日后可能发生 UUID 冲突。
     /// 预印本声明分别给出正式 DOI 和 PMID 时，按配对线索用 EFetch 核实正式记录自身的 DOI。
