@@ -144,7 +144,7 @@ pub fn drive(app: &AppHandle) {
                 "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>
                     format!("document.querySelector('#{step},.{step}')?.click()"),
                 "find-school" | "find-product" | "enter-journal" | "enter-paper" => {
-                    let (id, query) = match step {
+                    let (id, query) = match step.as_str() {
                         "find-school" => ("school-search", "Xiamen University"),
                         "find-product" => ("product-search", "VIP-CSTJ"),
                         "enter-journal" => ("mapping-issn", "0028-0836"),
