@@ -44,6 +44,26 @@ ai4ld access institution --clear --revision "$SCHOOL_REV"
 
 只提供稳定、公开的 HTTP(S) 入口和公开机构标识。不要在命令行或配置中输入账号、密码、临时票据、含签名的链接或回调信息。离线校验会拒绝用户信息、片段、明显的临时参数及本地和私有地址字面量，无法核实 DNS 结果或识别任意私密字符串。配置服务不表示取得订阅权限。
 
+### 查询期刊的 CARSI 候选
+
+```sh
+ai4ld access discover --issn 0028-0836
+ai4ld access discover --issn 2698-6752 --source-id S7407053284
+```
+
+`discover` 用执行服务匿名访问公开 GOKB。只需提供 ISSN 或 eISSN，同号期刊须用 `--source-id` 指明已核实的来源。本次查询的 `issns` 包含本机可靠确认的同刊号码，与检索选号无关。不查询会议或预印本平台，也不访问产品、机构或登录页。中断只撤回本次需求。
+
+| `status` | 含义 |
+| --- | --- |
+| `no_results` | 已查完全部号码，未找到期刊 |
+| `unresolved` | 查到期刊，未找到可靠产品 |
+| `ambiguous` | 多个期刊身份或多个候选产品，需要核对 |
+| `unique` | 一个期刊、一个可靠产品，`suggestion` 提供该产品的 `production` |
+
+检查 `candidates` 中的产品全名、目录 Host、已核实的路由目标和匹配依据。按 `evidence[].platform_uuid` 对照 `platforms` 与 `tipps`，再按 `journal_uuid` 查 `journals`。每条 Current TIPP 保留资源包名称和 UUID。Host 冲突、电子书及停用产品不能作为可靠建议。联网失败、分页不完整或关联矛盾时命令失败，stdout 为空。所有查询均不更改配置，也不证明订阅权限。
+
+研究者决定采用产品后，可在下一步用已有服务 UUID 指定映射。要同时新建服务并保存映射，执行 `ai4ld access map --issn 0028-0836 --carsi NATURE`。如已有映射，需传入原映射的 `--revision`。版本冲突时不会额外创建服务。
+
 ### 按来源指定默认服务
 
 `access show` 的 `mappings` 列出来源、服务 UUID 和映射版本。为期刊首次保存时，提供一个可靠的 ISSN 或 eISSN 即可，无需关注、选择机构或取得 OpenAlex 身份。本机已知多个来源共用号码时，用 `--source-id` 选择已核实的期刊。会议直接用 `--conference` 手动指定 OpenAlex Source ID。与已知类型冲突的 ID、预印本平台均不能作为会议使用。

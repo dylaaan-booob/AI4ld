@@ -1,6 +1,8 @@
 //! Controlled Search for CLI tests. No transport injection in production.
 use super::{Wait, fixture};
 
+mod gokb;
+pub use gokb::serve_gokb_sample;
 mod arxiv;
 pub use arxiv::{arxiv_keyword_sample, arxiv_sample};
 mod crossref;

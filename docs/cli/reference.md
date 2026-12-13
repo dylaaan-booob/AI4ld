@@ -47,7 +47,8 @@ Commands:
   institution   选择机构或清除选择，换校时清除原校专用参数并保留服务
   add           添加独立访问服务，返回最新配置
   update        替换指定服务的完整入口，保留服务 UUID
-  map           为来源指定已有的默认服务，无需先关注或选择机构
+  discover      按期刊已知 ISSN 和 eISSN 查询公开 GOKB，比较 CARSI 候选。不会保存或验证订阅
+  map           为来源指定默认服务，无需先关注或选择机构
   resolve       按文献各条出版记录查适用服务。多个服务时请研究者选择，公开访问无需配置
   unmap         解除某一来源的服务映射，保留服务
   remove        移除指定访问服务，同时解除确认过的来源映射
@@ -186,22 +187,48 @@ Options:
           Print help
 ```
 
-## `ai4ld access map`
+## `ai4ld access discover`
 
 ```text
-为来源指定已有的默认服务，无需先关注或选择机构
+按期刊已知 ISSN 和 eISSN 查询公开 GOKB，比较 CARSI 候选。不会保存或验证订阅
 
-Usage: ai4ld access map [OPTIONS] <SERVICE_ID>
-
-Arguments:
-  <SERVICE_ID>
-
+Usage: ai4ld access discover [OPTIONS] --issn <ISSN>
 
 Options:
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+      --issn <ISSN>
+          期刊 ISSN 或 eISSN，无需关注或选择机构
+
+      --source-id <SOURCE_ID>
+          同号期刊须指定已核实的 OpenAlex Source ID
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access map`
+
+```text
+为来源指定默认服务，无需先关注或选择机构
+
+Usage: ai4ld access map [OPTIONS] [SERVICE_ID]
+
+Arguments:
+  [SERVICE_ID]
+          已有服务的 UUID
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --carsi <PRODUCTION>
+          明确为期刊新建 CARSI 服务并保存映射，使用目录中的完整 production
 
       --issn <ISSN>
           期刊 ISSN 或 eISSN

@@ -29,7 +29,7 @@ scripts/review-desktop HEAD --all
 
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
-| access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射和文献适用服务 |
+| access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
 | task | 连续建页、等待中断和取消 | 用户页焦点、任务占用、隐藏后继续 |
@@ -63,6 +63,22 @@ scripts/review-desktop HEAD --all
 | concurrent_writers_merge_independent_changes_and_reject_stale_edits、failed_publication_preserves_the_original_configuration、malformed_access_settings_do_not_echo_form_values_or_get_overwritten | 两个 CLI 争改同一服务时只接受一个版本，保留并发新增服务和关注偏好。阻止建立临时文件后原配置仍可用 |
 
 `scripts/review-desktop HEAD --case access` 在隔离宿主中操作受信任设置，按英文选校后从 CLI 读取 IdP，搜索 VIP-CSTJ 并保存。CLI 更新服务后，旧编辑应收到冲突。刷新设置后核对 Direct 入口，移除并通过 CLI 复核。集中前台验收时加 `--foreground`，查看 `access-product.png` 和 `access-settings.png`。此样本不打开外部页面。
+
+## 期刊访问途径发现
+
+从正式 CLI 进入执行服务，不需要机构、Provider 密钥或 CEF。离线运行 `scripts/test-offline -p ai4ld-cli --test gokb`。`gokb_worker` 只由这些样本在临时 HOME 内启动。它在共享 Coordinator 的传输边界提供[公开接口结构](../../research/verification-gokb.md)的合成响应，并记录实际收到的匿名请求参数。
+
+| 样本 | 判据 |
+| --- | --- |
+| discovery_uses_public_runtime_even_without_provider_credentials_and_obeys_cooldown、interrupting_a_shared_lookup_cancels_only_the_interrupted_cli | 无效号码本地拒绝，私有配置不可读时仍遵守冷却。两个同号 CLI 共用查询，中断其中之一，另一个完整取得结果 |
+| empty_discovery_checks_both_numbers_even_when_only_one_is_selected_for_search、unique_product_preserves_current_associations_and_verified_route_without_saving | 印刷号和电子号独立查证，空结果、Current TIPP 及路由目标可核对，查询不写配置 |
+| ambiguous_journals_keep_all_products_and_explain_conflicts_books_and_unavailable_entries | 多 UUID、多个平台、同 Host 多产品、连字符全名、电子书、冲突、停用产品及无协议目录地址 |
+| incomplete_pages_never_suggest_even_when_the_first_hundred_tipps_share_one_platform、empty_records_from_an_unexpected_media_type_are_not_no_results | 对照第 101 条 TIPP，核验缺页、记录类型、重复 UUID、总量、偏移、关联、媒体类型 |
+| rejects_false_identifiers_windows_and_associations_without_overwriting_a_concurrent_mapping、explicit_choice_creates_and_maps_a_service_atomically_and_rejects_late_saves、conference_mapping_rejects_journal_only_parameters | 命名空间、错误响应、超窗、平台错误、跨期刊 TIPP 冲突与并发保存。旧版本不能额外创建服务，会议拒绝期刊专用参数 |
+
+`scripts/review-desktop HEAD --case access` 在原有运行结束后，由桌面测试包冷启动受控执行服务。查询期间手选其他入口，再核对迟到的建议、资源包和实际选择。空配置时只有点击保存才会创建服务和映射。集中前台验收时查看 `access-discovery.png`。不访问任何真实服务页面。
+
+仅需重新验证公开 GOKB 时用 `scripts/review-cli HEAD --case online_gokb_nature_journal_platforms`。不得与其他 GOKB 联网验证并发。检查[独立联网记录](../../research/verification-gokb.md)后再决定是否需复测。
 
 ## 主动浏览
 

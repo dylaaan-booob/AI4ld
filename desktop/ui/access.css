@@ -25,3 +25,8 @@ body:has(#session:not([hidden])) #access-panel { display: none; }
 
 #mapping-service { box-sizing: border-box; }
 #paper-services .summary { padding: 8px 0; }
+#discovery-result { padding-bottom: 10px; }
+#discovery-result .row { border-top: 1px solid #dce4e1; margin-top: 10px; }
+#discovery-result summary { color: #126456; font-size: 13px; cursor: pointer; padding: 4px 0; }
+#discovery-result details .summary { margin: 6px 0 10px 16px; font-size: 13px; }
+#discovery-result .choices { display: flex; flex-wrap: wrap; gap: 4px; }
