@@ -1,3 +1,4 @@
+mod get;
 use cef::*;
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use std::{path::Path, sync::Mutex};
@@ -31,6 +32,7 @@ pub enum PageAction {
 #[derive(Default)]
 pub struct BrowserSession {
     context: Option<RequestContext>,
+    gets: get::Requests,
     pages: Vec<UserPage>,
     selected: Option<i32>,
     exiting: bool,

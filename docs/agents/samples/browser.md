@@ -53,3 +53,12 @@ python3 desktop/tests/host.py
 
 - 隔离 HOME 内的配套应用指向该调试包。6 个独立 Rust 进程并发连接，比较实际 PID 和实例 UUID。通过 AppKit 和 Core Graphics 采样前台应用及屏幕窗口。重复启动应用应显示原窗口。强制结束样本宿主后重新连接，原客户端不得操作新实例。
 - 打开本地合成文献页和第二个用户页，选中第一页并记录当前 Document 生成的随机值。触发关闭窗口请求，核实屏幕上无宿主窗口，再运行隔离的 Managed Run 并等待执行服务进程消失。通过 macOS `open` 重新显示同一 PID 的窗口，核对两页和选中状态，此时允许页面回传随机值并核实文献只加载一次。截图见 `src-tauri/target/browser/` 下的 `background-reopened.png`、`document.png` 和 `document-reopened.png`。
+
+## 不依赖页面的 GET
+
+从仓库根目录执行 `python3 desktop/tests/get.py`，使用上述 `desktop-test` 调试包和环回 HTTP。脚本调用 Core 的忽略样本 `native_get`，另用测试端直接发送一帧请求，模拟丢失回执。
+
+- Rust 调用方用 `BrowserClient::start_get(url, limit)` 发起单次 HTTP(S) GET。原生请求使用文献 Request Context。遇到重定向时返回状态码和 CEF 解析的目标，由调用方决定是否继续。核对目标没有自动访问、503 未重试、缺少 Location 的 302 不误报为重定向。
+- 核对二进制正文、512 KiB 上限、实际超限和正文短于声明长度。上限针对 CEF 交付的字节，给 4 MiB 本地消息中的 JSON 编码和元数据留出空间。超限或中途断开都不交付部分正文。
+- `BrowserGet::wait()` 可以撤回等待后继续调用。慢响应超过 5 秒，仍只收到一次请求。`cancel()` 返回取消是否已受理，最终结局以 OnRequestComplete 为准。用服务端连接关闭和再次取消核实。宿主另存最近 16 项 GET 完成结果，超出保留范围或失去原实例时报告无法确认。
+- 在无可见窗口时冷启动，丢弃发起回执后向原实例查询。再让宿主在另一请求到达后异常退出，核对每项均只到达一次。重启后先用 GET 写入合成 Cookie，核对标签页仍为空。打开文献页，核对双向 Cookie、缓存资源实际请求次数、受信任 UI 与业务 Context 隔离，以及 GET 前后的当前选页。截图为 `src-tauri/target/browser/native-get.png`。

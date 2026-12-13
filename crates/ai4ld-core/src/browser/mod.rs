@@ -1,4 +1,7 @@
 //! Private desktop IPC shared by the GUI and local Rust callers.
+mod get;
+pub use get::*;
+
 use crate::{local_ipc as ipc, storage};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -16,7 +19,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const STARTUP: Duration = Duration::from_secs(20);
 const ENDPOINT: &str = "browser.sock";
 
@@ -104,11 +107,13 @@ pub struct DesktopService {
 #[derive(Serialize, Deserialize)]
 pub enum BrowserCommand {
     Reopen,
+    Get(GetCommand),
 }
 
 #[derive(Serialize, Deserialize)]
 pub enum BrowserReply {
     Reopened,
+    Get(GetReply),
 }
 
 type Response = Result<BrowserReply, String>;
@@ -212,8 +217,10 @@ impl BrowserClient {
     }
 
     pub async fn reopen(&self) -> io::Result<()> {
-        let BrowserReply::Reopened = self.execute(BrowserCommand::Reopen).await?;
-        Ok(())
+        match self.execute(BrowserCommand::Reopen).await? {
+            BrowserReply::Reopened => Ok(()),
+            _ => Err(io::Error::other("桌面宿主回执类型不符")),
+        }
     }
 
     async fn original(&self) -> io::Result<UnixStream> {
