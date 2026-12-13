@@ -243,7 +243,7 @@ def visit(home, server):
                 ack = access("present", sid, request["id"], request["revision"])
                 assert ack["request_id"] == request["id"]
                 presented = signal("intervention_presented")
-                wait_for(lambda: not ui.view()["access"] and ui.view().get("selected") == "Verify you are human")
+                wait_for(lambda: not ui.view()["access"] and ui.view().get("selected") == "任务 · Verify you are human")
                 assert "hidden-sample" not in json.dumps(ui.view())
                 access("review", sid, request["id"], presented["revision"])
                 assert "未通过" in signal("intervention_feedback")["message"]
@@ -252,7 +252,7 @@ def visit(home, server):
                 ui.screenshot("prepare-intervention")
                 ui.step(f"article {target}")
                 wait_for(lambda: "/approval" in server.paths and "/painted/confirm" in server.paths)
-                wait_for(lambda: ui.view().get("selected") == "Archive verification")
+                wait_for(lambda: ui.view().get("selected") == "任务 · Archive verification")
                 assert work.poll() is None
                 ui.screenshot("prepare-intervention-popup")
                 server.mode = "catalog"

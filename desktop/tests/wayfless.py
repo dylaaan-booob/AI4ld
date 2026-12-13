@@ -120,7 +120,7 @@ def visit(home, server):
         else:
             access("present", sid, request["id"], request["revision"])
             wait_for(lambda: "/painted/idp/profile/continue" in server.paths)
-            wait_for(lambda: ui.view().get("selected") == "Institution")
+            wait_for(lambda: ui.view().get("selected") == "任务 · Institution")
             ui.screenshot("wayfless-intervention")
             ui.step(f"article {original}")
         wait_for(lambda: access("status", sid)["latest"]["outcome"] in ("Opened", "Failed"))
