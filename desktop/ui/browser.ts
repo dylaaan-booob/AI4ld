@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-type Page = { id: number, address: string, title: string, back: boolean, forward: boolean, error: string, closing: boolean };
+type Page = { occupied: boolean, id: number, address: string, title: string, back: boolean, forward: boolean, error: string, closing: boolean };
 const form = document.querySelector("form")!;
 const address = document.querySelector("input")!;
 const status = document.querySelector("output")!;
@@ -24,6 +24,10 @@ forward.onclick = () => act("forward");
 reload.onclick = () => act("reload");
 form.onsubmit = event => {
   event.preventDefault();
+  if (selected?.occupied) {
+    address.value = selected.address;
+    return;
+  }
   act("navigate", selected?.id, address.value);
 };
 document.querySelector<HTMLButtonElement>("#new")!.onclick = () => act("new");
@@ -50,15 +54,18 @@ window.addEventListener("pages", event => {
   const state = (event as CustomEvent<{pages: Page[], selected: number | null}>).detail;
   const previous = selected;
   selected = state.pages.find(p => p.id === state.selected);
-  back.disabled = !selected?.back || selected.closing;
-  forward.disabled = !selected?.forward || selected.closing;
-  reload.disabled = !selected || selected.closing || selected.address === "about:blank";
+  const occupied = !!selected?.occupied;
+  address.readOnly = occupied;
+  form.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled = occupied;
+  back.disabled = occupied || !selected?.back || selected.closing;
+  forward.disabled = occupied || !selected?.forward || selected.closing;
+  reload.disabled = occupied || !selected || selected.closing || selected.address === "about:blank";
   const changed = previous?.id !== selected?.id;
   if (changed || selected?.address !== previous?.address) {
     address.value = selected?.address === "about:blank" ? "" : selected?.address ?? "";
     if (!address.value) address.focus();
   }
-  status.title = status.value = selected?.error ? "加载失败 " + selected.error : "";
+  status.title = status.value = occupied ? "任务占用中，仅可查看" : selected?.error ? "加载失败 " + selected.error : "";
   const open = new Set(state.pages.map(page => page.id));
   for (const [id, item] of controls) {
     if (!open.has(id)) {
@@ -72,11 +79,14 @@ window.addEventListener("pages", event => {
     const {tab, title, close} = item;
     tab.classList.toggle("selected", page === selected);
     title.textContent = page.address === "about:blank" ? "新标签页" : page.title || page.address;
+    if (page.occupied) title.textContent = "任务 · " + title.textContent;
     title.title = title.textContent;
     title.setAttribute("aria-pressed", String(page === selected));
     close.title = "关闭 " + title.textContent;
     close.setAttribute("aria-label", close.title);
-    close.disabled = title.disabled = page.closing;
+    title.disabled = page.closing;
+    close.disabled = page.closing || page.occupied;
+    if (page.occupied) close.title = "任务占用中，无法关闭";
   }
   if (changed) tabs.querySelector(".selected")?.scrollIntoView({ inline: "nearest" });
 });

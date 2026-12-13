@@ -16,7 +16,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const VERSION: u8 = 1;
+pub mod task;
+
+const VERSION: u8 = 2;
 const STARTUP: Duration = Duration::from_secs(20);
 const ENDPOINT: &str = "browser.sock";
 
@@ -104,11 +106,13 @@ pub struct DesktopService {
 #[derive(Serialize, Deserialize)]
 pub enum BrowserCommand {
     Reopen,
+    Task(task::TaskCommand),
 }
 
 #[derive(Serialize, Deserialize)]
 pub enum BrowserReply {
     Reopened,
+    Task(task::TaskReply),
 }
 
 type Response = Result<BrowserReply, String>;
@@ -212,8 +216,10 @@ impl BrowserClient {
     }
 
     pub async fn reopen(&self) -> io::Result<()> {
-        let BrowserReply::Reopened = self.execute(BrowserCommand::Reopen).await?;
-        Ok(())
+        match self.execute(BrowserCommand::Reopen).await? {
+            BrowserReply::Reopened => Ok(()),
+            _ => Err(io::Error::other("桌面宿主回执类型不符")),
+        }
     }
 
     async fn original(&self) -> io::Result<UnixStream> {

@@ -246,3 +246,232 @@ fn a_wrong_version_is_rejected_before_any_browser_command() {
         peer.join().unwrap();
     });
 }
+
+// Launched by desktop/tests/task.py against the isolated desktop-test bundle.
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn task_caller() {
+    use ai4ld_core::browser::{BrowserClient, task::*};
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let client = BrowserClient::existing().await.unwrap();
+    let task = client.begin_task().await.unwrap();
+    let first = client.new_task_page(task).await.unwrap();
+    let helper = client.new_task_page(task).await.unwrap();
+    assert_ne!(first.id, helper.id);
+    println!("tasks {} {}", first.id, helper.id);
+    let url = env::var("AI4LD_TEST_URL").unwrap();
+    let start = client
+        .start_page_action(first, TaskAction::Navigate(url.replace("/paper", "/start")))
+        .await
+        .unwrap();
+    let result = client.wait_page_action(start).await.unwrap();
+    assert_eq!(result.address, url.replace("/paper", "/target"));
+    println!("loaded {result:?}");
+    let use_document = |document: &str, js: &str| TaskAction::Evaluate {
+        document: document.into(),
+        expression: js.into(),
+    };
+    let action = client
+        .start_page_action(
+            first,
+            use_document(&result.document, "window.sample = crypto.randomUUID()"),
+        )
+        .await
+        .unwrap();
+    let original = client.wait_page_action(action).await.unwrap().value;
+    assert!(original.is_string());
+    println!("hold {original}");
+    let mut line = String::new();
+    assert!(std::io::stdin().read_line(&mut line).unwrap() > 0);
+    let read = client
+        .start_page_action(first, use_document(&result.document, "window.sample"))
+        .await
+        .unwrap();
+    assert_eq!(client.wait_page_action(read).await.unwrap().value, original);
+    let repeat = client
+        .start_page_action(first, TaskAction::Navigate(result.address.clone()))
+        .await
+        .unwrap();
+    let current = client.wait_page_action(repeat).await.unwrap();
+    println!("again {current:?}");
+    assert_eq!(result.address, current.address);
+    assert_ne!(result.document, current.document);
+    assert!(
+        client
+            .start_page_action(
+                first,
+                use_document(&result.document, "window.sample = 'wrong'")
+            )
+            .await
+            .is_err()
+    );
+    assert!(client.page_result(read).await.is_err());
+    let other = client.begin_task().await.unwrap();
+    let foreign = TaskPage {
+        task: other,
+        id: first.id,
+    };
+    assert!(
+        client
+            .start_page_action(
+                foreign,
+                use_document(&current.document, "window.sample = 'wrong'")
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        client.finish_task(other).await.unwrap(),
+        TaskStatus::Finished
+    );
+    let read = client
+        .start_page_action(
+            first,
+            use_document(&current.document, "typeof window.sample"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        client.wait_page_action(read).await.unwrap().value,
+        "undefined"
+    );
+    let fail = client
+        .start_page_action(
+            helper,
+            TaskAction::Navigate("http://127.0.0.1:1/blocked".into()),
+        )
+        .await
+        .unwrap();
+    let error = client.wait_page_action(fail).await.unwrap_err();
+    assert!(error.to_string().contains("ERR_UNSAFE_PORT"), "{error}");
+    println!("failed {error}");
+    assert!(client.close_task_page(foreign).await.is_err());
+    client.close_task_page(helper).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while client.task_pages(task).await.unwrap().len() > 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let remaining = client.task_pages(task).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].page, first);
+    assert_eq!(remaining[0].document.as_ref(), Some(&current.document));
+    // The actual page can initiate a new navigation before an async result arrives.
+    let replaced = client.start_page_action(first, use_document(&current.document,
+        "new Promise(resolve => { location.reload(); setTimeout(() => resolve('stale'), 3000) })"
+    )).await.unwrap();
+    let error = client.wait_page_action(replaced).await.unwrap_err();
+    println!("superseded {error}");
+    assert!(
+        client
+            .start_page_action(
+                first,
+                use_document(&current.document, "window.sample = 'wrong'")
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        client.finish_task(task).await.unwrap(),
+        TaskStatus::Finishing
+    );
+    assert_eq!(
+        client.wait_task_end(task).await.unwrap(),
+        TaskStatus::Finished
+    );
+    assert!(client.new_task_page(task).await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn task_interrupt() {
+    use ai4ld_core::browser::{BrowserClient, task::*};
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let client = BrowserClient::existing().await.unwrap();
+    let task = client.begin_task().await.unwrap();
+    let page = client.new_task_page(task).await.unwrap();
+    let url = env::var("AI4LD_TEST_URL")
+        .unwrap()
+        .replace("/paper", "/target");
+    let nav = client
+        .start_page_action(page, TaskAction::Navigate(url.clone()))
+        .await
+        .unwrap();
+    let result = client.wait_page_action(nav).await.unwrap();
+    let pending = client
+        .start_page_action(
+            page,
+            TaskAction::Evaluate {
+                document: result.document,
+                expression: "fetch('/pending').then(() => 'late')".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        client
+            .start_page_action(page, TaskAction::Navigate(url))
+            .await
+            .is_err()
+    );
+    assert!(client.finish_task(task).await.is_err());
+    let managed = env::var_os("MANAGED").is_some();
+    let error = if managed {
+        client.wait_managed_page_action(pending).await
+    } else {
+        client.wait_page_action(pending).await
+    }
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+    if managed {
+        assert_eq!(client.task_status(task).await.unwrap(), TaskStatus::Active);
+        assert!(client.page_result(pending).await.unwrap().is_none());
+        assert_eq!(
+            client.cancel_task(task).await.unwrap(),
+            TaskStatus::Cancelling
+        );
+    }
+    assert_eq!(
+        client.task_status(task).await.unwrap(),
+        TaskStatus::Cancelling
+    );
+    println!("cancel {} {}", page.id, managed);
+    assert!(client.page_result(pending).await.is_err());
+    assert_eq!(
+        client.wait_task_end(task).await.unwrap(),
+        TaskStatus::Cancelled
+    );
+    assert!(client.page_result(pending).await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn immediate_task_navigation() {
+    use ai4ld_core::browser::{BrowserClient, task::*};
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let url = env::var("AI4LD_TEST_URL")
+        .unwrap()
+        .replace("/paper", "/fast");
+    let client = BrowserClient::existing().await.unwrap();
+    for _ in 0..12 {
+        let task = client.begin_task().await.unwrap();
+        let page = client.new_task_page(task).await.unwrap();
+        println!("fast {}", page.id);
+        let operation = client
+            .start_page_action(page, TaskAction::Navigate(url.clone()))
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client.wait_page_action(operation),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.address, url);
+        client.finish_task(task).await.unwrap();
+        client.wait_task_end(task).await.unwrap();
+    }
+}

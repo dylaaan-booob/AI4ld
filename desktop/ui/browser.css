@@ -42,7 +42,8 @@ button {
 button:disabled { color: #98aba6; cursor: default; }
 button:enabled:hover { background: #dce8e4; }
 button[type="submit"] { color: white; background: #126456; }
-button[type="submit"]:hover { background: #0d5045; }
+button[type="submit"]:disabled { background: #dce4e1; color: #627571; }
+button[type="submit"]:enabled:hover { background: #0d5045; }
 output {
   color: #962f16;
   overflow: hidden;

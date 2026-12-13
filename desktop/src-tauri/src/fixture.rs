@@ -50,6 +50,7 @@ pub fn drive(app: &AppHandle) {
                 "exit_on_failure" => "if(document.querySelector('output').value.includes('ERR_UNSAFE_PORT'))document.querySelector('#exit').click()".into(),
                 "view" => r#"window.__TAURI_INTERNALS__.invoke('ui_state', {view: {
                     address: document.querySelector('input').value,
+                    reason: document.querySelector('output').value,
                     focused: document.activeElement?.matches('.selected .title'),
                     back: document.querySelector('#back')?.matches(':enabled'),
                     forward: document.querySelector('#forward')?.matches(':enabled'),

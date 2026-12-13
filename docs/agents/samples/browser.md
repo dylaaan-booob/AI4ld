@@ -53,3 +53,12 @@ python3 desktop/tests/host.py
 
 - 隔离 HOME 内的配套应用指向该调试包。6 个独立 Rust 进程并发连接，比较实际 PID 和实例 UUID。通过 AppKit 和 Core Graphics 采样前台应用及屏幕窗口。重复启动应用应显示原窗口。强制结束样本宿主后重新连接，原客户端不得操作新实例。
 - 打开本地合成文献页和第二个用户页，选中第一页并记录当前 Document 生成的随机值。触发关闭窗口请求，核实屏幕上无宿主窗口，再运行隔离的 Managed Run 并等待执行服务进程消失。通过 macOS `open` 重新显示同一 PID 的窗口，核对两页和选中状态，此时允许页面回传随机值并核实文献只加载一次。截图见 `src-tauri/target/browser/` 下的 `background-reopened.png`、`document.png` 和 `document-reopened.png`。
+
+## 后台任务页
+
+使用前述 `desktop-test` 调试包，在仓库根目录执行 `python3 desktop/tests/task.py`。脚本使用隔离 HOME、临时 Profile 和环回 HTTP，单独运行 Core 的 `immediate_task_navigation`、`task_caller` 和 `task_interrupt`。默认离线组忽略这些用例。
+
+- Rust 调用方通过 `BrowserClient::begin_task` 取得当前实例内的任务标识。`new_task_page` 创建主、辅页，等待原生事件订阅就绪。连续 12 次建页后立即导航，核对实际请求数与销毁记录。初版在订阅就绪前导航，实测会漏掉主 Frame 提交事件。
+- `start_page_action` 提交导航或指定 Document 的脚本操作。用返回的操作标识查询 `page_result`，仅保留页面最近一次操作的结果，文档替换会使旧引用失效。检查 302 最终地址、页面内随机值、同 URL 新文档、脚本等待中重新加载和跨任务冲突。对照 `task-background.png`、`task-held.png` 检查焦点、选页和只读状态，再隐藏窗口继续操作。用被阻止的端口制造辅助页失败，通过 `close_task_page` 单独关闭并核对主页面仍在。
+- `wait_page_action` 收到 SIGINT 时请求取消当前任务，独立托管工作使用 `wait_managed_page_action`，中断只撤回等待。让页面脚本等待本地响应，托管样本等待超过 5 秒后中断，再显式调用 `cancel_task`。仅此调试样本延后原生关闭，使脚本成功回执在接受取消后抵达。对照 `cancel`、`late`、`closed` 和实际任务状态。
+- 业务在成功或失败后使用 `finish_task`，有在途页面操作时拒绝提前结束。取消或正常结束后，用 `wait_task_end` 核实所有临时页面的实际关闭。宿主在内存中另存最近 16 项任务终态。浏览器任务结束只说明页面资源的处理结果，科研结果仍由相应业务结算。

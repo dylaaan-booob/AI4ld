@@ -1,12 +1,18 @@
+mod task;
+use ai4ld_core::browser::task::TaskId;
 use cef::*;
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use std::{path::Path, sync::Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[derive(serde::Serialize)]
-struct UserPage {
+struct Page {
     #[serde(skip)]
     browser: Browser,
+    #[serde(rename = "occupied", serialize_with = "occupied")]
+    owner: Option<TaskId>,
+    #[serde(skip)]
+    control: Option<task::Control>,
     id: i32,
     address: String,
     title: String,
@@ -14,6 +20,13 @@ struct UserPage {
     back: bool,
     forward: bool,
     closing: bool,
+}
+
+fn occupied<S: serde::Serializer>(
+    owner: &Option<TaskId>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(owner.is_some())
 }
 
 #[derive(serde::Deserialize)]
@@ -31,8 +44,9 @@ pub enum PageAction {
 #[derive(Default)]
 pub struct BrowserSession {
     context: Option<RequestContext>,
-    pages: Vec<UserPage>,
+    pages: Vec<Page>,
     selected: Option<i32>,
+    tasks: task::Tasks,
     exiting: bool,
 }
 
@@ -92,11 +106,14 @@ wrap_life_span_handler! {
             let mut session = state.lock().unwrap();
             let id = browser.identifier();
             let Some(index) = session.pages.iter().position(|page| page.id == id) else { return };
-            session.pages.remove(index);
+            let removed = session.pages.remove(index);
+            if let Some(owner) = removed.owner {
+                session.settle_task(owner);
+            }
             let exiting = session.exiting;
             let done = session.pages.is_empty();
             let next = if !exiting && session.selected == Some(id) {
-                let page = session.pages.iter().rev().find(|page| !page.closing);
+                let page = session.pages.iter().rev().find(|page| !page.closing && page.owner.is_none());
                 let next = page.map(|p| p.browser.clone());
                 session.selected = page.map(|p| p.id);
                 next
@@ -153,7 +170,7 @@ fn publish(app: &AppHandle) {
     }
 }
 
-fn update(app: &AppHandle, browser: Option<&Browser>, edit: impl FnOnce(&mut UserPage)) {
+fn update(app: &AppHandle, browser: Option<&Browser>, edit: impl FnOnce(&mut Page)) {
     let Some(browser) = browser else { return };
     let state = app.state::<Mutex<BrowserSession>>();
     let mut session = state.lock().unwrap();
@@ -208,10 +225,18 @@ wrap_display_handler! {
     }
 }
 
+wrap_focus_handler! {
+    struct ReadOnly;
+    impl FocusHandler {
+        fn on_set_focus(&self, _browser: Option<&mut Browser>, _source: FocusSource) -> i32 { 1 }
+    }
+}
+
 // Not a Tauri webview. No custom protocol factories, preload or command dispatcher.
 wrap_client! {
-    struct LiteratureClient { app: AppHandle }
+    struct LiteratureClient { app: AppHandle, occupied: bool }
     impl Client {
+        fn focus_handler(&self) -> Option<FocusHandler> { self.occupied.then(ReadOnly::new) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(PageLoad::new(self.app.clone())) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(Location::new(self.app.clone())) }
         fn permission_handler(&self) -> Option<PermissionHandler> {
@@ -294,6 +319,21 @@ impl BrowserSession {
         if !session.ready() {
             return Err("浏览器尚未就绪或正在退出".into());
         }
+        let target = match &action {
+            PageAction::New | PageAction::Select { .. } => None,
+            PageAction::Navigate { id, .. } => *id,
+            PageAction::Back { id }
+            | PageAction::Forward { id }
+            | PageAction::Reload { id }
+            | PageAction::Close { id } => Some(*id),
+        };
+        if session
+            .pages
+            .iter()
+            .any(|page| Some(page.id) == target && page.owner.is_some())
+        {
+            return Err("任务占用中，仅可查看".into());
+        }
         let url = match action {
             PageAction::New => "about:blank".to_string(),
             PageAction::Select { id } => {
@@ -370,8 +410,22 @@ impl BrowserSession {
                 url.to_string()
             }
         };
-        let mut context = session.context.clone().ok_or("浏览器尚未就绪")?;
         drop(session);
+        Self::create_page(window, url, None).map(|_| ())
+    }
+
+    fn create_page(
+        window: &WebviewWindow,
+        url: String,
+        owner: Option<TaskId>,
+    ) -> Result<i32, String> {
+        let state = window.state::<Mutex<Self>>();
+        let mut context = state
+            .lock()
+            .unwrap()
+            .context
+            .clone()
+            .ok_or("浏览器尚未就绪")?;
         let parent = window.ns_view().map_err(|e| e.to_string())?;
         // The Tauri window owns this content view throughout this main-thread call.
         let view = unsafe { parent.cast::<NSView>().as_ref() }.ok_or("窗口不可用")?;
@@ -389,7 +443,10 @@ impl BrowserSession {
         .set_as_child(parent.cast(), &bounds);
         let browser = browser_host_create_browser_sync(
             Some(&info),
-            Some(&mut LiteratureClient::new(window.app_handle().clone())),
+            Some(&mut LiteratureClient::new(
+                window.app_handle().clone(),
+                owner.is_some(),
+            )),
             Some(&url.as_str().into()),
             Some(&BrowserSettings::default()),
             None,
@@ -407,8 +464,14 @@ impl BrowserSession {
         }
         let id = browser.identifier();
         let mut session = state.lock().unwrap();
-        let previous = session.select(id);
-        session.pages.push(UserPage {
+        let previous = if owner.is_none() {
+            session.select(id)
+        } else {
+            None
+        };
+        session.pages.push(Page {
+            owner,
+            control: None,
             browser: browser.clone(),
             id,
             address: url,
@@ -422,9 +485,14 @@ impl BrowserSession {
         if let Some(previous) = previous {
             show(&previous, false);
         }
+        if owner.is_some() {
+            show(&browser, false);
+        }
         publish(window.app_handle());
         #[cfg(feature = "desktop-test")]
-        crate::fixture::check_context(window, &browser);
-        Ok(())
+        if owner.is_none() {
+            crate::fixture::check_context(window, &browser);
+        }
+        Ok(id)
     }
 }

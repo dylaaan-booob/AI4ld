@@ -73,6 +73,14 @@ pub fn serve(app: &AppHandle, service: DesktopService) {
             let app = handler.clone();
             async move {
                 match command {
+                    BrowserCommand::Task(command) => {
+                        let handle = app.clone();
+                        app.run_on_main_thread_blocking(move || {
+                            BrowserSession::task(&handle, command)
+                        })
+                        .map_err(|e| e.to_string())?
+                        .map(BrowserReply::Task)
+                    }
                     BrowserCommand::Reopen => {
                         let handle = app.clone();
                         app.run_on_main_thread_blocking(move || reopen(&handle))

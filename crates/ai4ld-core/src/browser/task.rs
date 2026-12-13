@@ -1,0 +1,218 @@
+//! Task references are minted by a single running host and never recreated on reconnect.
+use super::{BrowserClient, BrowserCommand, BrowserReply};
+use serde::{Deserialize, Serialize};
+use std::{io, time::Duration};
+use uuid::Uuid;
+
+pub type TaskId = Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPage {
+    pub task: TaskId,
+    pub id: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskStatus {
+    Active,
+    Finishing,
+    Finished,
+    Cancelling,
+    Cancelled,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum TaskAction {
+    Navigate(String),
+    Evaluate {
+        document: String,
+        expression: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageOperation {
+    pub page: TaskPage,
+    pub sequence: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageResult {
+    pub address: String,
+    pub document: String,
+    pub value: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskPageState {
+    pub page: TaskPage,
+    pub address: String,
+    pub document: Option<String>,
+    pub closing: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum TaskCommand {
+    Ready(TaskPage),
+    Pages(TaskId),
+    Close(TaskPage),
+    Start(TaskPage, TaskAction),
+    Poll(PageOperation),
+    Begin,
+    NewPage(TaskId),
+    Finish(TaskId),
+    Cancel(TaskId),
+    Interrupt(PageOperation),
+    Status(TaskId),
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum TaskReply {
+    Ready(bool),
+    Pages(Vec<TaskPageState>),
+    Closing,
+    Accepted(PageOperation),
+    Result(Option<PageResult>),
+    Started(TaskId),
+    Created(TaskPage),
+    Status(TaskStatus),
+}
+
+fn unexpected() -> io::Error {
+    io::Error::other("桌面宿主回执类型不符")
+}
+
+impl BrowserClient {
+    async fn task(&self, command: TaskCommand) -> io::Result<TaskReply> {
+        match self.execute(BrowserCommand::Task(command)).await? {
+            BrowserReply::Task(reply) => Ok(reply),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub async fn begin_task(&self) -> io::Result<TaskId> {
+        match self.task(TaskCommand::Begin).await? {
+            TaskReply::Started(task) => Ok(task),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub async fn new_task_page(&self, task: TaskId) -> io::Result<TaskPage> {
+        let TaskReply::Created(page) = self.task(TaskCommand::NewPage(task)).await? else {
+            return Err(unexpected());
+        };
+        // A very fast initial navigation can commit before Page.enable has
+        // completed. Wait for all observer subscriptions before handing off.
+        let ready = tokio::time::timeout(super::STARTUP, async {
+            loop {
+                match self.task(TaskCommand::Ready(page)).await? {
+                    TaskReply::Ready(true) => return Ok(page),
+                    TaskReply::Ready(false) => tokio::time::sleep(Duration::from_millis(20)).await,
+                    _ => return Err(unexpected()),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "任务页初始化超时")));
+        if ready.is_err() {
+            let _ = self.close_task_page(page).await;
+        }
+        ready
+    }
+
+    pub async fn task_pages(&self, task: TaskId) -> io::Result<Vec<TaskPageState>> {
+        match self.task(TaskCommand::Pages(task)).await? {
+            TaskReply::Pages(pages) => Ok(pages),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// A closing page remains in task_pages until OnBeforeClose.
+    pub async fn close_task_page(&self, page: TaskPage) -> io::Result<()> {
+        match self.task(TaskCommand::Close(page)).await? {
+            TaskReply::Closing => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub async fn start_page_action(
+        &self,
+        page: TaskPage,
+        action: TaskAction,
+    ) -> io::Result<PageOperation> {
+        match self.task(TaskCommand::Start(page, action)).await? {
+            TaskReply::Accepted(operation) => Ok(operation),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub async fn page_result(&self, operation: PageOperation) -> io::Result<Option<PageResult>> {
+        match self.task(TaskCommand::Poll(operation)).await? {
+            TaskReply::Result(result) => Ok(result),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub async fn wait_page_action(&self, operation: PageOperation) -> io::Result<PageResult> {
+        self.wait(operation, true).await
+    }
+
+    /// Interrupting this wait leaves the independently managed work running.
+    pub async fn wait_managed_page_action(
+        &self,
+        operation: PageOperation,
+    ) -> io::Result<PageResult> {
+        self.wait(operation, false).await
+    }
+
+    async fn wait(&self, operation: PageOperation, synchronous: bool) -> io::Result<PageResult> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        tokio::select! {
+            _ = interrupt.recv() => {
+                if synchronous {
+                    self.status_reply(TaskCommand::Interrupt(operation)).await?;
+                }
+                Err(io::ErrorKind::Interrupted.into())
+            }
+            result = async {
+                loop {
+                    if let Some(result) = self.page_result(operation).await? {
+                        return Ok(result);
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            } => result,
+        }
+    }
+
+    async fn status_reply(&self, command: TaskCommand) -> io::Result<TaskStatus> {
+        match self.task(command).await? {
+            TaskReply::Status(status) => Ok(status),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub async fn finish_task(&self, task: TaskId) -> io::Result<TaskStatus> {
+        self.status_reply(TaskCommand::Finish(task)).await
+    }
+
+    /// Acceptance initiates closure. Check wait_task_end for actual disposal.
+    pub async fn cancel_task(&self, task: TaskId) -> io::Result<TaskStatus> {
+        self.status_reply(TaskCommand::Cancel(task)).await
+    }
+
+    pub async fn task_status(&self, task: TaskId) -> io::Result<TaskStatus> {
+        self.status_reply(TaskCommand::Status(task)).await
+    }
+
+    pub async fn wait_task_end(&self, task: TaskId) -> io::Result<TaskStatus> {
+        loop {
+            let status = self.task_status(task).await?;
+            if matches!(status, TaskStatus::Finished | TaskStatus::Cancelled) {
+                return Ok(status);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
