@@ -74,4 +74,4 @@ python3.12 -B tools/registry/build.py "$inputs" --edition "$edition" --output "$
 
 项目分发使用固定的 [GitHub 原始文件](https://docs.github.com/en/rest/repos/contents#get-repository-content)渠道，根地址为 `https://raw.githubusercontent.com/dylaaan-booob/AI4ld/refs/heads/registry/openalex-sources/`。应用匿名请求 `manifest.json`，按已验证的日期请求 `YYYY-MM-DD/registry.sqlite`，禁止重定向和自定义下载地址。清单和制品共用独立的请求节奏，每秒至多启动一次，最多一个在途请求。制品传输预算为 10 分钟。读取本机安装的名录用 `Library::source_registry().lookup`，查询期间持有同一资源的共享锁。校验临时制品在写锁外进行，换库和移除时才独占资源。
 
-当前项目仓库为私有仓库，尚未启用匿名分发。发行接入时须确定可公开读取的项目渠道，按实际地址更新并验收。先交付对应版次制品并核实，再发布审核后的清单。离线验收只使用受控传输，见[名录验收](../../docs/agents/cli-review.md#来源名录验收)。
+当前项目仓库为私有仓库，尚未启用匿名分发。发行接入时须确定可公开读取的项目渠道，按实际地址更新并验收。先交付对应版次制品并核实，再发布审核后的清单。离线验收只使用受控传输，见[名录验收](../../docs/agents/samples/sources.md#来源名录验收)。

@@ -79,7 +79,7 @@
 | [#87 MeSH](https://github.com/dylaaan-booob/AI4ld/issues/87) | [详情实现](../../crates/ai4ld-core/src/provider/mesh.rs#L234-L423) 与 [mesh_failure_of_one_link_preserves_independently_verified_details](../../crates/ai4ld-core/src/provider/mesh_tests.rs#L109-L282) 按请求路径分别校验 Descriptor、关联详情、概念和 SPARQL 下位词。坏一处仍须保留其余字段和缺口。另有[变量缺失](../../crates/ai4ld-core/src/provider/mesh_tests.rs#L456-L463)与[独立 PubMed 标引](../../crates/ai4ld-cli/tests/search/mesh.rs#L97-L180)。[用户说明](../cli/README.md#L255)中的 1,000 行截断分支可用 999 与 1,000 个有效子项对照，直接核对已保留行数、原因及缺项。 |
 | [#88 LCSH](https://github.com/dylaaan-booob/AI4ld/issues/88) | [图节点匹配](../../crates/ai4ld-core/src/provider/lcsh.rs#L243-L376) 与 [lcsh_missing_or_conflicting_authority_never_uses_a_same_named_neighbor](../../crates/ai4ld-core/src/provider/lcsh_tests.rs#L185-L235) 逐项改变节点、集合或标目，断言 unexpected_term 及无词项。相邻的[局部损坏和 404 对照](../../crates/ai4ld-core/src/provider/lcsh_tests.rs#L237-L344) 则分别保留其余关系或核验服务页面中的目标。不可套用 OpenAlex 的 JSON 未命中规则。 |
 
-[offline_journal_discovery_continues_through_terms_aggregates_and_selection](../../crates/ai4ld-cli/tests/search/sources.rs#L703-L877) 贯通查两家来源、查词、Count、Group、Keyword 六次主动查询，确认取文献前无候选，另一次独立查证和补全不增加历史，取消关注后保留当时范围及两篇 Paper 的来源。写入来自受控 Core，选入与回读调用真实 CLI。Nature 题名及 DOI 有[文档说明](../agents/cli-review.md#期刊-source-id-与调查接续验收)，Work ID、统计及无号期刊文章为样本。该例适合保留一次，单服务的身份冲突和分页无需再复制整段流程。
+[offline_journal_discovery_continues_through_terms_aggregates_and_selection](../../crates/ai4ld-cli/tests/search/sources.rs#L703-L877) 贯通查两家来源、查词、Count、Group、Keyword 六次主动查询，确认取文献前无候选，另一次独立查证和补全不增加历史，取消关注后保留当时范围及两篇 Paper 的来源。写入来自受控 Core，选入与回读调用真实 CLI。Nature 题名及 DOI 有[文档说明](../agents/samples/sources.md#期刊-source-id-与调查接续验收)，Work ID、统计及无号期刊文章为样本。该例适合保留一次，单服务的身份冲突和分页无需再复制整段流程。
 
 ## 多个用例共用的验证条件
 
