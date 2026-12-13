@@ -13,7 +13,7 @@ use crate::{
     Error, ErrorKind, Result,
     provider::{Coordinator, Wait, arxiv, crossref, europe_pmc, openalex, pmlr, pubmed, rxiv},
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -903,27 +903,42 @@ impl Library {
         tx.commit().map_err(|e| self.problem(e))?;
         accepted();
         let result = self
-            .complete_targets(&mut db, summary, initial, client, wait)
+            .complete_targets(&db, &mut summary, initial.as_deref(), client, wait)
             .await;
         if let Err(error) = &result {
             let mut saved = self.read_completion(&db, id)?;
+            // The attempt may have rolled back. Only the warning arose outside SQLite.
+            saved.preference_warning = summary.preference_warning.take();
             saved.state = saved.interrupted_state();
             saved.execution_problem = Some(ExecutionProblem::local(error));
             saved.finished_at_ms = Some(now());
             self.save_completion(&db, &saved)?;
         }
-        result
+        result.map(|()| summary)
     }
 
     async fn complete_targets(
         &self,
-        db: &mut Connection,
-        mut summary: Summary,
-        initial: Option<Vec<Target>>,
+        db: &Connection,
+        summary: &mut Summary,
+        initial: Option<&[Target]>,
         client: &Coordinator,
         wait: Wait,
-    ) -> Result<Summary> {
+    ) -> Result<()> {
         let paper_id = summary.paper_id;
+        let begin = || {
+            Transaction::new_unchecked(db, TransactionBehavior::Immediate)
+                .map_err(|e| self.problem(e))
+        };
+        let commit_attempt = |tx: Transaction<'_>,
+                              summary: &mut Summary,
+                              attempt,
+                              numbers: Vec<(String, String)>| {
+            summary.attempts.push(attempt);
+            let cancelled = self.advance(&tx, summary, initial, &wait, !numbers.is_empty())?;
+            tx.commit().map_err(|e| self.problem(e))?;
+            self.finish_preferences(db, summary, numbers, cancelled)
+        };
         while let Some(target) = summary.current.take() {
             let refresh = match &summary.mode {
                 Mode::Refresh(r) => Some(r),
@@ -939,7 +954,7 @@ impl Library {
                         self,
                         client,
                         wait.clone(),
-                        refresh.is_none().then_some(&*db),
+                        refresh.is_none().then_some(db),
                     )
                     .await
                 {
@@ -947,25 +962,14 @@ impl Library {
                     Err(error) if error.kind == ErrorKind::LibraryStore => return Err(error),
                     Err(error) => super::sources::SourceResults::registry_error(error),
                 };
-                let tx = db
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(|e| self.problem(e))?;
+                let tx = begin()?;
                 let attempt = self.apply_source(&tx, paper_id, target, &lookup, result)?;
                 let numbers = attempt
                     .source_lookup
                     .as_ref()
                     .map(|result| result.journal_numbers())
                     .unwrap_or_default();
-                summary.attempts.push(attempt);
-                let cancelled = self.advance(
-                    &tx,
-                    &mut summary,
-                    initial.as_deref(),
-                    &wait,
-                    !numbers.is_empty(),
-                )?;
-                tx.commit().map_err(|e| self.problem(e))?;
-                self.finish_preferences(db, &mut summary, numbers, cancelled)?;
+                commit_attempt(tx, summary, attempt, numbers)?;
                 continue;
             }
             let spellings = || refresh.into_iter().flat_map(Refresh::spellings);
@@ -1096,9 +1100,7 @@ impl Library {
                 }
             }
             let group = &groups[0];
-            let tx = db
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|e| self.problem(e))?;
+            let tx = begin()?;
             let mut numbers = vec![];
             let mut attempt = Attempt {
                 target,
@@ -1297,18 +1299,9 @@ impl Library {
                 attempt.status = LookupStatus::Failed;
                 attempt.problem = Some(Problem::TargetLost);
             }
-            summary.attempts.push(attempt);
-            let cancelled = self.advance(
-                &tx,
-                &mut summary,
-                initial.as_deref(),
-                &wait,
-                !numbers.is_empty(),
-            )?;
-            tx.commit().map_err(|e| self.problem(e))?;
-            self.finish_preferences(db, &mut summary, numbers, cancelled)?;
+            commit_attempt(tx, summary, attempt, numbers)?;
         }
-        Ok(summary)
+        Ok(())
     }
 
     fn finish_preferences(

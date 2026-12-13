@@ -2110,6 +2110,58 @@ fn completed_source_check_reports_preference_failure_without_losing_coverage() {
     assert_eq!(lib.get("WOS:1").unwrap().bibliography.coverage.len(), 1);
 }
 
+fn assert_completion_warning(
+    s: &RunSandbox,
+    output: &std::process::Output,
+    first: &serde_json::Value,
+) {
+    let id = first["completion_id"].as_str().unwrap();
+    assert_eq!(first["preference_warning"]["kind"], "config");
+    let warning: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(warning["level"], "warning");
+    assert_eq!(warning["code"], "config_error");
+    assert_eq!(warning["completion_id"], id);
+    assert!(!first.to_string().contains("[broken"));
+    assert!(!warning.to_string().contains("[broken"));
+    let waited = s.cli(PROJECT, &["completion", "wait", id]);
+    assert_eq!(waited.stdout, output.stdout);
+    assert_eq!(waited.stderr, output.stderr);
+    assert_eq!(s.json(PROJECT, &["completion", "status", id]), *first);
+}
+
+#[test]
+fn failed_completion_settlement_keeps_the_warning_and_committed_source_check() {
+    let s = RunSandbox::new();
+    let (lib, paper) = source_check_paper(&s);
+    let app = s.path("Library/Application Support/AI4ld");
+    fs::write(app.join("config.toml"), "[broken").unwrap();
+    let trigger = s
+        .command("/usr/bin/sqlite3", ".")
+        .arg(app.join("library.sqlite"))
+        .arg(
+            "CREATE TRIGGER reject_settlement BEFORE UPDATE ON completions
+             WHEN json_extract(NEW.summary,'$.state') = 'completed'
+              AND json_extract(NEW.summary,'$.preference_warning.kind') = 'config'
+             BEGIN SELECT RAISE(ABORT, 'injected settlement failure'); END;",
+        )
+        .output()
+        .unwrap();
+    assert!(trigger.status.success(), "{trigger:?}");
+
+    let output = s.cli(".", &["library", "complete", &paper, "--wait"]);
+    let first: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(first["state"], "partial");
+    assert!(
+        first["execution_problem"]["local_failure"]
+            .as_str()
+            .unwrap()
+            .contains("injected settlement failure")
+    );
+    assert_eq!(first["attempts"][0]["status"], "matched");
+    assert_eq!(lib.get("WOS:1").unwrap().bibliography.coverage.len(), 1);
+    assert_completion_warning(&s, &output, &first);
+}
+
 fn lock_journal_preferences(s: &RunSandbox) -> fs::File {
     let config = s.path("Library/Application Support/AI4ld/config.toml");
     fs::write(
@@ -2157,18 +2209,10 @@ fn complete_wait_includes_the_warning_from_the_last_source_check() {
     let output = client.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let first: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let warning: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(first["state"], "completed");
     assert_eq!(first["attempts"], pending["attempts"]);
-    assert_eq!(first["preference_warning"]["kind"], "config");
-    assert_eq!(warning["code"], "config_error");
-    assert_eq!(warning["completion_id"], id);
-    assert!(!first.to_string().contains("[broken"));
-    assert!(!warning.to_string().contains("[broken"));
-    let waited = s.cli(PROJECT, &["completion", "wait", id]);
-    assert_eq!(waited.stdout, output.stdout);
-    assert_eq!(waited.stderr, output.stderr);
-    assert_eq!(s.json(PROJECT, &["completion", "status", id]), first);
+    assert_eq!(first["completion_id"], id);
+    assert_completion_warning(&s, &output, &first);
     assert_eq!(lib.get("WOS:1").unwrap().bibliography.coverage.len(), 1);
 }
 
