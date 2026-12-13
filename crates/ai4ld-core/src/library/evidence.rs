@@ -82,6 +82,11 @@ impl Evidence {
                 .arxiv
                 .as_ref()
                 .map_or(&[], |a| a.claims.as_slice()),
+            wos: self
+                .discovery
+                .wos
+                .as_ref()
+                .and_then(|r| r.accession.as_deref()),
             pmid: self.discovery.pmid.as_deref(),
             pmcid: self.discovery.pmcid.as_deref(),
             europe_pmc: (self.source.provider == "europe_pmc").then_some(&self.source.record_id),
@@ -207,6 +212,8 @@ pub struct RxivEntry {
 /// Ordered evidence from a single source record. Gaps identify partial fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wos: Option<Box<crate::provider::wos::records::Record>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issn_roles: Vec<super::SourceNumber>,
     /// Different sources asserted for one primary publication position.

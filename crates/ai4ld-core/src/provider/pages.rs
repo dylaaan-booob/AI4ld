@@ -105,6 +105,7 @@ pub enum Problem {
     WosResultUnconfirmed,
     WosNotExported,
     WosStaleResults,
+    WosExport(super::wos::records::Problem),
     Transport(Failure),
     InvalidResponse,
     InvalidRegistry,
@@ -141,6 +142,8 @@ pub enum Problem {
     PossibleOverlap,
     UnconfirmedRanking,
     OutOfScope,
+    MissingIssn,
+    MissingIdentity,
     RevisionMismatch {
         target: usize,
         returned: Option<u32>,

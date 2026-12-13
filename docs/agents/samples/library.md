@@ -35,3 +35,15 @@ Core 的受控对照验证共享请求中单个订阅者退出和跨重启冷却
 | `online_complete_then_force_a_specific_doi_refresh` | Crossref 对 `10.1038/nature12373` 补缺、再次跳过和显式刷新。 |
 | `online_openalex_preprint_select_and_crossref_completion` | OpenAlex 查 `10.48550/arxiv.1102.1523`，删除调查后核对 Crossref 补全与正式 DOI 的 UUID。 |
 | `online_crossref_reverse_finds_optica_preprints_with_uppercase_relation_object` | 按 `10.1364/oe.572415` 反查，核对两条预印本标识的归属，需要 Crossref 和 OpenAlex。 |
+
+## WoS Plain Text 与选入
+
+```sh
+scripts/test-offline -p ai4ld-core --lib -- provider::wos::records::tests library::search::tests::wos_records
+```
+
+[解析样本](../../../crates/ai4ld-core/src/provider/wos/records/tests.rs)根据 [Allfold 导出观察](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/wos-export.md)和合成样本构造。核对 BOM、续行、闭合记录数、区间、字段状态、期刊范围和两类日期的独立精度。
+
+[调查样本](../../../crates/ai4ld-core/src/library/search/tests/wos_records.rs)向已接管的 WoS 查询交付受控批次，再打开隔离文献库。结构损坏的批次仅贡献可辨认的闭合行数。完整批次按 `evidence.discovery.wos.position` 从 1 开始回读，`fields` 保留各标签的原值及解析状态。对比 `retrieved`、`valid`、`confirmed` 和 `distinct_candidates`。用同一 UT 报告两个 DOI、最后一行才把 UT 与 Crossref DOI 配对、所报 PMID 已归另一 Paper 等情形，核对选入、晋升、已有 UUID、笔记和筛选历史。单独的 Early Access 沿用[当前书目日期规则](../../cli/README.md)，事件仍为在线发表。
+
+这些样本不经过 CARSI、CEF 或原生下载。检查下载归属和真实页面时另按[桌面验收](browser.md)执行。

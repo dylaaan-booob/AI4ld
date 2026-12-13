@@ -122,14 +122,14 @@ pub enum RecordMatch {
     Conflict(IdentityConflict),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentityConflict {
     pub reason: ConflictReason,
     /// Includes unbound claims. An absent UUID means no current owner.
     pub owners: Vec<(Identifier, Option<Uuid>)>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictReason {
     MultipleOwners,
@@ -1014,7 +1014,7 @@ pub(crate) fn normalize_pmcid(input: &str) -> Option<Identifier> {
     Some(Identifier::Pmcid(format!("PMC{}", &key[3])))
 }
 
-fn normalize_wos(input: &str) -> Option<Identifier> {
+pub(crate) fn normalize_wos(input: &str) -> Option<Identifier> {
     let value = input.trim().to_ascii_uppercase();
     let key = value.strip_prefix("WOS:")?;
     if !key.bytes().any(|c| c.is_ascii_digit())

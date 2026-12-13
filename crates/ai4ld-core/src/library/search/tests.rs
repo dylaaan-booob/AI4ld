@@ -1766,3 +1766,4 @@ mod crossref_revisions;
 mod europe_pmc;
 mod pubmed;
 mod rxiv;
+mod wos_records;
