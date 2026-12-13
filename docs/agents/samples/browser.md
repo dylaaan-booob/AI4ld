@@ -103,7 +103,7 @@ scripts/test-offline -p ai4ld-cli --test runtime
 `popup` 脚本运行 Core 的 `native_popup` 和 `cancel_during_popup_creation` 两项忽略样本。
 
 - 在任务页的当前 Document 上提交 `TaskAction::OpenPopup`。脚本作为异步函数体执行，需要延迟触发时在函数内显式等待。一次操作只接收一个原生弹窗。只有这个动作提供短暂的用户手势，普通 `Evaluate` 保持原有权限。通过 `PageResult.popup` 取得创建的页面标识，通过 `task_pages` 核对其来源、地址和当前 Document。页面创建后可能继续导航或自行关闭。
-- 检查原生 `window.open`、链接默认的 `noopener`、先开空白页再跳转、子 Frame 表单 POST 和 303 重定向。核对实际发起 Frame、操作编号、请求次数、表单正文和 Cookie。检查弹窗及其子 Frame 均无 Tauri API，原生层丢弃两者的 IPC 消息。核实 Helper 沙箱、后台弹窗与用户页的选择及焦点，截图见 `popup.png`。
+- 检查原生 `window.open`、链接默认的 `noopener`、先开空白页再跳转、子 Frame 表单 POST 和 303 重定向。核对实际发起 Frame、操作编号、请求次数、表单正文和 Cookie。检查弹窗及其子 Frame 均无 Tauri API，原生层丢弃两者的 IPC 消息。核实 Helper 沙箱、后台弹窗与用户页的选择及焦点。切回用户页并等所有弹窗创建完成后，再让原页报告正文可见和绘制状态。核对 `popup.png` 中的 Reading 标签、Research notes 正文及后台页签。
 - 让测试包暂缓取消文件选择回调，触发 [CEF 的真实创建中止路径](https://github.com/chromiumembedded/cef/blob/14c5a08/libcef/browser/browser_info_manager.cc#L239-L260)，不打开系统选择器或读取文件。检查 OnBeforePopupAborted、调用方错误、未访问目标及原页后续操作。正常创建后单独关闭发起页，核对弹窗的原 Document 仍可操作。
 - 在测试包的 OnBeforePopup 中安排任务取消，延后发起页的原生关闭，检查实际迟到的 OnAfterCreated 和两页各自的 OnBeforeClose。普通构建不注入这一时序。检查任务终态、用户页存续及宿主退出。
 

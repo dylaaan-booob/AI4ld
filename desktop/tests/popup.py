@@ -19,6 +19,10 @@ class Article(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.paths.append(self.path)
+        if self.path == "/capture-ready":
+            self.send_response(204 if self.server.capture.wait(12) else 408)
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html")
@@ -43,7 +47,20 @@ class Article(BaseHTTPRequestHandler):
                 self.path, "Reading")
             self.wfile.write(f"<title>{title}</title><h1>Research notes</h1>".encode())
             if self.path == "/paper" and not BACKGROUND:
-                self.wfile.write(paint_signal())
+                if hasattr(self.server, "capture"):
+                    # A paint from the first visit says nothing about the view
+                    # after switching back and opening the child browsers.
+                    self.wfile.write(b"""<script>
+                        fetch('/capture-ready').then(r => {
+                          if (r.ok) requestAnimationFrame(() => requestAnimationFrame(() => {
+                            const h = document.querySelector('h1');
+                            if (!document.hidden && h.innerText === 'Research notes' && h.offsetHeight)
+                              fetch('/painted/paper');
+                          }));
+                        });
+                    </script>""")
+                else:
+                    self.wfile.write(paint_signal())
 
 
 def visit(home, server, caller):
@@ -85,6 +102,8 @@ def visit(home, server, caller):
                     assert state["focused"] and state["selected"] == "Reading"
                     assert len(state["tabs"]) == len(ids) + 1
                     helpers(app.pid)
+                    assert "/painted/paper" not in server.paths
+                    server.capture.set()
                     wait_for(lambda: "/painted/paper" in server.paths)
                     ui.screenshot("popup")
                     print(work.communicate("\n", timeout=10)[0])
@@ -127,6 +146,7 @@ if __name__ == "__main__":
             ThreadingHTTPServer(("127.0.0.1", 0), Article) as http:
         http.paths = []
         http.forms = []
+        http.capture = threading.Event()
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
             visit(Path(home), http, CALLER)
