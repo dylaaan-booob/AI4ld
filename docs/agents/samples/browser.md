@@ -77,6 +77,8 @@ scripts/review-desktop HEAD --all
 
 对照实际入口请求、跨站主文档、同步进度与页面编号。200 登录表单等待介入时取消和普通 403 失败都应保留旧页，原址刷新和关闭不改历史。再次从 GUI 准备后，用 `use_prepared_service` 独占已保留页，核对 CLI 报告占用、拒绝替换且没有再次请求入口。集中前台检查 `direct-opened.png`、`direct-status.png`、`direct-reopened.png` 和 `direct-occupied.png`。
 
+前台 `prepare` 和 `wayfless` 在介入页关闭设置面板、恢复页面高度后，等待连续两帧在实际 CEF 点击坐标命中可见按钮。等待超时时记录选页、可用高度和文档请求次数。
+
 同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。两个 CLI 调用共享一次介入时，第一次点击取消必须说明会影响所有等待方，确认后两次调用均应收到实际取消结果。前台对照 `prepare-cancel-all.png`。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
 
 `scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 Web of Science 跳转、GALE、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。检查错误主机、未跳离的发起页、入口 404、410 和 403，缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
@@ -174,6 +176,7 @@ scripts/test-offline -p ai4ld-cli --test runtime
 - 后台样本对照原生弹窗 202 与子 Frame 200、空白弹窗经 `127.0.0.1` 和 `localhost` 两次跳转后的 403、同文档改址及随后同址新文档 404。图片断连不算主文档失败。测试包暂扣 410 原响应，在下一次真实加载完成后才投递旧响应与新提交，核对前一页状态无法确认、后一页仍为 200、所有主页面各请求一次。
 - 核对环回站点收到的浏览器标识。此版 CEF 的页面、弹窗及重定向请求带有 Chrome/154、Chromium 154 和 macOS Client Hints。无页面 GET 带有 Chrome/154，未观察到这两项 Client Hints。保留 CEF 原生行为。
 - 仅在直接导航出现连接关闭、空响应、连接重置、连接或网络超时、网络切换错误，且实际 GET、请求标识、Frame、loader 和原生失败回执一致时，随机等待 450–650 毫秒再尝试一次。重定向后失败、无效重定向及已识别的一次性回调直接交还业务。按 `document` 日志中的 loader 核对宿主尝试次数，同时核对服务端各次到达的时间。初次故障后放行可恢复，持续断开时返回两次失败原因。已经过期时不发起，等待中到期不再导航，在途超时用服务端连接关闭验证。
+- Chromium 的[网络错误页自动重载](https://github.com/chromium/chromium/blob/154.0.8037.98/components/error_page/content/browser/net_error_auto_reloader.cc)可能先于业务冷却结束。任务页主框架加载失败后，宿主在下一次 UI 调度中核对任务、操作、loader 和失败状态，再调用 [CEF StopLoad](https://github.com/chromiumembedded/cef/blob/14c5a08/libcef/browser/browser_host_base.cc)。让一次性回调错误页停留超过 1 秒，检查没有第二个 Document。另一页设置 2 秒冷却时，核对 `host retry /backoff` 只出现一次，且环回站点在冷却后才收到恢复请求。
 - HTTP 429 与 503 的原文档交还业务检查。按浏览器会话和响应来源（协议、主机、端口）记录冷却，支持 `Retry-After` 秒数或 HTTP 日期，无有效值时等待 1 秒。可重复导航在原期限内等待并在实际重试前再次检查，普通 `Navigate` 在冷却中直接报告未派发。样本核对跨页冷却、其他站点先行、等待中取消、期限不足，以及退避中其他页面延长冷却且原失败回执迟到。
 - 比较一次性 GET、已收到正文的 POST 和来源不明的导航。此构建在响应头中给出两个冲突的 Content-Length 时，GET 和 POST 各到达一次。服务器在收到请求后未返回任何字节就重置 TCP 连接时，单个 loader 的一次 Document 请求在服务器端也可能出现 2–3 次，实测包括 POST。宿主没有另发导航。业务不能根据宿主的尝试次数推断服务器只处理了一次。
 - 在等待恢复时用调试包触发原生重载。即使相同网址的新 Document 也失败，旧计时器也不能再发导航。再检查同址新页面成功、取消并实际关闭两种情况。调试包会在 700 毫秒后再次投递原始失败回执，核对新文档操作结果、关闭事件与服务器记录。

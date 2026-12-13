@@ -344,22 +344,17 @@ wrap_load_handler! {
     struct PageLoad { app: AppHandle }
     impl LoadHandler {
         fn on_loading_state_change(&self, browser: Option<&mut Browser>, loading: i32, back: i32, forward: i32) {
-            let mut failed_task = false;
             update(&self.app, browser.as_deref(), |page| {
                 page.back = back != 0;
                 page.forward = forward != 0;
                 if loading != 0 {
                     page.error.clear();
-                } else {
-                    failed_task = page.owner.is_some() && !page.error.is_empty();
+                } else if !page.error.is_empty()
+                    && let (Some(task), Some(control)) = (page.owner, &page.control)
+                {
+                    control.stop_auto_reload(&self.app, ai4ld_core::browser::task::TaskPage { task, id: page.id });
                 }
             });
-            // Stop on the completed main-frame error page. Chromium's
-            // NetErrorAutoReloader resets on NavigationStopped, leaving
-            // the task in charge of cooldown and any authorized retry.
-            if failed_task && let Some(browser) = browser {
-                browser.stop_load();
-            }
         }
 
         fn on_load_error(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,

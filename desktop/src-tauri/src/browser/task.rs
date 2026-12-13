@@ -1078,6 +1078,23 @@ impl Navigation {
 }
 
 impl Control {
+    // CEF defers navigation actions taken inside OnLoadingStateChange.
+    // Schedule our own check so an old error cannot stop a newer navigation.
+    pub(super) fn stop_auto_reload(&self, app: &AppHandle, page: TaskPage) {
+        let operation = PageOperation {
+            page,
+            sequence: self.sequence,
+        };
+        post_task(
+            ThreadId::UI,
+            Some(&mut StopAutoReload::new(
+                app.clone(),
+                operation,
+                self.navigation.loader.clone(),
+            )),
+        );
+    }
+
     fn commit(&mut self, frame: &Value) {
         if self.frame.is_null() {
             self.navigation = self
@@ -1741,6 +1758,30 @@ wrap_task! {
                 && control.sequence == self.operation.sequence && control.busy()
             {
                 control.result = Some(Err("浏览器拒绝页面操作".into()));
+            }
+        }
+    }
+}
+
+wrap_task! {
+    struct StopAutoReload { app: AppHandle, operation: PageOperation, loader: String }
+    impl Task {
+        fn execute(&self) {
+            let state = self.app.state::<Mutex<BrowserSession>>();
+            let session = state.lock().unwrap();
+            let Some(page) = session.pages.iter().find(|p| p.id == self.operation.page.id &&
+                p.owner == Some(self.operation.page.task) && !p.closing && !p.error.is_empty())
+            else { return };
+            let Some(control) = &page.control else { return };
+            if control.sequence != self.operation.sequence || control.navigation.loader != self.loader {
+                return;
+            }
+            let browser = page.browser.clone();
+            drop(session);
+            // Chromium's NetErrorAutoReloader resets on NavigationStopped.
+            // Only the task decides whether and when another attempt is safe.
+            if browser.is_loading() == 0 {
+                browser.stop_load();
             }
         }
     }
