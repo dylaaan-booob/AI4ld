@@ -17,10 +17,11 @@ npm run bundle -- --debug
 
 ## 隔离桌面验收
 
-在仓库根目录使用 [review-desktop](../../../scripts/review-desktop)。默认从指定 Git 提交（省略时为 HEAD）解包，忽略工作树改动。只运行可信提交。直接调用单个 Python 样本会在启动前退出。需要 Apple Silicon macOS 图形会话、Xcode、Swift、Node 和环回 HTTP。先按上节准备 npm、Cargo 和 CEF 依赖，已有 CEF 缓存可指定绝对路径 `CEF_PATH`。测试使用离线 npm 和 Cargo 解析，缺失的 CEF 发行包可能另行下载。日常 [工作区离线检查](../cli-review.md#工作区离线检查) 仍禁止所有 IP 外连。
+在仓库根目录使用 [review-desktop](../../../scripts/review-desktop)。日常开发用 `--worktree`。指定提交验收传入 Git 修订（省略时为 HEAD），从该提交解包，忽略工作树改动。两种来源互斥，只运行可信源码。直接调用单个 Python 样本会在启动前退出。需要 Apple Silicon macOS 图形会话、Xcode、Swift、Node 和环回 HTTP。先按上节准备 npm、Cargo 和 CEF 依赖，已有 CEF 缓存可指定绝对路径 `CEF_PATH`。测试使用离线 npm 和 Cargo 解析，缺失的 CEF 发行包可能另行下载。日常 [工作区离线检查](../cli-review.md#工作区离线检查) 仍禁止所有 IP 外连。
 
 ```sh
 scripts/review-desktop --list
+scripts/review-desktop --worktree --case task
 scripts/review-desktop HEAD
 scripts/review-desktop HEAD --case task --case get
 scripts/review-desktop HEAD --foreground --case intervention
@@ -48,15 +49,31 @@ scripts/review-desktop HEAD --all
 
 `access` 复用 `session_research` 的受控 Crossref 记录。通过 GUI 为印刷号指定默认服务，核对电子号、CLI 回读与文献适用服务，检查删除确认、解除映射以及调查和出版记录保持不变。前台对照 `access-product.png` 与 `access-settings.png`。
 
-实施者先在后台选测。由一名验收者合并需要前台的场景，一次传入多个 `--case`。仅在需要两类检查时用 `--all`，它先后台再前台。前台会显示并激活样本窗口，需允许按窗口截图。同一用户的多个工作树共用验收锁。不要逐票重复整套前台检查。
+实施者先在后台选测。由一名验收者合并需要前台的场景，一次传入多个 `--case`。仅在需要两类检查时用 `--all`，它先后台再前台。前台会显示并激活样本窗口，需允许按窗口截图。不要逐票重复整套前台检查。
+
+各工作树和独立归档可以同时构建。同一工作树的增量构建按顺序进行。所需版本的 CEF 发行包尚未就绪时，串行执行可能下载并解压发行包的打包命令。归档只在复用和发布制品时共用构建锁。每次都将应用、CLI 和两个测试驱动安装到独立临时目录后，再取得同一用户的桌面锁串行运行样本。每把锁最多等待 600 秒，传 `--lock-timeout 30` 可改为 30 秒。超时返回 3，错误给出锁的用途与路径。确认占用进程结束后重试，勿删除使用中的锁。
 
 ### 制品与记录
 
 - 构建使用隔离源码和临时 HOME。测试包显式开启 `desktop-test`，核对宿主、测试驱动和 CEF Framework。普通调试包不参与验收。样本在短临时目录使用独立 HOME、CFFIXED_USER_HOME、TMPDIR 和 Profile。默认采用 Mock 密钥存储、限制域名解析并关闭浏览器后台联网，不能据此宣称完全阻断外网。
-- `~/Library/Caches/AI4ld-Review/` 只保留一套可复用制品与依赖缓存。核对构建输入、工具链、特性和制品摘要后复用。用 `--rebuild` 强制重建；在没有验收运行时可移除该目录。
-- 每次运行输出独立的 `Evidence` 目录，位于 `~/Library/Logs/AI4ld-Review/`。用 `run.json`、`build.json` 和 `results.json` 对照提交、制品来源与选测结果。在各模式和场景目录中核对 `run.log`、退出码、原生 libtest 记录和截图。Python 必须启用断言。Rust 用例按完整名称及实际执行次数逐项核对，沿用 CLI 探针的 `--logfile` 机制。
+- `--worktree` 按 Git 清单复制当前已跟踪文件和未被忽略的未跟踪文件，排除根 `target/`，反映删除和未暂存修改。仅支持普通文件。复制期间避免修改源码。构建时用系统 rsync 按内容同步到本工作树的 `target/review-desktop/src/`，保留两处 Cargo target 和未变文件的时间戳。这样可以复用上次验收的编译结果，开发用的普通包和 `node_modules` 保持原状。确认闲置后可按[工单清理约定](../issue-tracker.md#合入后释放工单编译产物)释放该目录。
+- 每个工作树和归档分别核对构建输入、工具链、特性和制品摘要。归档在 `~/Library/Caches/AI4ld-Review/` 只保留一套完整制品和共享依赖缓存。用 `--rebuild` 跳过制品复用。
+- 每次运行输出独立的 `Evidence` 目录，位于 `~/Library/Logs/AI4ld-Review/`。用 `run.json`、`build.json` 和 `results.json` 对照来源、提交、构建输入和样本摘要、制品来源与选测结果。工作树记录的提交是基线，验收结论对应复制时的文件。在各模式和场景目录中核对 `run.log`、退出码、原生 libtest 记录和截图。Python 必须启用断言。Rust 用例按完整名称及实际执行次数逐项核对，沿用 CLI 探针的 `--logfile` 机制。
 - 若原记录与待验提交、工具、制品、运行条件和目的仍相符，传 `--reuse <原 Evidence 目录>` 引用完整的成功结果。复测只选受影响场景，保留首次失败和复测两份记录。不同提交间按[阶段规则](../cli-review.md#按阶段选测)判断原证据的适用范围。
 - 前台自动检查通过后仍需查看截图。对照对应的 PID、窗口、页面状态、地址、正文及实际交互结果。图像空白或缺失时仅重验受影响的场景。工具查询失败或证据不全不能证明窗口不可见。GET 取消后分别记录宿主存活、端点和窗口状态，并与主动呈现的样本对照。
+
+### 增量验证实测
+
+在 `8ff50c9` 的源码上使用本次入口，Apple M5、macOS 27.2.1、Rust 1.100.1，npm、Cargo 依赖和 CEF 发行包已准备好。用 `/usr/bin/time -lp scripts/review-desktop --worktree --case task` 测量从启动入口到隐藏宿主退出的总时间。每组各运行一次，均实际执行样本。同期另有 Rust 构建，时间只反映本次负载。
+
+| 工作树状态 | 实际耗时 | 核对结果 |
+| --- | ---: | --- |
+| 首次构建 | 346.47 秒 | 验收目录占用 5.43 GiB，两处 Cargo target 合计 4.86 GiB |
+| 源码未变 | 12.13 秒 | 核对并复用上次制品，重新执行三个 libtest 调用 |
+| 改动 Core 测试驱动 | 32.08 秒 | 在 `immediate_task_navigation` 加一行输出，本次日志出现标记 |
+| 再改桌面宿主 | 26.33 秒 | 在 `fixture::drive` 加一行输出并恢复原 mtime，日志出现两个标记 |
+
+保留驱动改动时，`scripts/review-desktop 8ff50c9 --case task` 从独立归档冷构建并运行，用时 271.56 秒，日志没有工作树标记。两个冷构建时段负载不同。持有桌面锁时，`--lock-timeout 1` 在制品安装后超时退出，未运行样本。另一次在安装后释放锁，等待中的后台样本通过。
 
 ## 机构与访问服务配置
 
