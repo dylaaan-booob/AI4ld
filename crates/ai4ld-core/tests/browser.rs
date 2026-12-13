@@ -218,7 +218,10 @@ async fn desktop_caller() {
         };
         assert_eq!(response.status, 200);
         assert_eq!(response.url, url);
-        assert_eq!(response.body, url[url.find("/cold/").unwrap()..].as_bytes());
+        assert_eq!(
+            response.body,
+            &url.as_bytes()[url.find("/cold/").unwrap()..]
+        );
     }
     if env::var_os("WAIT_FOR_RESTART").is_some() {
         let previous = client.begin_task().await.unwrap();
