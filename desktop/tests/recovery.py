@@ -1,6 +1,6 @@
 """Main-frame network recovery in an isolated desktop-test bundle."""
-from browser import DESKTOP, EXE, EVIDENCE, capture
-from host import compile_caller
+from browser import TEMP_ROOT, MODE, DESKTOP, LAUNCH, EVIDENCE, Desktop, paint_signal
+from host import compile_caller, wait_for, visible
 from task import milestone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -66,34 +66,40 @@ class Origin(BaseHTTPRequestHandler):
         self.wfile.write(b"""<title>Field observations</title>
             <style>body{margin:8%;font:18px system-ui;color:#20453f}</style>
             <h1>Field observations</h1><hr><p>Tidal cycles in coastal wetlands</p>""")
+        if self.path == "/recover" and MODE != "background":
+            self.wfile.write(paint_signal())
 
 
 def visit(home, server, caller):
     env = dict(AI4LD_TEST_NAVIGATION="1", PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
-    with subprocess.Popen([EXE], cwd=home, env=env, stdin=subprocess.PIPE,
+    with subprocess.Popen(LAUNCH, cwd=home, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as app:
         print("host", app.pid, flush=True)
         try:
-            assert {app.stdout.readline().strip(), app.stdout.readline().strip()} == {
-                "context initialized", "ui loaded"}
+            ui = Desktop(app)
             args = [caller, "--ignored", "--exact", "navigation_recovery", "--nocapture"]
             with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE) as work:
                 try:
                     milestone(work, "recovered")
                     assert 2 <= server.counts["/recover"] <= 4, server.counts
-                    print("first", file=app.stdin, flush=True)
-                    time.sleep(0.4)
-                    capture(app.pid, "recovery")
+                    if MODE != "background":
+                        ui.step("first")
+                        wait_for(lambda: ui.view()["address"] == env["AI4LD_TEST_URL"] + "/recover")
+                        wait_for(lambda: server.counts["/painted/recover"] == 1)
+                        ui.screenshot("recovery")
+                        if MODE == "foreground":
+                            ui.step("hide")
+                            wait_for(lambda: not visible(app.pid))
                     print("", file=work.stdin, flush=True)
                     for expected in ("replace-failed", "replace"):
                         page, path = milestone(work, "swap")
                         assert path == expected
                         if path == "replace":
                             server.replace.set()
-                        print(f"swap {page}", file=app.stdin, flush=True)
+                        ui.step(f"swap {page}")
                     print(work.communicate(timeout=10)[0])
                     assert work.returncode == 0
                     assert 2 <= server.counts["/exhausted"] <= 6, server.counts
@@ -112,10 +118,12 @@ def visit(home, server, caller):
                 finally:
                     if work.poll() is None:
                         work.kill()
-            print("exit", file=app.stdin, flush=True)
-            events = app.communicate(timeout=10)[0]
-            print(events)
-            requests = [line.split() for line in events.splitlines() if line.startswith("document ")]
+            ui.step("exit")
+            assert app.wait(timeout=10) == 0
+            ui.reader.join(timeout=5)
+            assert not ui.reader.is_alive()
+            events = [ui.event() for _ in range(ui.events.qsize())]
+            requests = [line.split() for line in events if line.startswith("document ")]
             docs = Counter(path for _, _, path, _ in requests)
             def loaders(path):
                 return [loader for _, _, p, loader in requests if p == path]
@@ -129,7 +137,6 @@ def visit(home, server, caller):
             assert "closed " + page in events
             assert "late error after replacement " + loaders("/replace")[0] in events
             assert "late error after close " + loaders("/cancel")[0] in events
-            assert app.returncode == 0
         finally:
             if app.poll() is None:
                 app.kill()
@@ -139,7 +146,7 @@ if __name__ == "__main__":
     EVIDENCE.mkdir(exist_ok=True)
     caller = compile_caller()
     subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
-    with tempfile.TemporaryDirectory(prefix="recovery-", dir="/tmp") as home, \
+    with tempfile.TemporaryDirectory(prefix="recovery-", dir=TEMP_ROOT) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Origin) as http:
         http.stopped = threading.Event()
         http.replace = threading.Event()

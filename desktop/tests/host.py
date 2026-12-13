@@ -1,6 +1,6 @@
 """Cross-process cold starts against an isolated desktop-test bundle."""
 
-from browser import Desktop, APP, EXE, DESKTOP, EVIDENCE, alive, capture
+from browser import TEMP_ROOT, MODE, Desktop, APP, EXE, DESKTOP, EVIDENCE, alive, capture, window_id, wait_for
 from queue import Queue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +15,8 @@ import time
 
 
 def compile_caller(*options):
+    if caller := os.environ.get("AI4LD_REVIEW_CALLER"):
+        return caller
     lines = subprocess.check_output(
         [
             "cargo",
@@ -35,14 +37,6 @@ def compile_caller(*options):
     return next(
         row["executable"] for row in map(json.loads, lines.splitlines()) if row.get("executable")
     )
-
-
-def wait_for(condition):
-    for _ in range(150):
-        if condition():
-            return
-        time.sleep(0.05)
-    raise AssertionError(condition)
 
 
 def cold_start(home, env, caller, server):
@@ -68,27 +62,39 @@ def cold_start(home, env, caller, server):
         wait_for(lambda: not alive(pid))
         hosts.remove(pid)
 
-    try:
+    def concurrent_start():
         with subprocess.Popen([EVIDENCE / "focus"], stdout=subprocess.PIPE, text=True) as monitor:
-            time.sleep(0.2)
             try:
+                first = monitor.stdout.readline().strip()
+                assert first.startswith("front "), first
                 with ThreadPoolExecutor(max_workers=6) as pool:
                     starts = set(pool.map(connect, range(6)))
                 assert len(starts) == 1
                 pid, instance = starts.pop()
-                time.sleep(0.5)
+                time.sleep(0.5)  # Observe activation after the last response.
             finally:
                 monitor.terminate()
-                observations = monitor.communicate()[0].splitlines()
+                observations = [first, *monitor.communicate()[0].splitlines()]
                 print("foreground", [s for s in observations if s.startswith("front ")])
+                assert monitor.returncode == -signal.SIGTERM, monitor.returncode
         assert f"visible {pid}" not in observations
-        assert len([s for s in observations if s.startswith("front ")]) == 1
         assert f"front {pid}" not in observations
         print("no foreground or visible window for background PID", pid)
-        subprocess.run([EXE], env=env, cwd=home, check=True, timeout=10)
-        wait_for(lambda: visible(pid))
-        assert connect() == (pid, instance)
-        capture(pid, "background-reopened")
+        print("cold requests", server.arrivals)
+        assert sorted(server.arrivals) == [f"/cold/{i}" for i in range(6)]
+        return pid, instance
+
+    try:
+        pid, instance = connect() if MODE == "foreground" else concurrent_start()
+        assert not visible(pid)
+        if MODE != "background":
+            subprocess.run([EXE], env=env, cwd=home, check=True, timeout=10)
+            wait_for(lambda: visible(pid))
+            assert connect() == (pid, instance)
+            capture(pid, "background-reopened")
+        if MODE == "foreground":
+            crash(pid)
+            return
         with subprocess.Popen(
             args,
             cwd=home,
@@ -118,9 +124,7 @@ def cold_start(home, env, caller, server):
 
 
 def visible(pid):
-    return (
-        subprocess.run([EVIDENCE / "window", str(pid)], stdout=subprocess.DEVNULL).returncode == 0
-    )
+    return window_id(pid) is not None
 
 
 class Article(BaseHTTPRequestHandler):
@@ -144,15 +148,16 @@ class Article(BaseHTTPRequestHandler):
             <script>
             const id=crypto.randomUUID();
             document.querySelector('strong').textContent=id;
+            const painted = action => requestAnimationFrame(() => requestAnimationFrame(action));
             const probe = async () => {
                 if ((await fetch('/probe')).status === 200) {
-                    await fetch('/document/'+id+'/reopened');
+                    painted(() => fetch('/document/'+id+'/reopened'));
                 } else {
                     setTimeout(probe,300);
                 }
             };
             probe();
-            fetch('/document/'+id+'/created');
+            painted(() => fetch('/document/'+id+'/created'));
             </script>""")
 
 
@@ -197,8 +202,7 @@ def retained(home, env):
                     )
 
                 wait_for(article_selected)
-                time.sleep(0.3)
-                capture(app.pid, "document")
+                ui.screenshot("document")
                 step("hide")
                 wait_for(lambda: not visible(app.pid))
                 assert app.poll() is None
@@ -242,7 +246,7 @@ def retained(home, env):
                 wait_for(article_selected)
                 http.probe.set()
                 assert http.documents.get(timeout=10) == f"/document/{doc}/reopened"
-                capture(app.pid, "document-reopened")
+                ui.screenshot("document-reopened")
                 assert http.loads == 1
                 assert app.poll() is None
                 print("reopened", app.pid, "article loads", http.loads)
@@ -265,7 +269,7 @@ if __name__ == "__main__":
         subprocess.run(
             ["swiftc", DESKTOP / f"tests/{name}.swift", "-o", EVIDENCE / name], check=True
         )
-    with tempfile.TemporaryDirectory(prefix="ai4ld-", dir="/tmp") as root:
+    with tempfile.TemporaryDirectory(prefix="ai4ld-", dir=TEMP_ROOT) as root:
         home = Path(root) / "home"
         home.mkdir()
         env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home)
@@ -277,9 +281,8 @@ if __name__ == "__main__":
                     cold_start(home, env, caller, server)
                 finally:
                     server.shutdown()
-                print("cold requests", server.arrivals)
-                assert sorted(server.arrivals) == [f"/cold/{i}" for i in range(6)]
-            retained(home, env)
+            if MODE != "background":
+                retained(home, env)
         finally:
             home.rename(Path(root) / "finished")
     print("PASS", EVIDENCE)

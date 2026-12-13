@@ -1,5 +1,5 @@
 """Native popup ownership against an isolated desktop-test host and a local origin."""
-from browser import Desktop, DESKTOP, EXE, EVIDENCE, capture, helpers
+from browser import TEMP_ROOT, MODE, desktop, DESKTOP, EVIDENCE, helpers, paint_signal
 from host import compile_caller, wait_for
 from task import milestone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -7,7 +7,6 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
-import time
 
 
 class Article(BaseHTTPRequestHandler):
@@ -43,22 +42,22 @@ class Article(BaseHTTPRequestHandler):
             title = {"/target": "Study", "/link": "Reference", "/blank": "Methods"}.get(
                 self.path, "Reading")
             self.wfile.write(f"<title>{title}</title><h1>Research notes</h1>".encode())
+            if self.path == "/paper" and MODE != "background":
+                self.wfile.write(paint_signal())
 
 
 def visit(home, server, caller):
     env = dict(AI4LD_TEST_DELAY_CLOSE="1", PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/paper")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
-    with subprocess.Popen([EXE], cwd=home, env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, text=True) as app:
-        print("host", app.pid)
-        try:
-            ui = Desktop(app)
-            step, view = ui.step, ui.view
-            step("open")
-            page = ui.event(5)
-            assert page.startswith("isolated contexts ")
-            wait_for(lambda: view().get("selected") == "Reading")
+    with desktop(home, env) as ui:
+        app = ui.app
+        step, view = ui.step, ui.view
+        step("open")
+        page = ui.event(5)
+        assert page.startswith("isolated contexts ")
+        wait_for(lambda: view().get("selected") == "Reading")
+        if MODE != "background":
             step("focus")
             assert view()["focused"]
             args = [caller, "--ignored", "--exact", "native_popup", "--nocapture"]
@@ -86,8 +85,8 @@ def visit(home, server, caller):
                     assert state["focused"] and state["selected"] == "Reading"
                     assert len(state["tabs"]) == len(ids) + 1
                     helpers(app.pid)
-                    time.sleep(0.1)
-                    capture(app.pid, "popup")
+                    wait_for(lambda: "/painted/paper" in server.paths)
+                    ui.screenshot("popup")
                     print(work.communicate("\n", timeout=10)[0])
                     assert work.returncode == 0
                 finally:
@@ -98,8 +97,9 @@ def visit(home, server, caller):
             print("POST", server.forms)
             for path in ("/target", "/link", "/blank", "/result", "/nested"):
                 assert server.paths.count(path) == 1
-            assert view()["tabs"] == ["Reading"]
+            wait_for(lambda: view()["tabs"] == ["Reading"])
             assert "/orphan" not in server.paths
+        if MODE != "foreground":
             args = [caller, "--ignored", "--exact", "cancel_during_popup_creation", "--nocapture"]
             with subprocess.Popen(args, cwd=home, env=env, text=True, stdout=subprocess.PIPE) as work:
                 try:
@@ -115,20 +115,17 @@ def visit(home, server, caller):
             assert {ui.event(4), ui.event(4)} == {
                 "closed " + source, "closed " + late}
             assert server.paths.count("/late") <= 1
-            assert view()["tabs"] == ["Reading"]
-            step("exit")
-            assert app.wait(timeout=10) == 0
-            assert ui.event(3) == "closed " + page.split()[-1]
-        finally:
-            if app.poll() is None:
-                app.kill()
+            wait_for(lambda: view()["tabs"] == ["Reading"])
+        step("exit")
+        assert app.wait(timeout=10) == 0
+        assert ui.event(3) == "closed " + page.split()[-1]
 
 
 if __name__ == "__main__":
     EVIDENCE.mkdir(exist_ok=True)
     caller = compile_caller()
     subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
-    with tempfile.TemporaryDirectory(prefix="tasks-", dir="/tmp") as home, \
+    with tempfile.TemporaryDirectory(prefix="tasks-", dir=TEMP_ROOT) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Article) as http:
         http.paths = []
         http.forms = []

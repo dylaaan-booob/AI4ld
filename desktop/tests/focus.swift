@@ -9,10 +9,10 @@ while true {
       print("front", front)
       previous = front
     }
-    let info =
+    guard let info =
       CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-      as? [[String: Any]]
-    for row in info ?? [] where row[kCGWindowLayer as String] as? Int == 0 {
+      as? [[String: Any]] else { exit(2) }
+    for row in info where row[kCGWindowLayer as String] as? Int == 0 {
       if let pid = row[kCGWindowOwnerPID as String] as? Int, windows.insert(pid).inserted {
         print("visible", pid)
       }

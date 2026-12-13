@@ -1,6 +1,6 @@
 """An isolated business caller and the actual CEF host, without a research CLI."""
 
-from browser import Desktop, DESKTOP, EXE, EVIDENCE, capture
+from browser import TEMP_ROOT, MODE, Desktop, DESKTOP, EXE, EVIDENCE, paint_signal
 from host import compile_caller, wait_for, visible
 from task import milestone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,19 +28,15 @@ class Article(BaseHTTPRequestHandler):
         )
         if self.path == "/reload":
             action = "location.href='/landing'"
-        ready = """
-            requestAnimationFrame(() => requestAnimationFrame(() => {
-              if (document.elementFromPoint(60,50)?.tagName==='BUTTON') fetch('/painted'+location.pathname)
-            }))
-        """
         self.wfile.write(
             f"""<!doctype html><title>{title}</title>
             <style>body{{margin:24px;font:18px system-ui;color:#173637}}
             button{{padding:16px;font:inherit}} h1{{font:40px Georgia}}</style>
             <button onclick="{action}">Confirm</button>
             <h1>{title}</h1><p></p><script>window.token=crypto.randomUUID();
-            document.querySelector('p').textContent=token;{ready}</script>""".encode()
+            document.querySelector('p').textContent=token;</script>""".encode()
         )
+        self.wfile.write(paint_signal(button=True))
 
 
 def visit(home, server, caller):
@@ -85,7 +81,8 @@ def visit(home, server, caller):
                     wait_for(lambda: visible(app.pid))
                     wait_for(lambda: view()["requests"] == state["requests"])
                     assert view()["selected"] == "Reading" and server.paths.count("/paper") == 1
-                    capture(app.pid, "intervention-pending")
+                    wait_for(lambda: "/painted/paper" in server.paths)
+                    ui.screenshot("intervention-pending")
                     step("present")
                     wait_for(lambda: view()["address"].endswith("/entry"))
                     step("review")
@@ -97,7 +94,7 @@ def visit(home, server, caller):
                     step(f"article {entry}")
                     wait_for(lambda: any(p.startswith("/confirmed/") for p in server.paths))
                     assert server.paths.count("/entry") == 1
-                    capture(app.pid, "intervention-entry")
+                    ui.screenshot("intervention-entry")
                     print("", file=work.stdin, flush=True)
                     milestone(work, "resumed")
                     wait_for(lambda: len(view()["requests"]) == 1)
@@ -105,14 +102,14 @@ def visit(home, server, caller):
                     step(f"article {entry}")
                     time.sleep(0.2)
                     assert len([p for p in server.paths if p.startswith("/confirmed/")]) == 1
-                    capture(app.pid, "intervention-resumed")
+                    ui.screenshot("intervention-resumed")
                     step("hide")
                     wait_for(lambda: not visible(app.pid))
                     print("", file=work.stdin, flush=True)
                     wait_for(lambda: visible(app.pid))
                     wait_for(lambda: view()["address"].endswith("/popup"))
-                    capture(app.pid, "intervention-popup")
                     wait_for(lambda: "/painted/popup" in server.paths)
+                    ui.screenshot("intervention-popup")
                     step(f"article {popup}")
                     wait_for(lambda: "/manual" in server.paths)
                     [child] = milestone(work, "manual")
@@ -120,7 +117,7 @@ def visit(home, server, caller):
                     wait_for(lambda: "/painted/manual" in server.paths)
                     step(f"article {child}")
                     wait_for(lambda: len([p for p in server.paths if p.startswith("/confirmed/")]) == 2)
-                    capture(app.pid, "intervention-manual")
+                    ui.screenshot("intervention-manual")
                     print("", file=work.stdin, flush=True)
                     milestone(work, "restored")
                     wait_for(lambda: not view()["requests"])
@@ -150,7 +147,7 @@ def visit(home, server, caller):
                     milestone(work, "navigate")
                     wait_for(lambda: view()["address"].endswith("/reload"))
                     wait_for(lambda: server.paths.count("/painted/reload") == 2)
-                    capture(app.pid, "intervention-review")
+                    ui.screenshot("intervention-review")
                     step(f"article {target}")
                     milestone(work, "expired")
                     wait_for(lambda: not view()["requests"])
@@ -179,11 +176,12 @@ def visit(home, server, caller):
 
 
 if __name__ == "__main__":
+    assert MODE != "background"
     EVIDENCE.mkdir(exist_ok=True)
     caller = compile_caller()
     subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
     with (
-        tempfile.TemporaryDirectory(prefix="assist-", dir="/tmp") as home,
+        tempfile.TemporaryDirectory(prefix="assist-", dir=TEMP_ROOT) as home,
         ThreadingHTTPServer(("127.0.0.1", 0), Article) as http,
     ):
         http.paths = []

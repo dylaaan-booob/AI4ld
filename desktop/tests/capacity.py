@@ -1,5 +1,5 @@
 """Measure the isolated desktop host and its CEF children with synthetic pages."""
-from browser import Desktop, DESKTOP, EXE, EVIDENCE, capture
+from browser import TEMP_ROOT, MODE, Desktop, DESKTOP, EXE, EVIDENCE
 from host import compile_caller, wait_for
 from service import Controls
 from intervention import Article as Intervention
@@ -81,7 +81,7 @@ def visit(home, server, caller):
                             step("article " + ids[0])
                             wait_for(lambda: "/manual" in server.paths or "弹窗容量不足" in view()["requests"][0])
                             assert "/manual" not in server.paths
-                            capture(app.pid, "capacity")
+                            ui.screenshot("capacity")
                             step("hide")
                         print("", file=work.stdin, flush=True)
                     assert milestone(work, "sample") == ["waiting"]
@@ -115,10 +115,11 @@ def visit(home, server, caller):
 
 
 if __name__ == "__main__":
+    assert MODE != "background"
     EVIDENCE.mkdir(exist_ok=True)
     caller = compile_caller()
     subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
-    with tempfile.TemporaryDirectory(prefix="capacity-", dir="/tmp") as home, \
+    with tempfile.TemporaryDirectory(prefix="capacity-", dir=TEMP_ROOT) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Sample) as http:
         http.paths = []
         http.pending, http.release = threading.Event(), threading.Event()

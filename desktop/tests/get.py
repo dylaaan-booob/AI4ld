@@ -1,5 +1,5 @@
 """Isolated native GET acceptance against a desktop-test bundle."""
-from browser import Desktop, APP, DESKTOP, EVIDENCE, EXE, alive, capture
+from browser import TEMP_ROOT, MODE, Desktop, APP, DESKTOP, EVIDENCE, EXE, alive, paint_signal
 from host import compile_caller, visible, wait_for
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -43,6 +43,7 @@ class Origin(BaseHTTPRequestHandler):
             <style>body { margin: 12%; font: 18px system-ui; color: #13565a }</style>
             <h1>Ocean data</h1><p>Research notes</p>
             <script>fetch('/asset').then(r=>r.text()).then(t=>fetch('/loaded/'+t))</script>""")
+            self.wfile.write(paint_signal())
             return
         if self.path == "/crash":
             self.connection.settimeout(10)
@@ -111,6 +112,19 @@ def lose_receipt(home, server, pid, instance, url):
     print("recovered", start, "requests", server.requests.count("/lost"))
 
 
+def check_host(home, pid, stage, running, shown):
+    live = alive(pid)
+    print(stage, pid, "alive", live, "socket", (home / ".ai4ld/browser.sock").is_socket(), flush=True)
+    try:
+        observed = visible(pid)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        print(stage, pid, "visible failed", error, flush=True)
+        raise
+    print(stage, pid, "visible", observed, flush=True)
+    assert live == running, (stage, pid, "alive", live)
+    assert observed == shown, (stage, pid, "visible", observed)
+
+
 def exercise(home, server, caller):
     (home / "Applications").mkdir()
     (home / "Applications/AI4ld.app").symlink_to(APP)
@@ -119,6 +133,13 @@ def exercise(home, server, caller):
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home,
                TMPDIR=home, GET_ORIGIN=origin)
     command = [caller, "--ignored", "--exact", "native_get", "--nocapture"]
+    if MODE != "foreground":
+        background_get(home, server, command, env, origin)
+    if MODE != "background":
+        shared_profile(home, server, command, {**env, "GET_PROFILE": "1", "AI4LD_TEST_URL": origin + "/page"})
+
+
+def background_get(home, server, command, env, origin):
     with subprocess.Popen(command, cwd=home, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as task:
         pid = None
         try:
@@ -128,12 +149,12 @@ def exercise(home, server, caller):
             assert server.cancel.wait(20)
             print("cancel", file=task.stdin, flush=True)
             assert server.closed.wait(2)
+            print("requests", server.requests)
+            check_host(home, pid, "cancel completed", running=True, shown=False)
             assert server.requests == [
                 "/first", "/redirect", "/busy", "/missing", "/large",
                 "/partial", "/full", "/slow", "/cancel",
             ]
-            assert alive(pid) and not visible(pid)
-            print("background GET, no visible window", pid)
             lose_receipt(home, server, pid, line.split()[2], origin + "/lost")
             print("crash test", file=task.stdin, flush=True)
             for line in task.stdout:
@@ -143,6 +164,7 @@ def exercise(home, server, caller):
             wait_for(lambda: "/crash" in server.requests)
             os.kill(pid, signal.SIGKILL)
             wait_for(lambda: not alive(pid))
+            check_host(home, pid, "after deliberate kill", running=False, shown=False)
             assert task.wait(timeout=10) == 0
             print(task.stdout.read())
             assert server.requests.count("/crash") == 1
@@ -152,8 +174,6 @@ def exercise(home, server, caller):
             if pid and alive(pid):
                 os.kill(pid, signal.SIGKILL)
                 wait_for(lambda: not alive(pid))
-
-    shared_profile(home, server, command, {**env, "GET_PROFILE": "1", "AI4LD_TEST_URL": origin + "/page"})
 
 
 def shared_profile(home, server, command, env):
@@ -177,7 +197,9 @@ def shared_profile(home, server, command, env):
                     assert task.wait(timeout=10) == 0
                     current = view()
                     assert current["tabs"] == ["Ocean data"] and current["selected"] == "Ocean data"
-                    capture(app.pid, "native-get")
+                    check_host(home, app.pid, "visible control", running=True, shown=True)
+                    wait_for(lambda: "/painted/page" in server.requests)
+                    ui.screenshot("native-get")
                     print("cookies", server.cookies, "asset requests", server.requests.count("/asset"))
                     assert server.cookies["/page"] == "native=one"
                     assert set(server.cookies["/verify"].split("; ")) == {"native=one", "page=two"}
@@ -197,7 +219,7 @@ if __name__ == "__main__":
     EVIDENCE.mkdir(exist_ok=True)
     caller = compile_caller()
     subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
-    with tempfile.TemporaryDirectory(prefix="ai4ld-get-", dir="/tmp") as root:
+    with tempfile.TemporaryDirectory(prefix="ai4ld-get-", dir=TEMP_ROOT) as root:
         home = Path(root) / "home"
         home.mkdir()
         with ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:

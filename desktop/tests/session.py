@@ -1,5 +1,5 @@
 """Browser Session management. Run with a desktop-test bundle and a local HTTP fixture."""
-from browser import Desktop, DESKTOP, EXE, EVIDENCE, helpers, alive
+from browser import TEMP_ROOT, MODE, desktop, DESKTOP, EVIDENCE, helpers, alive, paint_signal
 from host import compile_caller, wait_for, visible
 from task import Article, milestone
 from contextlib import contextmanager
@@ -30,6 +30,7 @@ class Sample(Article):
                 fetch('/storage/'+localStorage.paper+'/'+sessionStorage.paper);
                 localStorage.paper = sessionStorage.paper = "seen";
                 </script>""")
+            self.wfile.write(paint_signal())
             return
         if self.path.startswith("/storage/"):
             self.server.storage.append(self.path)
@@ -40,18 +41,6 @@ class Sample(Article):
                 self.server.closed.set()
             return
         super().do_GET()
-
-
-@contextmanager
-def desktop(home, env):
-    with subprocess.Popen([EXE], cwd=home, env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, text=True) as app:
-        print("host", app.pid)
-        try:
-            yield Desktop(app)
-        finally:
-            if app.poll() is None:
-                app.kill()
 
 
 def clear(home, env, ui, server, caller, users):
@@ -154,6 +143,7 @@ def clear(home, env, ui, server, caller, users):
             assert ui.event().startswith("isolated contexts ")
             wait_for(lambda: ui.view().get("selected") == "Reading")
             assert ui.view()["address"] == env["AI4LD_TEST_URL"]
+            wait_for(lambda: server.paths.count("/painted/paper") == 2)
             ui.screenshot("session-continued")
         finally:
             server.release.set()
@@ -235,6 +225,7 @@ def visit(home, server, caller):
             ui.step("open")
             users = [ui.event().split()[-1]]
             wait_for(lambda: ui.view().get("selected") == "Reading")
+            wait_for(lambda: "/painted/paper" in server.paths)
             ui.step("new")
             users.append(ui.event().split()[-1])
             wait_for(lambda: ui.view().get("selected") == "新标签页")
@@ -298,9 +289,10 @@ def visit(home, server, caller):
 
 
 if __name__ == "__main__":
+    assert MODE != "background"
     EVIDENCE.mkdir(exist_ok=True)
     subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
-    with tempfile.TemporaryDirectory(prefix="session-", dir="/tmp") as home, \
+    with tempfile.TemporaryDirectory(prefix="session-", dir=TEMP_ROOT) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Sample) as http:
         http.paths, http.cookies, http.storage = [], [], []
         http.pending, http.release = threading.Event(), threading.Event()
