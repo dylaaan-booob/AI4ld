@@ -2,6 +2,11 @@
 use std::io::BufRead;
 use tauri::{AppHandle, Manager};
 
+#[tauri::command]
+pub fn ui_state(view: serde_json::Value) {
+    println!("view {view}");
+}
+
 pub fn drive(app: &AppHandle) {
     let Ok(url) = std::env::var("AI4LD_TEST_URL") else {
         return;
@@ -9,15 +14,55 @@ pub fn drive(app: &AppHandle) {
     let window = app.get_webview_window("browser").unwrap();
     std::thread::spawn(move || {
         for step in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Some(id) = step.strip_prefix("article ") {
+                let id = id.parse().unwrap();
+                window
+                    .run_on_main_thread(move || {
+                        use cef::{ImplBrowser, ImplBrowserHost, MouseButtonType, MouseEvent};
+                        let page = cef::browser_host_get_browser_by_identifier(id).unwrap();
+                        let point = MouseEvent {
+                            x: 60,
+                            y: 50,
+                            ..Default::default()
+                        };
+                        for up in [0, 1] {
+                            page.host().unwrap().send_mouse_click_event(
+                                Some(&point),
+                                MouseButtonType::LEFT,
+                                up,
+                                1,
+                            );
+                        }
+                    })
+                    .unwrap();
+                continue;
+            }
             let js = match step.as_str() {
                 "hide" => {
                     window.close().unwrap();
                     continue;
                 }
-                "open" => format!("document.querySelector('input').value={};document.querySelector('form').requestSubmit()", serde_json::to_string(&url).unwrap()),
+                "open" | "redirect" | "details" | "inline" => {
+                    let address = if step == "open" { url.clone() } else { url.replace("/paper", &format!("/{step}")) };
+                    format!("document.querySelector('input').value={};document.querySelector('form').requestSubmit()", serde_json::to_string(&address).unwrap())
+                },
                 "fail" => "document.querySelector('input').value='http://127.0.0.1:1/blocked';document.querySelector('form').requestSubmit()".into(),
                 "exit_on_failure" => "if(document.querySelector('output').value.includes('ERR_UNSAFE_PORT'))document.querySelector('#exit').click()".into(),
-                "close" => "document.querySelector('#close').click()".into(),
+                "view" => r#"window.__TAURI_INTERNALS__.invoke('ui_state', {view: {
+                    address: document.querySelector('input').value,
+                    focused: document.activeElement?.matches('.selected .title'),
+                    back: document.querySelector('#back')?.matches(':enabled'),
+                    forward: document.querySelector('#forward')?.matches(':enabled'),
+                    reload: document.querySelector('#reload')?.matches(':enabled'),
+                    tabs: [...document.querySelectorAll('.tab .title')].map(t => t.textContent),
+                    selected: document.querySelector('.selected .title')?.textContent,
+                }})"#.into(),
+                "focus" => "document.querySelector('.selected .title')?.focus()".into(),
+                "first" => "document.querySelector('.tab .title')?.click()".into(),
+                "second" => "document.querySelectorAll('.tab .title')[1]?.click()".into(),
+                "new" | "back" | "forward" | "reload" => format!("document.querySelector('#{step}')?.click()"),
+                "close_second" => "document.querySelectorAll('.tab .close')[1]?.click()".into(),
+                "close" => "document.querySelector('.selected .close')?.click()".into(),
                 "exit" => "document.querySelector('#exit').click()".into(),
                 _ => panic!("unknown step"),
             };
@@ -29,6 +74,7 @@ pub fn drive(app: &AppHandle) {
 pub fn check_context(window: &tauri::WebviewWindow, browser: &cef::Browser) {
     use cef::{ImplBrowser, ImplBrowserHost, ImplRequestContext};
     use tauri_runtime_cef::WebviewCefExt;
+    let id = browser.identifier();
     let mut business = browser.host().unwrap().request_context().unwrap();
     window
         .with_cef_webview(move |ui| {
@@ -41,7 +87,7 @@ pub fn check_context(window: &tauri::WebviewWindow, browser: &cef::Browser) {
                     .to_string()
                     .ends_with("/Chromium/Literature")
             {
-                println!("isolated contexts");
+                println!("isolated contexts {id}");
             }
         })
         .unwrap();

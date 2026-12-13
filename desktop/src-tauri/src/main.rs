@@ -8,24 +8,15 @@ use tauri::{Manager, WebviewWindow};
 use tauri_runtime_cef::{Cef, SandboxPolicy};
 
 #[tauri::command]
-fn close_page(app: tauri::AppHandle) -> Result<(), String> {
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        BrowserSession::close(&handle, false);
-    })
-    .map_err(|e| e.to_string())
+async fn page(window: WebviewWindow, action: browser::PageAction) -> Result<(), String> {
+    let app = window.app_handle().clone();
+    app.run_on_main_thread_blocking(move || BrowserSession::apply(&window, action))
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 fn exit(app: tauri::AppHandle) {
     app.exit(0);
-}
-
-#[tauri::command]
-async fn navigate(window: WebviewWindow, address: String) -> Result<(), String> {
-    let app = window.app_handle().clone();
-    app.run_on_main_thread_blocking(move || BrowserSession::navigate(&window, &address))
-        .map_err(|e| e.to_string())?
 }
 
 #[tauri_runtime_cef::cef_entry_point]
@@ -91,7 +82,12 @@ fn start() -> std::io::Result<()> {
             fixture::drive(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![navigate, close_page, exit])
+        .invoke_handler(tauri::generate_handler![
+            page,
+            exit,
+            #[cfg(feature = "desktop-test")]
+            fixture::ui_state
+        ])
         .build(tauri::generate_context!())
         .unwrap()
         .run(|app, event| match event {
@@ -101,7 +97,7 @@ fn start() -> std::io::Result<()> {
                 }
             }
             tauri::RunEvent::ExitRequested { api, .. } => {
-                if BrowserSession::close(app, true) {
+                if BrowserSession::exit(app) {
                     api.prevent_exit();
                 }
             }

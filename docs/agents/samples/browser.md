@@ -27,7 +27,10 @@ npm run bundle -- --debug --features desktop-test && python3 tests/browser.py
 
 - 等待受信任页面加载和业务 Request Context 初始化。核对请求、子 Frame、存储共享关系、原生浏览器标识及各 Helper 的 macOS 沙箱状态。截图保存在 `src-tauri/target/browser/`。
 - Tauri 的 macOS Renderer Helper 仍会暴露 `window.ipc`。文献页由单独的 CEF Client 管理，不注册 Tauri 协议或命令处理器。样本核对主文档与子 Frame 都没有 Tauri API，并确认两者发出的传输消息在原生边界被丢弃。此阶段拒绝未托管的弹窗。
-- 对照 `page.png` 与 `closed.png`。关闭页面要有对应的 OnBeforeClose，宿主仍能处理退出。重启时检查旧页没有自动加载，重新输入地址后服务器收到原持久 Cookie。核对 `reopened.png` 和 `failure.png` 中的受控访问结果与错误原因。退出时等待进程返回 0，并核实已观察到的子进程全部结束。
+- 在第一页有未完成请求时打开第二页，等重定向请求到达后切回第一页，再放行两个响应。对照 `page.png`、`background.png` 与 `switched.png`，核对选页、内容、标题、地址和按钮焦点。检查两页各自的历史状态、前进与后退（`history.png`）、刷新请求次数和同一文档内的 `pushState`。
+- 同文档样本用 CEF 原生鼠标事件点击文献页按钮，后退能回到原地址，文档只请求一次。本次对照中，页面在定时器里自动执行 `pushState` 时，CEF 报告可后退，但点击后退后地址没有改变。历史操作遵循 CEF 的原生结果。
+- 分别关闭后台页、当前页（`closed.png`），再带着两页退出。用 CEF 的浏览器标识将每页和实际 OnBeforeClose 配对。等待进程返回 0，并核实已观察到的子进程全部结束。重启时检查旧页没有自动加载。核对 `reopened.png` 和 `failure.png` 中的受控访问结果与错误原因。
+- 用本地同源站点检查两页间的 Cookie 和 localStorage 共享、sessionStorage 隔离。核对同一可缓存资源在两页与重启后都能读到，服务器只收到一次请求。重启后检查持久 Cookie 与 localStorage 保留、会话 Cookie 和显式过期的 Cookie 不再发送。
 - 测试范围不含真实机构、外网认证、系统钥匙串或正式签名发布。默认离线测试与普通构建另按[工作区离线检查](../cli-review.md#工作区离线检查)执行。可用 `cargo tree --locked --offline -p ai4ld-cli` 和 `otool -L target/debug/ai4ld` 核对普通 CLI 依赖和链接。
 
 ## 桌面宿主连接与重开

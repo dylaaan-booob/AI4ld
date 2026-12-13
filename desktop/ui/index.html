@@ -7,10 +7,19 @@
   <script type="module" src="./browser.ts"></script>
 </head>
 <body>
+  <nav><div id="tabs"></div><button id="new" title="新建页面">+</button></nav>
   <form>
+    <button type="button" id="back" title="后退" disabled>
+      <svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+    </button>
+    <button type="button" id="forward" title="前进" disabled>
+      <svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+    </button>
+    <button type="button" id="reload" title="刷新" disabled>
+      <svg viewBox="0 0 24 24"><path d="M20 10A8 8 0 1 0 19 16M20 4v6h-6"/></svg>
+    </button>
     <input type="url" placeholder="输入网址" required aria-label="地址" autofocus />
     <button type="submit">打开</button>
-    <button type="button" id="close" disabled>关闭页面</button>
     <button type="button" id="exit">退出</button>
     <output></output>
   </form>

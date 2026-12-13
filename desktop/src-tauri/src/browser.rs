@@ -3,11 +3,36 @@ use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use std::{path::Path, sync::Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
+#[derive(serde::Serialize)]
+struct UserPage {
+    #[serde(skip)]
+    browser: Browser,
+    id: i32,
+    address: String,
+    title: String,
+    error: String,
+    back: bool,
+    forward: bool,
+    closing: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PageAction {
+    New,
+    Select { id: i32 },
+    Back { id: i32 },
+    Forward { id: i32 },
+    Reload { id: i32 },
+    Navigate { id: Option<i32>, address: String },
+    Close { id: i32 },
+}
+
 #[derive(Default)]
 pub struct BrowserSession {
     context: Option<RequestContext>,
-    page: Option<Browser>,
-    closing: bool,
+    pages: Vec<UserPage>,
+    selected: Option<i32>,
     exiting: bool,
 }
 
@@ -65,19 +90,24 @@ wrap_life_span_handler! {
             let Some(browser) = browser else { return };
             let state = self.app.state::<Mutex<BrowserSession>>();
             let mut session = state.lock().unwrap();
-            if session.page.as_ref().is_none_or(|page| page.identifier() != browser.identifier()) {
-                return;
-            }
-            session.page = None;
-            session.closing = false;
+            let id = browser.identifier();
+            let Some(index) = session.pages.iter().position(|page| page.id == id) else { return };
+            session.pages.remove(index);
             let exiting = session.exiting;
+            let done = session.pages.is_empty();
+            let next = if !exiting && session.selected == Some(id) {
+                let page = session.pages.iter().rev().find(|page| !page.closing);
+                let next = page.map(|p| p.browser.clone());
+                session.selected = page.map(|p| p.id);
+                next
+            } else { None };
             drop(session);
+            if let Some(browser) = next { show(&browser, true); }
+            if !exiting { publish(&self.app); }
             #[cfg(feature = "desktop-test")]
-            println!("closed {}", browser.identifier());
-            if exiting {
+            println!("closed {id}");
+            if exiting && done {
                 self.app.exit(0);
-            } else if let Some(window) = self.app.get_webview_window("browser") {
-                let _ = window.eval("window.dispatchEvent(new Event('closed'))");
             }
         }
     }
@@ -99,37 +129,64 @@ wrap_permission_handler! {
     }
 }
 
-fn notify(app: &AppHandle, browser: Option<&Browser>, event: &str, value: &str) {
+fn show(browser: &Browser, visible: bool) {
+    // Keep the original child attached. Removing it destroys the browser on macOS.
+    if let Some(host) = browser.host()
+        && let Some(view) = unsafe { host.window_handle().cast::<NSView>().as_ref() }
+    {
+        if !visible {
+            host.set_focus(0);
+        }
+        view.setHidden(!visible);
+    }
+}
+
+fn publish(app: &AppHandle) {
     let state = app.state::<Mutex<BrowserSession>>();
     let session = state.lock().unwrap();
-    if session.closing
-        || !session
-            .page
-            .as_ref()
-            .zip(browser)
-            .is_some_and(|(page, current)| page.identifier() == current.identifier())
-    {
-        return;
-    }
+    let detail = serde_json::json!({"pages": session.pages, "selected": session.selected});
     drop(session);
     if let Some(window) = app.get_webview_window("browser") {
-        let detail = serde_json::to_string(value).unwrap();
         let _ = window.eval(format!(
-            "window.dispatchEvent(new CustomEvent('{event}', {{ detail: {detail} }}))"
+            "window.dispatchEvent(new CustomEvent('pages', {{ detail: {detail} }}))"
         ));
     }
+}
+
+fn update(app: &AppHandle, browser: Option<&Browser>, edit: impl FnOnce(&mut UserPage)) {
+    let Some(browser) = browser else { return };
+    let state = app.state::<Mutex<BrowserSession>>();
+    let mut session = state.lock().unwrap();
+    let Some(page) = session
+        .pages
+        .iter_mut()
+        .find(|p| p.id == browser.identifier() && !p.closing)
+    else {
+        return;
+    };
+    edit(page);
+    drop(session);
+    publish(app);
 }
 
 wrap_load_handler! {
     struct PageLoad { app: AppHandle }
     impl LoadHandler {
+        fn on_loading_state_change(&self, browser: Option<&mut Browser>, loading: i32, back: i32, forward: i32) {
+            update(&self.app, browser.as_deref(), |page| {
+                page.back = back != 0;
+                page.forward = forward != 0;
+                if loading != 0 { page.error.clear(); }
+            });
+        }
+
         fn on_load_error(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
             code: Errorcode, text: Option<&CefString>, _url: Option<&CefString>) {
             if code != Errorcode::ABORTED && frame.is_some_and(|f| f.is_main() != 0) {
                 let reason = text.map(ToString::to_string)
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| format!("{code:?}"));
-                notify(&self.app, browser.as_deref(), "load-error", &reason);
+                update(&self.app, browser.as_deref(), |page| page.error = reason);
             }
         }
     }
@@ -138,9 +195,14 @@ wrap_load_handler! {
 wrap_display_handler! {
     struct Location { app: AppHandle }
     impl DisplayHandler {
+        fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
+            update(&self.app, browser.as_deref(), |page|
+                page.title = title.map(ToString::to_string).unwrap_or_default());
+        }
+
         fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             if let Some(url) = url && frame.is_some_and(|f|f.is_main() != 0) {
-                notify(&self.app, browser.as_deref(), "address", &url.to_string());
+                update(&self.app, browser.as_deref(), |page| page.address = url.to_string());
             }
         }
     }
@@ -173,10 +235,6 @@ wrap_client! {
 }
 
 impl BrowserSession {
-    pub fn ready(&self) -> bool {
-        self.context.is_some() && !self.exiting
-    }
-
     pub fn initialize(app: &AppHandle, path: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(path)?;
         app.manage(Mutex::new(Self::default()));
@@ -192,56 +250,137 @@ impl BrowserSession {
         Ok(())
     }
 
-    pub fn close(app: &AppHandle, exit: bool) -> bool {
+    pub fn ready(&self) -> bool {
+        self.context.is_some() && !self.exiting
+    }
+
+    pub fn exit(app: &AppHandle) -> bool {
         let state = app.state::<Mutex<Self>>();
         let mut session = state.lock().unwrap();
-        session.exiting |= exit;
-        if session.closing {
-            return true;
-        }
-        let Some(browser) = session.page.clone() else {
-            if exit {
-                session.context = None;
-            }
+        session.exiting = true;
+        if session.pages.is_empty() {
+            session.context = None;
             return false;
-        };
-        session.closing = true;
+        }
+        let browsers: Vec<_> = session
+            .pages
+            .iter_mut()
+            .filter(|p| !p.closing)
+            .map(|p| {
+                p.closing = true;
+                p.browser.clone()
+            })
+            .collect();
         drop(session);
-        if let Some(host) = browser.host() {
-            host.close_browser(1);
+        for browser in browsers {
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
         }
         true
     }
 
-    pub fn navigate(window: &WebviewWindow, address: &str) -> Result<(), String> {
-        let url = tauri::Url::parse(address).map_err(|e| e.to_string())?;
-        if !matches!(url.scheme(), "https" | "http") {
-            return Err("请输入 HTTP 或 HTTPS 网址".into());
-        }
+    fn select(&mut self, id: i32) -> Option<Browser> {
+        let previous = self.selected.replace(id)?;
+        self.pages
+            .iter()
+            .find(|p| p.id == previous && previous != id)
+            .map(|p| p.browser.clone())
+    }
+
+    pub fn apply(window: &WebviewWindow, action: PageAction) -> Result<(), String> {
         let state = window.state::<Mutex<Self>>();
-        let session = state.lock().unwrap();
-        if session.closing || session.exiting {
-            return Err("正在关闭页面".into());
+        let mut session = state.lock().unwrap();
+        if !session.ready() {
+            return Err("浏览器尚未就绪或正在退出".into());
         }
+        let url = match action {
+            PageAction::New => "about:blank".to_string(),
+            PageAction::Select { id } => {
+                let browser = session
+                    .pages
+                    .iter()
+                    .find(|p| p.id == id && !p.closing)
+                    .ok_or("页面已关闭")?
+                    .browser
+                    .clone();
+                let previous = session.select(id);
+                drop(session);
+                if let Some(previous) = previous {
+                    show(&previous, false);
+                }
+                show(&browser, true);
+                publish(window.app_handle());
+                return Ok(());
+            }
+            PageAction::Back { id } | PageAction::Forward { id } | PageAction::Reload { id } => {
+                let page = session
+                    .pages
+                    .iter()
+                    .find(|p| p.id == id && !p.closing && Some(id) == session.selected)
+                    .ok_or("当前页面已切换或关闭")?;
+                let browser = page.browser.clone();
+                drop(session);
+                match action {
+                    PageAction::Back { .. } if browser.can_go_back() != 0 => browser.go_back(),
+                    PageAction::Forward { .. } if browser.can_go_forward() != 0 => {
+                        browser.go_forward()
+                    }
+                    PageAction::Reload { .. } => browser.reload(),
+                    _ => return Err("无法前往该历史记录".into()),
+                }
+                return Ok(());
+            }
+            PageAction::Close { id } => {
+                let page = session
+                    .pages
+                    .iter_mut()
+                    .find(|p| p.id == id && !p.closing)
+                    .ok_or("页面已关闭")?;
+                let host = page.browser.host().ok_or("页面不可用")?;
+                page.closing = true;
+                drop(session);
+                publish(window.app_handle());
+                host.close_browser(1);
+                return Ok(());
+            }
+            PageAction::Navigate { id, address } => {
+                if id != session.selected {
+                    return Err("当前页面已切换".into());
+                }
+                let url = tauri::Url::parse(&address).map_err(|e| e.to_string())?;
+                if !matches!(url.scheme(), "https" | "http") {
+                    return Err("请输入 HTTP 或 HTTPS 网址".into());
+                }
+                if let Some(id) = id {
+                    let page = session
+                        .pages
+                        .iter_mut()
+                        .find(|p| p.id == id && !p.closing)
+                        .ok_or("页面已关闭")?;
+                    page.error.clear();
+                    let browser = page.browser.clone();
+                    drop(session);
+                    browser
+                        .main_frame()
+                        .ok_or("页面不可用")?
+                        .load_url(Some(&url.as_str().into()));
+                    return Ok(());
+                }
+                url.to_string()
+            }
+        };
         let mut context = session.context.clone().ok_or("浏览器尚未就绪")?;
-        let page = session.page.clone();
         drop(session);
-        if let Some(browser) = page {
-            browser
-                .main_frame()
-                .ok_or("页面不可用")?
-                .load_url(Some(&url.as_str().into()));
-            return Ok(());
-        }
         let parent = window.ns_view().map_err(|e| e.to_string())?;
         // The Tauri window owns this content view throughout this main-thread call.
         let view = unsafe { parent.cast::<NSView>().as_ref() }.ok_or("窗口不可用")?;
         let size = view.bounds().size;
         let bounds = Rect {
             x: 0,
-            y: if view.isFlipped() { 56 } else { 0 },
+            y: if view.isFlipped() { 96 } else { 0 },
             width: size.width as i32,
-            height: size.height as i32 - 56,
+            height: size.height as i32 - 96,
         };
         let info = WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,
@@ -266,9 +405,26 @@ impl BrowserSession {
                     | NSAutoresizingMaskOptions::ViewHeightSizable,
             );
         }
+        let id = browser.identifier();
+        let mut session = state.lock().unwrap();
+        let previous = session.select(id);
+        session.pages.push(UserPage {
+            browser: browser.clone(),
+            id,
+            address: url,
+            title: String::new(),
+            error: String::new(),
+            back: false,
+            forward: false,
+            closing: false,
+        });
+        drop(session);
+        if let Some(previous) = previous {
+            show(&previous, false);
+        }
+        publish(window.app_handle());
         #[cfg(feature = "desktop-test")]
         crate::fixture::check_context(window, &browser);
-        state.lock().unwrap().page = Some(browser);
         Ok(())
     }
 }
