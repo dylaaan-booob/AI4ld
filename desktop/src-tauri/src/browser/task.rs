@@ -65,7 +65,7 @@ impl BrowserSession {
                 let window = app.get_webview_window("browser").ok_or("未找到浏览窗口")?;
                 let id = Self::create_page(&window, "about:blank".into(), Some(task))?;
                 let page = TaskPage { task, id };
-                if let Err(error) = Self::attach(app, page) {
+                if let Err(error) = Self::attach(app, page, None) {
                     let _ = Self::task(app, TaskCommand::Close(page));
                     return Err(error);
                 }
@@ -79,11 +79,13 @@ impl BrowserSession {
                     .iter()
                     .filter(|p| p.owner == Some(task))
                     .map(|p| TaskPageState {
+                        popup: p.control.as_ref().and_then(|c| c.origin.clone()),
                         page: TaskPage { task, id: p.id },
                         address: p.address.clone(),
                         document: p
                             .control
                             .as_ref()
+                            .filter(|control| control.ready() == Ok(true))
                             .and_then(|control| control.context.clone()),
                         closing: p.closing,
                     })
@@ -122,7 +124,24 @@ impl BrowserSession {
                 if control.sequence != operation.sequence {
                     return Err("操作已失效".into());
                 }
-                Ok(TaskReply::Result(control.result.clone().transpose()?))
+                let mut result = control.result.clone().transpose()?;
+                if let Some(completed) = &mut result {
+                    match control.opening {
+                        Some(Opening::Created(page)) => {
+                            if let Ok((_, popup)) = session.held(page)
+                                && !popup.ready()?
+                            {
+                                return Ok(TaskReply::Result(None));
+                            }
+                            completed.popup = Some(page)
+                        }
+                        Some(Opening::Creating(_)) => return Ok(TaskReply::Result(None)),
+                        Some(Opening::Aborted) => return Err("弹窗创建中止".into()),
+                        Some(Opening::Requested) => return Err("未发起弹窗".into()),
+                        None => {}
+                    }
+                }
+                Ok(TaskReply::Result(result))
             }
             TaskCommand::Status(task) => Ok(TaskReply::Status(session.tasks.status(task)?)),
             TaskCommand::Interrupt(operation) => {
@@ -183,7 +202,88 @@ impl BrowserSession {
 }
 
 impl BrowserSession {
-    fn attach(app: &AppHandle, page: TaskPage) -> Result<(), String> {
+    pub(super) fn reserve_popup(
+        &mut self,
+        browser: &Browser,
+        frame: &Frame,
+        popup_id: i32,
+    ) -> Option<PopupOrigin> {
+        let id = browser.identifier();
+        let opener = self.pages.iter_mut().find(|p| p.id == id && !p.closing)?;
+        let task = opener.owner?;
+        let control = opener.control.as_mut()?;
+        if !matches!(control.opening, Some(Opening::Requested))
+            || control.result.is_some()
+            || frame.is_valid() == 0
+        {
+            return None;
+        }
+        let origin = PopupOrigin {
+            operation: PageOperation {
+                page: TaskPage { task, id },
+                sequence: control.sequence,
+            },
+            document: control.context.clone()?,
+            frame_id: CefString::from(&frame.identifier()).to_string(),
+            main_frame: frame.is_main() != 0,
+            popup_id,
+        };
+        control.opening = Some(Opening::Creating(popup_id));
+        Some(origin)
+    }
+
+    pub(super) fn popup_aborted(&mut self, id: i32, popup_id: i32) {
+        if let Some(control) = self
+            .pages
+            .iter_mut()
+            .find(|p| p.id == id)
+            .and_then(|p| p.control.as_mut())
+            && matches!(control.opening, Some(Opening::Creating(current)) if current == popup_id)
+        {
+            control.opening = Some(Opening::Aborted);
+        }
+    }
+
+    pub(super) fn popup_created(app: &AppHandle, browser: &Browser, origin: &PopupOrigin) {
+        let opener = origin.operation.page;
+        let id = Self::register(app, browser, String::new(), Some(opener.task));
+        let page = TaskPage {
+            task: opener.task,
+            id,
+        };
+        let state = app.state::<Mutex<Self>>();
+        let valid = browser.host().is_some_and(|host| host.opener_identifier()==opener.id)
+            && state.lock().unwrap().held(opener).is_ok_and(|(_, c)| {
+            c.sequence == origin.operation.sequence
+                && c.context.as_ref() == Some(&origin.document)
+                && matches!(c.opening, Some(Opening::Creating(current)) if current == origin.popup_id)
+        });
+        if valid && Self::attach(app, page, Some(origin.clone())).is_ok() {
+            if let Ok((_, control)) = state.lock().unwrap().held(opener) {
+                control.opening = Some(Opening::Created(page));
+            }
+            super::publish(app);
+        } else {
+            let mut session = state.lock().unwrap();
+            #[cfg(feature = "desktop-test")]
+            if matches!(
+                session.tasks.status(opener.task),
+                Ok(TaskStatus::Cancelling)
+            ) {
+                println!("created-after-cancel {} {id}", opener.id);
+            }
+            session.popup_aborted(opener.id, origin.popup_id);
+            if let Some(p) = session.pages.iter_mut().find(|p| p.id == id) {
+                p.closing = true;
+            }
+            drop(session);
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+        }
+    }
+
+    fn attach(app: &AppHandle, page: TaskPage, origin: Option<PopupOrigin>) -> Result<(), String> {
         let state = app.state::<Mutex<Self>>();
         let host = state
             .lock()
@@ -205,6 +305,8 @@ impl BrowserSession {
             .ok_or("页面已关闭")?
             .control = Some(Control {
             _registration: registration,
+            origin,
+            opening: None,
             subscriptions: Ok(0),
             sequence: 10,
             context: None,
@@ -216,8 +318,11 @@ impl BrowserSession {
         });
         for message in [
             json!({"id":4,"method":"Input.setIgnoreInputEvents","params":{"ignore":true}}),
-            json!({"id":3,"method":"Runtime.enable"}),
             json!({"id":1,"method":"Page.enable"}),
+            // A popup can commit before Page.enable. Snapshot its main frame
+            // before Runtime.enable reports already-existing contexts.
+            json!({"id":6,"method":"Page.getFrameTree"}),
+            json!({"id":3,"method":"Runtime.enable"}),
             json!({"id":2,"method":"Page.setLifecycleEventsEnabled","params":{"enabled":true}}),
         ] {
             if host.send_dev_tools_message(Some(message.to_string().as_bytes())) == 0 {
@@ -242,8 +347,19 @@ impl BrowserSession {
     }
 }
 
+// CEF scopes popup_id to the opener. The reservation dies with its
+// control, even if CEF cannot deliver OnBeforePopupAborted on shutdown.
+enum Opening {
+    Requested,
+    Creating(i32),
+    Created(TaskPage),
+    Aborted,
+}
+
 pub(super) struct Control {
     _registration: Registration,
+    origin: Option<PopupOrigin>,
+    opening: Option<Opening>,
     subscriptions: Result<u8, String>,
     sequence: i32,
     context: Option<String>,
@@ -256,11 +372,12 @@ pub(super) struct Control {
 
 impl Control {
     fn ready(&self) -> Result<bool, String> {
-        self.subscriptions.clone().map(|count| count == 4)
+        self.subscriptions.clone().map(|count| count == 5)
     }
 
     fn busy(&self) -> bool {
-        self.sequence != 10 && self.result.is_none()
+        self.sequence != 10
+            && (self.result.is_none() || matches!(self.opening, Some(Opening::Creating(_))))
     }
 
     fn start(&mut self, action: TaskAction) -> Result<(i32, Vec<u8>), String> {
@@ -271,18 +388,30 @@ impl Control {
             return Err("页面操作尚未结束".into());
         }
         let id = self.sequence.checked_add(1).ok_or("页面操作编号耗尽")?;
-        let evaluating = matches!(action, TaskAction::Evaluate { .. });
+        let popup = matches!(action, TaskAction::OpenPopup { .. });
+        let evaluating = popup || matches!(action, TaskAction::Evaluate { .. });
         let message = match action {
-            TaskAction::Evaluate {
+            TaskAction::OpenPopup {
+                document,
+                expression,
+            }
+            | TaskAction::Evaluate {
                 document,
                 expression,
             } => {
                 if self.context.as_ref() != Some(&document) {
                     return Err("原文档已失效".into());
                 }
+                // window.open returns a WindowProxy. Serializing that graph can
+                // fail even after the site has submitted its only request.
+                let expression = if popup {
+                    format!("(async () => {{\n{expression}\n}})().then(() => null)")
+                } else {
+                    expression
+                };
                 json!({"id":id,"method":"Runtime.evaluate","params":{
                     "expression":expression, "uniqueContextId":document,
-                    "awaitPromise":true,"returnByValue":true
+                    "awaitPromise":true,"returnByValue":true,"userGesture":popup
                 }})
             }
             TaskAction::Navigate(address) => {
@@ -295,13 +424,17 @@ impl Control {
         };
         self.sequence = id;
         self.evaluating = evaluating;
+        self.opening = popup.then_some(Opening::Requested);
         self.target = None;
         self.result = None;
         Ok((id, message.to_string().into_bytes()))
     }
 
     fn observe(&mut self, message: &Value) {
-        if let Some(1..=4) = message["id"].as_i64() {
+        if let Some(1..=4 | 6) = message["id"].as_i64() {
+            if message["id"] == 6 && self.frame.is_null() {
+                self.frame = message["result"]["frameTree"]["frame"].clone();
+            }
             if let Some(error) = message["error"]["message"].as_str() {
                 self.subscriptions = Err(format!("任务页初始化失败：{error}"));
             } else if let Ok(count) = &mut self.subscriptions {
@@ -386,6 +519,7 @@ impl Control {
     fn complete(&mut self, value: Value) {
         if let Some(document) = &self.context {
             self.result = Some(Ok(PageResult {
+                popup: None,
                 address: self.frame["url"].as_str().unwrap_or_default().to_owned(),
                 document: document.clone(),
                 value,

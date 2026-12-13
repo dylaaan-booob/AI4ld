@@ -593,3 +593,221 @@ async fn native_get() {
     println!("host lost: {unknown}");
     assert!(unknown.to_string().contains("无法确认"));
 }
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn native_popup() {
+    use ai4ld_core::browser::{BrowserClient, task::*};
+    use std::time::Duration;
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let client = BrowserClient::existing().await.unwrap();
+    let task = client.begin_task().await.unwrap();
+    let opener = client.new_task_page(task).await.unwrap();
+    let url = env::var("AI4LD_TEST_URL").unwrap();
+    let load = client
+        .start_page_action(
+            opener,
+            TaskAction::Navigate(url.replace("/paper", "/entry")),
+        )
+        .await
+        .unwrap();
+    let entry = client.wait_page_action(load).await.unwrap();
+    let probe = client
+        .start_page_action(
+            opener,
+            TaskAction::Evaluate {
+                document: entry.document.clone(),
+                expression: "navigator.userActivation.isActive".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(client.wait_page_action(probe).await.unwrap().value, false);
+    let gesture = |js: &str| TaskAction::OpenPopup {
+        document: entry.document.clone(),
+        expression: js.into(),
+    };
+    println!("choose {}", opener.id);
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let chooser = client
+        .start_page_action(opener, gesture("document.querySelector('input').click()"))
+        .await
+        .unwrap();
+    assert!(
+        client
+            .wait_page_action(chooser)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("未发起弹窗")
+    );
+    let abort = client
+        .start_page_action(opener, gesture("!!window.open('/abort')"))
+        .await
+        .unwrap();
+    let failure = client.wait_page_action(abort).await.unwrap_err();
+    assert!(failure.to_string().contains("弹窗创建中止"));
+    assert_eq!(client.task_pages(task).await.unwrap().len(), 1);
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let mut ids = vec![opener.id];
+    for (path, expression, check) in [
+        (
+            "/target",
+            "window.popup=window.open('/target')",
+            "opener.popup === window",
+        ),
+        (
+            "/link",
+            "document.querySelector('a').click()",
+            "opener === null",
+        ),
+        (
+            "/blank",
+            "window.popup=window.open(''); popup.name='original'; setTimeout(()=>popup.location='/blank',150)",
+            "opener.popup === window && name === 'original'",
+        ),
+        (
+            "/result",
+            "frames[0].document.forms[0].requestSubmit()",
+            "opener === opener.top.frames[0]",
+        ),
+    ] {
+        let open = client
+            .start_page_action(opener, gesture(expression))
+            .await
+            .unwrap();
+        let opened = client.wait_page_action(open).await.unwrap();
+        let popup = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(popup) = client
+                    .task_pages(task)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|p| p.address.ends_with(path) && p.document.is_some())
+                {
+                    break popup;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(opened.popup, Some(popup.page));
+        assert!(!ids.contains(&popup.page.id));
+        ids.push(popup.page.id);
+        let origin = popup.popup.unwrap();
+        println!("origin {} {origin:?}", popup.page.id);
+        assert_eq!(origin.operation, open);
+        assert_eq!(origin.document, entry.document);
+        assert_eq!(origin.main_frame, path != "/result");
+        assert!(!origin.frame_id.is_empty());
+        let verify = client
+            .start_page_action(
+                popup.page,
+                TaskAction::Evaluate {
+                    document: popup.document.unwrap(),
+                    expression: check.into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            client.wait_page_action(verify).await.unwrap().value,
+            true,
+            "{path}"
+        );
+    }
+    println!(
+        "popup {}",
+        ids.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let target = client
+        .task_pages(task)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.address.ends_with("/blank"))
+        .unwrap();
+    client.close_task_page(opener).await.unwrap();
+    while client
+        .task_pages(task)
+        .await
+        .unwrap()
+        .iter()
+        .any(|p| p.page == opener)
+    {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        client
+            .start_page_action(opener, gesture("window.open('/orphan')"))
+            .await
+            .is_err()
+    );
+    let verify = client
+        .start_page_action(
+            target.page,
+            TaskAction::Evaluate {
+                document: target.document.unwrap(),
+                expression: "name === 'original' && (!opener || opener.closed)".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(client.wait_page_action(verify).await.unwrap().value, true);
+    client.finish_task(task).await.unwrap();
+    assert_eq!(
+        client.wait_task_end(task).await.unwrap(),
+        TaskStatus::Finished
+    );
+}
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn cancel_during_popup_creation() {
+    use ai4ld_core::browser::{BrowserClient, task::*};
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let client = BrowserClient::existing().await.unwrap();
+    let task = client.begin_task().await.unwrap();
+    let opener = client.new_task_page(task).await.unwrap();
+    let url = env::var("AI4LD_TEST_URL").unwrap();
+    let navigate = client
+        .start_page_action(opener, TaskAction::Navigate(url))
+        .await
+        .unwrap();
+    let entry = client.wait_page_action(navigate).await.unwrap();
+    let open = client
+        .start_page_action(
+            opener,
+            TaskAction::OpenPopup {
+                document: entry.document.clone(),
+                expression: "!!window.open('/late','cancelDuringCreation')".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(client.wait_page_action(open).await.is_err());
+    assert_eq!(
+        client.task_status(task).await.unwrap(),
+        TaskStatus::Cancelling
+    );
+    assert!(
+        client
+            .task_pages(task)
+            .await
+            .unwrap()
+            .iter()
+            .all(|p| p.closing)
+    );
+    assert_eq!(
+        client.wait_task_end(task).await.unwrap(),
+        TaskStatus::Cancelled
+    );
+    assert!(client.task_pages(task).await.unwrap().is_empty());
+    println!("cancelled {}", opener.id);
+}

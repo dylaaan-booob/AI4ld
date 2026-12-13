@@ -93,3 +93,27 @@ pub fn check_context(window: &tauri::WebviewWindow, browser: &cef::Browser) {
         })
         .unwrap();
 }
+
+mod popup {
+    use cef::*;
+
+    wrap_task! {
+        struct DismissChooser { callback: FileDialogCallback }
+        impl Task {
+            fn execute(&self) {
+                self.callback.cancel();
+                println!("chooser dismissed");
+            }
+        }
+    }
+
+    pub fn hold_chooser(callback: &FileDialogCallback) {
+        println!("chooser pending");
+        post_delayed_task(
+            ThreadId::UI,
+            Some(&mut DismissChooser::new(callback.clone())),
+            1500,
+        );
+    }
+}
+pub use popup::hold_chooser;

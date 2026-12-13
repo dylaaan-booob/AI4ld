@@ -1,6 +1,6 @@
 mod get;
 mod task;
-use ai4ld_core::browser::task::TaskId;
+use ai4ld_core::browser::task::{PopupOrigin, TaskId};
 use cef::*;
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use std::{path::Path, sync::Mutex};
@@ -84,15 +84,49 @@ wrap_task! {
 }
 
 wrap_life_span_handler! {
-    struct Lifetime { app: AppHandle }
+    struct Lifetime { app: AppHandle, origin: Option<PopupOrigin> }
     impl LifeSpanHandler {
-        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
-            _popup_id: i32, _target_url: Option<&CefString>, _name: Option<&CefString>,
+        fn on_before_popup(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+            popup_id: i32, _target_url: Option<&CefString>, _name: Option<&CefString>,
             _disposition: WindowOpenDisposition, _gesture: i32, _features: Option<&PopupFeatures>,
-            _info: Option<&mut WindowInfo>, _client: Option<&mut Option<Client>>,
+            info: Option<&mut WindowInfo>, client: Option<&mut Option<Client>>,
             _settings: Option<&mut BrowserSettings>, _extra: Option<&mut Option<DictionaryValue>>,
             _no_js_access: Option<&mut i32>) -> i32 {
-            1
+            let (Some(browser), Some(frame), Some(info), Some(client)) =
+                (browser, frame, info, client) else { return 1 };
+            let Some(host) = browser.host() else { return 1 };
+            // The opener shares the window's content view. Asking Tauri for
+            // ns_view here would block the CEF callback on the event loop.
+            let Some(parent) = (unsafe {
+                host.window_handle().cast::<NSView>().as_ref().and_then(|v| v.superview())
+            }) else { return 1 };
+            let state = self.app.state::<Mutex<BrowserSession>>();
+            let Some(origin) = state.lock().unwrap().reserve_popup(browser, frame, popup_id)
+                else { return 1 };
+            #[cfg(feature="desktop-test")]
+            if std::env::var_os("AI4LD_TEST_DELAY_CLOSE").is_some()
+                && _name.is_some_and(|n| n.to_string() == "cancelDuringCreation") {
+                use ai4ld_core::browser::task::TaskCommand;
+                BrowserSession::task(&self.app, TaskCommand::Cancel(origin.operation.page.task)).unwrap();
+            }
+            *info = BrowserSession::child_window(&parent);
+            *client = Some(LiteratureClient::new(self.app.clone(), true, Some(origin)));
+            0
+        }
+
+        fn on_before_popup_aborted(&self, browser: Option<&mut Browser>, popup_id: i32) {
+            if let Some(browser) = browser {
+                let id = browser.identifier();
+                self.app.state::<Mutex<BrowserSession>>().lock().unwrap().popup_aborted(id, popup_id);
+                #[cfg(feature="desktop-test")]
+                println!("aborted {id} {popup_id}");
+            }
+        }
+
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let (Some(origin), Some(browser)) = (&self.origin, browser) {
+                BrowserSession::popup_created(&self.app, browser, origin);
+            }
         }
 
         fn do_close(&self, browser: Option<&mut Browser>) -> i32 {
@@ -128,6 +162,27 @@ wrap_life_span_handler! {
             if exiting && done {
                 self.app.exit(0);
             }
+        }
+    }
+}
+
+// A popup gesture must not open a system file chooser on a background page.
+wrap_dialog_handler! {
+    struct BackgroundDialogs;
+    impl DialogHandler {
+        fn on_file_dialog(&self, _browser: Option<&mut Browser>, _mode: FileDialogMode,
+            _title: Option<&CefString>, _path: Option<&CefString>, _filters: Option<&mut CefStringList>,
+            _extensions: Option<&mut CefStringList>, _descriptions: Option<&mut CefStringList>,
+            callback: Option<&mut FileDialogCallback>) -> i32 {
+            if let Some(callback) = callback {
+                #[cfg(feature="desktop-test")]
+                if std::env::var_os("AI4LD_TEST_DELAY_CLOSE").is_some() {
+                    crate::fixture::hold_chooser(callback);
+                    return 1;
+                }
+                callback.cancel();
+            }
+            1
         }
     }
 }
@@ -236,8 +291,11 @@ wrap_focus_handler! {
 
 // Not a Tauri webview. No custom protocol factories, preload or command dispatcher.
 wrap_client! {
-    struct LiteratureClient { app: AppHandle, occupied: bool }
+    struct LiteratureClient { app: AppHandle, occupied: bool, origin: Option<PopupOrigin> }
     impl Client {
+        fn dialog_handler(&self) -> Option<DialogHandler> {
+            self.occupied.then(BackgroundDialogs::new)
+        }
         fn focus_handler(&self) -> Option<FocusHandler> { self.occupied.then(ReadOnly::new) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(PageLoad::new(self.app.clone())) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(Location::new(self.app.clone())) }
@@ -256,7 +314,7 @@ wrap_client! {
             1
         }
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(Lifetime::new(self.app.clone()))
+            Some(Lifetime::new(self.app.clone(), self.origin.clone()))
         }
     }
 }
@@ -431,23 +489,13 @@ impl BrowserSession {
         let parent = window.ns_view().map_err(|e| e.to_string())?;
         // The Tauri window owns this content view throughout this main-thread call.
         let view = unsafe { parent.cast::<NSView>().as_ref() }.ok_or("窗口不可用")?;
-        let size = view.bounds().size;
-        let bounds = Rect {
-            x: 0,
-            y: if view.isFlipped() { 96 } else { 0 },
-            width: size.width as i32,
-            height: size.height as i32 - 96,
-        };
-        let info = WindowInfo {
-            runtime_style: RuntimeStyle::ALLOY,
-            ..Default::default()
-        }
-        .set_as_child(parent.cast(), &bounds);
+        let info = Self::child_window(view);
         let browser = browser_host_create_browser_sync(
             Some(&info),
             Some(&mut LiteratureClient::new(
                 window.app_handle().clone(),
                 owner.is_some(),
+                None,
             )),
             Some(&url.as_str().into()),
             Some(&BrowserSettings::default()),
@@ -455,6 +503,31 @@ impl BrowserSession {
             Some(&mut context),
         )
         .ok_or("无法创建文献页面")?;
+        let id = Self::register(window.app_handle(), &browser, url, owner);
+        publish(window.app_handle());
+        #[cfg(feature = "desktop-test")]
+        if owner.is_none() {
+            crate::fixture::check_context(window, &browser);
+        }
+        Ok(id)
+    }
+
+    fn child_window(view: &NSView) -> WindowInfo {
+        let size = view.bounds().size;
+        let bounds = Rect {
+            x: 0,
+            y: if view.isFlipped() { 96 } else { 0 },
+            width: size.width as i32,
+            height: size.height as i32 - 96,
+        };
+        WindowInfo {
+            runtime_style: RuntimeStyle::ALLOY,
+            ..Default::default()
+        }
+        .set_as_child(std::ptr::from_ref(view).cast_mut().cast(), &bounds)
+    }
+
+    fn register(app: &AppHandle, browser: &Browser, url: String, owner: Option<TaskId>) -> i32 {
         // CEF owns the native child view while this browser is live.
         if let Some(host) = browser.host()
             && let Some(child) = unsafe { host.window_handle().cast::<NSView>().as_ref() }
@@ -465,6 +538,7 @@ impl BrowserSession {
             );
         }
         let id = browser.identifier();
+        let state = app.state::<Mutex<Self>>();
         let mut session = state.lock().unwrap();
         let previous = if owner.is_none() {
             session.select(id)
@@ -488,13 +562,8 @@ impl BrowserSession {
             show(&previous, false);
         }
         if owner.is_some() {
-            show(&browser, false);
+            show(browser, false);
         }
-        publish(window.app_handle());
-        #[cfg(feature = "desktop-test")]
-        if owner.is_none() {
-            crate::fixture::check_context(window, &browser);
-        }
-        Ok(id)
+        id
     }
 }

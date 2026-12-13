@@ -24,6 +24,13 @@ pub enum TaskStatus {
 #[derive(Serialize, Deserialize)]
 pub enum TaskAction {
     Navigate(String),
+    /// Trigger one native popup with a transient user gesture. The script
+    /// runs as an async function body. Await any work before opening.
+    /// Only the native popup identity is returned, not JS window objects.
+    OpenPopup {
+        document: String,
+        expression: String,
+    },
     Evaluate {
         document: String,
         expression: String,
@@ -38,13 +45,29 @@ pub struct PageOperation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageResult {
+    /// Creation does not guarantee the page still exists. Query task_pages
+    /// for its live document before acting on it.
+    pub popup: Option<TaskPage>,
     pub address: String,
     pub document: String,
     pub value: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PopupOrigin {
+    pub operation: PageOperation,
+    /// Top-level document of the opener at the time of the request.
+    pub document: String,
+    /// Actual originating CEF frame, including child frames.
+    pub frame_id: String,
+    pub main_frame: bool,
+    /// Native popup id, scoped to the opening browser.
+    pub popup_id: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskPageState {
+    pub popup: Option<PopupOrigin>,
     pub page: TaskPage,
     pub address: String,
     pub document: Option<String>,
