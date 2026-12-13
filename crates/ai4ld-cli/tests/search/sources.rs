@@ -2068,10 +2068,8 @@ fn a_recorded_source_lookup_keeps_its_warning_across_ipc_and_reopen() {
     );
 }
 
-#[test]
-fn completed_source_check_reports_preference_failure_without_losing_coverage() {
+fn source_check_paper(s: &RunSandbox) -> (ai4ld_core::library::Library, String) {
     use ai4ld_core::library::{Library, Metadata, Observation, Publication, PublicationType};
-    let s = RunSandbox::new();
     let app = s.path("Library/Application Support/AI4ld");
     ai4ld_core::provider::registry_sample(&app, None);
     let lib = Library::in_app_dir(&app);
@@ -2092,6 +2090,14 @@ fn completed_source_check_reports_preference_failure_without_losing_coverage() {
     })
     .unwrap();
     let id = lib.get("WOS:1").unwrap().paper_id.to_string();
+    (lib, id)
+}
+
+#[test]
+fn completed_source_check_reports_preference_failure_without_losing_coverage() {
+    let s = RunSandbox::new();
+    let (lib, id) = source_check_paper(&s);
+    let app = s.path("Library/Application Support/AI4ld");
     std::fs::write(app.join("config.toml"), "[broken").unwrap();
     let output = s.cli(".", &["library", "complete", &id, "--wait"]);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -2102,4 +2108,168 @@ fn completed_source_check_reports_preference_failure_without_losing_coverage() {
     assert_eq!(diagnostic["code"], "config_error");
     assert_eq!(diagnostic["completion_id"], report["completion_id"]);
     assert_eq!(lib.get("WOS:1").unwrap().bibliography.coverage.len(), 1);
+}
+
+fn lock_journal_preferences(s: &RunSandbox) -> fs::File {
+    let config = s.path("Library/Application Support/AI4ld/config.toml");
+    fs::write(
+        &config,
+        "[[sources.journals]]\nsource_id='S7407061930'\nname='ZfG'\nissn=[]\n",
+    )
+    .unwrap();
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(config.with_added_extension("lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
+fn committed_source_check(s: &RunSandbox, paper: &str) -> serde_json::Value {
+    let history = || s.json(PROJECT, &["completion", "history", paper]);
+    run::until(|| history()[0]["attempts"][0]["status"] == "matched");
+    history()[0].clone()
+}
+
+#[test]
+fn complete_wait_includes_the_warning_from_the_last_source_check() {
+    let s = RunSandbox::new();
+    let (lib, paper) = source_check_paper(&s);
+    let lock = lock_journal_preferences(&s);
+    let mut client = child(&s, &["library", "complete", &paper, "--wait"]);
+    let pending = committed_source_check(&s, &paper);
+    let id = pending["completion_id"].as_str().unwrap();
+    assert_eq!(pending["state"], "running");
+    assert!(pending["finished_at_ms"].is_null());
+    assert!(client.try_wait().unwrap().is_none());
+    assert_eq!(lib.get("WOS:1").unwrap().bibliography.coverage.len(), 1);
+    // An independent writer can commit while the executor waits for config.
+    s.json(PROJECT, &["search", "session", "create"]);
+    fs::write(
+        s.path("Library/Application Support/AI4ld/config.toml"),
+        "[broken",
+    )
+    .unwrap();
+    drop(lock);
+
+    let output = client.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let first: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let warning: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(first["state"], "completed");
+    assert_eq!(first["attempts"], pending["attempts"]);
+    assert_eq!(first["preference_warning"]["kind"], "config");
+    assert_eq!(warning["code"], "config_error");
+    assert_eq!(warning["completion_id"], id);
+    assert!(!first.to_string().contains("[broken"));
+    assert!(!warning.to_string().contains("[broken"));
+    let waited = s.cli(PROJECT, &["completion", "wait", id]);
+    assert_eq!(waited.stdout, output.stdout);
+    assert_eq!(waited.stderr, output.stderr);
+    assert_eq!(s.json(PROJECT, &["completion", "status", id]), first);
+    assert_eq!(lib.get("WOS:1").unwrap().bibliography.coverage.len(), 1);
+}
+
+#[test]
+fn source_search_publishes_its_result_before_settling_journal_preferences() {
+    let s = RunSandbox::new();
+    let app = s.path("Library/Application Support/AI4ld");
+    ai4ld_core::provider::registry_sample(&app, None);
+    let session = s.json(".", &["search", "session", "create"]);
+    let lock = lock_journal_preferences(&s);
+    let submitted = s.json(
+        ".",
+        &[
+            "source",
+            "lookup",
+            "--source-id",
+            "S7407061930",
+            "--session",
+            session["session_id"].as_str().unwrap(),
+            "--background",
+        ],
+    );
+    let id = submitted["search_id"].as_str().unwrap();
+    run::until(|| s.json(PROJECT, &["search", "sources", id])[0]["id"] == "S7407061930");
+    let pending = s.json(PROJECT, &["search", "status", id]);
+    assert_eq!(pending["state"], "running");
+    assert!(pending["finished_at_ms"].is_null());
+    fs::write(app.join("config.toml"), "[broken").unwrap();
+    drop(lock);
+    let output = s.cli(PROJECT, &["search", "wait", id]);
+    let saved: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let warning: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(saved["state"], "completed");
+    assert_eq!(saved["preference_warning"]["kind"], "config");
+    assert_eq!(warning["code"], "config_error");
+    assert_eq!(warning["search_id"], id);
+    assert_eq!(s.json(".", &["search", "status", id]), saved);
+}
+
+#[test]
+fn refresh_waits_for_successful_journal_selection_without_a_warning() {
+    let s = RunSandbox::new();
+    let (_, paper) = source_check_paper(&s);
+    let lock = lock_journal_preferences(&s);
+    let client = child(
+        &s,
+        &[
+            "library",
+            "refresh",
+            &paper,
+            "--source-issn",
+            "2198-4298",
+            "--wait",
+        ],
+    );
+    let pending = committed_source_check(&s, &paper);
+    assert_eq!(pending["state"], "running");
+    drop(lock);
+    let output = client.wait_with_output().unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    let first: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(first["state"], "completed");
+    assert!(first["preference_warning"].is_null());
+    let id = pending["completion_id"].as_str().unwrap();
+    assert_eq!(s.json(PROJECT, &["completion", "wait", id]), first);
+    assert_eq!(s.json(PROJECT, SHOW)["issn"], json!(["2198-4298"]));
+}
+
+#[test]
+fn lost_executor_preserves_the_completed_source_check_without_replaying_selection() {
+    let s = RunSandbox::new();
+    let (lib, paper) = source_check_paper(&s);
+    let lock = lock_journal_preferences(&s);
+    let mut executor = service(&s);
+    let mut client = child(&s, &["library", "complete", &paper, "--wait"]);
+    let pending = committed_source_check(&s, &paper);
+    let id = pending["completion_id"].as_str().unwrap();
+    executor.kill().unwrap();
+    executor.wait().unwrap();
+    let mut successor = service(&s);
+    run::until(|| client.try_wait().unwrap().is_some());
+    let output = client.wait_with_output().unwrap();
+    drop(lock);
+    assert!(successor.wait().unwrap().success());
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    let lost: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(lost["state"], "partial");
+    assert_eq!(lost["execution_problem"], "executor_lost");
+    assert!(lost["finished_at_ms"].is_null());
+    assert_eq!(lost["attempts"], pending["attempts"]);
+    assert_eq!(lib.get("WOS:1").unwrap().bibliography.coverage.len(), 1);
+    assert_eq!(s.json(PROJECT, &["completion", "wait", id]), lost);
+    assert_eq!(
+        s.json(PROJECT, &["completion", "history", &paper]),
+        json!([lost])
+    );
+    assert_eq!(s.json(PROJECT, SHOW)["issn"], json!([]));
 }

@@ -121,6 +121,25 @@ pub(crate) fn preference_warning(mut error: crate::Error) -> crate::Error {
 }
 
 impl SourceResults {
+    pub(super) fn journal_numbers(&self) -> Vec<(String, String)> {
+        // A name match alone never enrolls a journal. Each returned Source
+        // still carries its own ID, type and verified serial numbers.
+        if self.report.limited
+            || !matches!(
+                self.report.status,
+                SourceStatus::Confirmed | SourceStatus::Discovery
+            )
+        {
+            return vec![];
+        }
+        self.sources
+            .iter()
+            .map(|e| &e.source)
+            .filter(|s| s.kind == "journal")
+            .flat_map(|s| s.issns.iter().map(|n| (s.id.clone(), n.clone())))
+            .collect()
+    }
+
     pub(super) fn registry_error(error: crate::Error) -> Self {
         Self::registry_failure(match error.kind {
             crate::ErrorKind::UnsupportedRegistryFormat => Problem::UnsupportedRegistryFormat,
@@ -572,7 +591,7 @@ impl Library {
             .collect();
         tx.commit().map_err(|e| self.problem(e))?;
         results.report.preference_warning = self
-            .adopt_lookup(&results)
+            .adopt_journal_numbers(results.journal_numbers())
             .err()
             .map(preference_warning)
             .map(Box::new);
@@ -612,27 +631,6 @@ impl Library {
             .filter(|j| j.issn.is_empty())
             .map(|j| j.source_id)
             .collect())
-    }
-
-    pub(super) fn adopt_lookup(&self, result: &SourceResults) -> Result<()> {
-        // A name match alone never enrolls a journal. Each returned Source
-        // still carries its own ID, type and verified serial numbers.
-        if result.report.limited
-            || !matches!(
-                result.report.status,
-                SourceStatus::Confirmed | SourceStatus::Discovery
-            )
-        {
-            return Ok(());
-        }
-        let numbers = result
-            .sources
-            .iter()
-            .map(|e| &e.source)
-            .filter(|s| s.kind == "journal")
-            .flat_map(|s| s.issns.iter().map(|n| (s.id.clone(), n.clone())))
-            .collect();
-        self.adopt_journal_numbers(numbers)
     }
 
     pub(super) fn adopt_journal_numbers(&self, numbers: Vec<(String, String)>) -> Result<()> {
