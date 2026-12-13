@@ -992,12 +992,12 @@ async fn cancel_during_popup_creation() {
             .iter()
             .all(|p| p.closing)
     );
+    println!("cancelling {}", opener.id);
     assert_eq!(
         client.wait_task_end(task).await.unwrap(),
         TaskStatus::Cancelled
     );
     assert!(client.task_pages(task).await.unwrap().is_empty());
-    println!("cancelled {}", opener.id);
 }
 
 #[tokio::test]

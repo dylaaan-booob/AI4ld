@@ -60,7 +60,7 @@ python3 desktop/tests/host.py
 
 - Rust 调用方通过 `BrowserClient::begin_task` 取得当前实例内的任务标识。`new_task_page` 创建主、辅页，等待原生事件订阅就绪。连续 12 次建页后立即导航，核对实际请求数与销毁记录。初版在订阅就绪前导航，实测会漏掉主 Frame 提交事件。
 - `start_page_action` 提交导航或指定 Document 的脚本操作。用返回的操作标识查询 `page_result`，仅保留页面最近一次操作的结果，文档替换会使旧引用失效。检查 302 最终地址、页面内随机值、同 URL 新文档、脚本等待中重新加载和跨任务冲突。对照 `task-background.png`、`task-held.png` 检查焦点、选页和只读状态，再隐藏窗口继续操作。用被阻止的端口制造辅助页失败，通过 `close_task_page` 单独关闭并核对主页面仍在。
-- `wait_page_action` 收到 SIGINT 时请求取消当前任务，独立托管工作使用 `wait_managed_page_action`，中断只撤回等待。让页面脚本等待本地响应，托管样本等待超过 5 秒后中断，再显式调用 `cancel_task`。仅此调试样本延后原生关闭，使脚本成功回执在接受取消后抵达。对照 `cancel`、`late`、`closed` 和实际任务状态。
+- `wait_page_action` 收到 SIGINT 时请求取消当前任务，独立托管工作使用 `wait_managed_page_action`，中断只撤回等待。让页面脚本等待本地响应，托管样本等待超过 5 秒后中断，再显式调用 `cancel_task`。调试样本让正在等待响应的脚本先交付真实迟到回执，再于 CEF 主线程发起关闭。普通包不等待这类测试回执。对照 `cancel`、`late`、`closed` 和实际任务状态。
 - 业务在成功或失败后使用 `finish_task`，有在途页面操作时拒绝提前结束。取消或正常结束后，用 `wait_task_end` 核实所有临时页面的实际关闭。宿主在内存中另存最近 16 项任务终态。浏览器任务结束只说明页面资源的处理结果，科研结果仍由相应业务结算。
 
 ## 不依赖页面的 GET
@@ -136,7 +136,7 @@ python3 desktop/tests/session.py
 
 脚本单独启用 Core 的 `test-support` 来运行 `session_research`、`capacity::clear_session` 和 `capacity::session_restart`。同一临时 HOME 内，文献页使用环回 HTTP，普通 CLI 和执行服务沿用离线 IP 限制。截图保存在 `desktop/src-tauri/target/browser/session-*.png`。
 
-- 在两个用户页、一个服务页、待介入任务、脚本等待中的任务、等待页面容量的任务和无页面 GET 同时存在时隐藏窗口，经 AppKit 的 `terminate:` 请求退出。对照 `session-native.png` 与工具栏的 `session-preview.png`。两次选择保留现状后核对原页、请求和在途状态。核对任务短标识、待介入步骤、页面数量及 GET 站点。等待容量的观察者可以直接撤回，所以只展示宿主上次检查时容量不足的事实。用同数目的新任务替换等待者，验证旧确认失效，核对 `session-changed.png` 中的新增标记。对比受信任 UI 剩余高度和真实文献页回报的视口高度，在普通窗口和最小窗口（`session-narrow.png`）检查多行提示和操作按钮的可见性。
+- 在两个用户页、一个服务页、待介入任务、脚本等待中的任务、等待页面容量的任务和无页面 GET 同时存在时隐藏窗口，经 AppKit 的 `terminate:` 请求退出。对照 `session-native.png` 与工具栏的 `session-preview.png`。两次选择保留现状后核对原页、请求和在途状态。核对任务短标识、待介入步骤、页面数量及 GET 站点。等待容量的观察者可以直接撤回，所以只展示宿主上次检查时容量不足的事实。用同数目的新任务替换等待者，验证旧确认失效，核对 `session-changed.png` 中的新增标记。对比受信任 UI 剩余高度和原生文献页 NSView 的实际高度，在普通窗口和最小窗口（`session-narrow.png`）检查多行提示和操作按钮的可见性。
 - 确认后一并取消当前浏览器工作。检查容量等待结束、新任务和新 GET 被拒绝、原 GET 的实际取消结果及连接关闭。测试构建延后任务页关闭，在此期间放行原脚本的迟到响应。对照 `session-draining.png`、`late` 和十个浏览器各自的 `closed` 记录。清理完成后在同一实例核对任务终态、待介入列表和服务页，再打开文献页（`session-continued.png`）。
 - 从工具栏确认退出（`session-quit.png`），检查已观察到的 Helper、宿主和端点都已退出或释放。用同一 Profile 重启，再在原生 GET 和服务页并存时强制结束测试宿主并重启。两次重启后均核对旧引用失效和旧页未恢复。强制结束时原 GET 的结果无法确认。实测清理后新页可读到持久 Cookie、会话 Cookie 和 localStorage，正常重启后只保留持久 Cookie 和 localStorage。两次新页的 sessionStorage 均为空。
 - 使用受控 Crossref 样本与 CLI 选入一篇合成文献，阻断后续联网补全。分阶段比对同一调查的检索历史、结果、候选决定、同一 Paper 的详情和已完成 Run 的结果与日志。另一项运行跨过清理、退出、重启和强制终止，最后自行完成并核实日志。浏览器任务的终态只表示宿主已处理相应资源，科研业务仍自行结算。本样本未接入机构认证和 Prepare 成功判断。

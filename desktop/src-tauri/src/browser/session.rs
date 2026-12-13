@@ -188,11 +188,7 @@ impl BrowserSession {
 pub(super) fn close(browser: Browser, _cancelled: bool) {
     #[cfg(feature = "desktop-test")]
     if _cancelled && std::env::var_os("AI4LD_TEST_DELAY_CLOSE").is_some() {
-        cef::post_delayed_task(
-            cef::ThreadId::UI,
-            Some(&mut super::task::LateClose::new(browser)),
-            1100,
-        );
+        crate::fixture::defer_close(browser);
         return;
     }
     if let Some(host) = browser.host() {

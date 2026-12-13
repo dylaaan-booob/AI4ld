@@ -101,11 +101,17 @@ def visit(home, server, caller):
             assert view()["tabs"] == ["Reading"]
             assert "/orphan" not in server.paths
             args = [caller, "--ignored", "--exact", "cancel_during_popup_creation", "--nocapture"]
-            result = subprocess.check_output(args, cwd=home, env=env, text=True, timeout=10)
-            print(result)
-            [source] = [s.split()[1] for s in result.splitlines() if s.startswith("cancelled ")]
-            event, old, late = ui.event(3).split()
-            assert (event, old) == ("created-after-cancel", source)
+            with subprocess.Popen(args, cwd=home, env=env, text=True, stdout=subprocess.PIPE) as work:
+                try:
+                    [source] = milestone(work, "cancelling")
+                    event, old, late = ui.event(3).split()
+                    assert (event, old) == ("created-after-cancel", source)
+                    step("release_closes")
+                    print(work.communicate(timeout=10)[0])
+                    assert work.returncode == 0
+                finally:
+                    if work.poll() is None:
+                        work.kill()
             assert {ui.event(4), ui.event(4)} == {
                 "closed " + source, "closed " + late}
             assert server.paths.count("/late") <= 1

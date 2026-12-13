@@ -202,13 +202,13 @@ async fn mixed_pages() {
         client.cancel_task(closing.page.task).await.unwrap(),
         TaskStatus::Cancelling
     );
-    pause("closing");
     assert!(client.task_pages(closing.page.task).await.unwrap()[0].closing);
     assert!(
         timeout(short, client.wait_for_page_capacity(waiting))
             .await
             .is_err()
     );
+    pause("closing");
     client.wait_for_page_capacity(waiting).await.unwrap();
     assert_eq!(
         client.task_status(closing.page.task).await.unwrap(),

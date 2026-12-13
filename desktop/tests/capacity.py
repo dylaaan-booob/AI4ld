@@ -92,6 +92,7 @@ def visit(home, server, caller):
                     assert milestone(work, "sample") == ["closing"]
                     server.release.set()
                     assert ui.event(5) == "late " + ids[0]
+                    step("release_closes")
                     print(work.communicate("\n", timeout=10)[0])
                     assert ui.event(5) == "closed " + ids[0]
                     assert work.returncode == 0
@@ -103,6 +104,8 @@ def visit(home, server, caller):
                 assert server.paths.count(path) == 1
             assert "/overflow" not in server.paths
             step("exit")
+            wait_for(lambda: "正在退出" in view()["prompt"])
+            step("release_closes")
             assert app.wait(timeout=10) == 0
             remaining = [ui.event(5) for _ in range(10)]
             assert len(set(remaining)) == 10 and all(line.startswith("closed ") for line in remaining)

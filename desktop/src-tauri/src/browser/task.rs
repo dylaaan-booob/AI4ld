@@ -1199,18 +1199,6 @@ wrap_dev_tools_message_observer! {
     }
 }
 
-#[cfg(feature = "desktop-test")]
-wrap_task! {
-    pub(super) struct LateClose { browser: Browser }
-    impl Task {
-        fn execute(&self) {
-            if let Some(host) = self.browser.host() {
-                host.close_browser(1);
-            }
-        }
-    }
-}
-
 fn navigate(id: i32, address: &str) -> Value {
     json!({"id":id, "method":"Page.navigate", "params":{"url":address}})
 }

@@ -2,6 +2,25 @@
 use std::io::BufRead;
 use tauri::{AppHandle, Manager};
 
+// Both ends run on the CEF UI thread. The script releases these native
+// closes only after observing the actual event needed by the sample.
+thread_local! {
+    static DEFERRED: std::cell::RefCell<Vec<cef::Browser>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn defer_close(browser: cef::Browser) {
+    DEFERRED.with_borrow_mut(|browsers| browsers.push(browser));
+}
+
+fn release_closes() {
+    use cef::{ImplBrowser, ImplBrowserHost};
+    for browser in DEFERRED.with(|browsers| browsers.take()) {
+        if let Some(host) = browser.host() {
+            host.close_browser(1);
+        }
+    }
+}
+
 #[tauri::command]
 pub fn ui_state(view: serde_json::Value) {
     println!("view {view}");
@@ -22,6 +41,22 @@ pub fn drive(app: &AppHandle) {
                         cef::browser_host_get_browser_by_identifier(id)
                             .unwrap()
                             .reload();
+                    })
+                    .unwrap();
+                continue;
+            }
+            if let Some(id) = step.strip_prefix("height ") {
+                let id = id.parse().unwrap();
+                window
+                    .run_on_main_thread(move || {
+                        use cef::{ImplBrowser, ImplBrowserHost};
+                        use objc2_app_kit::NSView;
+                        let browser = cef::browser_host_get_browser_by_identifier(id).unwrap();
+                        let host = browser.host().unwrap();
+                        // The live CEF browser owns this NSView on the main thread.
+                        let view =
+                            unsafe { host.window_handle().cast::<NSView>().as_ref() }.unwrap();
+                        println!("height {id} {}", view.frame().size.height);
                     })
                     .unwrap();
                 continue;
@@ -50,6 +85,10 @@ pub fn drive(app: &AppHandle) {
                 continue;
             }
             let js = match step.as_str() {
+                "release_closes" => {
+                    window.run_on_main_thread(release_closes).unwrap();
+                    continue;
+                }
                 "native_quit" => {
                     window.run_on_main_thread(|| {
                         objc2_app_kit::NSApplication::sharedApplication(

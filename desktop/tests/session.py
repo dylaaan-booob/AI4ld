@@ -27,15 +27,10 @@ class Sample(Article):
                 <p>Field study &nbsp; / &nbsp; 2026</p>
                 <h1>Light and the changing seasons</h1>
                 <script>
-                const report = () => fetch('/height/' + innerHeight);
-                window.addEventListener('resize', report);
-                report();
                 fetch('/storage/'+localStorage.paper+'/'+sessionStorage.paper);
                 localStorage.paper = sessionStorage.paper = "seen";
                 </script>""")
             return
-        if self.path.startswith("/height/"):
-            self.server.height = int(self.path.split("/")[-1])
         if self.path.startswith("/storage/"):
             self.server.storage.append(self.path)
         if self.path == "/slow":
@@ -90,7 +85,12 @@ def clear(home, env, ui, server, caller, users):
                 assert ui.view()["buttonsVisible"]
                 expected = ui.view()["available"]
                 print("expected article height", expected)
-                wait_for(lambda: server.height == expected)
+
+                def fits():
+                    ui.step("height " + users[0])
+                    return ui.event() == f"height {users[0]} {expected}"
+
+                wait_for(fits)
 
             check_impact(ui.view()["prompt"], waiting)
             check_layout()
@@ -137,9 +137,13 @@ def clear(home, env, ui, server, caller, users):
             [late] = milestone(work, "draining")
             assert "正在" in ui.view()["prompt"]
             assert server.closed.wait(2)
-            server.release.set()
             ui.screenshot("session-draining")
-            events = [ui.event() for _ in range(11)]
+            server.release.set()
+            events = []
+            for _ in range(11):
+                events.append(ui.event())
+                if events[-1] == "late " + late:
+                    ui.step("release_closes")
             assert set(events) == {"late " + late, *("closed " + i for i in ids + users)}
             assert events.index("late " + late) < events.index("closed " + late)
             assert "test result: ok." in work.communicate(timeout=10)[0] and work.returncode == 0
@@ -257,6 +261,7 @@ def visit(home, server, caller):
                     assert server.closed.wait(2)
                     print("", file=work.stdin, flush=True)
                     assert milestone(work, "sample") == ["cancelled"]
+                    ui.step("release_closes")
                     assert ui.app.wait(timeout=10) == 0
                     assert "closed " + page in {ui.event(), ui.event()}
                     assert not (home / ".ai4ld/browser.sock").exists()
@@ -298,7 +303,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="session-", dir="/tmp") as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Sample) as http:
         http.paths, http.cookies, http.storage = [], [], []
-        http.height = None
         http.pending, http.release = threading.Event(), threading.Event()
         http.slow, http.closed = threading.Event(), threading.Event()
         threading.Thread(target=http.serve_forever, daemon=True).start()

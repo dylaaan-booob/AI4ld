@@ -131,6 +131,7 @@ def visit(home, server, caller):
                         assert mode == str(managed).lower()
                         server.release.set()
                         assert ui.event(4) == f"late {current}"
+                        step("release_closes")
                         assert ui.event(4) == f"closed {current}"
                         assert work.wait(timeout=4) == 0
                         assert view()["selected"] == "Reading"

@@ -107,6 +107,8 @@ def visit(home, server, caller):
                     print("", file=work.stdin, flush=True)
                     milestone(work, "cancelling")
                     server.release.set()
+                    assert ui.event(5) == f"late {target}"
+                    step("release_closes")
                     print(work.communicate(timeout=10)[0])
                     assert work.returncode == 0
                 finally:
@@ -114,7 +116,6 @@ def visit(home, server, caller):
                     if work.poll() is None:
                         work.kill()
             assert server.paths.count("/cancel") == 2
-            assert ui.event(5) == f"late {target}"
             assert ui.event(5) == f"closed {target}"
             args = [caller, "--ignored", "--exact", "service_restart", "--nocapture"]
             with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
