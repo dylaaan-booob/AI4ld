@@ -10,6 +10,8 @@ use uuid::Uuid;
 pub enum Access {
     /// 查看本机共享的机构和访问服务配置及其版本
     Show,
+    /// 向桌面宿主查询厦门大学凭据状态。仅研究者可在桌面设置中管理凭据
+    CredentialStatus,
     /// 重新准备一个 CARSI 或 Direct 服务，也可按顺序批量准备 Direct 服务，保留成功页
     Prepare {
         #[arg(required=true, num_args=1..)]
@@ -199,6 +201,7 @@ impl Input {
 impl Access {
     pub fn execute(self) -> ExitCode {
         match self {
+            Self::CredentialStatus => print_value(access::credentials::status()),
             Self::Institution {
                 idp_entity_id,
                 revision,

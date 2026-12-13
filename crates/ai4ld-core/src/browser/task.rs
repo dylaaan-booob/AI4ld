@@ -68,6 +68,15 @@ pub enum TaskStatus {
 
 #[derive(Serialize, Deserialize)]
 pub enum TaskAction {
+    /// In-process only. Never accepted from a BrowserClient.
+    #[serde(skip)]
+    Institution {
+        document: String,
+        address: String,
+        function: String,
+        step: String,
+        credentials: Option<(String, String)>,
+    },
     Navigate(String),
     /// Trigger one native popup with a transient user gesture. The script
     /// runs as an async function body. Await any work before opening.

@@ -133,6 +133,12 @@ chmod +x "$app/MacOS/ai4ld-desktop"
             out = self.command(sys.executable, "-c", script, code=1)
             self.assertIn("scripts/review-desktop", out)
 
+    def test_system_keychain_requires_one_explicit_background_sample(self):
+        for flags in ([], ["--case", "get"], ["--case", "authentication", "--all"],
+                      ["--case", "authentication", "--reuse", "old"]):
+            result = self.command("scripts/review-desktop", "--system-keychain", *flags, code=2)
+            self.assertIn("requires --case authentication", result)
+
     def test_background_is_default(self):
         listing = self.command("scripts/review-desktop", "--list")
         self.assertIn("background", listing)

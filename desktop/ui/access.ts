@@ -23,6 +23,7 @@ const select = (id: string) => element(id) as HTMLSelectElement;
 const panel = element("access-panel");
 const error = element("access-error");
 const overview = element("access-overview");
+const credentialEditor = element("credential-editor");
 const schoolEditor = element("school-editor");
 const serviceEditor = element("service-editor");
 const mappingEditor = element("mapping-editor");
@@ -37,7 +38,8 @@ let busy = false;
 function show(view: HTMLElement) {
   stopDiscovery();
   error.textContent = "";
-  for (const part of [overview, schoolEditor, serviceEditor, mappingEditor]) part.hidden = part !== view;
+  clearCredentials();
+  for (const part of [credentialEditor, overview, schoolEditor, serviceEditor, mappingEditor]) part.hidden = part !== view;
   panel.scrollTop = 0;
 }
 
@@ -60,14 +62,16 @@ async function load(change: object | null = null) {
 function toggle() {
   if (busy) return;
   stopDiscovery();
+  clearCredentials();
   panel.hidden = !panel.hidden;
   button("access").setAttribute("aria-expanded", String(!panel.hidden));
   if (!panel.hidden) {
-    overview.hidden = schoolEditor.hidden = mappingEditor.hidden = serviceEditor.hidden = true;
+    credentialEditor.hidden = overview.hidden = schoolEditor.hidden = mappingEditor.hidden = serviceEditor.hidden = true;
     void load();
   }
 }
 window.addEventListener("service-presented", () => {
+  clearCredentials();
   panel.hidden = true;
   button("access").setAttribute("aria-expanded", "false");
 });
@@ -149,6 +153,45 @@ function filter<T>(search: HTMLInputElement, box: HTMLSelectElement, items: T[],
   populate();
   search.focus();
 }
+
+function clearCredentials() {
+  input("xmu-user").value = input("xmu-password").value = "";
+}
+
+async function credentials(edit: object | "delete" | null) {
+  if (busy) return;
+  busy = panel.inert = true;
+  clearCredentials();
+  error.textContent = "";
+  const status = element("credential-status");
+  const remove = button("delete-credentials");
+  status.textContent = "正在访问系统钥匙串…";
+  try {
+    const saved = await invoke<boolean>("xmu_credentials", { edit });
+    status.textContent = (saved ? "已保存" : "未保存") + " · 仅用于厦门大学 CARSI 登录。也可以在原页手动登录。";
+    remove.hidden = !saved;
+    remove.textContent = "删除凭据";
+    button("save-credentials").textContent = saved ? "更新凭据" : "保存凭据";
+  } catch (reason) {
+    status.textContent = "";
+    error.textContent = String(reason);
+  } finally {
+    busy = panel.inert = false;
+  }
+}
+
+button("edit-credentials").onclick = () => {
+  show(credentialEditor);
+  void credentials(null);
+};
+button("save-credentials").onclick = () => credentials({save: {
+  username: input("xmu-user").value.trim(), password: input("xmu-password").value,
+}});
+button("delete-credentials").onclick = () => {
+  const remove = button("delete-credentials");
+  if (remove.textContent === "确认删除") void credentials("delete");
+  else remove.textContent = "确认删除";
+};
 
 button("choose-school").onclick = () => {
   show(schoolEditor);

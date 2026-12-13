@@ -1,6 +1,8 @@
 //! A service attempt runs in the desktop host. Clients only submit or read
 //! short requests, always against the original desktop instance.
+mod auth;
 pub mod batch;
+pub use auth::Authorization;
 mod carsi;
 mod intervention;
 mod recovery;
@@ -319,6 +321,8 @@ struct Success {
 // separate from the service's most recent attempt and last retained page.
 #[derive(Default)]
 struct State {
+    credentials: u64,
+    authenticate: Option<auth::Dispatch>,
     generation: u64,
     ending: bool,
     calls: HashMap<Uuid, (Uuid, Attempt)>,
@@ -336,6 +340,9 @@ struct History {
 
 #[derive(Default)]
 struct Work {
+    upgraded: bool,
+    submitted: bool,
+    credentials: u64,
     task: Option<TaskId>,
     executing: bool,
     calls: Vec<Uuid>,
@@ -561,6 +568,9 @@ impl Session {
         let call = Uuid::new_v4();
         let start = !state.active.contains_key(&id);
         let work = state.active.entry(id).or_default();
+        if start {
+            work.credentials = state.credentials;
+        }
         work.calls.push(call);
         let stop = work.stop.clone();
         let phase = if work.executing {
@@ -748,6 +758,7 @@ async fn prepare(
         .unwrap()
         .task = Some(task);
     let visit = async {
+        let mut flow = auth::Flow::new(session);
         let (action, route) = match &service.entry {
             Entry::Direct { url } => (
                 TaskAction::RepeatableNavigation {
@@ -789,9 +800,10 @@ async fn prepare(
             .wait_managed_page_action(op)
             .await
             .map_err(|_| "主文档导航失败")?;
-        let (page, document) = intervention::verify(client, page, result, service, route.as_ref())
-            .await
-            .map_err(carsi::VisitError::message)?;
+        let (page, document) =
+            intervention::verify(client, page, result, service, route.as_ref(), &mut flow)
+                .await
+                .map_err(carsi::VisitError::message)?;
         if !matches!(self::service(service.id),Ok(s) if s==*service) {
             return Err("服务配置已变更".into());
         }

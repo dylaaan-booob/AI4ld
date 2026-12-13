@@ -108,6 +108,7 @@ pub struct DesktopService {
 #[derive(Serialize, Deserialize)]
 pub enum BrowserCommand {
     Reopen,
+    CredentialStatus,
     Prepare(prepare::Request),
     Batch(prepare::batch::Command),
     ChangeAccess(crate::access::Change),
@@ -118,6 +119,7 @@ pub enum BrowserCommand {
 #[derive(Serialize, Deserialize)]
 pub enum BrowserReply {
     Reopened,
+    CredentialStatus(crate::access::credentials::Status),
     Prepared(Box<crate::Result<prepare::Status>>),
     Batch(Box<crate::Result<prepare::batch::Report>>),
     AccessChanged(Box<crate::Result<crate::access::AccessSettings>>),

@@ -20,6 +20,7 @@ BACKGROUND = {
     "managed": ["concurrent_record_recovery"],
     "batch": ["capacity::batch_competition"],
     "prepare": ["use_prepared_service"],
+    "authentication": [],
     "wayfless": [],
     "access": ["session_research"],
     "host": ["desktop_caller"] * 8,
@@ -34,6 +35,7 @@ FOREGROUND = {
     "managed": ["concurrent_record_recovery"],
     "batch": ["capacity::batch_competition"],
     "prepare": ["use_prepared_service"],
+    "authentication": [],
     "wayfless": [],
     "access": ["session_research"],
     "host": ["desktop_caller"] * 2,
@@ -59,6 +61,8 @@ def selection():
         modes.add_argument("--" + mode, action="store_const", const=mode, dest="mode")
     parser.set_defaults(mode="background")
     parser.add_argument("--case", action="append", choices=sorted(FOREGROUND))
+    parser.add_argument("--system-keychain", action="store_true",
+                        help="use one temporary system item in the background authentication sample")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--reuse", type=Path, help="reuse matching successes from this evidence directory")
     parser.add_argument("--rebuild", action="store_true", help="discard the previous test build")
@@ -69,6 +73,8 @@ def selection():
         for mode, cases in MODES.items():
             print(mode, *cases)
         sys.exit(0)
+    if args.system_keychain and (args.mode != "background" or args.case != ["authentication"] or args.reuse):
+        parser.error("--system-keychain requires --case authentication alone in background without reuse")
     if args.rebuild and args.reuse:
         parser.error("cannot reuse previous evidence when rebuilding")
     if args.mode == "background" and set(args.case or []) - BACKGROUND.keys():
@@ -234,6 +240,9 @@ def review(args, plan, cache, report, root):
     identity = dict(inputs=hashlib.sha256(inputs.encode()).hexdigest(), tools=tools,
                     feature=FEATURES, cef=env["CEF_PATH"])
     context = dict(commit=commit, python=sys.version, runner=digest(Path(__file__)), build=identity)
+    if args.system_keychain:
+        context["system_keychain"] = True
+        env["AI4LD_REVIEW_KEYCHAIN"] = "1"
     save(report / "run.json", dict(context=context, plan=plan))
     metadata = cache / "build.json"
     artifacts = cache / "artifacts"

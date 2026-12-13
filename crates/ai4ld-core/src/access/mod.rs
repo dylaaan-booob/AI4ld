@@ -1,3 +1,4 @@
+pub mod credentials;
 pub(crate) mod gokb;
 pub use gokb::Discovery;
 mod mapping;

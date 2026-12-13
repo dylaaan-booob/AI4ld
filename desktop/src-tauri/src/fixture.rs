@@ -145,6 +145,9 @@ pub fn drive(app: &AppHandle) {
                     const choices=[...document.querySelectorAll('.choose-service')];
                     for(const tail of ["/journal/0","/journal/1"]) choices.find(b=>b.title.endsWith(tail)).click();
                 }"#.into(),
+                "sample-previous" => "document.querySelector('#xmu-user').value='sample-user';document.querySelector('#xmu-password').value='prior-pass'".into(),
+                "sample-account" => "document.querySelector('#xmu-user').value='sample-user';document.querySelector('#xmu-password').value='sample-pass'".into(),
+                "edit-credentials" | "save-credentials" | "delete-credentials" |
                 "prepare-batch" | "cancel-batch" | "retry-batch" |
                 "access" | "choose-school" | "save-school" | "new-service" | "save-service" |
                 "discover" | "new-mapping" | "save-mapping" | "resolve-paper" |
