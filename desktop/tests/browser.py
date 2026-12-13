@@ -1,4 +1,5 @@
 """Run on an Apple Silicon desktop against a desktop-test bundle."""
+from contextlib import contextmanager
 import ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -14,8 +15,35 @@ from urllib.parse import urlsplit
 DESKTOP = Path(__file__).resolve().parents[1]
 APP = DESKTOP / "src-tauri/target/debug/bundle/macos/AI4ld.app"
 EXE = APP / "Contents/MacOS/ai4ld-desktop"
-EVIDENCE = DESKTOP / "src-tauri/target/browser"
+MODE = os.environ.get("AI4LD_REVIEW_MODE")
+if not __debug__:
+    raise SystemExit("Desktop samples require Python assertions")
+if MODE not in ("background", "foreground") or not os.environ.get("AI4LD_REVIEW_CALLER"):
+    raise SystemExit("Use scripts/review-desktop to run a desktop sample")
+BACKGROUND = MODE == "background"
+CALLER = Path(os.environ["AI4LD_REVIEW_CALLER"])
+EVIDENCE = Path(os.environ["AI4LD_REVIEW_EVIDENCE"])
+TEMP_ROOT = Path(os.environ["AI4LD_REVIEW_TMP"])
+LAUNCH = [EXE, "--background"] if BACKGROUND else [EXE]
 SANDBOX = ctypes.CDLL("/usr/lib/libsandbox.dylib").sandbox_check
+
+
+def wait_for(condition):
+    for _ in range(150):
+        if condition():
+            return
+        time.sleep(0.05)
+    raise AssertionError(condition)
+
+
+# Report after two rendering opportunities. Buttons must be under the CEF
+# mouse coordinates before a test sends input.
+def paint_signal(button=False):
+    ready = "document.elementFromPoint(60,50)?.tagName === 'BUTTON'" if button else "document.body"
+    return f"""<script>addEventListener('pageshow', () =>
+      requestAnimationFrame(() => requestAnimationFrame(() => {{
+        if ({ready}) fetch('/painted'+location.pathname)
+      }})))</script>""".encode()
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -68,10 +96,12 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == "/inline":
             self.wfile.write(b"""<title>Index</title><button style="width:200px;height:100px"
                 onclick="history.pushState(null, '', '#abstract')">Read abstract</button>""")
+            self.wfile.write(paint_signal(button=True))
         elif path == "/details":
             self.wfile.write(b"<title>Methods</title><h1>Materials and methods</h1>")
         elif path == "/study":
             self.wfile.write(STUDY.encode())
+            self.wfile.write(paint_signal())
 
 
 STORAGE = """
@@ -104,7 +134,8 @@ if (role === "paper") {
 }
 const bridge = !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
 window.ipc?.postMessage("isolation fixture");
-fetch("/check/" + role + "?bridge=" + bridge);
+requestAnimationFrame(() => requestAnimationFrame(() =>
+  fetch("/check/" + role + "?bridge=" + bridge)));
 if (role === "paper") {
   const delayed = document.createElement("script");
   delayed.src = "/delayed.js";
@@ -139,9 +170,31 @@ def alive(pid):
         return False
 
 
+def probe(name):
+    path = TEMP_ROOT / name
+    if not path.exists():
+        subprocess.run(["swiftc", DESKTOP / f"tests/{name}.swift", "-o", path], check=True)
+    return path
+
+
+def window_id(pid):
+    window = subprocess.check_output([probe("window"), str(pid)], text=True).strip()
+    if window == "hidden":
+        return None
+    if not window.isdecimal() or int(window) <= 0:
+        raise ValueError(f"invalid window id for PID {pid}: {window!r}")
+    return window
+
+
 def capture(pid, name):
-    window = subprocess.check_output([EVIDENCE / "window", str(pid)], text=True).strip()
-    subprocess.run(["screencapture", "-x", "-o", "-l", window, EVIDENCE / f"{name}.png"], check=True)
+    assert not BACKGROUND
+    window = window_id(pid)
+    assert window, (pid, name)
+    path = EVIDENCE / f"{name}.png"
+    print("capture", name, "pid", pid, "window", window)
+    subprocess.run(["screencapture", "-x", "-o", "-t", "png", "-l", window, path], check=True)
+    with path.open("rb") as stream:
+        assert stream.read(8) == b"\x89PNG\r\n\x1a\n", path
 
 
 class Desktop:
@@ -149,8 +202,11 @@ class Desktop:
         self.app = app
         self.events = Queue()
         self.views = Queue()
-        threading.Thread(target=self.receive, daemon=True).start()
+        self.reader = threading.Thread(target=self.receive, daemon=True)
+        self.reader.start()
         assert {self.event(15), self.event(15)} == {"ui loaded", "context initialized"}
+        if BACKGROUND:
+            assert window_id(app.pid) is None
 
     def receive(self):
         for line in self.app.stdout:
@@ -163,7 +219,14 @@ class Desktop:
     def event(self, timeout=10):
         return self.events.get(timeout=timeout)
 
+    def remaining_events(self):
+        self.reader.join(timeout=5)
+        assert not self.reader.is_alive()
+        return [self.event() for _ in range(self.events.qsize())]
+
     def step(self, name):
+        if name == "exit" and BACKGROUND:
+            assert window_id(self.app.pid) is None
         print(name, file=self.app.stdin, flush=True)
 
     def view(self):
@@ -171,8 +234,20 @@ class Desktop:
         return self.views.get(timeout=5)
 
     def screenshot(self, name):
-        time.sleep(0.2)
+        print("view", name, json.dumps(self.view(), ensure_ascii=False))
         capture(self.app.pid, name)
+
+
+@contextmanager
+def desktop(home, env):
+    with subprocess.Popen(LAUNCH, cwd=home, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as app:
+        print("host", app.pid)
+        try:
+            yield Desktop(app)
+        finally:
+            if app.poll() is None:
+                app.kill()
 
 
 def visit(home, server, restart):
@@ -210,15 +285,15 @@ def visit(home, server, restart):
             assert server.storage.get(timeout=5) == f"/storage/paper/{prior}/undefined/shared"
             observed = helpers(app.pid)
             assert server.cookies[-1] == ("paper=retained" if restart else None)
-            time.sleep(0.4)
-            capture(app.pid, "reopened" if restart else "page")
+            check_view("/paper", "Open Research", ["Open Research"])
+            ui.screenshot("reopened" if restart else "page")
             initial = {ui.event(3) for _ in range(3)}
             assert {"discarded main", "discarded frame"} <= initial
             first = opened((initial - {"discarded main", "discarded frame"}).pop())
             if restart:
                 step("fail")
-                time.sleep(0.6)
-                capture(app.pid, "failure")
+                wait_for(lambda: "ERR_UNSAFE_PORT" in ui.view()["reason"])
+                ui.screenshot("failure")
                 step("exit_on_failure")
             else:
                 step("new")
@@ -236,22 +311,23 @@ def visit(home, server, restart):
                     server.release.set()
                 titles = ["Open Research", "Coastal ecology"]
                 check_view("/paper", titles[0], titles, focused=True)
-                time.sleep(0.3)
-                capture(app.pid, "background")
+                wait_for(lambda: "/loaded" in server.paths)
+                ui.screenshot("background")
                 assert set(server.study_cookies[0].split("; ")) == {"paper=retained", "session=short", "trial=active"}
                 assert server.storage.get(timeout=5) == "/storage/study/seen/undefined/shared"
                 assert server.paths.count("/asset") == 1 and "/loaded" in server.paths
                 step("second")
                 check_view("/study", titles[1], titles)
-                time.sleep(0.3)
-                capture(app.pid, "switched")
+                wait_for(lambda: "/painted/study" in server.paths)
+                ui.screenshot("switched")
                 assert all(server.paths.count(path) == 1 for path in ["/paper", "/redirect", "/study"])
                 step("details")
                 details = [titles[0], "Methods"]
                 check_view("/details", details[1], details, back=True, forward=False, reload=True)
                 step("back")
                 check_view("/study", titles[1], titles, forward=True)
-                capture(app.pid, "history")
+                wait_for(lambda: server.paths.count("/painted/study") == 2)
+                ui.screenshot("history")
                 if len(server.study_cookies) > 1:
                     assert "trial=" not in server.study_cookies[-1]
                     assert server.storage.get(timeout=5) == "/storage/study/seen/seen/shared"
@@ -280,12 +356,13 @@ def visit(home, server, restart):
             assert ui.event(5) == f"closed {first}"
             if not restart:
                 assert app.poll() is None
-                time.sleep(0.4)
-                capture(app.pid, "closed")
+                check_view("", None, [], back=False, forward=False, reload=False)
+                ui.screenshot("closed")
                 # Quit with two live pages, then restart the same profile.
                 step("inline")
                 live = opened(ui.event(3))
                 check_view("/inline", "Index", ["Index"], back=False, forward=False)
+                wait_for(lambda: "/painted/inline" in server.paths)
                 step(f"article {live}")
                 check_view("/inline#abstract", "Index", ["Index"], back=True, forward=False)
                 step("back")
@@ -309,9 +386,9 @@ def visit(home, server, restart):
 
 
 if __name__ == "__main__":
-    EVIDENCE.mkdir(exist_ok=True)
-    subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
-    with tempfile.TemporaryDirectory(prefix="ai4ld-", dir="/tmp") as root, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+    assert not BACKGROUND
+    probe("window")
+    with tempfile.TemporaryDirectory(prefix="ai4ld-", dir=TEMP_ROOT) as root, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         home = Path(root) / "home"
         home.mkdir()
         server.pending = threading.Event()

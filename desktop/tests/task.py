@@ -1,6 +1,6 @@
 """Task Pages against an isolated desktop-test host and a local origin."""
-from browser import Desktop, DESKTOP, EXE, EVIDENCE, capture
-from host import compile_caller, wait_for, visible
+from browser import probe, TEMP_ROOT, BACKGROUND, CALLER, desktop, EXE, EVIDENCE, paint_signal
+from host import wait_for, visible
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
@@ -33,11 +33,15 @@ class Article(BaseHTTPRequestHandler):
                 <button style="position:absolute;top:0;left:0;width:200px;height:75px"
                  onclick="window.sample='wrong';fetch('/clicked')">Next batch</button>
                 <h1>Marine ecosystems</h1><p>Field study 2026</p>""")
+            if not BACKGROUND:
+                self.wfile.write(paint_signal(button=True))
             return
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(b"<title>Reading</title><h1>Research notes</h1>")
+        if self.path == "/paper" and not BACKGROUND:
+            self.wfile.write(paint_signal())
 
 
 def milestone(work, name):
@@ -57,26 +61,26 @@ def visit(home, server, caller):
     env = dict(AI4LD_TEST_DELAY_CLOSE="1", PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/paper")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
-    with subprocess.Popen([EXE], cwd=home, env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, text=True) as app:
-        print("host", app.pid)
-        try:
-            ui = Desktop(app)
-            step, view = ui.step, ui.view
-            step("open")
-            # Query the UI with a native notification still outstanding.
-            wait_for(lambda: view().get("selected") == "Reading")
-            page = ui.event(5)
-            assert page.startswith("isolated contexts ")
+    with desktop(home, env) as ui:
+        app = ui.app
+        step, view = ui.step, ui.view
+        step("open")
+        # Query the UI with a native notification still outstanding.
+        wait_for(lambda: view().get("selected") == "Reading")
+        page = ui.event(5)
+        assert page.startswith("isolated contexts ")
+        if not BACKGROUND:
             step("focus")
             assert view()["focused"]
+        if BACKGROUND:
             args = [caller, "--ignored", "--exact", "immediate_task_navigation", "--nocapture"]
             result = subprocess.check_output(args, cwd=home, env=env, text=True, timeout=40)
             print(result)
-            for line in result.splitlines():
-                if line.startswith("fast "):
-                    assert ui.event(3) == "closed " + line.split()[1]
-            assert server.paths.count("/fast") == 12
+            pages = [line.split()[1] for line in result.splitlines() if line.startswith("fast ")]
+            assert len(set(pages)) == len(pages) == server.paths.count("/fast") == 12
+            for fast in pages:
+                assert ui.event(3) == "closed " + fast
+        if not BACKGROUND:
             args = [caller, "--ignored", "--exact", "task_caller", "--nocapture"]
             with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE) as work:
@@ -85,17 +89,17 @@ def visit(home, server, caller):
                     milestone(work, "hold")
                     state = view()
                     assert state["focused"] and state["selected"] == "Reading"
-                    time.sleep(0.2)
-                    capture(app.pid, "task-background")
+                    wait_for(lambda: "/painted/paper" in server.paths)
+                    ui.screenshot("task-background")
                     step("second")
                     wait_for(lambda: view()["address"].endswith("/target"))
                     state = view()
                     assert "任务" in state["selected"] and "占用" in state["reason"]
                     assert not state["reload"]
+                    wait_for(lambda: "/painted/target" in server.paths)
                     for step_name in ("reload", "open", "close", f"article {first}"):
                         step(step_name)
-                    time.sleep(0.25)
-                    capture(app.pid, "task-held")
+                    ui.screenshot("task-held")
                     held = view()
                     assert "占用" in held["reason"] and held["address"].endswith("/target")
                     assert "/clicked" not in server.paths and server.paths.count("/target") == 1
@@ -115,8 +119,10 @@ def visit(home, server, caller):
                         work.kill()
             assert {ui.event(5), ui.event(5)} == {
                 f"closed {first}", f"closed {helper}"}
+            wait_for(lambda: view()["tabs"] == ["Reading"])
             state = view()
             assert state["focused"] and state["tabs"] == ["Reading"]
+        if BACKGROUND:
             for managed in (False, True):
                 server.pending.clear()
                 server.release.clear()
@@ -140,25 +146,20 @@ def visit(home, server, caller):
                         if work.poll() is None:
                             work.kill()
             assert server.paths.count("/pending") == 2
-            step("exit")
-            assert app.wait(timeout=10) == 0
-            assert ui.event(3) == "closed " + page.split()[-1]
-        finally:
-            if app.poll() is None:
-                app.kill()
+        step("exit")
+        assert app.wait(timeout=10) == 0
+        assert ui.event(3) == "closed " + page.split()[-1]
 
 
 if __name__ == "__main__":
-    EVIDENCE.mkdir(exist_ok=True)
-    caller = compile_caller()
-    subprocess.run(["swiftc", DESKTOP / "tests/window.swift", "-o", EVIDENCE / "window"], check=True)
-    with tempfile.TemporaryDirectory(prefix="tasks-", dir="/tmp") as home, \
+    probe("window")
+    with tempfile.TemporaryDirectory(prefix="tasks-", dir=TEMP_ROOT) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Article) as http:
         http.paths = []
         http.pending, http.release = threading.Event(), threading.Event()
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
-            visit(Path(home), http, caller)
+            visit(Path(home), http, CALLER)
         finally:
             http.shutdown()
     print("PASS", EVIDENCE)

@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Review one trusted revision on an Apple Silicon desktop. Default to hidden CEF."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import platform
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from pathlib import Path
+
+# Exact libtest invocations per Python scenario, including separate callers.
+BACKGROUND = {
+    "host": ["desktop_caller"] * 8,
+    "get": ["native_get"],
+    "task": ["immediate_task_navigation", "task_interrupt", "task_interrupt"],
+    "popup": ["cancel_during_popup_creation"],
+    "service": ["service_page", "service_popup", "service_cancel", "service_restart"],
+    "recovery": ["navigation_recovery"],
+}
+FOREGROUND = {
+    "host": ["desktop_caller"] * 2,
+    "get": ["native_get"],
+    "task": ["task_caller"],
+    "popup": ["native_popup"],
+    "service": ["service_control"],
+    "recovery": ["navigation_recovery"],
+    "browser": [],
+    "intervention": ["intervention", "intervention_races"],
+    "capacity": ["capacity::mixed_pages"],
+    "session": ["capacity::clear_session", "session_research", "capacity::session_restart"],
+}
+MODES = {"background": BACKGROUND, "foreground": FOREGROUND}
+
+
+def selection():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("revision", nargs="?", default="HEAD")
+    modes = parser.add_mutually_exclusive_group()
+    for mode in (*MODES, "all"):
+        modes.add_argument("--" + mode, action="store_const", const=mode, dest="mode")
+    parser.set_defaults(mode="background")
+    parser.add_argument("--case", action="append", choices=sorted(FOREGROUND))
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--reuse", type=Path, help="reuse matching successes from this evidence directory")
+    parser.add_argument("--rebuild", action="store_true", help="discard the previous test build")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Python assertions must be enabled")
+    if args.list:
+        for mode, cases in MODES.items():
+            print(mode, *cases)
+        sys.exit(0)
+    if args.rebuild and args.reuse:
+        parser.error("cannot reuse previous evidence when rebuilding")
+    if args.mode == "background" and set(args.case or []) - BACKGROUND.keys():
+        parser.error("foreground only case selected; use --foreground or --all explicitly")
+    return args, [(mode, name) for mode, cases in MODES.items() if args.mode in (mode, "all")
+                  for name in cases if not args.case or name in args.case]
+
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = Path("desktop/src-tauri/target/debug/bundle/macos/AI4ld.app")
+CLI = Path("target/debug/ai4ld")
+FEATURES = "desktop-test"
+
+
+def digest(path):
+    """Include helper executables, frameworks and symlinks, not only the host."""
+    h = hashlib.sha256()
+    for file in sorted(path.rglob("*")) if path.is_dir() else [path]:
+        h.update(str(file.relative_to(path)).encode() + b"\0")
+        if file.is_symlink():
+            h.update(b"link:" + os.readlink(file).encode())
+        elif file.is_file():
+            h.update(str(file.stat().st_mode & 0o111).encode())
+            with file.open("rb") as data:
+                for block in iter(lambda: data.read(1024 * 1024), b""):
+                    h.update(block)
+    return h.hexdigest()
+
+
+def save(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+
+
+def output(*args, **opts):
+    return subprocess.check_output(args, text=True, **opts).strip()
+
+
+def prepare(source, env, artifacts, report):
+    desktop = source / "desktop"
+    with (report / "build.log").open("w") as log:
+        def build(*args, cwd=source):
+            print("+", *args, file=log, flush=True)
+            subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=cwd, check=True)
+
+        build("npm", "ci", "--offline", "--no-audit", cwd=desktop)
+        build("npm", "run", "bundle", "--", "--debug", "--features", FEATURES,
+              "--", "--locked", cwd=desktop)
+        app = source / APP
+        host = app / "Contents/MacOS/ai4ld-desktop"
+        if not (os.access(host, os.X_OK) and b"AI4LD_TEST_URL" in host.read_bytes()
+                and (app / "Contents/Frameworks/Chromium Embedded Framework.framework").is_dir()):
+            raise ValueError("missing or wrong desktop-test bundle")
+        build("cargo", "build", "--locked", "--offline", "-p", "ai4ld-cli")
+        artifacts.mkdir()
+        shutil.move(str(app), artifacts / "AI4ld.app")
+        shutil.copy2(source / CLI, artifacts / "ai4ld")
+        for name, flags in [("browser", []), ("research", ["--features", "test-support"])]:
+            records = output("cargo", "test", "--locked", "--offline", "-p", "ai4ld-core",
+                             "--test", "browser", "--no-run", "--message-format=json", *flags,
+                             cwd=source, env=env, stderr=log)
+            [binary] = [row["executable"] for row in map(json.loads, records.splitlines())
+                        if row.get("executable") and row["target"]["name"] == "browser"]
+            shutil.copy2(binary, artifacts / name)
+
+
+def install(source, artifacts):
+    # Each invocation owns its executable paths, including detached hosts.
+    for path in (APP, CLI):
+        target = source / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            if path == APP:
+                shutil.copytree(artifacts / path.name, target, symlinks=True)
+            else:
+                shutil.copy2(artifacts / path.name, target)
+
+
+def sample_process(source, env, case, stream):
+    # Most children share this new process group. BrowserClient and the
+    # execution runtime can also start a new group of their own.
+    with subprocess.Popen([sys.executable, "-u", f"desktop/tests/{case}.py"],
+                          cwd=source, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                          start_new_session=True) as proc:
+        try:
+            return proc.wait(timeout=180)
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            # A unique archive path distinguishes this run from other hosts.
+            prefixes = (str(source.resolve()) + "/", str(source) + "/")
+            for row in output("ps", "-axww", "-o", "pid=,comm=").splitlines():
+                fields = row.strip().split(None, 1)
+                if len(fields) != 2 or not fields[1].startswith(prefixes):
+                    continue
+                try:
+                    os.kill(int(fields[0]), signal.SIGKILL)
+                    print("cleaned up leftover process", fields[0], file=stream)
+                except ProcessLookupError:
+                    pass
+
+
+def scenario(source, env, artifacts, dest, mode, case):
+    dest.mkdir(parents=True)
+    caller = dest / "caller"
+    binary = artifacts / ("research" if case == "session" else "browser")
+    # Use exec so SIGINT in the interruption samples reaches the actual Rust
+    # process. Like review-cli, count only libtest's own completion records.
+    caller.write_text(f"""#!{sys.executable}
+import os, sys
+from pathlib import Path
+record = Path(__file__).with_name(str(os.getpid()) + ".libtest")
+os.execv({str(binary)!r}, [{str(binary)!r}, *sys.argv[1:], "--logfile", str(record)])
+""")
+    caller.chmod(0o700)
+    log = dest / "run.log"
+    sample_env = dict(env, AI4LD_REVIEW_MODE=mode, AI4LD_REVIEW_CALLER=str(caller),
+                      AI4LD_REVIEW_EVIDENCE=str(dest))
+    code = None
+    try:
+        with log.open("w") as stream:
+            code = sample_process(source, sample_env, case, stream)
+    finally:
+        caller.unlink(missing_ok=True)
+        save(dest / "exit.json", {"python": code, "expected": MODES[mode][case]})
+    if code or "PASS " + str(dest) not in log.read_text().splitlines():
+        raise ValueError(f"{case} exit {code}, see {log}")
+    if mode == "foreground" and not any(dest.glob("*.png")):
+        raise ValueError(f"missing visual evidence for {case}")
+    observed = [p.read_text().strip() for p in dest.glob("*.libtest")]
+    expected = ["ok " + name for name in MODES[mode][case]]
+    if Counter(observed) != Counter(expected):
+        raise ValueError(f"incomplete libtest {mode}/{case}: {observed} expected {expected}")
+
+
+def review(args, plan, cache, report, root):
+    from test_env import environment
+    env = environment(str(root))
+    env.update(AI4LD_REVIEW_TMP=str(root), CARGO_NET_OFFLINE="true", CFFIXED_USER_HOME=env["HOME"],
+               npm_config_cache=str(Path.home() / ".npm"),
+               CEF_PATH=os.environ.get("CEF_PATH", str(cache / "cef")))
+    git = ["git", "--no-replace-objects", "-C", ROOT]
+    commit = output(*git, "rev-parse", "--verify", "--end-of-options", args.revision + "^{commit}", env=env)
+    print("Reviewing", commit, flush=True)
+    source = root / "src"
+    source.mkdir()
+    archive = root / "src.tar"
+    subprocess.run([*git, "archive", "-o", archive, commit], env=env, check=True)
+    subprocess.run(["tar", "-xf", archive, "-C", source], env=env, check=True)
+    adapter = source / "desktop/tests/browser.py"
+    if not adapter.is_file() or "AI4LD_REVIEW_MODE" not in adapter.read_text():
+        raise ValueError("revision predates isolated desktop review")
+    if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
+        raise ValueError("requires Apple Silicon macOS")
+    tools = {cmd[0]: output(*cmd, env=env) for cmd in [
+        ["sw_vers"], ["xcodebuild", "-version"], ["rustc", "-Vv"], ["cargo", "-V"],
+        ["node", "-v"], ["npm", "--version"], ["sysctl", "-n", "machdep.cpu.brand_string"]]}
+    # The app and native callers are independent of the Python scenarios.
+    tree = output(*git, "ls-tree", "-r", commit, env=env)
+    inputs = "\n".join(line for line in tree.splitlines() if not
+                       line.split("\t", 1)[1].startswith(("docs/", "scripts/", "desktop/tests/")))
+    identity = dict(inputs=hashlib.sha256(inputs.encode()).hexdigest(), tools=tools,
+                    feature=FEATURES, cef=env["CEF_PATH"])
+    context = dict(commit=commit, python=sys.version, runner=digest(Path(__file__)), build=identity)
+    save(report / "run.json", dict(context=context, plan=plan))
+    metadata = cache / "build.json"
+    artifacts = cache / "artifacts"
+    previous = json.loads(metadata.read_text()) if metadata.exists() else {}
+    if (args.rebuild or previous.get("identity") != identity or not artifacts.is_dir()
+            or digest(artifacts) != previous.get("digest")):
+        metadata.unlink(missing_ok=True)
+        if artifacts.exists():
+            shutil.rmtree(artifacts)
+        prepare(source, env, artifacts, report)
+        previous = dict(identity=identity, digest=digest(artifacts), built_in=str(report), commit=commit)
+        save(metadata, previous)
+    else:
+        print("Verified build from", previous["built_in"], flush=True)
+    save(report / "build.json", previous)
+    install(source, artifacts)
+    prior = {}
+    if args.reuse:
+        prior = json.loads((args.reuse / "results.json").read_text())
+        if (json.loads((args.reuse / "build.json").read_text()) != previous
+                or json.loads((args.reuse / "run.json").read_text())["context"] != context):
+            raise ValueError("incompatible build or runtime for --reuse")
+    results = {}
+    for mode, name in plan:
+        key = f"{mode}/{name}"
+        old = prior.get(key, {})
+        original = Path(old["reference"]) if "reference" in old else args.reuse
+        if old.get("passed") and old.get("digest") == digest(original / key):
+            print("REUSED", key, "from", original, flush=True)
+            results[key] = dict(old, reference=str(original.resolve()))
+        else:
+            print("Running", key, flush=True)
+            dest = report / key
+            try:
+                scenario(source, env, artifacts, dest, mode, name)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                results[key] = dict(passed=False, error=str(error))
+                save(report / "results.json", results)
+                print("FAILED", key, error, file=sys.stderr)
+                continue
+            results[key] = dict(passed=True, digest=digest(dest))
+            if mode == "foreground":
+                results[key]["visual"] = "requires inspection"
+            print("PASS", key, "(inspect screenshots)" if mode == "foreground" else "", flush=True)
+        save(report / "results.json", results)
+    if any(item.get("passed") is False for item in results.values()):
+        raise ValueError("incomplete desktop acceptance")
+
+
+def main():
+    args, plan = selection()
+    os.umask(0o077)
+    cache = Path.home() / "Library/Caches/AI4ld-Review"
+    logs = Path.home() / "Library/Logs/AI4ld-Review"
+    for directory in (cache, logs):
+        directory.mkdir(parents=True, exist_ok=True)
+    report = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=logs))
+    print("Evidence:", report, flush=True)
+    with (cache / "lock").open("a") as lock, tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        review(args, plan, cache, report, Path(directory))
+
+
+if __name__ == "__main__":
+    try:
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print("Review error:", error, file=sys.stderr)
+        sys.exit(3)
