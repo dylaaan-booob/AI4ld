@@ -98,6 +98,60 @@ async fn a_shared_issn_keeps_both_identities_despite_display_limit_and_later_sin
 }
 
 #[tokio::test]
+async fn a_linking_issn_must_also_be_a_search_number_to_match() {
+    let mut row = native(NATURE);
+    row["issn_l"] = json!("1476-4687");
+    row["issn"] = json!(["0028-0836"]);
+    let conflicting = row.clone();
+    for field in ["issn", "issn_l"] {
+        row["ids"][field] = row[field].clone();
+    }
+    let linking_only = row.clone();
+    row["issn"] = json!(["0028-0836", "1476-4687"]);
+    row["ids"]["issn"] = row["issn"].clone();
+    for (source, problems) in [
+        (conflicting, vec![Problem::InvalidResponse]),
+        (linking_only, vec![Problem::OutOfScope]),
+        (row, vec![]),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (client, mut wire) = controlled(tmp.path());
+        let lib = Library::in_app_dir(tmp.path());
+        let lookup = SourceLookup {
+            target: SourceTarget::Issn("1476-4687".into()),
+            limit: 25,
+        };
+        let (done, ()) = tokio::join!(
+            lib.lookup_sources(&lookup, &client, Wait::default()),
+            async {
+                let (req, reply) = wire.recv().await.unwrap();
+                assert_eq!(
+                    req.url().query(),
+                    Some("filter=issn%3A1476-4687&per_page=100")
+                );
+                let body = json!({"meta":{"count":1},"results":[source]});
+                reply
+                    .send(Ok(response(200, body.to_string().as_bytes())))
+                    .unwrap();
+            }
+        );
+        let result = done.unwrap();
+        assert_eq!(result.report.problems, problems, "{source}");
+        let known = lib
+            .known_sources(&SourceTarget::Id("S137773608".into()))
+            .unwrap();
+        if problems.is_empty() {
+            assert_eq!(result.report.status, SourceStatus::Confirmed);
+            assert_eq!(result.sources.len(), 1);
+            assert_eq!(known, result.sources);
+        } else {
+            assert_eq!(result.report.status, SourceStatus::Incomplete);
+            assert!(result.sources.is_empty() && known.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn only_an_intact_exact_response_can_confirm_a_source_or_absence() {
     let tmp = tempfile::tempdir().unwrap();
     let (client, mut wire) = controlled(tmp.path());
@@ -106,9 +160,6 @@ async fn only_an_intact_exact_response_can_confirm_a_source_or_absence() {
     let issn = SourceTarget::Issn("1476-4687".into());
     let mut wrong = native(NATURE);
     wrong["ids"]["openalex"] = json!("https://openalex.org/S123");
-    let mut linking_only = native(NATURE);
-    linking_only["issn_l"] = json!("1476-4687");
-    linking_only["issn"] = json!(["0028-0836"]);
     let empty = json!({"meta":{"count":0},"results":[]});
     let mut timeout = empty.clone();
     timeout["meta"]["timed_out"] = json!(true);
@@ -119,13 +170,6 @@ async fn only_an_intact_exact_response_can_confirm_a_source_or_absence() {
         (issn.clone(), 404, empty.clone(), SourceStatus::Failed, 0),
         (issn.clone(), 200, empty, SourceStatus::Empty, 0),
         (issn.clone(), 200, timeout, SourceStatus::Incomplete, 0),
-        (
-            issn.clone(),
-            200,
-            json!({"meta":{"count":1},"results":[linking_only]}),
-            SourceStatus::Incomplete,
-            0,
-        ),
         (
             issn.clone(),
             200,

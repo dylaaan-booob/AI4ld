@@ -101,6 +101,7 @@ async fn publisher_must_confirm_the_same_article_across_html_and_bibtex() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = Library::in_app_dir(tmp.path());
     let session = lib.create_session(None).unwrap().session_id;
+    let bib_only = ARTICLE.replace("year =", "doi = {10.1234/b}, year =");
     for (from, to) in [
         ("pmlr-v300-hirose26a", "pmlr-v300-another"),
         ("{300}", "{301}"),
@@ -123,14 +124,19 @@ async fn publisher_must_confirm_the_same_article_across_html_and_bibtex() {
         ),
         ("<code", "<!--code"),
     ] {
-        let body = ARTICLE
-            .replace(from, to)
-            .replace("year =", "doi = {10.1234/b}, year =");
+        let body = bib_only.replace(from, to);
+        assert_ne!(body, bib_only, "{from}");
         let history = exact(&lib, session, &body).await;
         assert_eq!(history.summary.state, State::Failed, "{from}");
         assert_eq!(history.groups[0].targets[0].status, LookupStatus::Failed);
     }
     assert!(lib.candidates(session, Page::default()).unwrap().is_empty());
+    let control = exact(&lib, session, &bib_only).await;
+    assert_eq!(control.summary.state, State::Completed);
+    let rows = lib
+        .search_results(control.summary.search_id, false, Page::default())
+        .unwrap();
+    assert_eq!(rows[0].doi.as_deref(), Some("10.1234/b"));
 }
 
 #[tokio::test]

@@ -201,8 +201,7 @@ fn offline_lcsh_reopens_terms_and_blocks_late_evidence_after_session_deletion() 
     let late = delayed_sample(&app, uid, query(), body, || {
         s.json(cwd, &["search", "session", "delete", session]);
     });
-    assert!(late.is_err());
-    assert_eq!(s.json(".", &["search", "session", "list"]), json!([]));
+    assert_deleted_search(&s, late, "terms", &id);
     assert!(!s.path(".ai4ld/exec.sock").exists());
 }
 

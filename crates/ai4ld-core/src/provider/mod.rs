@@ -500,13 +500,48 @@ pub(crate) mod fixture {
     type Exchange = (reqwest::Request, oneshot::Sender<Result<Reply, Failure>>);
     pub(super) type Sender = mpsc::UnboundedSender<Exchange>;
 
-    pub(crate) fn controlled(
-        app: &std::path::Path,
-    ) -> (Coordinator, mpsc::UnboundedReceiver<Exchange>) {
+    // A live Coordinator keeps the sender open even when a query finishes early.
+    // Tests simulating long service queues use recv_within with their virtual clock.
+    pub(crate) struct Requests {
+        incoming: mpsc::UnboundedReceiver<Exchange>,
+        received: usize,
+    }
+
+    impl Requests {
+        pub(crate) async fn recv(&mut self) -> Option<Exchange> {
+            self.recv_within(std::time::Duration::from_secs(10)).await
+        }
+
+        pub(crate) async fn recv_within(&mut self, limit: std::time::Duration) -> Option<Exchange> {
+            let next = tokio::time::timeout(limit, self.incoming.recv())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "timed out waiting for controlled request {}",
+                        self.received + 1
+                    )
+                });
+            self.received += 1;
+            next
+        }
+
+        #[cfg(test)]
+        pub(crate) fn try_recv(&mut self) -> Result<Exchange, mpsc::error::TryRecvError> {
+            self.incoming.try_recv()
+        }
+    }
+
+    pub(crate) fn controlled(app: &std::path::Path) -> (Coordinator, Requests) {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut shared = Shared::new(app.to_owned()).unwrap();
         shared.transport = Some(tx);
-        (Coordinator(Arc::new(shared)), rx)
+        (
+            Coordinator(Arc::new(shared)),
+            Requests {
+                incoming: rx,
+                received: 0,
+            },
+        )
     }
 
     pub(crate) fn response(status: u16, body: &[u8]) -> Reply {

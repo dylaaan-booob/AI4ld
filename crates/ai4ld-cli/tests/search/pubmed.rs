@@ -116,6 +116,7 @@ fn offline_pubmed_selection_reload_and_targeted_refresh_via_ipc() {
             project,
             &["library", "refresh", paper, flag, "123", "--wait"],
         );
+        assert_cooled_completion(&refreshed);
         assert_eq!(refreshed["attempts"].as_array().unwrap().len(), 1);
         assert_eq!(refreshed["attempts"][0]["target"]["purpose"], purpose);
         assert_eq!(
@@ -163,6 +164,7 @@ fn online_pubmed_pmid_and_doi_reach_one_candidate() {
     assert_eq!(result["confirmed"], 2, "{detail}");
     assert_eq!(result["distinct_candidates"], 1);
     let rows = s.json(".", &["search", "results", id]);
+    assert_two_occurrences_of_one_candidate(&rows);
     for row in rows.as_array().unwrap() {
         let record = s.json(
             ".",
@@ -366,6 +368,7 @@ fn online_pubmed_keyword_nature_title_and_publication_date() {
     assert_eq!(result["limited"], true);
     assert!(detail["groups"][0]["total"].as_u64().unwrap() > 2);
     let rows = s.json(".", &["search", "results", id]);
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{detail}");
     for (index, row) in rows.as_array().unwrap().iter().enumerate() {
         let record = s.json(
             ".",

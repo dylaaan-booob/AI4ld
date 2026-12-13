@@ -55,25 +55,31 @@ pub fn delayed_sequence(
         .block_on(async {
             let (client, mut requests) = fixture::controlled(app);
             let lib = Library::in_app_dir(app);
-            let (done, ()) = tokio::join!(
-                lib.execute_search(
-                    session,
-                    uuid::Uuid::new_v4(),
-                    query,
-                    &client,
-                    Wait::default()
-                ),
-                async move {
-                    for page in prior {
-                        let (_, reply) = requests.recv().await.unwrap();
-                        reply.send(Ok(fixture::response(200, page))).unwrap();
-                    }
-                    let (_, reply) = requests.recv().await.unwrap();
+            let task = lib.execute_search(
+                session, uuid::Uuid::new_v4(), query, &client, Wait::default(),
+            );
+            tokio::pin!(task);
+            let mut pages = prior.iter();
+            let expected = prior.len() + 1;
+            loop {
+                let (_, reply) = tokio::select! {
+                    done = &mut task => panic!(
+                        "search ended before controlled request {} of {expected}: {done:?}",
+                        expected - pages.len()
+                    ),
+                    event = requests.recv() => event.unwrap(),
+                };
+                let Some(page) = pages.next() else {
                     before_response();
                     let _ = reply.send(Ok(fixture::response(200, body)));
-                }
-            );
-            done
+                    break;
+                };
+                reply.send(Ok(fixture::response(200, page))).unwrap();
+            }
+            tokio::select! {
+                done = task => done,
+                event = requests.recv() => panic!("unexpected controlled request: {}", event.unwrap().0.url().path()),
+            }
         })
 }
 

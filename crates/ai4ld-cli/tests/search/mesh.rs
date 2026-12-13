@@ -174,8 +174,7 @@ fn offline_mesh_and_pubmed_have_distinct_history_and_reject_late_results_after_d
             s.json(cwd, &["search", "session", "delete", session]);
         },
     );
-    assert!(late.is_err());
-    assert_eq!(s.json(".", &["search", "session", "list"]), json!([]));
+    assert_deleted_search(&s, late, "terms", &terms);
     assert!(!s.path(".ai4ld/exec.sock").exists());
 }
 

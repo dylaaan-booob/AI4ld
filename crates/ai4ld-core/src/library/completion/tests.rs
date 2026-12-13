@@ -77,12 +77,16 @@ async fn only_verified_empty_satisfies_a_gap_and_failed_refresh_preserves_it() {
             State::Failed,
         ),
     ] {
-        let second = if state == State::Completed {
-            (200, OA_EMPTY)
-        } else {
-            (403, b"" as &[u8])
-        };
-        let (summary, _) = probe(&lib, paper, mode, &[(404, body), second]).await;
+        let mut replies = vec![(404, body)];
+        if matches!(mode, Mode::Complete) {
+            replies.push(if state == State::Completed {
+                (200, OA_EMPTY)
+            } else {
+                (403, b"")
+            });
+        }
+        let (summary, requests) = probe(&lib, paper, mode, &replies).await;
+        assert_eq!(requests[0].path(), "/works/10.1234%2Fa");
         assert_eq!(summary.state, state);
         let p = lib.get("10.1234/a").unwrap();
         if body == b"unknown" {
@@ -95,6 +99,68 @@ async fn only_verified_empty_satisfies_a_gap_and_failed_refresh_preserves_it() {
             assert_eq!(p.direct_identifiers.len(), 1);
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_exact_search_keeps_the_shared_refresh_and_only_its_coverage() {
+    use crate::library::search::Query;
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let paper = seed(&lib);
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let (client, mut wire) = controlled(tmp.path());
+    let query = Query::CrossrefExact {
+        doi: vec!["10.1234/A".into()],
+    };
+    let mode = Mode::Refresh(Refresh {
+        doi: vec!["10.1234/a".into()],
+        ..Default::default()
+    });
+    let wait = Wait::default();
+    let cancel = wait.cancel.clone();
+    let search = lib.execute_search(session, id, query, &client, wait);
+    let refresh = lib.execute_completion(paper, mode, &client, Wait::default());
+    tokio::pin!(search, refresh);
+    let (request, reply) = tokio::select! {
+        biased;
+        result = &mut search => panic!("early search: {result:?}"),
+        result = &mut refresh => panic!("early refresh: {result:?}"),
+        event = wire.recv() => event.unwrap(),
+    };
+    assert_eq!(
+        request.url().as_str(),
+        "https://api.crossref.org/works/10.1234%2Fa"
+    );
+    cancel.cancel();
+    assert_eq!(search.await.unwrap().state, State::Cancelled);
+    tokio::task::yield_now().await;
+    reply
+        .send(Ok(response(404, b"Resource not found.")))
+        .unwrap();
+    let done = tokio::select! {
+        result = refresh => result.unwrap(),
+        event = wire.recv() => panic!("unexpected request: {:?}", event.unwrap().0.url()),
+    };
+    assert_eq!(done.state, State::Completed);
+    let reopened = Library::in_app_dir(tmp.path());
+    assert_eq!(
+        reopened.search(id).unwrap().groups[0].targets[0].status,
+        LookupStatus::Cancelled
+    );
+    let check = reopened.completion_status(done.completion_id).unwrap();
+    assert_eq!(check.attempts.len(), 1);
+    assert_eq!(check.attempts[0].status, LookupStatus::Empty);
+    let p = reopened.get("10.1234/a").unwrap();
+    assert_eq!(p.paper_id, paper);
+    assert_eq!(p.bibliography.coverage.len(), 1);
+    let proof = &p.bibliography.coverage[0];
+    assert_eq!(proof.source.provider, "crossref");
+    assert_eq!(
+        proof.lookup.target,
+        LookupTarget::Direct(Identifier::Doi("10.1234/a".into()))
+    );
+    assert_eq!(proof.lookup.status, LookupStatus::Empty);
 }
 
 #[tokio::test]
@@ -303,7 +369,11 @@ pub(in crate::library) async fn probe(
     tokio::pin!(task);
     loop {
         tokio::select! {
-            done=&mut task => return (done.unwrap(),requests),
+            done=&mut task => {
+                let done = done.unwrap();
+                assert_eq!(requests.len(), responses.len(), "missing request after {requests:?}: {done:?}");
+                return (done,requests);
+            },
             event=wire.recv() => {
                 let (request, reply)=event.unwrap();
                 requests.push(request.url().clone());
@@ -1223,18 +1293,11 @@ async fn pubmed_checks_work_pmid_against_own_doi_even_with_abstract_and_keeps_co
             openalex_doi: vec!["10.1234/example".into()],
             ..Default::default()
         });
-        let (done, requests) = probe(
-            &lib,
-            p.paper_id,
-            mode,
-            &[
-                (200, WORK_WITH_ID),
-                (200, body),
-                (200, NO_MED),
-                (200, OA_EMPTY),
-            ],
-        )
-        .await;
+        let mut replies = vec![(200, WORK_WITH_ID), (200, body)];
+        if ok {
+            replies.extend([(200, NO_MED), (200, OA_EMPTY)]);
+        }
+        let (done, requests) = probe(&lib, p.paper_id, mode, &replies).await;
         assert_eq!(requests.len(), if ok { 4 } else { 2 });
         if ok {
             assert_eq!(requests[3].path(), "/sources");

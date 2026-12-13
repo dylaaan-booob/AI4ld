@@ -177,8 +177,7 @@ fn offline_concept_terms_and_work_evidence_survive_reopen_but_not_session_deleti
             s.json(project, &["search", "session", "delete", session]);
         },
     );
-    assert!(late.is_err());
-    assert_eq!(s.json(".", &["search", "session", "list"]), json!([]));
+    assert_deleted_search(&s, late, "terms", &id);
     assert!(!s.path(".ai4ld/exec.sock").exists());
 }
 
