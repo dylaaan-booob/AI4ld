@@ -15,6 +15,7 @@ fn encode(value: &str) -> String {
     utf8_percent_encode(value, ESCAPE).to_string()
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum PortalReason {
     NoTemplate,
     MissingParameter,
@@ -53,7 +54,7 @@ impl VisitError {
                     WrongHost => "目标主机与服务不符".into(),
                     Refused(status) => format!("同源 WAYFless 入口 HTTP {status}"),
                 };
-                format!("{reason}，需从 Portal 进入")
+                format!("{reason}，已转入 Portal")
             }
         }
     }
@@ -67,13 +68,19 @@ fn host(url: &Url) -> Option<&str> {
 pub(super) struct Route {
     pub address: Url,
     pub idp: String,
+    pub portal: Option<PortalReason>,
     hosts: Vec<String>,
 }
 
 impl Route {
     // Collect only literal destinations before substituting the IdP. Directory
     // addresses without a scheme contribute host evidence, never navigation.
-    fn new(product: &Product, idp: String, entry: &Entry) -> Result<Self, VisitError> {
+    fn new(
+        product: &Product,
+        idp: String,
+        entry: &Entry,
+        portal: Option<PortalReason>,
+    ) -> Result<Self, VisitError> {
         use PortalReason::*;
         let Entry::Carsi {
             gale_location_id,
@@ -84,10 +91,10 @@ impl Route {
         else {
             unreachable!()
         };
-        let template = product
-            .wayfless_url_template
-            .as_deref()
-            .ok_or(VisitError::Portal(NoTemplate))?;
+        let template = product.wayfless_url_template.as_deref().unwrap_or_default();
+        if portal.is_none() && template.is_empty() {
+            return Err(VisitError::Portal(NoTemplate));
+        }
         let mut address = template.replace("{idp_entity_id}", &encode(&idp));
         for (name, value) in [
             ("{gale_location_id}", gale_location_id),
@@ -106,6 +113,9 @@ impl Route {
                 encode(&BASE64_STANDARD.encode(&idp))
             );
             address = address.replace("{statista_auth_target}", &encode(&target));
+        }
+        if portal.is_some() {
+            address = "https://ds.carsi.edu.cn/resource/resource.php".into();
         }
         if address.contains('{') {
             return Err(VisitError::Portal(MissingParameter));
@@ -134,6 +144,7 @@ impl Route {
             address,
             hosts,
             idp,
+            portal,
         })
     }
 
@@ -164,7 +175,10 @@ impl Route {
     }
 }
 
-pub(super) fn route(service: &AccessService) -> Result<Route, VisitError> {
+pub(super) fn route(
+    service: &AccessService,
+    portal: Option<PortalReason>,
+) -> Result<Route, VisitError> {
     let Entry::Carsi { production, .. } = &service.entry else {
         unreachable!()
     };
@@ -180,7 +194,10 @@ pub(super) fn route(service: &AccessService) -> Result<Route, VisitError> {
         return Err(reason.clone().into());
     }
     let idp = settings.idp_entity_id.ok_or("请先选择机构")?;
-    Route::new(product, idp, &service.entry)
+    match Route::new(product, idp.clone(), &service.entry, portal) {
+        Err(VisitError::Portal(reason)) => Route::new(product, idp, &service.entry, Some(reason)),
+        result => result,
+    }
 }
 
 #[cfg(feature = "test-support")]

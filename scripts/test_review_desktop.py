@@ -139,6 +139,8 @@ chmod +x "$app/MacOS/ai4ld-desktop"
         self.assertIn("foreground", listing)
         self.assertIn("foreground only", self.command(
             "scripts/review-desktop", "HEAD", "--case", "intervention", code=2))
+        self.assertIn("background only", self.command(
+            "scripts/review-desktop", "HEAD", "--case", "portal", "--foreground", code=2))
         self.command("scripts/review-desktop", "HEAD", "--case", "missing", code=2)
         self.env["PYTHONOPTIMIZE"] = "1"
         self.assertIn("assertions", self.command("scripts/review-desktop", "HEAD", code=2))

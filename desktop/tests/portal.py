@@ -1,0 +1,300 @@
+"""CARSI in the hidden desktop. No publisher, institution or Portal traffic leaves loopback."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+from urllib.parse import urlsplit, parse_qs
+
+from browser import BACKGROUND, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, wait_for
+
+PORTAL = "/resource/resource.php"
+LOOKUP = "/resource/getResource.php"
+DETAIL = "/resource/resourceDetail.php?id=17"
+LOGIN = "/login/index.html"
+PRODUCT = "化学化工新闻"
+SCHOOL = "https://idp.xmu.edu.cn/idp/shibboleth"
+
+# Model the page's jQuery event contract. Network activity and redirects use native XHR.
+DIRECTORY = """
+<title>Portal</title>
+<div hidden><button class="Btn1 searBtn">Search</button></div>
+<div class="x-container shade">Loading</div><div class="loading-unit" hidden>Busy</div>
+<div hidden id="panel">
+  <input class="searchInput" id="searchKey">
+  <button class="Btn1 searBtn" onclick="refresh()">Search</button>
+  <input type="checkbox" name="onlyMySchool" id="onlyMySchool" checked
+         onclick="isShowAll.value='y'; refresh()"><input id="isShowAll" value="n">
+  <p>化学化工新闻&nbsp;</p>
+</div>
+<script>
+const handlers = new Map();
+function jQuery() { return jQuery.fn }
+jQuery.fn = {
+  on(key, cb) { handlers.set(key, cb); return this },
+  off(suffix) { for(const key of handlers.keys()) if(key.endsWith(suffix)) handlers.delete(key) }
+};
+jQuery.active = 1;
+function issue(query, flag) {
+  const settings = {type:"GET", xhr:()=>new XMLHttpRequest(),
+    url:"/resource/getResource.php?isShowAll="+flag+"&searchKey="+encodeURIComponent(query)};
+  const proxy = {};
+  function fire(event, data) {
+    for(const [k,fn] of handlers) if(k.startsWith(event+".")) fn({}, proxy, settings, data)
+  }
+  fire("ajaxSend");
+  const xhr = settings.xhr();
+  xhr.open(settings.type,settings.url);
+  xhr.onloadend=()=>{
+    if(xhr.status===200) {
+      let data;
+      try { data=JSON.parse(xhr.responseText) } catch { data=xhr.responseText }
+      fire("ajaxSuccess",data);
+    } else fire("ajaxError");
+    fire("ajaxComplete");
+  };
+  xhr.send();
+}
+function refresh() {
+  if(document.querySelector(".shade")) fetch("/premature");
+  issue("other","y");
+  issue(searchKey.value,"n");
+  issue(searchKey.value,isShowAll.value);
+}
+setTimeout(()=>panel.hidden=false, 80);
+setTimeout(()=>document.querySelector(".shade").remove(), 350);
+</script>"""
+
+
+class Site(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        self.server.paths.append(self.path)
+        mode = self.server.mode
+        body = "<title>Publication</title><main>Articles</main>"
+        if url.path == LOGIN and not url.query and mode == "first":
+            body = """
+              <form id="idpForm" action="/Shibboleth.sso/Login" method=post>
+                <input id="show"><input type=hidden name=entityID id="hid-inp">
+                <ul class=typeahead hidden>
+                  <li hidden><a>厦门大学</a></li>
+                  <li onmouseover="this.classList.add('active')"><a>厦门大学（Xiamen University）</a></li>
+                </ul>
+                <button id="idpSkipButton">Login</button>
+              </form>
+              <script>
+              const box=document.getElementById("show");
+              box.oninput=()=>{if(box.value==="厦门大学") setTimeout(()=>document.querySelector("ul").hidden=false,100)};
+              document.querySelector("li:not([hidden]) a").onclick=e=>{
+                if(e.target.closest("li").classList.contains("active")){
+                  document.getElementById("hid-inp").value="https://idp.xmu.edu.cn/idp/shibboleth";
+                  box.value=e.target.textContent;
+                }
+              };
+              </script>"""
+        elif url.path == "/idp/profile/verify":
+            body = """<title>Institution</title><main>Complete verification</main>
+                      <script>fetch('/release').then(()=>location.href='/wxds')</script>"""
+        elif url.path == "/release":
+            assert self.server.release.wait(20)
+        elif url.path == PORTAL:
+            if mode == "first" and not self.server.release.is_set():
+                self.send_response(302)
+                self.send_header("Location", LOGIN)
+                self.end_headers()
+                return
+            body = DIRECTORY
+            if mode != "same":
+                body = body.replace("hidden id=\"panel\"", "id=\"panel\"").replace('<div class="x-container shade">Loading</div>', "")
+                body = body.replace("setTimeout(()=>document.querySelector", "//setTimeout(()=>document.querySelector")
+            if mode == "blank":
+                body = '<body style="opacity:0">' + body
+            if mode == "broken-script":
+                body = body.split("<script>")[0] + '<script src="/vendor.js"></script>'
+            if mode == "late":
+                body = body.replace('fire("ajaxComplete");', 'fire("ajaxComplete");if(query==="化学化工新闻" && flag==="y")setTimeout(()=>location.href="/login/index.html?late",350)')
+            if mode == "reload" and self.server.paths.count(PORTAL) == 1:
+                body = body.replace('fire("ajaxComplete");', 'if(query==="化学化工新闻" && flag==="y"){location.reload();return}fire("ajaxComplete");')
+            if mode == "pending":
+                body = body.replace("issue(searchKey.value,isShowAll.value);", "")
+        elif url.path == "/vendor.js":
+            body = "<html>Please log in</html>"
+        elif url.path == LOOKUP:
+            params = parse_qs(url.query, keep_blank_values=True)
+            query = params["searchKey"][0]
+            if query == "other" or params["isShowAll"] != ["y"]:
+                self.send_response(302)
+                self.send_header("Location", LOGIN + "?unrelated")
+                self.end_headers()
+                return
+            if (query and mode in ("xhr","near","foreign")) or (not query and mode == "filter"):
+                url = LOGIN + ("x" if mode == "near" else "?expired")
+                if mode == "foreign":
+                    url = f"http://localhost:{self.server.server_port}" + url
+                self.send_response(302)
+                self.send_header("Location", url)
+                self.end_headers()
+                return
+            record = dict(id="17", name=PRODUCT, wayfless=DETAIL)
+            records = [dict(record, name=PRODUCT + " Plus", id="1"), record, record]
+            if mode == "multiple":
+                records.append(dict(record, id="2"))
+            if mode == "missing":
+                records = records[:1]
+            if mode == "unsafe":
+                records = [dict(record, wayfless="https://example.invalid"+DETAIL)]
+            body = json.dumps([{"filters":[]}, "2", {"res":[json.dumps(r) for r in records] if query else []}])
+            if query and mode == "damaged":
+                body = json.dumps([{"res":[json.dumps(record), record]}])
+            if query and mode in ("late", "html"):
+                body = "<html>登录超时</html>"
+        elif self.path == DETAIL:
+            if mode == "detail":
+                self.send_response(302)
+                self.send_header("Location", LOGIN)
+                self.end_headers()
+                return
+            body = """
+              <a hidden href="javascript:gotoResource('no')">访问资源</a>
+              <a href="javascript:gotoResource('17')">访问资源&nbsp;</a>
+              <script>
+              function gotoResource(id) {
+                navigator.sendBeacon('/click/'+id);
+                const target='http://localhost:'+location.port+'/articles';
+                ACTION
+              }
+              </script>""".replace("ACTION", {
+                  "popup": "const w=open('about:blank');setTimeout(()=>w.location=target,150)",
+                  "race": "open(target);location.href=target",
+                  "unknown": "return",
+              }.get(mode, "location.href=target"))
+            if mode == "detail-disappeared":
+                body = """<title>Loading</title><script>
+                  setTimeout(()=>location.href="/login/index.html?duringVisit",100)
+                  </script>"""
+        self.send_response(200)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "text/html;charset=UTF-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        try:
+            self.wfile.write(body.encode())
+        except (BrokenPipeError, ConnectionResetError):
+            # Unrelated background requests can outlive their document.
+            if url.path not in (LOOKUP, LOGIN, "/favicon.ico"):
+                raise
+
+    def do_POST(self):
+        self.server.paths.append(self.path)
+        if self.path == "/Shibboleth.sso/Login":
+            assert parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()) == {"entityID":[SCHOOL]}
+            self.send_response(303)
+            self.send_header("Location", "/idp/profile/verify")
+            self.end_headers()
+            return
+        self.send_response(204)
+        self.end_headers()
+
+
+def visit(home, server):
+    assert BACKGROUND
+    env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
+               AI4LD_TEST_CARSI_TARGETS="cen.acs.org",
+               AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/wayfless")
+    (home / "AI4LD_DESKTOP_SAMPLE").touch()
+    cli = DESKTOP.parent / "target/debug/ai4ld"
+
+    def access(*args):
+        result = subprocess.run([cli, "access", *args], cwd=home, env=env,
+                                text=True, capture_output=True, timeout=35)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    access("institution", SCHOOL)
+    sid = access("add", "--carsi", PRODUCT)["services"][0]["id"]
+    with desktop(home, env) as ui:
+        server.mode = "detail-disappeared"
+        expired = access("prepare",sid)
+        assert expired["latest"]["error"] == "carsi_session_expired", expired
+        assert server.paths.count(DETAIL) == 1 and "/click/17" not in server.paths
+        ui.step("access")
+        wait_for(lambda: "CARSI 资源访问会话已失效" in ui.view()["access"])
+        server.paths.clear()
+        server.mode = "reload"
+        resumed = access("prepare",sid)
+        assert resumed["prepared"] and server.paths.count(PORTAL) == 2, resumed
+        assert server.paths.count("/click/17") == 1
+        server.paths.clear()
+        server.mode = "first"
+        ui.step("refresh-access")
+        wait_for(lambda: "目标已打开" in ui.view()["access"])
+        ui.step("prepare-service")
+        wait_for(lambda: "/idp/profile/verify" in server.paths)
+        wait_for(lambda: ui.view()["requests"])
+        pending = access("status",sid)["latest"]
+        request, = pending["interventions"]
+        assert not request["presented"]
+        server.release.set()
+        completed = access("wait", pending["id"])
+        assert completed["prepared"] and completed["latest"]["outcome"] == "Opened", completed
+        assert completed["latest"]["id"] == pending["id"]
+        assert server.paths.count("/Shibboleth.sso/Login") == server.paths.count("/click/17") == 1
+        wait_for(lambda: "目标已打开" in ui.view()["access"] and not ui.view()["requests"])
+        for mode, code in [("xhr", "carsi_session_expired"), ("late", "carsi_session_expired"),
+                           ("filter", "carsi_session_expired"), ("detail", "carsi_session_expired"),
+                           ("near", "resource_response_damaged"), ("foreign", "resource_response_damaged"),
+                           ("html", "resource_response_damaged"), ("multiple","ambiguous_resource"), ("missing","resource_not_found"),
+                           ("unsafe","invalid_detail"), ("damaged","resource_response_damaged"),
+                           ("blank","resource_uninitialized"), ("broken-script","resource_uninitialized"),
+                           ("pending","resource_request_incomplete")]:
+            server.paths.clear()
+            server.mode = mode
+            status = access("prepare", sid)
+            assert code in status["latest"].get("error", ""), (mode, status)
+            assert (DETAIL in server.paths) == (mode == "detail") and "/click/17" not in server.paths
+            assert all(not p.startswith("/Shibboleth.sso/") for p in server.paths)
+            assert server.paths.count(PORTAL) == 1
+        server.mode = "same"
+        server.paths.clear()
+        opened = access("prepare", sid)
+        assert opened["prepared"] and opened["latest"]["outcome"] == "Opened", opened
+        assert opened["latest"]["target_page_id"] == opened["page"]["id"]
+        assert opened["page"]["original_document"]
+        wait_for(lambda: ui.view()["tabs"] == ["Publication"])
+        paths = server.paths
+        assert paths.count(PORTAL) == paths.count(DETAIL) == paths.count("/articles") == 1, paths
+        assert paths.count("/click/17") == 1 and "/premature" not in paths
+        assert [parse_qs(urlsplit(path).query, keep_blank_values=True)["searchKey"][0]
+                for path in paths if path.startswith(LOOKUP+"?isShowAll=y")] == ["other","", "other", PRODUCT]
+        for mode in ("popup", "race", "unknown"):
+            paths.clear()
+            server.mode = mode
+            report = access("prepare", sid)
+            assert paths.count("/click/17") == 1, paths
+            latest = report["latest"]
+            if mode == "popup":
+                assert latest["outcome"] == "Opened" and latest["target_page_id"] != opened["page"]["id"], report
+                assert latest["target_page_id"] == report["page"]["id"] and paths.count("/articles") == 1
+                opened = report
+            else:
+                assert latest["outcome"] == "Failed" and report["page"] == opened["page"], report
+                assert ("多个" if mode == "race" else "无法确认") in latest["error"], latest
+            wait_for(lambda: ui.view()["tabs"] == ["Publication"])
+        ui.step("exit")
+        assert ui.app.wait(timeout=10) == 0
+
+
+with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as folder:
+    site.paths = []
+    site.mode = "same"
+    site.release = threading.Event()
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    try:
+        visit(Path(folder), site)
+    finally:
+        site.shutdown()
+print("PASS", EVIDENCE)
