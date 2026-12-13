@@ -36,28 +36,15 @@ impl Intervention {
 }
 
 fn progress() -> impl FnMut(&Summary) {
-    let mut last = None;
+    let mut notify = crate::intervention_progress("search_id");
     move |summary| {
-        if let Some(pending) = summary.wos.as_ref().and_then(|w| w.intervention.as_ref())
-            && last.as_ref() != Some(pending)
-        {
-            last = Some(pending.clone());
-            let code = if !pending.feedback.is_empty() {
-                "intervention_feedback"
-            } else if pending.review_requested {
-                "intervention_review"
-            } else if pending.presented {
-                "intervention_presented"
-            } else {
-                "intervention_required"
-            };
-            eprintln!(
-                "{}",
-                serde_json::json!({"level":"info","code":code,"search_id":summary.search_id,"message":pending.reason,"feedback":pending.feedback,"request_id":pending.id,"revision":pending.revision})
-            );
-        }
+        notify(
+            summary.search_id,
+            summary.wos.as_ref().and_then(|w| w.intervention.as_ref()),
+        )
     }
 }
+
 #[derive(Subcommand)]
 pub enum Search {
     /// 查看各提供方可用的查询条件、范围和限制

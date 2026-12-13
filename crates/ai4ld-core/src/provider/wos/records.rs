@@ -206,7 +206,9 @@ fn row(mut raw: Fields, position: u64, scope: &[String], observed_at: u64) -> pa
         let value = fields[tag].values.join(" ");
         (!value.trim().is_empty()).then_some(value)
     };
-    let authors = if fields["AF"].status == Status::Valid {
+    let authors = if fields["AF"].status == Status::Valid
+        && fields["AF"].values.len() >= fields["AU"].values.len()
+    {
         "AF"
     } else {
         "AU"

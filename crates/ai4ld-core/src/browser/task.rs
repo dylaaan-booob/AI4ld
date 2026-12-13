@@ -101,6 +101,12 @@ pub enum TaskAction {
         token: Uuid,
         return_address: String,
     },
+    /// Only the completed "submitted" receipt survives navigation. The caller
+    /// must independently verify the new document and its query.
+    SubmitQuery {
+        document: String,
+        expression: String,
+    },
     Evaluate {
         document: String,
         expression: String,

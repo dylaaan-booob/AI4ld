@@ -568,30 +568,46 @@ fn main() -> ExitCode {
     }
 }
 
+fn intervention_progress(
+    key: &'static str,
+) -> impl FnMut(uuid::Uuid, Option<&core::access::prepare::Pending>) {
+    let mut last = None;
+    move |id, pending| {
+        if last.as_ref() == pending {
+            return;
+        }
+        last = pending.cloned();
+        let Some(pending) = pending else {
+            return;
+        };
+        let code = if !pending.feedback.is_empty() {
+            "intervention_feedback"
+        } else if pending.review_requested {
+            "intervention_review"
+        } else if pending.presented {
+            "intervention_presented"
+        } else {
+            "intervention_required"
+        };
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "level":"info","code":code,(key):id,"message":pending.reason,
+                "feedback":pending.feedback,"request_id":pending.id,"revision":pending.revision
+            })
+        );
+    }
+}
+
 fn wait_completion(
     id: uuid::Uuid,
 ) -> core::Result<core::Report<core::library::completion::Summary>> {
-    let mut last = None;
+    let mut notify = intervention_progress("completion_id");
     core::run::wait_completion_with_progress(id, |summary| {
-        if let Some(pending) = summary.web.as_ref().and_then(|w| w.intervention.as_ref())
-            && last.as_ref() != Some(pending)
-        {
-            last = Some(pending.clone());
-            let code = if !pending.feedback.is_empty() {
-                "intervention_feedback"
-            } else if pending.review_requested {
-                "intervention_review"
-            } else if pending.presented {
-                "intervention_presented"
-            } else {
-                "intervention_required"
-            };
-            eprintln!(
-                "{}",
-                serde_json::json!({"level":"info","code":code,"completion_id":id,"message":pending.reason,
-                "feedback":pending.feedback,"request_id":pending.id,"revision":pending.revision})
-            );
-        }
+        notify(
+            id,
+            summary.web.as_ref().and_then(|w| w.intervention.as_ref()),
+        )
     })
 }
 

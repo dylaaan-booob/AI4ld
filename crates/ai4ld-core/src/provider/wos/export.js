@@ -1,6 +1,6 @@
 // Core Collection controls observed in Allfold 336f47f2, docs/wos-export.md.
 // All mutations stay in the captured main-world context.
-async ({address, total, first, last, token, phase}, query) => {
+async ({address, sort, native, total, first, last, token, phase}, query) => {
   const expected = new URL(address);
   const visible = el => el.checkVisibility({visibilityProperty:true}) && el.getClientRects().length;
   const all = (selector, root=document) => [...root.querySelectorAll(selector)].filter(visible);
@@ -18,6 +18,7 @@ async ({address, total, first, last, token, phase}, query) => {
     const overlay = new URL(expected);
     overlay.pathname += "(overlay:export/exp)";
     require(location.href === address || location.href === overlay.href, "results");
+    require(sort && query(expected.origin, null, native, true) === sort, "results");
     const counts = all('[data-ta="search-info"][data-ta-search-info-count]');
     const count = counts[0]?.getAttribute("data-ta-search-info-count");
     require(counts.length === 1 && /^\d+(?:[,\s]\d{3})*$/.test(count)

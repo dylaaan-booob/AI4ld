@@ -677,3 +677,65 @@ fn separate_products_can_share_a_catalog_url() {
     assert_eq!(all["services"].as_array().unwrap().len(), 2);
     assert_ne!(all["services"][0]["id"], all["services"][1]["id"]);
 }
+
+#[test]
+fn legacy_duplicate_products_remain_readable_but_cannot_be_selected_implicitly() {
+    let s = Sandbox::new();
+    let product = "Web of Science";
+    for (name, issn) in [(product, "0028-0836"), ("GALE数据库", "0036-8075")] {
+        s.cli(".", &["access", "map", "--carsi", name, "--issn", issn]);
+    }
+    let path = s.path("Library/Application Support/AI4ld/config.toml");
+    let legacy = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("GALE数据库", product);
+    std::fs::write(&path, &legacy).unwrap();
+    let before = s.json(".", SHOW);
+    assert_eq!(before["mappings"].as_array().unwrap().len(), 2);
+    for service in before["services"].as_array().unwrap() {
+        assert_eq!(service["entry"]["production"], product);
+        s.failure(
+            ".",
+            &[
+                "access",
+                "update",
+                service["id"].as_str().unwrap(),
+                "--revision",
+                service["revision"].as_str().unwrap(),
+                "--carsi",
+                product,
+            ],
+            "access_conflict",
+        );
+    }
+    s.failure(
+        ".",
+        &["access", "map", "--carsi", product, "--issn", "1476-4687"],
+        "access_conflict",
+    );
+    assert_eq!(s.json(".", SHOW), before);
+    let session = s.json(".", &["search", "session", "create"]);
+    let failure = s.failure(
+        ".",
+        &[
+            "search",
+            "keyword",
+            session["session_id"].as_str().unwrap(),
+            "--provider",
+            "wos",
+            "--search",
+            "TS=(news)",
+            "--issn",
+            "0028-0836",
+        ],
+        "search_failed",
+    );
+    assert_eq!(
+        s.json(
+            ".",
+            &["search", "show", failure["search_id"].as_str().unwrap()]
+        )["first_problem"],
+        "wos_service_ambiguous"
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
+}

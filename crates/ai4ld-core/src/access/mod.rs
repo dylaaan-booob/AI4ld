@@ -268,15 +268,26 @@ impl AccessSettings {
         self.validate_mappings(path)
     }
 
-    pub(crate) fn carsi_service(&self, name: &str) -> Option<&AccessService> {
-        self.services
+    pub(crate) fn carsi_service(
+        &self,
+        name: &str,
+    ) -> std::result::Result<Option<&AccessService>, &'static str> {
+        let mut matches = self
+            .services
             .iter()
-            .find(|s| matches!(&s.entry, Entry::Carsi {production,..} if production == name))
+            .filter(|s| matches!(&s.entry, Entry::Carsi {production,..} if production == name));
+        let first = matches.next();
+        if matches.next().is_some() {
+            return Err("该产品存在多个访问服务，请先核对服务及来源映射");
+        }
+        Ok(first)
     }
 
     fn check_product(&self, entry: &Entry, own: Option<Uuid>, path: &Path) -> Result<()> {
         if let Entry::Carsi { production, .. } = entry
-            && let Some(existing) = self.carsi_service(production)
+            && let Some(existing) = self
+                .carsi_service(production)
+                .map_err(|message| Error::new(ErrorKind::AccessConflict, message, path))?
             && Some(existing.id) != own
         {
             return Err(Error::new(
@@ -320,6 +331,7 @@ impl AccessSettings {
             } => {
                 let service_id = self
                     .carsi_service(&production)
+                    .map_err(|message| Error::new(ErrorKind::AccessConflict, message, path))?
                     .map(|s| s.id)
                     .unwrap_or_else(|| {
                         let service_id = Uuid::new_v4();

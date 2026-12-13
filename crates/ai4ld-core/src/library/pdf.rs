@@ -166,6 +166,12 @@ pub(super) fn suitable(target: &Identifier, raw: &str, draft: bool) -> bool {
         return false;
     };
     let host = url.host_str().unwrap_or_default();
+    if let Identifier::Pmcid(id) = target {
+        let prefix = format!("/articles/{id}/");
+        if host != "pmc.ncbi.nlm.nih.gov" || !url.path().starts_with(&prefix) {
+            return false;
+        }
+    }
     if host == "arxiv.org" || host.ends_with(".arxiv.org") {
         let path = url.path();
         let Some(key) = path

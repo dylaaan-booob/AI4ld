@@ -405,6 +405,7 @@ impl Library {
             wos: match &plan {
                 Plan::WosKeyword(q) => Some(wos::Report {
                     native: q.native.clone(),
+                    sort: None,
                     batch: None,
                     batches: vec![],
                     intervention: None,

@@ -658,6 +658,11 @@ pub async fn search_with_progress(
             ErrorKind::SearchFailed,
             if matches!(problem, crate::provider::pages::Problem::WosServiceMissing) {
                 "请先添加 Web of Science CARSI 访问服务"
+            } else if matches!(
+                problem,
+                crate::provider::pages::Problem::WosServiceAmbiguous
+            ) {
+                "存在多个 Web of Science CARSI 访问服务，请先核对服务及来源映射"
             } else {
                 "检索未完成，请按检索 ID 查看分组和已保存结果"
             },

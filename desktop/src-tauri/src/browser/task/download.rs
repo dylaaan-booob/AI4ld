@@ -193,9 +193,18 @@ wrap_download_handler! {
                 d.failed=true;
             }
             if d.failed {return 0;}
-            let origin=d.origin.origin().ascii_serialization();
-            drop(s);
-            allow_request(browser,origin);
+            let Some(context) = browser.host().and_then(|h| h.request_context()) else {
+                d.failed=true;
+                return 0;
+            };
+            let site = CefString::from(d.origin.origin().ascii_serialization().as_str());
+            let policy = context.content_setting(Some(&site),Some(&site),ContentSettingTypes::AUTOMATIC_DOWNLOADS);
+            #[cfg(feature="desktop-test")]
+            println!("download setting at dispatch {}", policy.get_raw());
+            if policy == ContentSettingValues::BLOCK {
+                d.failed=true;
+                return 0;
+            }
             1
         }
         fn on_before_download(&self,browser:Option<&mut Browser>,item:Option<&mut DownloadItem>,
@@ -250,43 +259,6 @@ wrap_download_handler! {
             } else {d.failed=true;}
             drop(s);
             if closing {crate::browser::session::close(browser.clone(),true);}
-        }
-    }
-}
-
-// A hidden browser cannot present Chromium's multiple-download prompt.
-// Limit the exception to this dispatch on the UI thread. The native
-// handler still rejects every request not bound to this operation.
-fn allow_request(browser: &Browser, origin: String) {
-    let Some(context) = browser.host().and_then(|h| h.request_context()) else {
-        return;
-    };
-    let site = CefString::from(origin.as_str());
-    let kind = ContentSettingTypes::AUTOMATIC_DOWNLOADS;
-    let prior = context.content_setting(Some(&site), Some(&site), kind);
-    #[cfg(feature = "desktop-test")]
-    println!("download setting {}", prior.get_raw());
-    if prior == ContentSettingValues::ASK
-        && post_task(
-            ThreadId::UI,
-            Some(&mut RestoreSetting::new(context.clone(), origin)),
-        ) != 0
-    {
-        context.set_content_setting(Some(&site), Some(&site), kind, ContentSettingValues::ALLOW);
-    }
-}
-
-wrap_task! {
-    struct RestoreSetting {context:RequestContext, origin:String}
-    impl Task {
-        fn execute(&self) {
-            let site=CefString::from(self.origin.as_str());
-            let kind=ContentSettingTypes::AUTOMATIC_DOWNLOADS;
-            if self.context.content_setting(Some(&site),Some(&site),kind)==ContentSettingValues::ALLOW {
-                self.context.set_content_setting(Some(&site),Some(&site),kind,ContentSettingValues::DEFAULT);
-            }
-            #[cfg(feature="desktop-test")]
-            println!("download restored {}",self.context.content_setting(Some(&site),Some(&site),kind).get_raw());
         }
     }
 }

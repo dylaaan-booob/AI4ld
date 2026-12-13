@@ -650,6 +650,8 @@ impl BrowserSession {
                 }
                 let (browser, control) = session.held(page)?;
                 let host = browser.host().ok_or("页面不可用")?;
+                let download =
+                    matches!(action, TaskAction::Download { .. }).then(|| browser.clone());
                 let (sequence, message) = control.start(action)?;
                 let operation = PageOperation { page, sequence };
                 if let Some(recovery) = &control.recovery {
@@ -675,6 +677,22 @@ impl BrowserSession {
                     return Ok(TaskReply::Accepted(operation));
                 }
                 drop(session);
+                if let Some(browser) = download {
+                    // Chromium requires a separate interaction for each export.
+                    // Send a non-printing key only to this controlled page, never
+                    // to the OS. Restore input exclusion before the script checks
+                    // the live controls and clicks Export exactly once.
+                    super::input(&browser, true)?;
+                    let sent = ["rawKeyDown", "keyUp"].into_iter().all(|kind| {
+                        let key = json!({"id":8,"method":"Input.dispatchKeyEvent",
+                            "params":{"type":kind,"key":"F24","code":"F24","windowsVirtualKeyCode":135}});
+                        host.send_dev_tools_message(Some(key.to_string().as_bytes())) != 0
+                    });
+                    super::input(&browser, false)?;
+                    if !sent {
+                        return Err("浏览器拒绝导出操作".into());
+                    }
+                }
                 let send = || host.send_dev_tools_message(Some(&message)) != 0;
                 let sent = match entry {
                     Some(deadline) => app
@@ -695,10 +713,11 @@ impl BrowserSession {
                     return Err("操作已失效".into());
                 }
                 // A completed operation remains part of the service history,
-                // but its return value belongs only to that live Document.
+                // but only an explicit submission receipt survives navigation.
                 let mut result = control.outcome().transpose()?.cloned();
                 if let Some(completed) = &result
                     && control.context.as_ref() != Some(&completed.document)
+                    && !(control.submitting && completed.value == "submitted")
                 {
                     return Err("原文档已失效".into());
                 }
@@ -974,6 +993,7 @@ impl BrowserSession {
             sequence: 10,
             context: None,
             evaluating: false,
+            submitting: false,
             download: None,
             recovery: None,
             prior_failure: None,
@@ -1047,6 +1067,7 @@ pub(super) struct Control {
     sequence: i32,
     context: Option<String>,
     evaluating: bool,
+    submitting: bool,
     download: Option<download::Download>,
     recovery: Option<Recovery>,
     prior_failure: Option<String>,
@@ -1212,7 +1233,9 @@ impl Control {
             None
         };
         let popup = matches!(action, TaskAction::OpenPopup { .. });
+        let submitting = matches!(action, TaskAction::SubmitQuery { .. });
         let evaluating = popup
+            || submitting
             || matches!(
                 action,
                 TaskAction::Evaluate { .. }
@@ -1248,6 +1271,10 @@ impl Control {
                 document,
                 expression,
                 ..
+            }
+            | TaskAction::SubmitQuery {
+                document,
+                expression,
             }
             | TaskAction::Evaluate {
                 document,
@@ -1291,6 +1318,7 @@ impl Control {
         self.download = download;
         self.sequence = id;
         self.evaluating = evaluating;
+        self.submitting = submitting;
         self.opening = popup.then_some(Opening::Requested);
         self.recovery = recovery;
         self.prior_failure = None;

@@ -91,6 +91,8 @@ scripts/review-desktop HEAD --all
 
 ### PDF 发现证据
 
+`web_completion::pmc_discovery_keeps_only_the_current_article_pdf` 在 PMC123 文章中同时提供 PMC123 和 PMC456 的 PDF，核对只保留前者并记录部分覆盖。
+
 对照 Allfold 固定提交的 [PDF 发现事实](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/src/allfold/pdf_facts.py)、[文章元数据样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_document_metadata.py) 和 [PDF 线索样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/pdf-clues.fixture.cjs)，在 Rust 和 CEF 中分别核实以下行为。
 
 - `scripts/test-offline -p ai4ld-core --lib -- arxiv_location_and_journal_record_have_distinct_histories_and_pdf_targets pdf_facts_filter_signed_links_versions_supplements_and_foreign_dois exact_key_and_url_reach_one_doi_free_publisher_record` 在 OpenAlex、Crossref 与 PMLR 结果上用 `Fact<Discovery>::pdf_discovery` 核对具体目标、链接版本、字段和位置。API 保留原始位置证据，复用时按归属过滤。`source.provider` 和 `source.record_id` 定位待刷新记录，OpenAlex 仍需按选中位置核对 DOI。缺少可确认目标时不提供可复用事实。
@@ -106,11 +108,12 @@ scripts/review-desktop HEAD --all
 [合成结果页](../../../desktop/tests/wos-export.html)按 [Allfold 自定义控件样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/wos-custom.test.cjs)建立 28 个叶子。首批在同文档导出浮层上配置，核对站点收到的八个字段、两次保存、区间和文件请求。核对 CEF 下载请求、主 Frame、原生编号、文件长度和实际终态。以多个 CLI 进程回读原始位置、排除、选入。CLI 和执行服务禁止 IP 外连，独立后台 CEF 访问环回站点。
 
 - 完整命中使用同步下载链接。限量样本从本次按钮触发的请求异步取得 Blob，核对链接来源及导出位置。WoS 真实导出的链接类型在 [Allfold 历史观察](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/wos-export.md)中没有披露。仅接受同源原始链接和有本次请求依据的异步 Blob，无法归属的链接、非锚点下载和重定向不交付。
+- 核对查询回执、可见检索式、排序控件与路径。对照提交异常后换页、返回其他查询、介入期间切换查询、缺少排序路径、同址改排序。合成页面使用 `search-info` 中的完整表达式和 `Sort by` 组合框。真实站点的表达式回显、排序文案及路径格式仍待核实。
 - 分别撤掉未选字段、重复或禁用字段、重开后调换等量字段、仅留 max、换排序、同址换文档、换来源、延迟无关点击和重复下载。查看 `first_problem`、站点实收请求和空结果。另测缺失 EF 的文件及容量小于命中数的区间。
 - 慢下载在独占目录已有文件时取消，核对实际取消、服务端连接断开、临时目录清理及空结果。每次操作的 URL 片段仅供浏览器识别，服务端不接收。下载不予重放。
 
 - 在同一结果页连续下载。后批重新读取容量（3 变 4），按原始行限量 6，核对两次保存、字段、首尾、缺号和重复。第二批暂缓返回，另起 CLI 核对在途排除、恢复待定、逐项选入以及原文献未提前取得摘要。分别检查竞争 DOI、竞争 PMID、后批损坏、验证后同址换文档、取消和未受影响的候选。
-- Chromium 在同一文档第二次下载时需要多文件下载权限。CEF 仅在原生请求与本次下载匹配、站点设置为询问时临时允许，在下一次 UI 调度中恢复默认值。按 `download setting` 与 `download restored` 核对每次请求前后的询问值 3。独立的原生请求、Frame、来源和文件核对仍逐项执行。
+- 每次派发在受控页面内通过 CDP 发送 F24 按下与松开，随即恢复输入限制，复核导出控件后由脚本点击一次。隐藏 CEF 中仅设置 `Runtime.evaluate.userGesture` 会在第二次下载时超时。宿主不再写共享 Profile 的多文件下载权限，遇到明确禁止时拒绝下载。用 `download setting at dispatch` 核对隔离 Profile 各次派发均为询问值 3，并对照站点实收的请求数与区间。
 - 通过 stderr 核对同步检索及独立等待的同一介入请求。中断等待后再中断同步调用。结果页另测隐藏介入后继续、重载与取消。以独立启动的执行服务模拟失联，核对读取不补写，重新选入后原 UUID 才取得新 PMID。
 - 选入缺摘要且带合成 DOI 的 WoS 结果。CLI 和执行服务禁止 IP 外连，沿用 `web` 样本专属的 DOI 环回导航。通过 `completion wait` 与 `library show` 核对一次文章访问取得的摘要、在线日期和 PDF 证据，删除调查后再核对 UUID。
 - 集中前台验收时加 `--foreground`。测试宿主第一次呈现时模拟窗口不可用，查看反馈，再呈现并请求复核。查看 `wos-intervention.png` 中的原页按钮、未通过反馈和 `wos-popup.png` 中的验证页。放行后同一次查询取得两批。
@@ -119,7 +122,7 @@ scripts/review-desktop HEAD --all
 
 ## 机构与访问服务配置
 
-用 `scripts/test-offline -p ai4ld-cli --test access` 核对本机目录、服务和配置。目录构建与可复查例外见[维护说明](../../../tools/carsi/README.md)。
+用 `scripts/test-offline -p ai4ld-cli --test access` 核对本机目录、服务和配置。`legacy_duplicate_products_remain_readable_but_cannot_be_selected_implicitly` 在两个不同映射保留同一产品的旧配置上，核对更新任一服务、按产品映射和 WoS 检索的歧义诊断及原文件不变。目录构建与可复查例外见[维护说明](../../../tools/carsi/README.md)。
 
 | 样本 | 判据 |
 | --- | --- |

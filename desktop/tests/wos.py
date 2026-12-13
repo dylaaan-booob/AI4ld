@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+import html
 import json
 import signal
 import select
@@ -98,9 +99,20 @@ class Site(BaseHTTPRequestHandler):
                     const mode = await reply.text();
                     if(mode==='zero')document.body.insertAdjacentHTML("beforeend", '__ZERO__');
                     if(mode==='auth')document.body.innerHTML='<div role="alert">Verification required</div>';
+                    if(mode==='auth-foreign'){
+                      document.body.innerHTML='<div role="alert">Verification required</div>';
+                      await fetch('/approval');
+                      location.href='/wos/woscc/summary/set-17/relevance/1';
+                    }
                     if(mode==='server')document.body.innerHTML='<div>Server.unexpectedError</div>';
-                    if(mode==='hits')location.href='/wos/woscc/summary/set-17/relevance/1';
+                    if(mode==='no-sort')location.href='/wos/woscc/summary/set-17';
+                    if(mode==='hits'||mode==='foreign')location.href='/wos/woscc/summary/set-17/relevance/1';
                   }</script>""".replace("__ZERO__", ZERO)
+                if site.mode == "failed-click":
+                    page += """<script>document.querySelector("button").click = () => {
+                        location.href = "/wos/woscc/summary/set-17/relevance/1";
+                        throw new Error("submission failed");
+                    };</script>"""
                 if site.mode == "stale":
                     page += ZERO
             if url.path == "/submit":
@@ -108,6 +120,8 @@ class Site(BaseHTTPRequestHandler):
                 page = "hits" if site.mode == "stale" else site.mode
             if url.path.startswith("/wos/woscc/summary/"):
                 page = Path(__file__).with_name("wos-export.html").read_text().replace("__CASE__", site.case)
+                query = "TS=(other)" if site.mode.endswith("foreign") else site.queries[-1]
+                page = page.replace("Results</div>", html.escape(query)+"</div>")
                 if not BACKGROUND:
                     page += paint_signal(button=True).decode()
         self.send_header("Cache-Control", "no-store")
@@ -183,6 +197,7 @@ def visit(home, site):
             assert site.queries == ["(TS=(cat* NEAR/2 dog) OR TI=(fish)) AND IS=(0028-0836 OR 1476-4687) AND DOP=2024-02-29/2024-03-01"]
             assert result["state"] == "completed" and result["retrieved"] == 2
             assert result["wos"]["total"] == 2
+            assert result["wos"]["sort"] == "relevance"
             assert site.files == [dict(first=["1"], last=["2"], range=["true"], saves=["2"],
                 fields=["authorTitleSource_AUTHORS,authorTitleSource_TITLE,authorTitleSource_SOURCE,"
                         "authorTitleSource_ISSN,authorTitleSource_PMID,abstractKeywordAddress_ABSTRACT,"
@@ -254,6 +269,21 @@ def visit(home, site):
                 assert settled["first_problem"] == issue and settled["wos"]["total"] is None
             assert len(search("history", session)) == 7
             assert len(site.queries) == 5 and sum(p.startswith("/?") for p in site.paths) == expected_entries
+            site.mode, site.action = "auth-foreign", "continue"
+            site.release, site.blocked = threading.Event(), threading.Event()
+            active = search(*args, "--background")["search_id"]
+            try:
+                assert site.blocked.wait(8)
+                wait_for(lambda: search("status", active)["wos"].get("intervention"))
+            finally:
+                site.release.set()
+            assert search("wait", active)["first_problem"] == "wos_result_unconfirmed"
+            for site.mode in ["foreign", "failed-click", "no-sort"]:
+                submitted = len(site.queries)
+                failed = search(*args, failure=True)["search_id"]
+                assert search("show", failed)["first_problem"] == "wos_result_unconfirmed"
+                assert len(site.queries) == submitted + (site.mode != "failed-click")
+                assert len(site.files) == 1
             site.mode = "hits"
             site.case = "blob"
             limited = search(*args, "--limit", "1")
@@ -264,6 +294,7 @@ def visit(home, site):
             for name, problem in [("missing", "wos_export_controls"), ("duplicate", "wos_export_controls"),
                                   ("disabled", "wos_export_controls"), ("wrong-fields", "wos_export_controls"),
                                   ("no-cap", "wos_export_range"), ("sort", "wos_result_unconfirmed"),
+                                  ("same-url-sort", "wos_result_unconfirmed"),
                                   ("replacement", "wos_result_unconfirmed"), ("wrong-site", "wos_download_unconfirmed"),
                                   ("unrelated", "wos_download_unconfirmed"), ("double", "wos_download_unconfirmed")]:
                 print("refusal", name)
@@ -410,9 +441,8 @@ def visit(home, site):
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
         events = ui.remaining_events()
-        settings=[line for line in events if line.startswith("download setting ")]
-        assert len(settings)>2 and set(settings)=={"download setting 3"}
-        assert events.count("download restored 3")==len(settings)
+        settings=[line for line in events if line.startswith("download setting at dispatch ")]
+        assert len(settings)>2 and set(settings)=={"download setting at dispatch 3"}
         assert any(line.startswith("download update ") and line.split()[3:6] == ["0", "0", "1"] for line in events)
         assert any(line.startswith("download update ") and line.split()[3:7] == ["0", "1", "0", "138"] for line in events)
         wait_for(lambda: not (home / ".ai4ld/exec.sock").exists())

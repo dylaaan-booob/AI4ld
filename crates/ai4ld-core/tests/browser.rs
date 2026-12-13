@@ -2612,7 +2612,10 @@ mod web_completion {
                     TaskCommand::Poll(op) => {
                         let value = if op.sequence == 1 {serde_json::Value::Null} else {
                             let dois=if url.contains("arxiv.org") {vec![]} else {vec!["10.1234/recovery"]};
-                            let meta=if url==ARXIV {
+                            let meta=if url==PMC {
+                                vec!["https://pmc.ncbi.nlm.nih.gov/articles/PMC123/pdf/article.pdf",
+                                     "https://pmc.ncbi.nlm.nih.gov/articles/PMC456/pdf/other.pdf"]
+                            } else if url==ARXIV {
                                 vec!["https://arxiv.org/pdf/2401.10001v1","https://arxiv.org/pdf/2401.10001v2","https://arxiv.org/pdf/2401.10002v2"]
                             } else if url==PII {
                                 vec!["https://www.sciencedirect.com/science/article/pii/S1234567812345679/pdf",
@@ -2758,6 +2761,38 @@ mod web_completion {
                 )
                 .unwrap();
             }
+        });
+    }
+
+    const PMC: &str = "https://pmc.ncbi.nlm.nih.gov/articles/PMC123/";
+
+    #[test]
+    fn pmc_discovery_keeps_only_the_current_article_pdf() {
+        isolated(|| {
+            let lib = Library::local().unwrap();
+            let Admission::Created(paper) = lib
+                .admit(Publication {
+                    pmcid: Some("PMC123"),
+                    title: Some("Article"),
+                    ..Default::default()
+                })
+                .unwrap()
+            else {
+                panic!()
+            };
+            let report = during_visit(&paper, PMC, |_, _| {}).web.unwrap();
+            let pdf = report.pdf.unwrap();
+            let links: Vec<_> = pdf
+                .locations
+                .iter()
+                .filter(|l| l.kind == LinkKind::Pdf)
+                .map(|l| l.url.as_str())
+                .collect();
+            assert_eq!(
+                links,
+                ["https://pmc.ncbi.nlm.nih.gov/articles/PMC123/pdf/article.pdf"]
+            );
+            assert_eq!(pdf.coverage, PdfCoverage::Partial);
         });
     }
 

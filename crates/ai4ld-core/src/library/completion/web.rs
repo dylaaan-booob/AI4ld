@@ -214,14 +214,14 @@ impl Report {
         mut paper: Paper,
         capture: Capture,
     ) -> rusqlite::Result<()> {
-        let failed = capture.abstracts.is_none();
+        let abstracts_failed = capture.abstracts.is_none();
         let mut texts = capture.abstracts.unwrap_or_default();
         texts.retain(|s| !s.trim().is_empty());
         texts.sort();
         texts.dedup();
         let text = match texts.as_slice() {
             [] => {
-                self.abstract_result = Some(if failed {
+                self.abstract_result = Some(if abstracts_failed {
                     Field::Invalid
                 } else {
                     Field::Missing
@@ -251,7 +251,7 @@ impl Report {
             .as_ref()
             .and_then(|r| r.version.strip_prefix('v')?.parse().ok());
         let count = capture.dates.as_ref().map_or(0, Vec::len);
-        let failed = capture.dates.is_none();
+        let dates_failed = capture.dates.is_none();
         self.dates = capture
             .dates
             .unwrap_or_default()
@@ -287,7 +287,7 @@ impl Report {
                 })
             })
             .collect();
-        self.dates_result = Some(if failed {
+        self.dates_result = Some(if dates_failed {
             Field::Invalid
         } else if count == 0 {
             Field::Missing

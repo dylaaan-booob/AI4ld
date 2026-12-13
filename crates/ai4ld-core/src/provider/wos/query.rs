@@ -30,6 +30,7 @@ pub(crate) async fn search(
     let settings = access::settings().map_err(|_| WosServiceError)?;
     let service = settings
         .carsi_service("Web of Science")
+        .map_err(|_| WosServiceAmbiguous)?
         .ok_or(WosServiceMissing)?;
     if settings.idp_entity_id.is_none() {
         return Err(WosAuthenticationRequired);
@@ -114,7 +115,10 @@ pub(crate) async fn search(
             .map_err(|_| WosPageBusy)?;
         let current = access::settings().map_err(|_| WosServiceError)?;
         if current.institution_revision != settings.institution_revision
-            || current.carsi_service("Web of Science") != Some(service)
+            || current
+                .carsi_service("Web of Science")
+                .map_err(|_| WosServiceAmbiguous)?
+                != Some(service)
         {
             return Err(WosServiceError);
         }
@@ -228,19 +232,26 @@ async fn submit(
             return Err(WosResultUnconfirmed);
         }
         let expression = format!(
-            "({})({}, {})",
+            "({})({}, {}, {})",
             include_str!("query.js"),
             serde_json::json!(base),
-            serde_json::json!(query)
+            serde_json::json!(query),
+            serde_json::json!(native)
         );
+        let document = state.document.clone().unwrap();
+        let action = if query.is_some() {
+            TaskAction::SubmitQuery {
+                document,
+                expression,
+            }
+        } else {
+            TaskAction::Evaluate {
+                document,
+                expression,
+            }
+        };
         let op = client
-            .start_page_action(
-                page,
-                TaskAction::Evaluate {
-                    document: state.document.clone().unwrap(),
-                    expression,
-                },
-            )
+            .start_page_action(page, action)
             .await
             .map_err(|_| WosResultUnconfirmed)?;
         match client.wait_managed_page_action(op).await {
@@ -255,14 +266,18 @@ async fn submit(
                 }
                 Some("server") => return Err(WosServiceError),
                 Some("stale") => return Err(WosStaleResults),
-                _ if query.is_none() && reply.value.is_u64() => {
-                    let total = reply.value.as_u64().unwrap();
+                _ if query.is_none() && reply.value["total"].is_u64() => {
+                    let total = reply.value["total"].as_u64().unwrap();
                     let route = if total == 0 {
                         url.path() == ADVANCED && state.document == submitted_document
                     } else {
-                        url.path()
-                            .strip_prefix("/wos/woscc/summary/")
-                            .is_some_and(|s| !s.is_empty() && !s.contains('('))
+                        report.sort = Some(
+                            reply.value["sort"]
+                                .as_str()
+                                .ok_or(WosResultUnconfirmed)?
+                                .to_owned(),
+                        );
+                        !url.path().contains('(')
                     };
                     let live = current(client, page).await?;
                     if live.document != state.document || live.address != state.address || !route {
@@ -272,9 +287,7 @@ async fn submit(
                 }
                 _ => return Err(WosResultUnconfirmed),
             },
-            // A normal navigation can destroy the submitting Document before
-            // its receipt arrives. Never click a second time.
-            Err(_) if current(client, page).await?.document != state.document => query = None,
+            // A changed document alone does not establish submission.
             Err(_) => return Err(WosResultUnconfirmed),
         }
         sleep(Duration::from_millis(75)).await;
@@ -294,7 +307,7 @@ async fn export(
     let target = report.limit.unwrap_or(total).min(total);
     let step = async |phase: &str, last: u64, report: &mut Report, commit: &mut Commit<'_>| {
         loop {
-            let args = serde_json::json!({"phase":phase,"address":state.address,"total":total,
+            let args = serde_json::json!({"phase":phase,"address":state.address,"sort":report.sort,"native":report.native,"total":total,
             "first":first,"last":last,"token":token});
             let expression = format!(
                 "({})({args}, {})",

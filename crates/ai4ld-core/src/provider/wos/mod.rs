@@ -17,6 +17,8 @@ pub struct Keyword {
 pub struct Report {
     pub native: Option<String>,
     pub total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<String>,
     #[serde(default)]
     pub batch: Option<Range>,
     #[serde(default)]

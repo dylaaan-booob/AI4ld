@@ -54,6 +54,8 @@ UT invalid
 PM 73
 DI bad
 AU Yang W
+   Xu R
+AF Yang, Wei
 ER
 PT J
 UT WOS:3
@@ -91,8 +93,12 @@ EF"
     assert!(!fact.fields.contains_key("CR"));
     let fallback = rows[1].evidence.as_ref().unwrap();
     assert_eq!(fallback.discovery.pmid.as_deref(), Some("73"));
-    assert_eq!(fallback.authors, [Some("Yang W".into())]);
+    assert_eq!(
+        fallback.authors,
+        [Some("Yang W".into()), Some("Xu R".into())]
+    );
     let fields = &fallback.discovery.wos.as_ref().unwrap().fields;
+    assert_eq!(fields["AF"].values, ["Yang, Wei"]);
     assert_eq!(fields["UT"].status, Status::ParseInvalid);
     assert_eq!(fields["TI"].status, Status::Absent);
     assert_eq!(rows[2].problem, Some(pages::Problem::MissingIssn));

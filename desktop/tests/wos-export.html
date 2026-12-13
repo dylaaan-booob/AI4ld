@@ -1,4 +1,5 @@
 <div data-ta="search-info" data-ta-search-info-count="2">Results</div>
+<button role="combobox" aria-label="Sort by">Relevance</button>
 <button id="export-trigger-btn" onclick="exportToFieldTaggedButton.hidden=false">Export</button>
 <button hidden id="exportToFieldTaggedButton" onclick="openDialog()">Plain Text</button>
 <app-export-out-details hidden>
@@ -54,6 +55,7 @@ function editor() {
     saves++;
     preset.innerText = 'Custom selection ('+selected.length+')';
     root.remove();
+    if (mode === "same-url-sort") document.querySelector('[aria-label="Sort by"]').innerText = "Date";
     if (mode === "sort") history.replaceState({}, "", location.pathname.replace("relevance","date"));
     if (mode === "replacement") location.reload();
   };

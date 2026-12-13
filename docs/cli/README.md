@@ -545,7 +545,9 @@ ai4ld search show "$SEARCH"
 
 省略 `--issn` 使用提交时的默认期刊号码，显式列表替换默认值，空列表仅记录 `empty_scope`。查询保留字段、布尔、邻近和通配符语义，完整分组后与 `IS` 取交集。可同时指定起止日，按 `DOP` 包含首尾，同日使用单日条件。原生记录可能只有年月甚至年份，日期过滤不能保证逐日精度。
 
-用 `query.search`、`effective_scope` 和 `wos.native` 对照原表达式、实际范围和高级检索条件。`wos.total` 是本次确认的命中数，未知时为 null。仅本次提交后出现明确无结果提示才记 0。正命中在同一结果文档上导出 Plain Text，`wos.batch` 记录本批的起止位置 `first`、`last`（从 1 起，含首尾）和区间控件说明给出的 `capacity`。显式 `--limit` 小于命中数时返回 `limited`，重复、无效、期刊范围外记录都计入限量。省略限量时按每批重新核实的上限连续导出至全部命中。`wos.batches` 保留已结算各批的区间、容量、取得量、有效量和问题。
+用 `query.search`、`effective_scope` 和 `wos.native` 对照原表达式、实际范围和高级检索条件。`wos.total` 是本次确认的命中数，未知时为 null。仅本次提交后原检索页仍显示本次表达式且出现明确无结果提示才记 0。正命中在同一结果文档上导出 Plain Text，`wos.batch` 记录本批的起止位置 `first`、`last`（从 1 起，含首尾）和区间控件说明给出的 `capacity`。显式 `--limit` 小于命中数时返回 `limited`，重复、无效、期刊范围外记录都计入限量。省略限量时按每批重新核实的上限连续导出至全部命中。`wos.batches` 保留已结算各批的区间、容量、取得量、有效量和问题。
+
+若旧配置中存在多个 Web of Science 服务，检索报告 `wos_service_ambiguous`。请先核对各服务 UUID 和来源映射。正命中时，`wos.sort` 记录结果页确认的排序。提交回执缺失、结果页无法核实本次检索式或排序、导出期间排序改变时，检索报告 `wos_result_unconfirmed`。
 
 同步检索和独立等待期间，stderr 会报告介入请求。后台用 `search status` 查看 `wos.intervention`，按研究者选择将其 `id` 和 `revision` 传给 `ai4ld search present "$SEARCH" "$REQUEST" "$REVISION"`。处理原页或弹窗后由任务复核，也可以使用最新状态中的参数执行 `search review` 请求复核。中断同步检索请求取消，中断 `search wait` 只停止等待。
 
