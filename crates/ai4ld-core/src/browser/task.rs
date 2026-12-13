@@ -82,8 +82,19 @@ pub struct PageOperation {
     pub sequence: i32,
 }
 
+/// Main-frame evidence from this page only. A missing status means the
+/// original response could not be verified, even after a successful load.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MainDocument {
+    pub committed: bool,
+    pub status: Option<u16>,
+    pub loaded: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageResult {
+    pub main_document: MainDocument,
     /// Creation does not guarantee the page still exists. Query task_pages
     /// for its live document before acting on it.
     pub popup: Option<TaskPage>,
@@ -113,6 +124,7 @@ pub struct PopupOrigin {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskPageState {
+    pub main_document: MainDocument,
     pub popup: Option<PopupOrigin>,
     pub page: TaskPage,
     pub address: String,
@@ -457,6 +469,7 @@ pub struct ServicePage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServicePageState {
+    pub main_document: MainDocument,
     pub page: ServicePage,
     pub address: String,
     pub document: Option<String>,

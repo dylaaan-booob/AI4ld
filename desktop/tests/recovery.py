@@ -1,5 +1,5 @@
 """Main-frame network recovery in an isolated desktop-test bundle."""
-from browser import probe, TEMP_ROOT, BACKGROUND, CALLER, desktop, EVIDENCE, paint_signal
+from browser import check_native_headers, probe, TEMP_ROOT, BACKGROUND, CALLER, desktop, EVIDENCE, paint_signal
 from host import wait_for, visible
 from task import milestone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,9 +20,27 @@ class Origin(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):
+        if self.path in ("/study", "/article", "/second-hop", "/destination"):
+            self.server.identities[self.path] = self.headers
         counts = self.server.counts
         counts[self.path] += 1
         print(self.command, self.path, counts[self.path], flush=True)
+        if self.path in ("/first-hop", "/second-hop"):
+            self.send_response(302)
+            target = "localhost:{}/second-hop" if self.path == "/first-hop" else "127.0.0.1:{}/destination"
+            self.send_header("Location", "http://" + target.format(self.server.server_port))
+            self.end_headers()
+            return
+        codes = {"/study": 201, "/article": 202, "/destination": 403, "/updated": 404, "/unobserved": 410}
+        if self.path in codes:
+            self.send_response(codes[self.path])
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b"<title>Reading</title><iframe src='/child'></iframe><img src='/offline'>")
+            return
+        if self.path == "/offline":
+            return
         if self.path == "/slow":
             self.connection.settimeout(2)
             if not self.connection.recv(1):
@@ -31,6 +49,21 @@ class Origin(BaseHTTPRequestHandler):
         now = time.monotonic()
         times = self.server.times.setdefault(self.path, [])
         times.append(now - self.server.start)
+        if (self.path == "/empty" and times[-1] - times[0] < .35
+                or self.path == "/one-use?code=sample"):
+            return
+        if self.path in ("/limited", "/busy", "/backoff-limit"):
+            self.send_response(503 if self.path == "/busy" else 429)
+            self.send_header("Retry-After", "1")
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<title>Temporarily unavailable</title>")
+            return
+        if self.path == "/invalid":
+            self.send_response(302)
+            self.send_header("Location", "https://[")
+            self.end_headers()
+            return
         if self.path in {"/callback-once", "/submit-once"}:
             self.send_response(200)
             self.send_header("Content-Length", "8")
@@ -45,7 +78,7 @@ class Origin(BaseHTTPRequestHandler):
         if (self.path in {"/replace-failed", "/cancel"}
                 or self.path == "/replace" and not self.server.replace.is_set()
                 or self.path in {"/exhausted", "/deadline", "/token", "/callback", "/unknown", "/submit"}
-                or self.path in {"/recover", "/next"} and times[-1] - times[0] < .35):
+                or self.path in {"/recover", "/next", "/backoff"} and times[-1] - times[0] < .35):
             self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             self.connection.close()
             return
@@ -76,6 +109,13 @@ def visit(home, server, caller):
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
     with desktop(home, env) as ui:
         app = ui.app
+        if BACKGROUND:
+            subprocess.run([caller, "--ignored", "--exact", "main_document", "--nocapture"],
+                           cwd=home, env=env, check=True, timeout=15)
+            for path in ("/study", "/article", "/first-hop", "/second-hop", "/destination", "/updated", "/unobserved", "/reordered"):
+                assert server.counts[path] == 1, server.counts
+            for path in ("/study", "/article", "/second-hop", "/destination"):
+                check_native_headers(path, server.identities[path])
         args = [caller, "--ignored", "--exact", "navigation_recovery", "--nocapture"]
         with subprocess.Popen(args, cwd=home, env=env, text=True, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE) as work:
@@ -100,7 +140,16 @@ def visit(home, server, caller):
                 assert work.returncode == 0
                 assert 2 <= server.counts["/exhausted"] <= 6, server.counts
                 assert server.counts["/entry"] == server.counts["/choose"] == 1
-                for path in ("/recover", "/exhausted", "/next"):
+                assert server.counts["/limited-once"] == server.counts["/too-late"] == 0
+                assert server.counts["/cancel-cooldown"] == 0
+                assert server.counts["/limited"] == server.counts["/busy"] == 1
+                assert server.times["/other-site"][0] < server.times["/busy"][0]
+                for first, second in (("/limited", "/busy"), ("/busy", "/exhausted")):
+                    assert server.times[second][0] - server.times[first][0] >= .99, server.times
+                assert server.times["/backoff"][-1] - server.times["/backoff-limit"][0] >= .99, server.times
+                assert server.counts["/invalid"] == 1
+                assert 1 <= server.counts["/one-use?code=sample"] <= 3
+                for path in ("/recover", "/empty", "/exhausted", "/next"):
                     times = server.times[path]
                     assert sum(b-a >= .4 for a, b in zip(times, times[1:])) == 1, times
                 assert server.counts["/redirect"] == server.counts["/form"] == 1
@@ -117,6 +166,8 @@ def visit(home, server, caller):
         ui.step("exit")
         assert app.wait(timeout=10) == 0
         events = ui.remaining_events()
+        if BACKGROUND:
+            assert "late response and commit after load" in events
         requests = [line.split() for line in events if line.startswith("document ")]
         docs = Counter(path for _, _, path, _ in requests)
         def loaders(path):
@@ -124,7 +175,9 @@ def visit(home, server, caller):
         assert loaders("/redirect") == loaders("/token")
         for path in ("/callback-once", "/submit-once", "/token", "/redirect", "/callback", "/unknown", "/submit", "/deadline", "/slow"):
             assert docs[path] == 1, docs
-        for path in ("/recover", "/exhausted", "/next"):
+        assert docs["/backoff"] == 2, docs
+        assert docs["/invalid"] == docs["/one-use"] == 1, docs
+        for path in ("/recover", "/empty", "/exhausted", "/next"):
             assert docs[path] == 2, docs
         assert docs["/replace-failed"] == docs["/replace"] == 2, docs
         assert docs["/cancel"] == 1, docs
@@ -142,6 +195,7 @@ if __name__ == "__main__":
         http.times = {}
         http.start = time.monotonic()
         http.counts = Counter()
+        http.identities = {}
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
             visit(Path(home), http, CALLER)

@@ -22,7 +22,7 @@ BACKGROUND = {
     "task": ["immediate_task_navigation", "task_interrupt", "task_interrupt"],
     "popup": ["cancel_during_popup_creation"],
     "service": ["service_page", "service_popup", "service_cancel", "service_restart"],
-    "recovery": ["navigation_recovery"],
+    "recovery": ["main_document", "navigation_recovery"],
 }
 FOREGROUND = {
     "host": ["desktop_caller"] * 2,

@@ -1,5 +1,5 @@
 """Isolated native GET acceptance against a desktop-test bundle."""
-from browser import probe, TEMP_ROOT, BACKGROUND, CALLER, Desktop, APP, EVIDENCE, EXE, alive, paint_signal
+from browser import check_native_headers, probe, TEMP_ROOT, BACKGROUND, CALLER, Desktop, APP, EVIDENCE, EXE, alive, paint_signal
 from host import visible, wait_for
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -16,6 +16,8 @@ import uuid
 
 class Origin(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/first":
+            self.server.identity = self.headers
         self.server.requests.append(self.path)
         if self.path in ("/page", "/verify"):
             self.server.cookies[self.path] = self.headers.get("Cookie")
@@ -150,6 +152,7 @@ def background_get(home, server, command, env, origin):
             print("cancel", file=task.stdin, flush=True)
             assert server.closed.wait(2)
             print("requests", server.requests)
+            check_native_headers("GET", server.identity)
             check_host(home, pid, "cancel completed", running=True, shown=False)
             assert server.requests == [
                 "/first", "/redirect", "/busy", "/missing", "/large",
