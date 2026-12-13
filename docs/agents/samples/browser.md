@@ -30,7 +30,7 @@ scripts/review-desktop HEAD --all
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射和文献适用服务 |
-| prepare | Direct 跨站跳转、页面关联、重新准备和原页保留 | 首次打开、回到原页、关闭再开 |
+| prepare | Direct 跨站跳转、页面关联、等待介入、同址复核、取消和保留旧页 | 首次打开、回到原页、关闭再开、原页与弹窗介入 |
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
 | task | 连续建页、等待中断和取消 | 用户页焦点、任务占用、隐藏后继续 |
@@ -69,7 +69,9 @@ scripts/review-desktop HEAD --all
 
 `scripts/review-desktop HEAD --case prepare` 通过正式 CLI 和受信任设置操作同一 Direct 服务。仅在 `desktop-test` 包中，原生导航派发前将合成地址 `http://entry.test:端口` 的主机替换为 `127.0.0.1`。本机站点返回 302 跳转到 localhost，正式配置仍拒绝本地地址字面量。样本不验证公网 DNS、代理或机构登录。
 
-对照实际入口请求、跨站主文档、同步进度与页面编号。200 登录表单和 403 都应保留旧页，原址刷新和关闭不改历史。再次从 GUI 准备后，用 `use_prepared_service` 独占已保留页，核对 CLI 报告占用、拒绝替换且没有再次请求入口。集中前台检查 `direct-opened.png`、`direct-status.png`、`direct-reopened.png` 和 `direct-occupied.png`。
+对照实际入口请求、跨站主文档、同步进度与页面编号。200 登录表单等待介入时取消和普通 403 失败都应保留旧页，原址刷新和关闭不改历史。再次从 GUI 准备后，用 `use_prepared_service` 独占已保留页，核对 CLI 报告占用、拒绝替换且没有再次请求入口。集中前台检查 `direct-opened.png`、`direct-status.png`、`direct-reopened.png` 和 `direct-occupied.png`。
+
+同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
 
 ## 主动浏览
 

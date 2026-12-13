@@ -62,6 +62,18 @@ ai4ld access open "$ID"
 - `prepared` 和 `last_success` 表示本次浏览器会话中有无成功记录及其内容。刷新、继续浏览、关闭单页或重新准备失败仍保留该记录。它不能证明论文全文访问权限。
 - `page` 为 `null` 表示没有当前保留页，否则可检查页面编号、`original_document`、`occupied`、`closing` 和当前加载错误。同址刷新也会更换文档。
 
+### 处理待介入请求
+
+同步等待期间，stderr 的 `intervention_required` 会给出 `service_id`、`request_id`、`revision` 和所需操作。准备仍在进行，先联系研究者。研究者可从桌面待处理列表选择原页或弹窗。也可以按研究者的选择运行以下命令。
+
+```sh
+ai4ld access present "$ID" "$REQUEST" "$REVISION"
+ai4ld access status "$ID"
+ai4ld access review "$ID" "$REQUEST" "$CURRENT_REVISION"
+```
+
+从 `latest.interventions` 取请求的 `id` 与最新 `revision`。呈现、换文档和复核都可能更新版本，旧版本失效。同步诊断和请求的 `feedback` 会说明仍需处理的情况。操作回执只表明请求已受理。继续后由原任务检查当前文档，障碍解除后才继续准备。隐藏窗口保留请求，不延长准备期限。
+
 ### 按来源指定默认服务
 
 `access show` 的 `mappings` 列出来源、服务 UUID 和映射版本。为期刊首次保存时，提供一个可靠的 ISSN 或 eISSN 即可，无需关注、选择机构或取得 OpenAlex 身份。本机已知多个来源共用号码时，用 `--source-id` 选择已核实的期刊。会议直接用 `--conference` 手动指定 OpenAlex Source ID。与已知类型冲突的 ID、预印本平台均不能作为会议使用。

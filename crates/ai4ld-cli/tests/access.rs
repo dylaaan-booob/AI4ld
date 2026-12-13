@@ -410,6 +410,14 @@ fn direct_and_carsi_inputs_cannot_be_mixed() {
 #[test]
 fn preparing_an_unknown_service_fails_before_starting_a_browser() {
     let s = Sandbox::new();
+    let unknown = "00000000-0000-0000-0000-000000000001";
+    for action in ["present", "review"] {
+        s.failure(
+            ".",
+            &["access", action, unknown, unknown, unknown],
+            "access_conflict",
+        );
+    }
     for action in ["open", "prepare", "status"] {
         s.failure(
             ".",

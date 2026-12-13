@@ -2,7 +2,8 @@ mod get;
 pub mod session;
 mod task;
 use ai4ld_core::browser::task::{
-    InterventionAction, InterventionId, PopupOrigin, ServicePage, TaskCommand, TaskId,
+    InterventionAction, InterventionId, InterventionRevision, PopupOrigin, ServicePage,
+    TaskCommand, TaskId,
 };
 use cef::*;
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
@@ -50,6 +51,7 @@ impl Page {
 pub enum PageAction {
     Respond {
         request: InterventionId,
+        revision: InterventionRevision,
         action: InterventionAction,
     },
     New,
@@ -451,10 +453,17 @@ impl BrowserSession {
             return Err("浏览器尚未就绪或正在结束会话".into());
         }
         let target = match &action {
-            PageAction::Respond { request, action } => {
+            PageAction::Respond {
+                request,
+                revision,
+                action,
+            } => {
                 drop(session);
-                return Self::task(window.app_handle(), TaskCommand::Respond(*request, *action))
-                    .map(|_| ());
+                return Self::task(
+                    window.app_handle(),
+                    TaskCommand::RespondAt(*request, *revision, *action),
+                )
+                .map(|_| ());
             }
             PageAction::New | PageAction::Select { .. } => None,
             PageAction::Navigate { id, .. } => *id,

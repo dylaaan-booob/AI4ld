@@ -1,14 +1,16 @@
 """Prepare a configured Direct entry through the CLI and trusted settings panel."""
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+from queue import Queue
 import subprocess
 import tempfile
 import threading
 from urllib.parse import urlsplit
 
 from task import milestone
-from browser import BACKGROUND, CALLER, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, wait_for
+from browser import BACKGROUND, CALLER, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, paint_signal, wait_for
 
 
 class Service(BaseHTTPRequestHandler):
@@ -23,17 +25,36 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Location", f"http://localhost:{self.server.server_port}/catalog?ticket=hidden-sample")
             self.end_headers()
             return
-        self.send_response(403 if self.server.mode == "error" else 200)
+        if path == "/approval":
+            assert self.server.approved.wait(20)
+        challenge = self.server.mode == "challenge" and path == "/catalog"
+        self.send_response(403 if self.server.mode == "error" or challenge else 200)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html")
         self.end_headers()
+        if challenge:
+            self.wfile.write(b"""<title>Verify you are human</title>
+                <main><h1>Verify you are human</h1><p>Confirm access to this archive.</p>
+                <form id="challenge-form"><button type="button" style="position:absolute;left:0;top:0;width:180px;height:70px"
+                onclick="window.open('/confirm')">Verify</button></form></main>""")
+            self.wfile.write(paint_signal(button=True))
+            return
+        if path == "/confirm":
+            self.wfile.write(b"""<title>Archive verification</title><h1>Access check</h1>
+                <script>if (opener) fetch('/approval').then(() => {
+                  opener.location = '/catalog'; window.close();
+                })</script>""")
+            self.wfile.write(paint_signal())
+            return
         if self.server.mode == "empty":
             self.wfile.write(b"<html><body></body></html>")
             return
         if self.server.mode == "login":
             self.wfile.write(b"<title>Sign in</title><form><input type=password><button>Log in</button></form>")
             return
-        self.wfile.write(b"<title>Ocean research</title><h1>Marine archives</h1><a href='/login'>Sign in</a>")
+        self.wfile.write(b"""<title>Ocean research</title>
+            <article><h1>Marine archives</h1>Observed tidal cycles in coastal wetlands.</article>
+            <aside><a href='/login'>Sign in</a><form><input type=password><button>Log in</button></form></aside>""")
 
 
 def visit(home, server):
@@ -58,6 +79,34 @@ def visit(home, server):
                        for d in diagnostics)
         return report
 
+    @contextmanager
+    def waiting():
+        with subprocess.Popen([cli, "access", "prepare", sid], cwd=home, env=env,
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as work:
+            try:
+                diagnostics = Queue()
+
+                def read():
+                    for line in work.stderr:
+                        diagnostics.put(line)
+                    diagnostics.put(None)
+
+                threading.Thread(target=read, daemon=True).start()
+
+                def signal(code):
+                    while True:
+                        line = diagnostics.get(timeout=10)
+                        assert line and "hidden-sample" not in line, "notification missing or unsafe"
+                        notice = json.loads(line)
+                        if notice["code"] == code:
+                            assert notice["service_id"] == sid and work.poll() is None
+                            return notice
+
+                yield work, signal
+            finally:
+                if work.poll() is None:
+                    work.kill()
+
     service, = access("add", "--direct", entry)["services"]
     sid = service["id"]
     with desktop(home, env) as ui:
@@ -76,7 +125,25 @@ def visit(home, server):
         if not BACKGROUND:
             ui.screenshot("direct-opened")
         assert "hidden-sample" not in json.dumps(ui.view())
-        for mode in ("login", "empty", "error"):
+        server.mode = "login"
+        with waiting() as (work, signal):
+            notice = signal("intervention_required")
+            assert "登录" in notice["message"]
+            pending = access("status", sid)["latest"]
+            request, = pending["interventions"]
+            assert not request["presented"] and "document" not in request
+            assert request["id"] == notice["request_id"]
+            assert request["revision"] == notice["revision"]
+            wait_for(lambda: any(sid[:8] in r for r in ui.view()["requests"]))
+            assert ui.view()["selected"] == "Ocean research"
+            ui.step("cancel_request")
+            assert work.wait(timeout=10) == 0
+            cancelled = json.loads(work.stdout.read())
+            assert cancelled["latest"]["id"] == pending["id"]
+            assert cancelled["latest"]["outcome"] == "Failed", cancelled
+            assert cancelled["last_success"] == state["latest"]
+            wait_for(lambda: not ui.view()["requests"])
+        for mode in ("empty", "error"):
             server.mode = mode
             failed = access("prepare", sid)
             assert failed["latest"]["outcome"] == "Failed", failed
@@ -144,6 +211,48 @@ def visit(home, server):
             finally:
                 if work.poll() is None:
                     work.kill()
+        server.mode = "challenge"
+        before = server.paths.count("/entry")
+        with waiting() as (work, signal):
+            notice = signal("intervention_required")
+            pending = access("status", sid)["latest"]
+            request, = pending["interventions"]
+            assert request["id"] == notice["request_id"] and "验证" in notice["message"]
+            target = request["page"]["id"]
+            if BACKGROUND:
+                # Same address, new document before any presentation.
+                server.mode = "catalog"
+                ui.step(f"swap {target}")
+            else:
+                ui.step("access")
+                wait_for(lambda: bool(ui.view()["access"]))
+                ack = access("present", sid, request["id"], request["revision"])
+                assert ack["request_id"] == request["id"]
+                presented = signal("intervention_presented")
+                wait_for(lambda: not ui.view()["access"] and ui.view().get("selected") == "Verify you are human")
+                assert "hidden-sample" not in json.dumps(ui.view())
+                access("review", sid, request["id"], presented["revision"])
+                assert "未通过" in signal("intervention_feedback")["message"]
+                wait_for(lambda: "未通过" in ui.view()["requests"][0])
+                wait_for(lambda: "/painted/catalog" in server.paths)
+                ui.screenshot("prepare-intervention")
+                ui.step(f"article {target}")
+                wait_for(lambda: "/approval" in server.paths and "/painted/confirm" in server.paths)
+                wait_for(lambda: ui.view().get("selected") == "Archive verification")
+                assert work.poll() is None
+                ui.screenshot("prepare-intervention-popup")
+                server.mode = "catalog"
+                server.approved.set()
+            assert work.wait(timeout=10) == 0
+            result = work.stdout.read()
+            assert "hidden-sample" not in result
+            resumed = json.loads(result)["latest"]
+            assert resumed["id"] == pending["id"] and resumed["outcome"] == "Opened", resumed
+            assert resumed["target_page_id"] == target and server.paths.count("/entry") == before + 1
+            wait_for(lambda: not ui.view()["requests"])
+            late = subprocess.run([cli, "access", "review", sid, request["id"], request["revision"]],
+                                  cwd=home, env=env, capture_output=True, text=True, timeout=10)
+            assert late.returncode == 1 and not late.stdout and json.loads(late.stderr)["code"] == "access_conflict"
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 
@@ -151,6 +260,7 @@ def visit(home, server):
 with ThreadingHTTPServer(("127.0.0.1", 0), Service) as fixture, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as folder:
     fixture.paths = []
     fixture.mode = "catalog"
+    fixture.approved = threading.Event()
     threading.Thread(target=fixture.serve_forever, daemon=True).start()
     try:
         visit(Path(folder), fixture)

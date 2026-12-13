@@ -1,14 +1,16 @@
 //! A service attempt runs in the desktop host. Clients only submit or read
 //! short requests, always against the original desktop instance.
+mod intervention;
 use super::{AccessService, Entry, settings};
 use crate::{
     Error, ErrorKind, Result,
     browser::{BrowserClient, BrowserCommand, BrowserReply, task::*},
 };
+pub use intervention::{Receipt, respond};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, SystemTime},
 };
 use uuid::Uuid;
@@ -55,11 +57,38 @@ pub struct Request {
     pub action: Action,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    pub id: InterventionId,
+    pub revision: InterventionRevision,
+    pub reason: String,
+    pub feedback: String,
+    pub presented: bool,
+    pub review_requested: bool,
+    pub page: TaskPage,
+}
+
+impl From<Intervention> for Pending {
+    fn from(request: Intervention) -> Self {
+        Self {
+            id: request.id,
+            revision: request.revision,
+            reason: request.reason,
+            feedback: request.feedback,
+            presented: request.presented,
+            review_requested: request.review_requested,
+            page: request.page,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attempt {
     pub id: Uuid,
     #[serde(flatten)]
     pub result: Outcome,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interventions: Vec<Pending>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,17 +126,18 @@ pub struct Page {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn execute(id: Uuid, action: Action, progress: impl FnMut(&Status)) -> Result<Status> {
-    let revision = service(id)?.revision;
-    Request {
-        id,
-        revision,
-        action,
-    }
-    .run(progress)
-    .await
+    Request::new(id, action)?.run(progress).await
 }
 
 impl Request {
+    fn new(id: Uuid, action: Action) -> Result<Self> {
+        Ok(Self {
+            id,
+            revision: service(id)?.revision,
+            action,
+        })
+    }
+
     async fn send(self, client: &BrowserClient) -> Result<Status> {
         match client.execute(BrowserCommand::Prepare(self)).await {
             Ok(BrowserReply::Prepared(report)) => *report,
@@ -145,16 +175,21 @@ impl Request {
         if let Some(Attempt {
             id,
             result: Outcome::Preparing,
+            ..
         }) = state.latest
         {
             progress(&state);
             loop {
                 tokio::time::sleep(Duration::from_millis(75)).await;
+                let previous = state.latest.take().unwrap().interventions;
                 state = status.send(&client).await?;
                 match &state.latest {
                     Some(item) if item.id == id => {
                         if !matches!(item.result, Outcome::Preparing) {
                             break;
+                        }
+                        if item.interventions != previous {
+                            progress(&state);
                         }
                     }
                     _ => return Err(error(ErrorKind::Runtime, "无法确认原准备结果")),
@@ -206,6 +241,7 @@ struct Success {
 struct History {
     revision: Uuid,
     latest: Attempt,
+    task: Arc<OnceLock<TaskId>>,
     success: Option<Success>,
 }
 
@@ -234,6 +270,17 @@ impl Session {
             .service_page(id)
             .await
             .map_err(|_| error(ErrorKind::Runtime, "无法确认服务页状态"))?;
+        let task = self
+            .0
+            .lock()
+            .unwrap()
+            .get(&id)
+            .filter(|h| h.revision == revision && matches!(h.latest.result, Outcome::Preparing))
+            .and_then(|h| h.task.get().copied());
+        let pending_requests = match task {
+            Some(task) => client.interventions(task).await.unwrap_or_default(),
+            None => vec![],
+        };
         let mut histories = self.0.lock().unwrap();
         let mut history = histories
             .get(&id)
@@ -246,11 +293,14 @@ impl Session {
         {
             let attempt = Uuid::new_v4();
             let previous = page.as_ref().map(|p| (p.page, p.occupied || p.closing));
+            let tracking = Arc::new(OnceLock::new());
             let pending = History {
                 revision,
+                task: tracking.clone(),
                 latest: Attempt {
                     id: attempt,
                     result: Outcome::Preparing,
+                    interventions: Vec::new(),
                 },
                 success: history.and_then(|h| h.success),
             };
@@ -258,7 +308,7 @@ impl Session {
             history = Some(pending);
             let session = self.clone();
             tokio::spawn(async move {
-                let result = prepare(&client, &current, previous).await;
+                let result = prepare(&client, &current, previous, &tracking).await;
                 let mut histories = session.0.lock().unwrap();
                 let Some(item) = histories
                     .get_mut(&id)
@@ -282,6 +332,12 @@ impl Session {
                     Err(reason) => item.latest.result = Outcome::Failed { error: reason },
                 }
             });
+        }
+        if let Some(h) = &mut history
+            && matches!(h.latest.result, Outcome::Preparing)
+            && task == h.task.get().copied()
+        {
+            h.latest.interventions = pending_requests.into_iter().map(Pending::from).collect();
         }
         let success = history.as_ref().and_then(|h| h.success.as_ref());
         Ok(Status {
@@ -321,12 +377,14 @@ async fn prepare(
     client: &BrowserClient,
     service: &AccessService,
     previous: Option<(ServicePage, bool)>,
+    tracking: &OnceLock<TaskId>,
 ) -> std::result::Result<Target, String> {
     if matches!(previous, Some((_, true))) {
         return Err("服务页占用中或正在关闭，请稍后再试".into());
     }
     let previous = previous.map(|(page, _)| page);
     let task = client.begin_task().await.map_err(|_| "无法启动准备任务")?;
+    let _ = tracking.set(task);
     let limit = Duration::from_secs(600);
     let result = tokio::time::timeout(limit, async {
         let Entry::Direct { url } = &service.entry else {
@@ -351,46 +409,15 @@ async fn prepare(
             .wait_managed_page_action(op)
             .await
             .map_err(|_| "主文档导航失败")?;
-        let probe = client
-            .start_page_action(
-                page,
-                TaskAction::Evaluate {
-                    document: result.document.clone(),
-                    expression: include_str!("landing.js").into(),
-                },
-            )
-            .await
-            .map_err(|_| "无法核实当前文档")?;
-        let observed = client
-            .wait_managed_page_action(probe)
-            .await
-            .map_err(|_| "无法核实当前文档")?;
-        let main = observed.main_document;
-        if let Some(reason) = http_error(&main) {
-            return Err(reason);
-        }
-        if observed.document != result.document
-            || !main.committed
-            || !main.loaded
-            || main.error.is_some()
-            || !matches!(main.status, Some(200..=299))
-        {
-            return Err("未确认目标主文档".into());
-        }
-        if observed.value == "authentication" || authentication_page(&observed.address) {
-            return Err("尚在登录或验证页面".into());
-        }
-        if observed.value != "target" {
-            return Err("无法确认目标页面内容".into());
-        }
+        let (page, document) = intervention::verify(client, page, result, service).await?;
         if !matches!(self::service(service.id),Ok(s) if s==*service) {
             return Err("服务配置已变更".into());
         }
         let retained = client
-            .retain_service_page(service.id, previous, page, &result.document)
+            .retain_service_page(service.id, previous, page, &document)
             .await
             .map_err(|_| "服务页占用中、已变更或无法保留")?;
-        Ok((retained, result.document, page.id))
+        Ok((retained, document, page.id))
     })
     .await
     .unwrap_or(Err("服务准备超时".into()));

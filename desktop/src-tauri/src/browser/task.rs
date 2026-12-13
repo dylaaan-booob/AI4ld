@@ -138,6 +138,18 @@ impl BrowserSession {
     }
 
     pub(super) fn closed_intervention(&mut self, id: i32) -> Vec<Browser> {
+        // The opener can still be waiting when a manual verification popup closes.
+        if let Some(PopupSource::Intervention(request)) = self
+            .pages
+            .iter()
+            .find(|page| page.id == id)
+            .and_then(|page| page.control.as_ref()?.origin.as_ref())
+            .map(|origin| origin.source)
+            && let Some(request) = self.interventions.iter_mut().find(|r| r.id == request)
+        {
+            request.review_requested = false;
+            request.revision = InterventionRevision::new_v4();
+        }
         let Some(index) = self.interventions.iter().position(|r| r.page.id == id) else {
             return Vec::new();
         };
@@ -206,6 +218,18 @@ impl BrowserSession {
                 drop(session);
                 super::publish(app);
                 Ok(TaskReply::Requested(request))
+            }
+            TaskCommand::RespondAt(id, revision, action) => {
+                if !session
+                    .interventions
+                    .iter()
+                    .any(|r| r.id == id && r.revision == revision)
+                {
+                    return Err("介入请求已更新或结束，请重新查看".into());
+                }
+                // Both checks run on the same UI turn as the action.
+                drop(session);
+                Self::task(app, TaskCommand::Respond(id, action))
             }
             TaskCommand::Respond(id, InterventionAction::Review) => {
                 let request = session
@@ -292,6 +316,10 @@ impl BrowserSession {
                 });
                 drop(session);
                 let result = browser.and_then(|browser| {
+                    let window = app.get_webview_window("browser").ok_or("未找到浏览窗口")?;
+                    window
+                        .eval("window.dispatchEvent(new Event('service-presented'))")
+                        .map_err(|_| "无法切换到介入页面")?;
                     crate::host::reopen(app)?;
                     super::input(&browser, true)?;
                     Ok(browser)
@@ -1435,6 +1463,7 @@ wrap_dev_tools_message_observer! {
                             request.review_requested = false;
                             if Some(request.page) == holder {
                                 if request.presented {
+                                    request.feedback.clear();
                                     if let Some(current) = current { request.document = current; }
                                 } else {
                                     request.feedback = "原文档已失效".into();

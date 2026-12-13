@@ -47,6 +47,8 @@ Commands:
   prepare       重新访问 Direct 入口并同步等待验证结果，后台保留成功页
   open          呈现现有 Direct 服务页，无保留页时先准备。任务占用期间仅可查看
   status        查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
+  present       按研究者的选择呈现待介入的原页或弹窗
+  review        请求复核当前介入页面，结果见同步进度或 status
   institution   选择机构或清除选择，换校时清除原校专用参数并保留服务
   add           添加独立访问服务，返回最新配置
   update        替换指定服务的完整入口，保留服务 UUID
@@ -137,6 +139,60 @@ Usage: ai4ld access status [OPTIONS] <ID>
 Arguments:
   <ID>
 
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access present`
+
+```text
+按研究者的选择呈现待介入的原页或弹窗
+
+Usage: ai4ld access present [OPTIONS] <ID> <REQUEST> <REVISION>
+
+Arguments:
+  <ID>
+          访问服务 UUID
+
+  <REQUEST>
+          同步诊断的 request_id 或 status 中待介入请求的 id
+
+  <REVISION>
+          同一请求的最新 revision
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access review`
+
+```text
+请求复核当前介入页面，结果见同步进度或 status
+
+Usage: ai4ld access review [OPTIONS] <ID> <REQUEST> <REVISION>
+
+Arguments:
+  <ID>
+          访问服务 UUID
+
+  <REQUEST>
+          同步诊断的 request_id 或 status 中待介入请求的 id
+
+  <REVISION>
+          同一请求的最新 revision
 
 Options:
   -C, --directory <DIR>

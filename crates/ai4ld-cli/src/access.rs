@@ -1,6 +1,7 @@
 use crate::print_value;
 use ai4ld_core::access::prepare::{self, Action};
 use ai4ld_core::access::{self, Change, Entry, MappingTarget};
+use ai4ld_core::browser::task::{InterventionAction, InterventionId, InterventionRevision};
 use clap::Subcommand;
 use std::process::ExitCode;
 use uuid::Uuid;
@@ -15,6 +16,10 @@ pub enum Access {
     Open { id: Uuid },
     /// 查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
     Status { id: Uuid },
+    /// 按研究者的选择呈现待介入的原页或弹窗
+    Present(Intervention),
+    /// 请求复核当前介入页面，结果见同步进度或 status
+    Review(Intervention),
     /// 选择机构或清除选择，换校时清除原校专用参数并保留服务
     Institution {
         /// 来自 institutions 的完整 IdP Entity ID
@@ -85,6 +90,27 @@ pub enum Access {
 }
 
 #[derive(clap::Args)]
+pub struct Intervention {
+    /// 访问服务 UUID
+    id: Uuid,
+    /// 同步诊断的 request_id 或 status 中待介入请求的 id
+    request: InterventionId,
+    /// 同一请求的最新 revision
+    revision: InterventionRevision,
+}
+
+impl Intervention {
+    fn respond(self, action: InterventionAction) -> ExitCode {
+        print_value(prepare::respond(
+            self.id,
+            self.request,
+            self.revision,
+            action,
+        ))
+    }
+}
+
+#[derive(clap::Args)]
 pub struct Input {
     /// 公开 HTTP(S) 入口，不得含账号、密钥或一次性信息
     #[arg(
@@ -138,6 +164,8 @@ impl Access {
                 revision: revision.unwrap_or_default(),
             })),
             Self::Status { id } => service(id, Action::Status),
+            Self::Present(input) => input.respond(InterventionAction::Present),
+            Self::Review(input) => input.respond(InterventionAction::Review),
             Self::Prepare { id } => service(id, Action::Prepare),
             Self::Open { id } => service(id, Action::Open),
             Self::Unmap { revision } => print_value(access::change(Change::Unmap { revision })),
@@ -195,6 +223,9 @@ impl Access {
 
 fn service(id: Uuid, action: Action) -> ExitCode {
     let result = prepare::execute(id, action, |state| {
+        if intervention_progress(state) {
+            return;
+        }
         eprintln!(
             "{}",
             serde_json::json!({"level":"info","code":"preparing","message":"正在准备服务","service_id":state.service_id})
@@ -214,4 +245,32 @@ fn service(id: Uuid, action: Action) -> ExitCode {
         );
     }
     print_value(result)
+}
+
+fn intervention_progress(state: &prepare::Status) -> bool {
+    let Some(attempt) = &state.latest else {
+        return false;
+    };
+    for request in &attempt.interventions {
+        let (code, message) = if !request.feedback.is_empty() {
+            (
+                "intervention_feedback",
+                format!("{}，{}", request.feedback, request.reason),
+            )
+        } else if request.review_requested {
+            ("intervention_review", "正在复核当前页面".into())
+        } else if request.presented {
+            ("intervention_presented", request.reason.clone())
+        } else {
+            ("intervention_required", request.reason.clone())
+        };
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "level":"info", "code":code, "message":message, "service_id":state.service_id,
+                "attempt_id":attempt.id, "request_id":request.id, "revision":request.revision
+            })
+        );
+    }
+    !attempt.interventions.is_empty()
 }
