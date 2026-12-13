@@ -123,8 +123,13 @@ wrap_life_span_handler! {
                 host.window_handle().cast::<NSView>().as_ref().and_then(|v| v.superview())
             }) else { return 1 };
             let state = self.app.state::<Mutex<BrowserSession>>();
-            let Some(origin) = state.lock().unwrap().reserve_popup(browser, frame, popup_id, _gesture!=0)
-                else { return 1 };
+            let origin = state.lock().unwrap().reserve_popup(browser, frame, popup_id, _gesture!=0);
+            let Some(origin) = origin else {
+                if state.lock().unwrap().manual_request(browser.identifier()).is_some() {
+                    publish(&self.app);
+                }
+                return 1;
+            };
             #[cfg(feature="desktop-test")]
             if std::env::var_os("AI4LD_TEST_DELAY_CLOSE").is_some()
                 && _name.is_some_and(|n| n.to_string() == "cancelDuringCreation") {
@@ -142,12 +147,21 @@ wrap_life_span_handler! {
                 self.app.state::<Mutex<BrowserSession>>().lock().unwrap().popup_aborted(id, popup_id);
                 #[cfg(feature="desktop-test")]
                 println!("aborted {id} {popup_id}");
+                #[cfg(feature="desktop-test")]
+                if std::env::var_os("AI4LD_TEST_CAPACITY").is_some() {
+                    self.app.state::<Mutex<BrowserSession>>().lock().unwrap().popup_aborted(id, popup_id);
+                    println!("duplicate abort {id} {popup_id}");
+                }
             }
         }
 
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             if let (Some(origin), Some(browser)) = (&self.origin, browser) {
                 BrowserSession::popup_created(&self.app, browser, origin);
+                #[cfg(feature="desktop-test")]
+                if std::env::var_os("AI4LD_TEST_CAPACITY").is_some() {
+                    BrowserSession::popup_created(&self.app, browser, origin);
+                }
             }
         }
 
@@ -527,6 +541,10 @@ impl BrowserSession {
                 url.to_string()
             }
         };
+        session.check_retention()?;
+        if !session.can_add_page() {
+            return Err("页面容量不足，已为弹窗预留空间".into());
+        }
         drop(session);
         Self::create_page(window, url, None).map(|_| ())
     }

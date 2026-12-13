@@ -30,7 +30,80 @@ impl Tasks {
     }
 }
 
+// See docs/agents/samples/browser.md for the measured desktop workload.
+const PAGE_LIMIT: usize = 12;
+const ORDINARY_LIMIT: usize = PAGE_LIMIT - 2;
+const RETAINED_LIMIT: usize = 6;
+
 impl BrowserSession {
+    pub(super) fn check_retention(&self) -> Result<(), String> {
+        if self
+            .pages
+            .iter()
+            .filter(|p| p.owner.is_none() || p.service.is_some())
+            .count()
+            >= RETAINED_LIMIT
+        {
+            return Err("页面容量不足，请先关闭不用的用户页和服务页".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn can_add_page(&self) -> bool {
+        self.used_pages() < ORDINARY_LIMIT
+    }
+
+    fn task_capacity(&self, task: TaskId) -> Result<bool, String> {
+        if self.tasks.status(task)? != TaskStatus::Active {
+            return Err("任务已结束或正在结束".into());
+        }
+        if self.can_add_page() {
+            return Ok(true);
+        }
+        // If every other active task finished, would a slot become free?
+        // Include all pages of a task paused for human input, even helpers.
+        let mut held = 0;
+        let mut manual = false;
+        for page in self.pages.iter().filter(|p| !p.closing) {
+            if let Some(owner) = page.owner {
+                if self.interventions.iter().any(|r| r.page.task == owner) {
+                    manual = true;
+                } else if owner != task && page.service.is_none() {
+                    continue;
+                }
+            }
+            held += 1;
+        }
+        if held >= ORDINARY_LIMIT {
+            return Err(if manual {
+                "页面容量不足，请先处理待人工介入的任务或释放保留页面"
+            } else {
+                "页面容量不足，请先释放当前任务页或保留页面"
+            }
+            .into());
+        }
+        Ok(false)
+    }
+
+    fn used_pages(&self) -> usize {
+        // Count admitted actions before sending a possibly one-shot script.
+        // A native popup replaces its reservation once it has been registered.
+        self.pages.len()
+            + self
+                .pages
+                .iter()
+                .filter_map(|p| p.control.as_ref())
+                .map(|c| {
+                    c.manual_popups.len()
+                        + usize::from(match c.opening {
+                            Some(Opening::Requested) => c.result.is_none(),
+                            Some(Opening::Creating(_)) => true,
+                            _ => false,
+                        })
+                })
+                .sum::<usize>()
+    }
+
     pub(super) fn can_focus(&self, id: i32) -> bool {
         self.selected == Some(id)
             && self.pages.iter().any(|p| {
@@ -288,6 +361,7 @@ impl BrowserSession {
                     old.service = None;
                     Some(host)
                 } else {
+                    session.check_retention()?;
                     None
                 };
                 let retained = ServicePage {
@@ -354,9 +428,12 @@ impl BrowserSession {
                 session.tasks.live.insert(id, TaskStatus::Active);
                 Ok(TaskReply::Started(id))
             }
+            TaskCommand::PageCapacity(task) => {
+                Ok(TaskReply::Capacity(session.task_capacity(task)?))
+            }
             TaskCommand::NewPage(task) => {
-                if session.tasks.status(task)? != TaskStatus::Active {
-                    return Err("任务已结束或正在结束".into());
+                if !session.task_capacity(task)? {
+                    return Ok(TaskReply::Capacity(false));
                 }
                 drop(session);
                 let window = app.get_webview_window("browser").ok_or("未找到浏览窗口")?;
@@ -415,6 +492,11 @@ impl BrowserSession {
                 if session.has_intervention(page) && !matches!(action, TaskAction::Evaluate { .. })
                 {
                     return Err("正在等待人工介入".into());
+                }
+                if matches!(action, TaskAction::OpenPopup { .. })
+                    && session.used_pages() >= PAGE_LIMIT
+                {
+                    return Err("弹窗容量不足，请先关闭不再使用的页面".into());
                 }
                 let (browser, control) = session.held(page)?;
                 let host = browser.host().ok_or("页面不可用")?;
@@ -567,6 +649,15 @@ impl BrowserSession {
         let manual = self
             .manual_request(id)
             .filter(|_| gesture && self.selected == Some(id));
+        if let Some(request) = manual
+            && self.used_pages() >= PAGE_LIMIT
+        {
+            let request = self.interventions.iter_mut().find(|r| r.id == request)?;
+            request.feedback = "弹窗容量不足，请先关闭不用的页面".into();
+            request.review_requested = false;
+            request.revision = InterventionId::new_v4();
+            return None;
+        }
         let opener = self.pages.iter_mut().find(|p| p.id == id && !p.closing)?;
         let task = opener.owner?;
         let control = opener.control.as_mut()?;
@@ -585,7 +676,9 @@ impl BrowserSession {
             main_frame: frame.is_main() != 0,
             popup_id,
         };
-        if manual.is_none() {
+        if manual.is_some() {
+            control.manual_popups.push(popup_id);
+        } else {
             control.opening = Some(Opening::Creating(popup_id));
         }
         Some(origin)
@@ -597,20 +690,26 @@ impl BrowserSession {
             .iter_mut()
             .find(|p| p.id == id)
             .and_then(|p| p.control.as_mut())
-            && matches!(control.opening, Some(Opening::Creating(current)) if current == popup_id)
         {
-            control.opening = Some(Opening::Aborted);
+            control.manual_popups.retain(|pending| *pending != popup_id);
+            if matches!(control.opening, Some(Opening::Creating(current)) if current == popup_id) {
+                control.opening = Some(Opening::Aborted);
+            }
         }
     }
 
     pub(super) fn popup_created(app: &AppHandle, browser: &Browser, origin: &PopupOrigin) {
+        let state = app.state::<Mutex<Self>>();
+        let id = browser.identifier();
+        if state.lock().unwrap().pages.iter().any(|p| p.id == id) {
+            return;
+        }
         let opener = origin.opener;
-        let id = Self::register(app, browser, String::new(), Some(opener.task));
+        Self::register(app, browser, String::new(), Some(opener.task));
         let page = TaskPage {
             task: opener.task,
             id,
         };
-        let state = app.state::<Mutex<Self>>();
         let valid = browser
             .host()
             .is_some_and(|host| host.opener_identifier() == opener.id)
@@ -634,6 +733,11 @@ impl BrowserSession {
             && (!manual || super::input(browser, true).is_ok())
         {
             let mut session = state.lock().unwrap();
+            if manual && let Ok((_, control)) = session.held(opener) {
+                control
+                    .manual_popups
+                    .retain(|pending| *pending != origin.popup_id);
+            }
             if manual && session.selected == Some(opener.id) {
                 let previous = session.select(page.id);
                 drop(session);
@@ -692,6 +796,7 @@ impl BrowserSession {
             _registration: registration,
             origin,
             opening: None,
+            manual_popups: Vec::new(),
             subscriptions: Ok(0),
             sequence: 10,
             context: None,
@@ -760,6 +865,7 @@ pub(super) struct Control {
     _registration: Registration,
     origin: Option<PopupOrigin>,
     opening: Option<Opening>,
+    manual_popups: Vec<i32>,
     subscriptions: Result<u8, String>,
     sequence: i32,
     context: Option<String>,
@@ -790,8 +896,9 @@ impl Control {
     }
 
     fn busy(&self) -> bool {
-        self.sequence != 10
-            && (self.result.is_none() || matches!(self.opening, Some(Opening::Creating(_))))
+        !self.manual_popups.is_empty()
+            || self.sequence != 10
+                && (self.result.is_none() || matches!(self.opening, Some(Opening::Creating(_))))
     }
 
     fn start(&mut self, action: TaskAction) -> Result<(i32, Vec<u8>), String> {
@@ -1047,6 +1154,13 @@ wrap_dev_tools_message_observer! {
                 {
                     let holder = current.owner.map(|task| TaskPage {task, id: current.id});
                     let previous = control.context.clone();
+                    #[cfg(feature="desktop-test")]
+                    if message["result"]["result"]["value"] == "capacity-renderer-lost"
+                        && std::env::var_os("AI4LD_TEST_CAPACITY").is_some()
+                    {
+                        // Exercise loss of the renderer without crashing macOS helpers.
+                        control.observe(&json!({"method":"Inspector.targetCrashed"}), &self.app, holder);
+                    }
                     control.observe(&message, &self.app, holder);
                     if previous != control.context {
                         let current = control.context.clone();

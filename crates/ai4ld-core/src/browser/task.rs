@@ -115,6 +115,7 @@ pub enum TaskCommand {
     Poll(PageOperation),
     Begin,
     NewPage(TaskId),
+    PageCapacity(TaskId),
     Finish(TaskId),
     Cancel(TaskId),
     Interrupt(PageOperation),
@@ -128,6 +129,7 @@ pub enum TaskReply {
     Requested(Intervention),
     Responded,
     Interventions(Vec<Intervention>),
+    Capacity(bool),
     Ready(bool),
     Pages(Vec<TaskPageState>),
     Closing,
@@ -157,9 +159,36 @@ impl BrowserClient {
         }
     }
 
+    /// Wait only for transient competition. This observer can be dropped at
+    /// any time, even when ready: it never reserves capacity or creates a page.
+    pub async fn wait_for_page_capacity(&self, task: TaskId) -> io::Result<()> {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match self.task(TaskCommand::PageCapacity(task)).await? {
+                    TaskReply::Capacity(true) => return Ok(()),
+                    TaskReply::Capacity(false) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await
+                    }
+                    _ => return Err(unexpected()),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "等待页面容量超时")))
+    }
+
+    /// WouldBlock means the caller can wait_for_page_capacity. Task status
+    /// and capacity are checked together again when actually creating.
     pub async fn new_task_page(&self, task: TaskId) -> io::Result<TaskPage> {
-        let TaskReply::Created(page) = self.task(TaskCommand::NewPage(task)).await? else {
-            return Err(unexpected());
+        let page = match self.task(TaskCommand::NewPage(task)).await? {
+            TaskReply::Created(page) => page,
+            TaskReply::Capacity(false) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "页面容量暂时不足，已为弹窗预留空间",
+                ));
+            }
+            _ => return Err(unexpected()),
         };
         // A very fast initial navigation can commit before Page.enable has
         // completed. Wait for all observer subscriptions before handing off.

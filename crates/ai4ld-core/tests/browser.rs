@@ -1646,3 +1646,6 @@ async fn service_cancel() {
     assert!(client.service_page(service).await.unwrap().is_none());
     println!("cancelled {}", held.id);
 }
+
+#[path = "browser/capacity.rs"]
+mod capacity;
