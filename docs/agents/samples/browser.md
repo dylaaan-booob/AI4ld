@@ -97,3 +97,13 @@ python3 desktop/tests/host.py
 - 业务通过 `BrowserClient::request_intervention` 指定任务页、当前 Document、步骤和原因。另一调用方可以在同步等待期间并发使用 `wait_for_intervention`，也可以用 `interventions` 查询该任务的所有请求。撤回观察不改变任务。研究者选择处理后，GUI 或 `present_intervention` 呈现原页。对照 `intervention-pending.png`、`intervention-entry.png` 和 `intervention-popup.png`，核对两个任务独立等待、用户页焦点、隐藏重开及访问次数。
 - 点击继续或 `review_intervention` 只提出复核请求。业务读取最新快照，核实后将该快照与结论交给 `resolve_intervention`。未通过时保留等待，也可以在业务自动确认后直接通过。核对原 Document 中的随机值及同一任务继续执行的结果。人工点击创建的原生弹窗由同一请求接管，核实真实 opener 和实际点击。对照 `intervention-manual.png`、`intervention-resumed.png` 和本地请求记录，确认继续执行后人工输入失效。
 - 调用方自行确定期限，用 `withdraw_intervention` 撤回请求。取消任务可用 `cancel_intervention`，再用 `wait_task_end` 核实实际结束。复核期间取消、同址 Document 被替换、人工导航、弹窗自行关闭时检查旧结果失效。呈现失败由直接调用返回，也通过请求的 `feedback` 提供给业务。该样本没有接入真实认证或机构服务。
+
+## 服务页
+
+从仓库根目录执行 `python3 desktop/tests/service.py`。使用上述 `desktop-test` 应用、隔离 HOME 与环回 HTTP。业务以 UUID 区分访问服务，自行核实目标后调用 `retain_service_page`，传入实际任务页和 Document。首次保留传 `None`，替换传先前取得的 `ServicePage`。本接口不判断 Prepare 是否成功，也不推导访问权限。
+
+- `service_page` 检查普通目标在任务结束后仍可通过 `acquire_service_page` 借用。使用原 Document 执行操作，最后通过 `release_service_page` 请求关闭，核对 OnBeforeClose。请求关闭后、原生销毁前，查询仍可见 `closing`。
+- `service_popup` 核对入口和辅助页确已关闭，弹窗原 Document 中的随机值仍可读取，目标只访问一次。占用期间其他任务不能取得、释放或替换目标。结束后替换，检查旧引用、迟到的保留决定和其他服务。
+- `service_control` 通过原生鼠标事件、按钮和服务端请求检查任务占用期间的只读状态。比较 `service-held.png` 和 `service-idle.png`。任务完成或在操作间隙取消时归还使用权，之后可刷新、关闭。空闲期也跟踪实际 Document 的变化。
+- `service_cancel` 用同网址新文档拒绝过期的保留决定。让页面脚本等待本地响应，接受取消后才放行。取消有在途操作的页面会关闭它，以免把仍有副作用的文档交给后续任务。核对迟到回执、真实关闭、任务终态及服务页消失。
+- `service_restart` 检查脚本失败后服务页仍在，区分 `last_operation` 与当前加载错误。重启相同 Profile 后，合成持久 Cookie 仍可发送，服务页不会恢复。为同一服务重新保留页面，旧引用不能释放新目标。

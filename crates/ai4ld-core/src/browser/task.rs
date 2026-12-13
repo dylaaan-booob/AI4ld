@@ -94,6 +94,15 @@ pub struct TaskPageState {
 
 #[derive(Serialize, Deserialize)]
 pub enum TaskCommand {
+    Retain {
+        service: Uuid,
+        previous: Option<ServicePage>,
+        page: TaskPage,
+        document: String,
+    },
+    Acquire(TaskId, ServicePage),
+    Service(Uuid),
+    Release(ServicePage),
     RequestIntervention(TaskPage, String, String, String),
     Interventions(TaskId),
     Respond(InterventionId, InterventionAction),
@@ -114,6 +123,8 @@ pub enum TaskCommand {
 
 #[derive(Serialize, Deserialize)]
 pub enum TaskReply {
+    Retained(ServicePage),
+    Service(Option<ServicePageState>),
     Requested(Intervention),
     Responded,
     Interventions(Vec<Intervention>),
@@ -374,5 +385,79 @@ impl BrowserClient {
     /// Cancel the owning task only if the specified request is still current.
     pub async fn cancel_intervention(&self, id: InterventionId) -> io::Result<()> {
         self.respond(id, InterventionAction::Cancel).await
+    }
+}
+
+/// A reference to one retained target. A new retention, even for the same
+/// service, always has a different identity. Never persisted across hosts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServicePage {
+    pub service: Uuid,
+    pub generation: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServicePageState {
+    pub page: ServicePage,
+    pub address: String,
+    pub document: Option<String>,
+    pub occupied: bool,
+    pub closing: bool,
+    /// Latest task operation on this page. None until an outcome is available.
+    pub last_operation: Option<Result<(), String>>,
+    /// Main-frame load or page control error, independent of task outcomes.
+    pub error: String,
+}
+
+impl BrowserClient {
+    /// Retain the exact Document verified by the caller. Supply the previous
+    /// reference for replacement. The task keeps control until it ends.
+    pub async fn retain_service_page(
+        &self,
+        service: Uuid,
+        previous: Option<ServicePage>,
+        page: TaskPage,
+        document: &str,
+    ) -> io::Result<ServicePage> {
+        match self
+            .task(TaskCommand::Retain {
+                service,
+                previous,
+                page,
+                document: document.into(),
+            })
+            .await?
+        {
+            TaskReply::Retained(target) => Ok(target),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Presence is distinct from a successful operation or authorization.
+    pub async fn service_page(&self, service: Uuid) -> io::Result<Option<ServicePageState>> {
+        match self.task(TaskCommand::Service(service)).await? {
+            TaskReply::Service(state) => Ok(state),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Borrow through task completion, including gaps between operations.
+    pub async fn acquire_service_page(
+        &self,
+        task: TaskId,
+        target: ServicePage,
+    ) -> io::Result<TaskPage> {
+        match self.task(TaskCommand::Acquire(task, target)).await? {
+            TaskReply::Created(page) => Ok(page),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Request closure. The target remains visible as closing until OnBeforeClose.
+    pub async fn release_service_page(&self, target: ServicePage) -> io::Result<()> {
+        match self.task(TaskCommand::Release(target)).await? {
+            TaskReply::Closing => Ok(()),
+            _ => Err(unexpected()),
+        }
     }
 }

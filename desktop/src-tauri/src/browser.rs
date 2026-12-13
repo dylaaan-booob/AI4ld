@@ -1,7 +1,7 @@
 mod get;
 mod task;
 use ai4ld_core::browser::task::{
-    InterventionAction, InterventionId, PopupOrigin, TaskCommand, TaskId,
+    InterventionAction, InterventionId, PopupOrigin, ServicePage, TaskCommand, TaskId,
 };
 use cef::*;
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
@@ -14,6 +14,8 @@ struct Page {
     browser: Browser,
     #[serde(rename = "occupied", serialize_with = "occupied")]
     owner: Option<TaskId>,
+    #[serde(skip)]
+    service: Option<ServicePage>,
     #[serde(skip)]
     control: Option<task::Control>,
     id: i32,
@@ -240,7 +242,10 @@ fn show(browser: &Browser, visible: bool) {
 fn publish(app: &AppHandle) {
     let state = app.state::<Mutex<BrowserSession>>();
     let session = state.lock().unwrap();
-    let detail = serde_json::json!({"pages": session.pages, "selected": session.selected,"requests":session.interventions, "manual":session.selected.is_some_and(|id|session.manual_request(id).is_some())});
+    let detail = serde_json::json!({"pages": session.pages, "selected": session.selected,
+        "requests": session.interventions,
+        "manual": session.selected.is_some_and(|id| session.manual_request(id).is_some())
+    });
     let selected = session
         .pages
         .iter()
@@ -342,7 +347,7 @@ wrap_client! {
         fn dialog_handler(&self) -> Option<DialogHandler> {
             self.occupied.then(BackgroundDialogs::new)
         }
-        fn focus_handler(&self) -> Option<FocusHandler> { self.occupied.then(||ReadOnly::new(self.app.clone())) }
+        fn focus_handler(&self) -> Option<FocusHandler> { self.occupied.then(|| ReadOnly::new(self.app.clone())) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(PageLoad::new(self.app.clone())) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(Location::new(self.app.clone())) }
         fn permission_handler(&self) -> Option<PermissionHandler> {
@@ -599,6 +604,7 @@ impl BrowserSession {
         };
         session.pages.push(Page {
             owner,
+            service: None,
             control: None,
             browser: browser.clone(),
             id,
