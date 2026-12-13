@@ -1,3 +1,4 @@
+mod access;
 mod browser;
 #[cfg(feature = "desktop-test")]
 mod fixture;
@@ -79,6 +80,8 @@ fn start() -> std::io::Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             page,
+            access::access_catalog,
+            access::access_settings,
             browser::sync_pages,
             browser::resize_page,
             browser::session::end_session,

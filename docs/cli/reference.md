@@ -10,6 +10,7 @@
 Usage: ai4ld [OPTIONS] <COMMAND>
 
 Commands:
+  access      查找机构和 CARSI 产品，管理跨项目共享的访问服务
   context     返回当前目录、科研项目、工作树和工作区笔记位置
   project     管理科研项目
   worktree    管理当前科研项目的工作树
@@ -32,6 +33,220 @@ Options:
 
   -V, --version
           Print version
+```
+
+## `ai4ld access`
+
+```text
+查找机构和 CARSI 产品，管理跨项目共享的访问服务
+
+Usage: ai4ld access [OPTIONS] <COMMAND>
+
+Commands:
+  show          查看本机共享的机构和访问服务配置及其版本
+  institution   选择机构或清除选择，换校时清除原校专用参数并保留服务
+  add           添加独立访问服务，返回最新配置
+  update        替换指定服务的完整入口，保留服务 UUID
+  remove        移除指定访问服务
+  products      按正式产品名或 production 查找本机 CARSI 产品。url 仅作目录证据
+  institutions  按中英文名称或 IdP Entity ID 查找机构，省略条件列出整个本机目录
+  help          Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access show`
+
+```text
+查看本机共享的机构和访问服务配置及其版本
+
+Usage: ai4ld access show [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access institution`
+
+```text
+选择机构或清除选择，换校时清除原校专用参数并保留服务
+
+Usage: ai4ld access institution [OPTIONS] [IDP_ENTITY_ID]
+
+Arguments:
+  [IDP_ENTITY_ID]
+          来自 institutions 的完整 IdP Entity ID
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --clear
+          取消选择机构
+
+      --revision <REVISION>
+          show 中的 institution_revision，首次选择可以省略
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access add`
+
+```text
+添加独立访问服务，返回最新配置
+
+Usage: ai4ld access add [OPTIONS]
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --direct <URL>
+          公开 HTTP(S) 入口，不得含账号、密钥或一次性信息
+
+      --carsi <PRODUCTION>
+          目录中的完整 production。模板缺参时使用 Portal
+
+      --product-tenant-id <PRODUCT_TENANT_ID>
+          智通达纸电全链一体化平台的公开 tenant ID
+
+      --institution-resource-url <INSTITUTION_RESOURCE_URL>
+          龙源电子阅览室的公开 HTTP(S) 机构资源地址
+
+      --gale-location-id <GALE_LOCATION_ID>
+          GALE数据库的公开 location ID
+
+      --institution-revision <INSTITUTION_REVISION>
+          保存机构专用参数时提供 show 中的 institution_revision
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access update`
+
+```text
+替换指定服务的完整入口，保留服务 UUID
+
+Usage: ai4ld access update [OPTIONS] --revision <REVISION> <ID>
+
+Arguments:
+  <ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --revision <REVISION>
+          show 中该服务的 revision
+
+      --direct <URL>
+          公开 HTTP(S) 入口，不得含账号、密钥或一次性信息
+
+      --carsi <PRODUCTION>
+          目录中的完整 production。模板缺参时使用 Portal
+
+      --product-tenant-id <PRODUCT_TENANT_ID>
+          智通达纸电全链一体化平台的公开 tenant ID
+
+      --institution-resource-url <INSTITUTION_RESOURCE_URL>
+          龙源电子阅览室的公开 HTTP(S) 机构资源地址
+
+      --gale-location-id <GALE_LOCATION_ID>
+          GALE数据库的公开 location ID
+
+      --institution-revision <INSTITUTION_REVISION>
+          保存机构专用参数时提供 show 中的 institution_revision
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access remove`
+
+```text
+移除指定访问服务
+
+Usage: ai4ld access remove [OPTIONS] --revision <REVISION> <ID>
+
+Arguments:
+  <ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --revision <REVISION>
+          show 中该服务的 revision
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access products`
+
+```text
+按正式产品名或 production 查找本机 CARSI 产品。url 仅作目录证据
+
+Usage: ai4ld access products [OPTIONS] [QUERY]
+
+Arguments:
+  [QUERY]
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access institutions`
+
+```text
+按中英文名称或 IdP Entity ID 查找机构，省略条件列出整个本机目录
+
+Usage: ai4ld access institutions [OPTIONS] [QUERY]
+
+Arguments:
+  [QUERY]
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
 ```
 
 ## `ai4ld context`

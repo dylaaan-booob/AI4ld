@@ -74,8 +74,8 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
 #requests strong, #requests span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #requests span { flex: 1; }
 #requests .present:enabled, #requests .review:enabled { background: #126456; color: white; }
-#clear { margin-left: auto; }
-#clear, #exit { font-size: 13px; }
+#access { margin-left: auto; }
+#access, #clear, #exit { font-size: 13px; }
 #session {
   box-sizing: border-box;
   max-height: 75vh;

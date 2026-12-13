@@ -29,6 +29,7 @@ scripts/review-desktop HEAD --all
 
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
+| access | 机构选择、服务增删、CLI 共用配置和过期编辑 | 核对目录名称与配置界面 |
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
 | task | 连续建页、等待中断和取消 | 用户页焦点、任务占用、隐藏后继续 |
@@ -46,6 +47,19 @@ scripts/review-desktop HEAD --all
 - 每次运行输出独立的 `Evidence` 目录，位于 `~/Library/Logs/AI4ld-Review/`。用 `run.json`、`build.json` 和 `results.json` 对照提交、制品来源与选测结果。在各模式和场景目录中核对 `run.log`、退出码、原生 libtest 记录和截图。Python 必须启用断言。Rust 用例按完整名称及实际执行次数逐项核对，沿用 CLI 探针的 `--logfile` 机制。
 - 若原记录与待验提交、工具、制品、运行条件和目的仍相符，传 `--reuse <原 Evidence 目录>` 引用完整的成功结果。复测只选受影响场景，保留首次失败和复测两份记录。不同提交间按[阶段规则](../cli-review.md#按阶段选测)判断原证据的适用范围。
 - 前台自动检查通过后仍需查看截图。对照对应的 PID、窗口、页面状态、地址、正文及实际交互结果。图像空白或缺失时仅重验受影响的场景。工具查询失败或证据不全不能证明窗口不可见。GET 取消后分别记录宿主存活、端点和窗口状态，并与主动呈现的样本对照。
+
+## 机构与访问服务配置
+
+用 `scripts/test-offline -p ai4ld-cli --test access` 核对本机目录、服务和配置。目录构建与可复查例外见[维护说明](../../../tools/carsi/README.md)。
+
+| 样本 | 判据 |
+| --- | --- |
+| institutions_are_searchable_offline_in_both_languages、fixed_products_keep_complete_names_and_only_runtime_evidence | 中英文、Entity ID、全量计数、五字段、完整产品名、无协议地址与停止服务原因 |
+| direct_service_edits_are_shared_across_worktrees_and_keep_identity、changing_institution_keeps_services_and_drops_only_school_parameters | 跨工作树重读、服务 UUID、过期写入、换校后专用参数和文献 Profile |
+| only_applicable_public_parameters_can_be_saved_for_a_catalog_product、direct_entries_reject_private_and_transient_addresses_without_echoing_secrets、public_search_terms_are_distinct_from_authorization_parameters、direct_and_carsi_inputs_cannot_be_mixed | 模板参数、合法公开查询、编码后的敏感参数、本地地址和诊断脱敏 |
+| concurrent_writers_merge_independent_changes_and_reject_stale_edits、failed_publication_preserves_the_original_configuration、malformed_access_settings_do_not_echo_form_values_or_get_overwritten | 两个 CLI 争改同一服务时只接受一个版本，保留并发新增服务和关注偏好。阻止建立临时文件后原配置仍可用 |
+
+`scripts/review-desktop HEAD --case access` 在隔离宿主中操作受信任设置，按英文选校后从 CLI 读取 IdP，搜索 VIP-CSTJ 并保存。CLI 更新服务后，旧编辑应收到冲突。刷新设置后核对 Direct 入口，移除并通过 CLI 复核。集中前台验收时加 `--foreground`，查看 `access-product.png` 和 `access-settings.png`。此样本不打开外部页面。
 
 ## 主动浏览
 

@@ -1,3 +1,4 @@
+pub mod access;
 pub mod browser;
 mod config;
 mod create;
@@ -41,6 +42,7 @@ pub struct Error {
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
     Config,
+    AccessConflict,
     ResearchDirInRepository,
     ResearchDirRegistration,
     InvalidDirectory,

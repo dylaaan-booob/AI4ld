@@ -1,3 +1,4 @@
+import "./access";
 import { invoke } from "@tauri-apps/api/core";
 
 type Page = { occupied: boolean, id: number, address: string, title: string, back: boolean, forward: boolean, error: string, closing: boolean };
@@ -86,7 +87,7 @@ window.addEventListener("pages", event => {
   const changed = previous?.id !== selected?.id;
   if (changed || selected?.address !== previous?.address) {
     address.value = selected?.address === "about:blank" ? "" : selected?.address ?? "";
-    if (!address.value) address.focus();
+    if (!address.value && document.querySelector<HTMLElement>("#access-panel")!.hidden) address.focus();
   }
   const manual = state.manual;
   requests.replaceChildren(...state.requests.map(request => {
