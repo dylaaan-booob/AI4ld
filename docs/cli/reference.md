@@ -797,7 +797,7 @@ Options:
 Usage: ai4ld library [OPTIONS] <COMMAND>
 
 Commands:
-  web-complete    访问当前出版记录的文章页查证摘要和出版时间线，已有摘要也可执行。默认接管后返回
+  web-complete    访问当前出版记录的文章页查证摘要、出版时间线和 PDF 线索，已有摘要也可执行。默认接管后返回
   complete        仅用 API 查证缺少可靠覆盖的目标，含仅凭 ISSN 待核实的出版来源。默认在接管后返回
   refresh         仅用 API 强制刷新全部或指定目标，包括已有可靠覆盖的目标
   sources         按当前书目的出版来源统计文献，未决文献单列为 unresolved。将 source 值传给 library list --source 可列出对应文献
@@ -821,7 +821,7 @@ Options:
 ## `ai4ld library web-complete`
 
 ```text
-访问当前出版记录的文章页查证摘要和出版时间线，已有摘要也可执行。默认接管后返回
+访问当前出版记录的文章页查证摘要、出版时间线和 PDF 线索，已有摘要也可执行。默认接管后返回
 
 Usage: ai4ld library web-complete [OPTIONS] <PAPER_ID>
 

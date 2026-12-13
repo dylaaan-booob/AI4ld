@@ -533,3 +533,30 @@ async fn unclassified_posted_content_cannot_turn_a_revision_into_a_first_publica
     assert!(paper.preprints.is_empty());
     assert_eq!(paper.timeline().first_public, None);
 }
+
+#[tokio::test]
+async fn pdf_facts_filter_signed_links_versions_supplements_and_foreign_dois() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = Library::in_app_dir(tmp.path());
+    let record=single(br#"{"status":"ok","message-type":"work","message":{
+        "DOI":"10.1234/a","title":["Sample"],"type":"journal-article",
+        "link":[{"URL":"https://example.org/10.1234/a.pdf","content-type":"application/pdf","content-version":"vor"},
+                {"URL":"https://example.org/x.pdf?sig=temporary","content-type":"application/pdf"},
+                {"URL":"https://example.org/x.pdf;jsessionid=temporary","content-type":"application/pdf"},
+                {"URL":"https://example.org/doi/pdf/10.1234/another","content-type":"application/pdf"},
+                {"URL":"https://example.org/supplement.pdf","content-type":"application/pdf"},
+                {"URL":"https://example.org/pre.pdf","content-type":"application/pdf","content-version":"am"}],
+        "resource":{"primary":{"URL":"https://example.org/article"}}
+    }}"#).await;
+    record.with_publication(|r| library.admit(r)).unwrap();
+    let book = library.get("10.1234/a").unwrap().bibliography;
+    assert!(!serde_json::to_string(&book).unwrap().contains("temporary"));
+    let facts = book.discovery[0].pdf_discovery().unwrap();
+    assert_eq!(facts.target, Identifier::Doi("10.1234/a".into()));
+    assert_eq!(facts.locations.len(), 2);
+    assert_eq!(facts.locations[0].version.as_deref(), Some("vor"));
+    assert_eq!(facts.locations[1].kind, LinkKind::Landing);
+    assert_eq!(facts.source, record.source);
+    assert_eq!(serde_json::to_value(&facts).unwrap()["coverage"], "partial");
+    assert!(facts.limitations.contains(&"link".to_string()));
+}

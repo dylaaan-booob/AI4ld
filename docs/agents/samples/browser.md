@@ -89,6 +89,14 @@ scripts/review-desktop HEAD --all
 
 `scripts/test-offline -p ai4ld-cli --test completion web_` 核对显式提交、已有摘要的原生修订、无宿主、过期介入及执行器失联。`scripts/test-offline -p ai4ld-core --test browser web_completion::` 用受控桌面响应在文章访问期间修改文献，检查日期写入、并发摘要和笔记、晋升、换版及删除重收录。
 
+### PDF 发现证据
+
+对照 Allfold 固定提交的 [PDF 发现事实](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/src/allfold/pdf_facts.py)、[文章元数据样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_document_metadata.py) 和 [PDF 线索样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/pdf-clues.fixture.cjs)，在 Rust 和 CEF 中分别核实以下行为。
+
+- `scripts/test-offline -p ai4ld-core --lib -- arxiv_location_and_journal_record_have_distinct_histories_and_pdf_targets pdf_facts_filter_signed_links_versions_supplements_and_foreign_dois exact_key_and_url_reach_one_doi_free_publisher_record` 在 OpenAlex、Crossref 与 PMLR 结果上用 `Fact<Discovery>::pdf_discovery` 核对具体目标、链接版本、字段和位置。API 保留原始位置证据，复用时按归属过滤。`source.provider` 和 `source.record_id` 定位待刷新记录，OpenAlex 仍需按选中位置核对 DOI。缺少可确认目标时不提供可复用事实。
+- 受控 `web_completion::` 样本中，`pdf_discovery_is_bound_to_the_native_revision` 对照同一预印本的不同修订和另一篇预印本。`platform_identity_and_refresh_survive_without_signed_or_other_article_links` 检查同平台不同 PII 及签名入口。`failed_article_fields_leave_other_facts_intact` 逐项令摘要、日期、PDF 采集失败，复查留下的两类结果。
+- 上述 `web` 环回样本用一次文章请求取得摘要、日期和 PDF 线索。通过另一 CLI 进程回读稳定地址和限制，核对临时签名、一次性表单及补充材料没有进入事实。`article_pdf_only` 在调用方持有的实际 Document 上单独运行 `Article::collect_pdf`，复核身份、结果与书目未变，检查服务端未收到 PDF 请求或表单提交。样本没有追踪 Reader、访问真实出版平台或下载正文。
+
 ## Web of Science 原生检索
 
 `scripts/test-offline -p ai4ld-cli --test search wos_` 运行 `wos_records_native_scope_and_dates_before_requiring_a_service` 和 `wos_rejects_incomplete_dop_or_unsafe_grouping_without_recording_a_search`，核对默认范围、显式空范围、表达式分组、日期、未配置服务与跨进程历史。

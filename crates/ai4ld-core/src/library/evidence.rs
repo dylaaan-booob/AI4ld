@@ -213,6 +213,8 @@ pub struct RxivEntry {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf: Option<Box<super::PdfDiscoveryFacts>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wos: Option<Box<crate::provider::wos::records::Record>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issn_roles: Vec<super::SourceNumber>,

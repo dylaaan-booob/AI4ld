@@ -32,7 +32,7 @@ scripts/test-offline -p ai4ld-cli --test completion -- automatic::
 scripts/test-offline -p ai4ld-cli --test search -- arxiv::offline_arxiv_revision_select_refresh_and_history_across_processes
 ```
 
-[自动补全样本](../../../crates/ai4ld-cli/tests/completion/automatic.rs)由正式 CLI 跨进程提交、查询、等待和取消。对照首次选入已覆盖的 arXiv 记录、已有 v1 摘要后 Search 取得缺摘要的 v2，以及 API 有失败时的实际网页目标。用两个调查先后选入相同 DOI，阻塞文章页后再增加期刊号，核对并发访问次数、删除调查后的结算、重访和并发摘要写入。执行器失联时检查各阶段及重启后的已提交事实。
+[自动补全样本](../../../crates/ai4ld-cli/tests/completion/automatic.rs)由正式 CLI 跨进程提交、查询、等待和取消。对照首次选入已覆盖的 arXiv 记录、已有 v1 摘要后 Search 取得缺摘要的 v2，以及 API 有失败时的实际网页目标。用两个调查先后选入相同 DOI，阻塞文章页后再增加期刊号，核对并发访问次数、删除调查后的结算、重访和并发摘要写入。重访时从同一次采集回读摘要、在线发表日期和稳定 PDF 线索，并核对文献库中的留存。执行器失联时检查各阶段及重启后的已提交事实。
 
 常规 `RunSandbox` 和通用联网样本在隔离 HOME 中阻止启动已安装的桌面应用。只有需要测试宿主的样本单独准备端点。两个忽略的辅助进程由父样本启动，分别提供受控 API 和文章页 IPC。它们不执行真实 CEF 或机构登录。[桌面验收](browser.md)另行核对真实渲染和页面操作。
 

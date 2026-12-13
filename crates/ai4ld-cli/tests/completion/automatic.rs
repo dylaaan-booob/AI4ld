@@ -171,7 +171,13 @@ fn reply_to_article_task(cmd: BrowserCommand) -> Result<BrowserReply, String> {
             let value = if op.sequence == 1 {
                 serde_json::Value::Null
             } else {
-                json!({"landing":"target","dois":[DOI],"abstracts":abstracts,"dates":[["citation_online_date","2024/02/29"]]})
+                let date = if abstracts.is_empty() {
+                    ["citation_received_date", "2023/11/01"]
+                } else {
+                    ["citation_online_date", "2024/02/29"]
+                };
+                json!({"landing":"target","dois":[DOI],"abstracts":abstracts,"dates":[date],
+                    "pdf":{"meta":["https://journal.example/body.pdf"],"links":[]}})
             };
             TaskReply::Result(Some(PageResult {
                 main_document,
@@ -272,9 +278,38 @@ fn overlapping_automatic_visits_share_one_page_and_a_new_issn_can_revisit() {
     fs::write(s.path("abstract"), "").unwrap();
     let three = wait(&select(&s, &third));
     assert_eq!(three["web"]["abstract_result"], "collected", "{three}");
+    assert_eq!(three["web"]["dates_result"], "collected");
+    assert_eq!(three["web"]["pdf"]["coverage"], "found", "{three}");
+    assert_eq!(
+        three["web"]["pdf"]["source"]["observed_at"],
+        three["web"]["observed_at"]
+    );
+    assert!(
+        three["web"]["pdf"]["locations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|location| location["url"] == "https://journal.example/body.pdf")
+    );
     assert_eq!(three["web_state"], "completed");
     assert_eq!(visits().lines().count(), 2);
     let paper = s.json(".", &["library", "show", DOI, "--abstract"]);
+    let book = &paper["bibliography"];
+    assert!(
+        book["discovery"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["value"]["pdf"] == three["web"]["pdf"])
+    );
+    assert!(
+        book["dates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["event"]["raw"] == "2024/02/29"),
+        "{book}"
+    );
     assert_eq!(
         paper["bibliography"]["abstract_text"]["value"],
         "Article abstract"

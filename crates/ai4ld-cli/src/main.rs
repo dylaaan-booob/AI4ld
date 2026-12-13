@@ -160,7 +160,7 @@ struct RefreshArgs {
 
 #[derive(Subcommand)]
 enum Library {
-    /// 访问当前出版记录的文章页查证摘要和出版时间线，已有摘要也可执行。默认接管后返回
+    /// 访问当前出版记录的文章页查证摘要、出版时间线和 PDF 线索，已有摘要也可执行。默认接管后返回
     WebComplete {
         paper_id: uuid::Uuid,
         /// 等到临时页关闭与补全结算，中断等待不取消任务

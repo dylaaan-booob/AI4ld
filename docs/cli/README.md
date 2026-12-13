@@ -908,7 +908,7 @@ ai4ld search select "$session" "$article_candidate" "$preprint_candidate"
 
 ## 网页补全
 
-`library web-complete` 按 Paper UUID 单独访问当前出版记录的文章页。即使已有摘要也可查证日期。它不下载正文，不执行 API 补全。`library complete` 和 `library refresh` 仍只调用 API。
+`library web-complete` 按 Paper UUID 单独访问当前出版记录的文章页。即使已有摘要也可查证日期和 PDF 线索。它不下载正文，不执行 API 补全。`library complete` 和 `library refresh` 仍只调用 API。
 
 ```sh
 ai4ld library web-complete "$paper_id" --wait
@@ -927,6 +927,10 @@ ai4ld library show "$paper_id" --abstract
 临时文章页先使用现有文献浏览数据。仅确认登录阻断时，才按该出版记录的映射尝试一次服务准备。`no_default_service` 表示没有可用的默认映射，`choose_service` 列出需要研究者选择的服务，`shared_session_expired` 表示 CARSI 资源访问会话已失效。处理后可重新发起。普通 403 保留 HTTP 状态。取消单次补全不会撤回其他调用方的准备需求。
 
 `web.abstract_result` 与 `web.dates_result` 分别说明各项结果。`already_present` 表示保留原摘要，`missing` 表示未采集到对应字段，`ambiguous` 表示有竞争内容，`invalid` 表示存在不合格字段。即使部分日期无效，合格的年、月或日仍保存在 `web.dates` 和相应书目中。用 `library show` 的 `timeline` 查看每项事件的采用依据。
+
+同一次文章访问的 PDF 发现证据见 `web.pdf`，也可从 `library show` 中对应书目的 `discovery[].value.pdf` 回读。`target` 和 `revision` 标明出版记录和适用修订，`source` 记录入口和观测时间（Unix 毫秒）。`locations` 区分文章地址与 PDF 地址，`platform` 可提供已识别的 ScienceDirect PII 或 IEEE 文章号。
+
+`coverage` 为 `found` 时已取得稳定的 PDF 线索，`missing` 表示所检查的字段中未发现，`partial` 表示仅取得部分证据，`failed` 表示 PDF 采集失败。没有 `web.pdf` 时未取得这项观测。查看 `limitations` 和实际保留的地址判断哪些线索可以复用。`refresh_document` 表示需要重新访问文章页。临时签名链接或表单不会保存为可直接访问的地址。发现线索不代表已获访问权限或已取得正文。
 
 ## 补全和刷新元数据
 

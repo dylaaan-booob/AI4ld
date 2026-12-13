@@ -328,6 +328,42 @@ async fn arxiv_location_and_journal_record_have_distinct_histories_and_pdf_targe
             .iter()
             .all(|l| l.index == 1)
     );
+    let published = paper.bibliography.discovery[0].pdf_discovery().unwrap();
+    assert_eq!(published.target, paper.primary_identity);
+    assert_eq!(published.locations.len(), 1);
+    assert_eq!(published.locations[0].kind, LinkKind::Landing);
+    let pdf = draft.bibliography.discovery[0].pdf_discovery().unwrap();
+    assert_eq!(pdf.source.record_id, "W2146292423");
+    assert_eq!(pdf.target, Identifier::Doi(pre.into()));
+    assert_eq!(pdf.locations.len(), 2);
+    assert_eq!(pdf.locations[1].url, "https://arxiv.org/pdf/1102.1523");
+    let mismatch = std::str::from_utf8(NUMPY)
+        .unwrap()
+        .replace("pdf/1102.1523", "pdf/1102.1524");
+    search(
+        &lib,
+        session,
+        query(&[], &[pre]),
+        &[(200, mismatch.as_bytes())],
+    )
+    .await;
+    let updated = lib.get(pre).unwrap();
+    let other = updated.preprints[0].bibliography.discovery.last().unwrap();
+    assert!(
+        other
+            .value
+            .locations
+            .iter()
+            .any(|l| l.url.ends_with("1102.1524"))
+    );
+    assert!(
+        other
+            .pdf_discovery()
+            .unwrap()
+            .locations
+            .iter()
+            .all(|l| l.kind != LinkKind::Pdf)
+    );
     let row = lib.search_result(original.latest_result).unwrap();
     assert!(row.result.paper_id.is_none());
     let evidence = row.evidence.unwrap();
