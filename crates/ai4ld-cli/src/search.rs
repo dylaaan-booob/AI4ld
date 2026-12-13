@@ -1,4 +1,7 @@
 use crate::{print_result, print_value};
+use ai4ld_core::browser::task::{InterventionAction, InterventionId, InterventionRevision};
+use ai4ld_core::library::search::Summary;
+
 use ai4ld_core::library::search::{Decision, Page, Query};
 use ai4ld_core::provider::{
     openalex::{Citation, Keyword, Scope},
@@ -11,6 +14,50 @@ use clap::Subcommand;
 use std::{path::Path, process::ExitCode};
 use uuid::Uuid;
 
+#[derive(clap::Args)]
+pub struct Intervention {
+    search_id: Uuid,
+    request_id: InterventionId,
+    revision: InterventionRevision,
+}
+
+impl Intervention {
+    fn respond(self, lib: ai4ld_core::Result<Library>, action: InterventionAction) -> ExitCode {
+        print_value(lib.and_then(|lib| {
+            ai4ld_core::library::search::respond(
+                &lib,
+                self.search_id,
+                self.request_id,
+                self.revision,
+                action,
+            )
+        }))
+    }
+}
+
+fn progress() -> impl FnMut(&Summary) {
+    let mut last = None;
+    move |summary| {
+        if let Some(pending) = summary.wos.as_ref().and_then(|w| w.intervention.as_ref())
+            && last.as_ref() != Some(pending)
+        {
+            last = Some(pending.clone());
+            let code = if !pending.feedback.is_empty() {
+                "intervention_feedback"
+            } else if pending.review_requested {
+                "intervention_review"
+            } else if pending.presented {
+                "intervention_presented"
+            } else {
+                "intervention_required"
+            };
+            eprintln!(
+                "{}",
+                serde_json::json!({"level":"info","code":code,"search_id":summary.search_id,"message":pending.reason,"feedback":pending.feedback,"request_id":pending.id,"revision":pending.revision})
+            );
+        }
+    }
+}
 #[derive(Subcommand)]
 pub enum Search {
     /// 查看各提供方可用的查询条件、范围和限制
@@ -169,6 +216,10 @@ pub enum Search {
     },
     /// 查看本次检索进度或最终结局
     Status { search_id: Uuid },
+    /// 按研究者选择呈现本次 WoS 检索待介入的原页或弹窗
+    Present(Intervention),
+    /// 请 WoS 检索任务复核当前介入页
+    Review(Intervention),
     /// 等待检索结束，中断等待不取消执行
     Wait { search_id: Uuid },
     /// 请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
@@ -537,7 +588,7 @@ pub struct KeywordArgs {
     /// OpenAlex 原生排序，多键以逗号分隔
     #[arg(long)]
     sort: Option<String>,
-    /// 跨页、跨组原始行数上限，省略则持续翻页。WoS 按原始记录计，当前最多导出一个原生批次，超出时报告未取完。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
+    /// 跨页、跨组原始行数上限，省略则持续翻页。WoS 默认分批导出全部命中，重复、无效及范围不符的记录均占用限量。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
     limit: Option<u64>,
     /// 执行服务接管后返回检索身份，默认同步等待
@@ -610,7 +661,12 @@ impl KeywordArgs {
                 to: self.to,
                 limit: self.limit,
             }));
-            return ai4ld_core::run::search(self.session_id, query, self.background);
+            return ai4ld_core::run::search_with_progress(
+                self.session_id,
+                query,
+                self.background,
+                progress(),
+            );
         }
         if self.provider == "pubmed" {
             let query = Query::PubmedKeyword(Box::new(ai4ld_core::provider::pubmed::Keyword {
@@ -680,8 +736,9 @@ impl Search {
                     "provider":"wos","kind":"keyword","required":["search"],
                     "usage":"search keyword <SESSION_ID> --provider wos --search EXPR [--scope journal] [--issn [ISSN...]] [--from YYYY-MM-DD --to YYYY-MM-DD] [--limit N] [--background]",
                     "scope":"Web of Science Core Collection 原生高级检索式整体分组后与 IS 相交。默认采用提交时的期刊号码，--issn 替换为指定列表，空范围不访问",
-                    "execution":"按需使用 Web of Science CARSI 服务，独立于期刊映射。search show 核对 wos.native、wos.total、wos.batch 区间与容量和 retrieved，search results 逐条回读",
-                    "limitations":"DOP 起止日须成对提供，含首尾，同日用单日。原生日期可能只有年或月。命中总量不表示已导出，--limit 按原始记录计。当前单批容量取自区间控件，超出容量报告 possibly_truncated，损坏批次仅计闭合记录数"
+                    "execution":"按需使用 Web of Science CARSI 服务，独立于期刊映射。search show 核对 wos.native、wos.total、wos.batches 各批区间、容量、数量和问题。search results 逐条回读，在途新增候选可排除或恢复待定，选入返回 search_in_progress",
+                    "intervention":"同步调用和 wait 的 stderr 及 search status 的 wos.intervention 提示介入。按研究者选择执行 search present <SEARCH_ID> <REQUEST_ID> <REVISION>，用最新参数执行 search review 请求复核",
+                    "limitations":"DOP 起止日须成对提供，含首尾，同日用单日。原生日期可能只有年或月。命中总量不表示已导出，--limit 按原始记录计。默认按区间控件上限分批导出全部命中，损坏批次仅计闭合记录数。换结果文档或顺序时停止，保留前批"
                 },{
                     "provider":"openalex","kind":"keyword",
                     "usage":"search keyword <SESSION_ID> --provider openalex --scope journal|conference|preprint [--issn [ISSN...] | --source-id ID...] [--search TEXT | --search-exact TEXT] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--keyword-id ID...] [--topic-id ID...] [--primary-topic-id ID...] [--sort KEYS] [--limit N] [--background]",
@@ -947,6 +1004,8 @@ impl Search {
                 ai4ld_core::run::search(options.session_id, query, options.background)
             })),
             Self::Relations {search_id,page} => print_value(library.and_then(|lib|lib.search_relations(search_id,page.into()))),
+            Self::Present(i)=>i.respond(library,InterventionAction::Present),
+            Self::Review(i)=>i.respond(library,InterventionAction::Review),
             Self::Status { search_id } => {
                 print_value(library.and_then(|lib| lib.search_status(search_id)))
             }
@@ -954,7 +1013,7 @@ impl Search {
                 print_value(library.and_then(|_| ai4ld_core::run::cancel_search(search_id)))
             }
             Self::Wait { search_id } => {
-                print_result(library.and_then(|_| ai4ld_core::run::wait_search(search_id)))
+                print_result(library.and_then(|_| ai4ld_core::run::wait_search_with_progress(search_id,progress())))
             }
             Self::History { session_id, page } => {
                 print_value(library.and_then(|lib| lib.search_history(session_id, page.into())))

@@ -1312,6 +1312,8 @@ Commands:
   related      查询 OpenAlex 相关 Works 或 PubMed 相似文献。仅表示相似性
   relations    按原始顺序读取关系、原始参考条目和未解析端点
   status       查看本次检索进度或最终结局
+  present      按研究者选择呈现本次 WoS 检索待介入的原页或弹窗
+  review       请 WoS 检索任务复核当前介入页
   wait         等待检索结束，中断等待不取消执行
   cancel       请求执行器取消剩余检索，最终结局通过 wait 或 status 查询
   history      按发起顺序读取调查中的检索概要
@@ -1567,7 +1569,7 @@ Options:
           OpenAlex 原生排序，多键以逗号分隔
 
       --limit <LIMIT>
-          跨页、跨组原始行数上限，省略则持续翻页。WoS 按原始记录计，当前最多导出一个原生批次，超出时报告未取完。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
+          跨页、跨组原始行数上限，省略则持续翻页。WoS 默认分批导出全部命中，重复、无效及范围不符的记录均占用限量。arXiv 窗口为 30000 条，PubMed 需超过 9999 个 PMID 时按出版日期分段
 
       --background
           执行服务接管后返回检索身份，默认同步等待
@@ -2021,6 +2023,60 @@ Usage: ai4ld search status [OPTIONS] <SEARCH_ID>
 
 Arguments:
   <SEARCH_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search present`
+
+```text
+按研究者选择呈现本次 WoS 检索待介入的原页或弹窗
+
+Usage: ai4ld search present [OPTIONS] <SEARCH_ID> <REQUEST_ID> <REVISION>
+
+Arguments:
+  <SEARCH_ID>
+
+
+  <REQUEST_ID>
+
+
+  <REVISION>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld search review`
+
+```text
+请 WoS 检索任务复核当前介入页
+
+Usage: ai4ld search review [OPTIONS] <SEARCH_ID> <REQUEST_ID> <REVISION>
+
+Arguments:
+  <SEARCH_ID>
+
+
+  <REQUEST_ID>
+
+
+  <REVISION>
 
 
 Options:

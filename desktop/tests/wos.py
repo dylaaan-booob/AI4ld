@@ -4,11 +4,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 import json
 import signal
+import select
 import subprocess
 import tempfile
 import threading
 
-from browser import EVIDENCE, TEMP_ROOT, access_cli, desktop, probe, wait_for, window_id
+from browser import BACKGROUND, paint_signal, wait_for_button, EVIDENCE, TEMP_ROOT, access_cli, desktop, probe, wait_for, window_id
 
 ZERO = '<app-advanced-search-form><div class="search-error" role="alert"><b>Your search found no results.</b></div></app-advanced-search-form>'
 ADVANCED = "/wos/woscc/advanced-search"
@@ -30,9 +31,26 @@ class Site(BaseHTTPRequestHandler):
             print("native file request", request)
             text = "FN Clarivate Analytics Web of Science\nVR 1.0\n"
             for i in range(int(request["first"][0]), int(request["last"][0]) + 1):
+                if site.case == "lost":
+                    text += "PT J\nTI After loss\nUT WOS:1001\nPM 1510001\nSN 0028-0836\nER\n"
+                    continue
+                if site.case == "article":
+                    text += "PT J\nTI Article\nUT WOS:1530\nSN 0028-0836\nDI 10.1234/recovery\nER\n"
+                    continue
+                if site.case == "pmids":
+                    text += f"PT J\nTI PMID {i}\nUT WOS:7777\nPM 7788{i}\nSN 0028-0836\nER\n"
+                    continue
+                if site.case == "groups":
+                    row = ["", "UT WOS:1001\nAB New summary", "UT WOS:1510\nDI 10.1234/a", "UT WOS:1511",
+                           "UT WOS:1510\nDI 10.1234/b", "UT WOS:1511", "TI No key"][i]
+                    text += f"PT J\nTI Group {i}\n{row}\nSN 0028-0836\nER\n"
+                    continue
                 text += f"PT J\nTI Record {i}\nUT WOS:100{i}\nSN 0028-0836\nER\n"
+            if site.case == "groups" and request["first"] == ["4"]:
+                site.holding.set()
+                assert site.release.wait(20)
             data = (text + "EF\n").encode()
-            if site.case == "broken":
+            if site.case == "broken" or (site.case=="corrupt" and request["first"]==["2"]):
                 data = text.encode()
             if site.slow:
                 data += b" " * 262144
@@ -58,6 +76,18 @@ class Site(BaseHTTPRequestHandler):
             self.send_header("Location", f"http://localhost:{site.server_port}/welcome")
         else:
             self.send_response(200)
+            if url.path == "/confirm":
+                page = """<title>Verification</title><h1>Web of Science</h1>
+                    <p>Confirm access to the next export</p>""" + paint_signal().decode()
+            if url.path == "/approval":
+                site.blocked.set()
+                if site.release.wait(15):
+                    page=site.action
+            if url.path == "/article":
+                page = """<title>Journal</title><meta name="citation_doi" content="10.1234/recovery">
+                <meta name="citation_pdf_url" content="https://journal.example/body.pdf">
+                <meta name="citation_abstract" content="Article after selection">
+                <meta name="citation_online_date" content="2024/02/29"><article>Record</article>"""
             if url.path == "/welcome":
                 page = "<main>Web of Science</main>"
             if url.path == ADVANCED:
@@ -78,6 +108,8 @@ class Site(BaseHTTPRequestHandler):
                 page = "hits" if site.mode == "stale" else site.mode
             if url.path.startswith("/wos/woscc/summary/"):
                 page = Path(__file__).with_name("wos-export.html").read_text().replace("__CASE__", site.case)
+                if not BACKGROUND:
+                    page += paint_signal(button=True).decode()
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
@@ -86,6 +118,7 @@ class Site(BaseHTTPRequestHandler):
 
 def visit(home, site):
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
+               AI4LD_TEST_ARTICLE_PORT=str(site.server_port),
                AI4LD_TEST_CARSI_TARGETS="webofscience.com",
                AI4LD_TEST_URL=f"http://127.0.0.1:{site.server_port}/wayfless")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
@@ -97,7 +130,10 @@ def visit(home, site):
            command[0].with_name("ai4ld-loopback")]
 
     def search(*args, failure=False):
-        result = subprocess.run([*cli, "search", *args], cwd=home, env=env,
+        return invoke("search", *args, failure=failure)
+
+    def invoke(*args, failure=False):
+        result = subprocess.run([*cli, *args], cwd=home, env=env,
                                 capture_output=True, text=True, timeout=25)
         print(*args, result.returncode, result.stdout, result.stderr)
         assert result.returncode == int(failure)
@@ -108,6 +144,38 @@ def visit(home, site):
     session = search("session", "create")["session_id"]
     args = ["keyword", session, "--provider", "wos", "--search", "TS=(cat* NEAR/2 dog) OR TI=(fish)",
             "--from", "2024-02-29", "--to", "2024-03-01", "--issn", "14764687", "00280836"]
+    if not BACKGROUND:
+        env["AI4LD_TEST_WOS_PRESENT_FAILURE"]="1"
+        site.case, site.action = "challenge", "continue"
+        site.release, site.blocked = threading.Event(), threading.Event()
+        with desktop(home, env) as ui:
+            active=search(*args, "--background")["search_id"]
+            def pending():
+                return search("status",active)["wos"].get("intervention")
+            try:
+                assert site.blocked.wait(8)
+                wait_for(pending)
+                request=pending()
+                page=request["page"]["id"]
+                search("present",active,request["id"],request["revision"],failure=True)
+                wait_for(lambda: "无法呈现" in pending()["feedback"])
+                search("present",active,request["id"],pending()["revision"])
+                wait_for(lambda: pending()["presented"])
+                search("review",active,request["id"],pending()["revision"])
+                wait_for(lambda: "未通过" in pending()["feedback"])
+                wait_for_button(ui,site,page,"/wos/woscc/summary/set-17/relevance/1")
+                ui.screenshot("wos-intervention")
+                ui.step(f"article {page}")
+                wait_for(lambda: "/painted/confirm" in site.paths)
+                ui.screenshot("wos-popup")
+            finally:
+                site.release.set()
+            assert search("wait",active)["confirmed"]==2
+            assert len(site.queries)==1 and len(site.files)==2
+            ui.step("exit")
+            assert ui.app.wait(timeout=10)==0
+            wait_for(lambda: not (home / ".ai4ld/exec.sock").exists())
+        return
     with desktop(home, env) as ui, subprocess.Popen([probe("focus")], stdout=subprocess.PIPE, text=True) as monitor:
         try:
             assert monitor.stdout.readline().startswith("front ")
@@ -150,7 +218,35 @@ def visit(home, site):
             wait_for(lambda: not (access("status", sid)["page"] or {}).get("occupied"))
             expected_entries = 1 if access("status", sid)["page"] else 2
             assert len(site.queries) == 3
-            for mode, issue in [("auth", "wos_authentication_required"), ("server", "wos_service_error")]:
+            site.mode = "auth"
+            with subprocess.Popen([*cli, "search", *args], cwd=home, env=env, text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as sync:
+                try:
+                    assert select.select([sync.stderr], [], [], 8)[0]
+                    notice = json.loads(sync.stderr.readline())
+                    assert notice["code"] == "intervention_required", notice
+                    active = notice["search_id"]
+                    pending = search("status", active)["wos"]["intervention"]
+                    assert pending["id"] == notice["request_id"] and not pending["presented"]
+                    with subprocess.Popen([*cli, "search", "wait", active], cwd=home, env=env,
+                                           text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as waiter:
+                        try:
+                            assert select.select([waiter.stderr], [], [], 8)[0]
+                            assert json.loads(waiter.stderr.readline())["request_id"] == pending["id"]
+                            waiter.send_signal(signal.SIGINT)
+                            assert waiter.wait(timeout=5) != 0
+                            assert search("status", active)["state"] == "running"
+                        finally:
+                            if waiter.poll() is None:
+                                waiter.kill()
+                    sync.send_signal(signal.SIGINT)
+                    assert sync.wait(timeout=10) != 0
+                    assert search("wait", active)["state"] == "cancelled"
+                    search("present", active, pending["id"], pending["revision"], failure=True)
+                finally:
+                    if sync.poll() is None:
+                        sync.kill()
+            for mode, issue in [("server", "wos_service_error")]:
                 site.mode = mode
                 sid_query = search(*args, "--background")["search_id"]
                 wait_for(lambda: search("status", sid_query)["state"] != "running")
@@ -189,10 +285,81 @@ def visit(home, site):
             assert detail["retrieved"] == 2 and detail["valid"] == 0
             assert search("results", broken) == []
             site.case = "capacity"
+            complete = search(*args)
+            assert complete["state"] == "completed" and complete["retrieved"] == 2
+            assert [(r["first"], r["last"]) for r in site.files[-2:]] == [(["1"], ["1"]), (["2"], ["2"])]
+            assert complete["wos"]["batches"] == [dict(first=i,last=i,capacity=1,retrieved=1,valid=1) for i in [1,2]]
+            site.case = "groups"
+            site.holding, site.release = threading.Event(), threading.Event()
+            active = search(*args, "--limit", "6", "--background")["search_id"]
+            try:
+                assert site.holding.wait(10)
+                first = search("results", active)
+                old, disputed, good = [r["candidate_id"] for r in first]
+                assert old == candidate
+                search("exclude", session, good)
+                receipts = search("select", session, old, disputed, good)
+                assert receipts[0]["paper_id"] == selected["paper_id"]
+                assert not invoke("library","show",selected["paper_id"],"--abstract")["bibliography"].get("abstract_text")
+                assert [r["outcome"] for r in receipts[1:]] == ["search_in_progress"] * 2
+                assert search("candidate", good)["decision"] == "excluded"
+                search("pending", session, good)
+            finally:
+                site.release.set()
+            final = search("wait", active)
+            assert final["limited"] and final["retrieved"] == 6 and final["valid"] == 5
+            assert final["confirmed"] == 3
+            assert [(b["first"], b["last"], b["capacity"]) for b in final["wos"]["batches"]] == [(1,3,3),(4,6,4)]
+            assert [r["saves"] for r in site.files[-2:]] == [["2"], ["4"]]
+            rows = search("results", active)
+            assert rows[1]["conflict"] and rows[3]["conflict"] and not rows[5]["candidate_id"]
+            assert rows[2]["candidate_id"] == rows[4]["candidate_id"] == good
+            assert search("select", session, good)[0]["paper_id"]
+            site.case = ""
+            assert invoke("library","show",selected["paper_id"],"--abstract")["bibliography"]["abstract_text"]["value"]=="New summary"
+            site.case = "pmids"
+            disputed=search(*args)
+            assert disputed["valid"]==2 and disputed["confirmed"]==0
+            assert all(r["conflict"] for r in search("results",disputed["search_id"]))
+            site.case = "corrupt"
             partial = search(*args)
-            assert partial["state"] == "partial" and partial["retrieved"] == 1
-            assert partial["first_problem"] == "possibly_truncated"
-            assert partial["wos"]["batch"] == dict(first=1,last=1,capacity=1)
+            assert partial["state"]=="partial" and partial["retrieved"]==2 and partial["confirmed"]==1
+            assert partial["wos"]["batches"][1]["problem"]=={"wos_export":"missing_end"}
+            assert len(search("results",partial["search_id"]))==1
+            site.case = "article"
+            paper_search=search(*args,"--limit","1")
+            row,=search("results",paper_search["search_id"])
+            receipt,=search("select",session,row["candidate_id"])
+            automatic=invoke("completion","wait",receipt["completion_id"])
+            web=automatic["web"]
+            assert web["pdf"]["target"]=={"doi":"10.1234/recovery"} and web["pdf"]["coverage"]=="found"
+            assert web["dates"][0]["date"]=={"day":[2024,2,29]}
+            book=invoke("library","show","WOS:1530","--abstract")
+            assert book["paper_id"]==receipt["paper_id"]
+            assert book["bibliography"]["abstract_text"]["value"]=="Article after selection"
+            assert site.paths.count("/article")==1
+            site.case = "challenge"
+            for action in ["reload", "continue", "cancel"]:
+                site.action=action
+                site.release, site.blocked = threading.Event(), threading.Event()
+                active = search(*args, "--background")["search_id"]
+                try:
+                    assert site.blocked.wait(8)
+                    wait_for(lambda: search("status",active)["wos"].get("intervention"))
+                    assert len(search("results",active)) == 1
+                    if action=="cancel":
+                        assert search("cancel",active)["accepted"]
+                        cancelled=search("wait",active)
+                        assert cancelled["state"]=="cancelled" and cancelled["confirmed"]==1
+                        continue
+                finally:
+                    site.release.set()
+                settled=search("wait",active)
+                if action=="reload":
+                    assert settled["state"]=="partial" and settled["first_problem"]=="wos_result_unconfirmed"
+                    assert settled["confirmed"]==1
+                else:
+                    assert settled["state"]=="completed" and settled["confirmed"]==2
             site.case = ""
             site.slow = True
             slow = search(*args, "--background")["search_id"]
@@ -210,6 +377,30 @@ def visit(home, site):
             wait_for(lambda: len(site.queries) == submitted + 1)
             search("session", "delete", session)
             wait_for(lambda: not (access("status", sid)["page"] or {}).get("occupied"))
+            assert invoke("library","show","WOS:1530")["paper_id"]==receipt["paper_id"]
+            wait_for(lambda: not (home / ".ai4ld/exec.sock").exists())
+            site.case, site.mode = "lost", "hits"
+            session = search("session","create")["session_id"]
+            args[1]=session
+            site.blocked.clear()
+            site.release.clear()
+            with subprocess.Popen([*cli, "--execution-runtime"], cwd=home, env=env,
+                                  stdout=subprocess.PIPE) as runtime:
+                try:
+                    assert runtime.stdout.read(1)
+                    active=search(*args,"--background")["search_id"]
+                    assert site.blocked.wait(8)
+                    wait_for(lambda: search("status",active)["wos"].get("intervention"))
+                finally:
+                    runtime.kill()
+                    runtime.wait(timeout=5)
+                    site.release.set()
+            lost=search("status",active)
+            assert lost["execution_problem"]=="executor_lost" and "intervention" not in lost["wos"]
+            assert invoke("library","show","pmid:1510001",failure=True)["code"]=="paper_not_found"
+            new,=search("results",active)
+            assert search("select",session,new["candidate_id"])[0]["paper_id"]==selected["paper_id"]
+            assert invoke("library","show","pmid:1510001")["paper_id"]==selected["paper_id"]
             assert window_id(ui.app.pid) is None
         finally:
             monitor.terminate()
@@ -219,6 +410,9 @@ def visit(home, site):
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
         events = ui.remaining_events()
+        settings=[line for line in events if line.startswith("download setting ")]
+        assert len(settings)>2 and set(settings)=={"download setting 3"}
+        assert events.count("download restored 3")==len(settings)
         assert any(line.startswith("download update ") and line.split()[3:6] == ["0", "0", "1"] for line in events)
         assert any(line.startswith("download update ") and line.split()[3:7] == ["0", "1", "0", "138"] for line in events)
         wait_for(lambda: not (home / ".ai4ld/exec.sock").exists())

@@ -545,7 +545,11 @@ ai4ld search show "$SEARCH"
 
 省略 `--issn` 使用提交时的默认期刊号码，显式列表替换默认值，空列表仅记录 `empty_scope`。查询保留字段、布尔、邻近和通配符语义，完整分组后与 `IS` 取交集。可同时指定起止日，按 `DOP` 包含首尾，同日使用单日条件。原生记录可能只有年月甚至年份，日期过滤不能保证逐日精度。
 
-用 `query.search`、`effective_scope` 和 `wos.native` 对照原表达式、实际范围和高级检索条件。`wos.total` 是本次确认的命中数，未知时为 null。仅本次提交后出现明确无结果提示才记 0。正命中在同一结果文档上导出 Plain Text，`wos.batch` 记录本批的起止位置 `first`、`last`（从 1 起，含首尾）和区间控件说明给出的 `capacity`。显式 `--limit` 小于命中数时返回 `limited`，重复、无效、期刊范围外记录都计入限量。当前最多取一批，目标超过容量时报告 `partial` 和 `possibly_truncated`。
+用 `query.search`、`effective_scope` 和 `wos.native` 对照原表达式、实际范围和高级检索条件。`wos.total` 是本次确认的命中数，未知时为 null。仅本次提交后出现明确无结果提示才记 0。正命中在同一结果文档上导出 Plain Text，`wos.batch` 记录本批的起止位置 `first`、`last`（从 1 起，含首尾）和区间控件说明给出的 `capacity`。显式 `--limit` 小于命中数时返回 `limited`，重复、无效、期刊范围外记录都计入限量。省略限量时按每批重新核实的上限连续导出至全部命中。`wos.batches` 保留已结算各批的区间、容量、取得量、有效量和问题。
+
+同步检索和独立等待期间，stderr 会报告介入请求。后台用 `search status` 查看 `wos.intervention`，按研究者选择将其 `id` 和 `revision` 传给 `ai4ld search present "$SEARCH" "$REQUEST" "$REVISION"`。处理原页或弹窗后由任务复核，也可以使用最新状态中的参数执行 `search review` 请求复核。中断同步检索请求取消，中断 `search wait` 只停止等待。
+
+每批核实后即可排除或恢复待定。在途新增候选的选入返回 `search_in_progress`，不排队，已有候选沿用此前确认的证据。检索完成、后批失败或取消时统一核对已取得的 UT、DOI 和可用 PMID，冲突限制关联组。执行器失联时读取历史保留已提交的事实，明确选入再按当前归属核对。
 
 `retrieved` 按原始记录计，`valid`、`confirmed`、`distinct_candidates` 分别反映有效记录、身份确认和去重候选数量。文件结构损坏或区间数量不符时只报告闭合记录数和 `wos_export` 原因，整批不进入筛选。用 `search results` 查看逐次出现，再用 `search result` 查看 `evidence.discovery.wos` 的位置和原生字段。结果文档被替换、字段或区间无法核实、下载来源或终态不明时停止。可用 `search cancel` 请求取消，再用 `search wait` 核实结局。
 

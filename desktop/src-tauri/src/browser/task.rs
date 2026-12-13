@@ -329,6 +329,13 @@ impl BrowserSession {
                 });
                 drop(session);
                 let result = browser.and_then(|browser| {
+                    #[cfg(feature = "desktop-test")]
+                    if std::env::var_os("AI4LD_TEST_WOS_PRESENT_FAILURE").is_some()
+                        && request.step == "Web of Science"
+                        && request.feedback.is_empty()
+                    {
+                        return Err("测试窗口不可用".into());
+                    }
                     let window = app.get_webview_window("browser").ok_or("未找到浏览窗口")?;
                     window
                         .eval("window.dispatchEvent(new Event('service-presented'))")

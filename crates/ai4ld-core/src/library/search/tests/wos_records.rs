@@ -2,6 +2,16 @@ use super::*;
 use crate::library::EventDate;
 
 async fn export(lib: &Library, session: Uuid, client: &Coordinator, rows: &[&str]) -> Uuid {
+    export_during(lib, session, client, rows, || {}).await
+}
+
+async fn export_during(
+    lib: &Library,
+    session: Uuid,
+    client: &Coordinator,
+    rows: &[&str],
+    during: impl FnOnce(),
+) -> Uuid {
     let id = Uuid::new_v4();
     let query = Query::WosKeyword(Box::new(wos::Keyword {
         search: "TS=(dependence)".into(),
@@ -13,6 +23,7 @@ async fn export(lib: &Library, session: Uuid, client: &Coordinator, rows: &[&str
     let recording = lib.record_search(session, id, query).unwrap();
     let mut execution = lib.start_search(id).unwrap();
     drop(recording);
+    during();
     let mut text = String::from("FN Clarivate Analytics Web of Science\nVR 1.0\n");
     for row in rows {
         text.push_str(&format!("PT J\n{row}\nER\n"));
@@ -361,4 +372,54 @@ async fn promotion_retains_the_preprint_and_ignores_an_unconfirmed_pubmed_owner(
     assert_eq!(saved.preprints.len(), 1);
     assert_eq!(lib.get("10.1234/draft").unwrap(), saved);
     assert_eq!(lib.get("777").unwrap(), other);
+}
+
+#[tokio::test]
+async fn wos_does_not_supplement_a_replacement_through_an_accession_bridge() {
+    use crate::library::{Admission, Publication};
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, _wire) = controlled(tmp.path());
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let admit = || {
+        let Admission::Created(p) = lib
+            .admit(Publication {
+                title: Some("Article"),
+                doi: Some("10.1234/d"),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        p.paper_id
+    };
+    let old = admit();
+    let id = export_during(
+        &lib,
+        session,
+        &client,
+        &[
+            "UT WOS:007\nTI Earlier\nAB Not for replacement\nSN 0006-341X",
+            "UT WOS:007\nDI 10.1234/d\nTI Bridge\nSN 0006-341X",
+            "UT WOS:008\nTI Other\nSN 0006-341X",
+        ],
+        || {
+            lib.delete(old, lib.delete_preview(old).unwrap().revision)
+                .unwrap();
+            assert_ne!(old, admit());
+        },
+    )
+    .await;
+    let rows = lib.search_results(id, false, Page::default()).unwrap();
+    assert!(rows[..2].iter().all(|r| r.conflict.is_some()));
+    assert!(lib.get("WOS:007").is_err());
+    assert!(
+        lib.get("10.1234/d")
+            .unwrap()
+            .bibliography
+            .abstract_text
+            .is_none()
+    );
+    assert_eq!(lib.search(id).unwrap().summary.confirmed, 1);
 }

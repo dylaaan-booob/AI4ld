@@ -580,8 +580,18 @@ fn search_error(id: Uuid, kind: ErrorKind, message: &str) -> Error {
     }
 }
 
+pub fn search(session_id: Uuid, query: Query, background: bool) -> Result<Report<Summary>> {
+    search_with_progress(session_id, query, background, |_| {})
+}
+
 #[tokio::main(flavor = "current_thread")]
-pub async fn search(session_id: Uuid, query: Query, background: bool) -> Result<Report<Summary>> {
+pub async fn search_with_progress(
+    session_id: Uuid,
+    query: Query,
+    background: bool,
+    mut progress: impl FnMut(&Summary),
+) -> Result<Report<Summary>> {
+    let observe = !background && matches!(query, Query::WosKeyword(_));
     let lib = Library::local()?;
     let search_id = Uuid::new_v4();
     let runtime = |e: io::Error| {
@@ -601,7 +611,16 @@ pub async fn search(session_id: Uuid, query: Query, background: bool) -> Result<
             background,
         })
         .await?;
-        receive_interruptible::<Result<Summary>>(&mut socket, &mut interrupt).await
+        let reply = receive_interruptible::<Result<Summary>>(&mut socket, &mut interrupt);
+        tokio::pin!(reply);
+        loop {
+            tokio::select! {
+                result=&mut reply=>break result,
+                _=sleep(Duration::from_millis(100)), if observe=>{
+                    if let Ok(status)=lib.search_status(search_id){progress(&status);}
+                }
+            }
+        }
     }
     .await;
     drop(recording);
@@ -688,12 +707,20 @@ fn search_preference_warning(summary: &Summary) -> Option<Error> {
     Some(warning)
 }
 
+pub fn wait_search(id: Uuid) -> Result<Report<Summary>> {
+    wait_search_with_progress(id, |_| {})
+}
+
 #[tokio::main(flavor = "current_thread")]
-pub async fn wait_search(id: Uuid) -> Result<Report<Summary>> {
+pub async fn wait_search_with_progress(
+    id: Uuid,
+    mut progress: impl FnMut(&Summary),
+) -> Result<Report<Summary>> {
     let lib = Library::local()?;
     let value = wait_until_settled(
         || {
             let status = lib.search_status(id)?;
+            progress(&status);
             Ok((status.state.clone(), status))
         },
         search_error(

@@ -29,10 +29,13 @@ if (mode === "no-cap") {
   end.removeAttribute('aria-label');
   end.max = 5;
 }
-if (mode === "capacity") dialog.querySelector('[name="markTo"]').ariaLabel = "maximum of 1 records";
+if (["capacity", "challenge", "corrupt", "lost", "pmids"].includes(mode)) dialog.querySelector('[name="markTo"]').ariaLabel = "maximum of 1 records";
+if (mode === "groups") document.querySelector("[data-ta]").setAttribute("data-ta-search-info-count", "8");
 let selected = ["fundingOther_LANG"], saves = 0;
 function openDialog() {
   history.pushState({}, "", location.pathname + "(overlay:export/exp)");
+  if (mode === "groups") dialog.querySelector('[name="markTo"]').ariaLabel =
+    saves ? "maximum of 4 records" : "maximum of 3 records";
   dialog.hidden = false;
 }
 function editor() {
@@ -82,5 +85,16 @@ async function send() {
     history.replaceState({}, "", original);
   }
   history.back();
+  if (["challenge","lost"].includes(mode) && saves===2) {
+    dialog.hidden=true;
+    const prompt=document.createElement("div");
+    prompt.setAttribute("role","alert");
+    prompt.innerHTML='<button style="position:absolute;left:0;top:0;width:180px;height:70px" onclick="window.open(&quot;/confirm&quot;)">Verification required</button>';
+    document.body.append(prompt);
+    fetch("/approval").then(response=>response.text()).then(action=>{
+      if (action==="reload") location.reload();
+      else prompt.remove();
+    });
+  }
 }
 </script>

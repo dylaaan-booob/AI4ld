@@ -38,6 +38,7 @@ BACKGROUND = {
     "reset": ["session_research", "capacity::reset_profile"],
 }
 FOREGROUND = {
+    "wos": [],
     "web": ["web_completion_article", "article_pdf_only"],
     "mixed": ["concurrent_record_recovery"],
     "managed": ["concurrent_record_recovery"],

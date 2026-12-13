@@ -30,7 +30,7 @@ scripts/review-desktop HEAD --all
 
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
-| wos | 正式 Keyword 调用、服务页独占、旧提示、零命中、原生下载、选入和取消 | 仅后台 |
+| wos | 正式 Keyword 调用、连续导出、在途筛选、介入、取消、失联与自动补全 | 呈现失败反馈、原页与验证弹窗 |
 | web | 正式 CLI 查证文章、隐藏验证、服务恢复、共享与取消 | 原页验证、弹窗与自动复核 |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
 | prepare | Direct 跨站跳转、页面关联、等待介入、同址复核、取消和保留旧页 | 首次打开、回到原页、关闭再开、原页与弹窗介入 |
@@ -108,6 +108,12 @@ scripts/review-desktop HEAD --all
 - 完整命中使用同步下载链接。限量样本从本次按钮触发的请求异步取得 Blob，核对链接来源及导出位置。WoS 真实导出的链接类型在 [Allfold 历史观察](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/wos-export.md)中没有披露。仅接受同源原始链接和有本次请求依据的异步 Blob，无法归属的链接、非锚点下载和重定向不交付。
 - 分别撤掉未选字段、重复或禁用字段、重开后调换等量字段、仅留 max、换排序、同址换文档、换来源、延迟无关点击和重复下载。查看 `first_problem`、站点实收请求和空结果。另测缺失 EF 的文件及容量小于命中数的区间。
 - 慢下载在独占目录已有文件时取消，核对实际取消、服务端连接断开、临时目录清理及空结果。每次操作的 URL 片段仅供浏览器识别，服务端不接收。下载不予重放。
+
+- 在同一结果页连续下载。后批重新读取容量（3 变 4），按原始行限量 6，核对两次保存、字段、首尾、缺号和重复。第二批暂缓返回，另起 CLI 核对在途排除、恢复待定、逐项选入以及原文献未提前取得摘要。分别检查竞争 DOI、竞争 PMID、后批损坏、验证后同址换文档、取消和未受影响的候选。
+- Chromium 在同一文档第二次下载时需要多文件下载权限。CEF 仅在原生请求与本次下载匹配、站点设置为询问时临时允许，在下一次 UI 调度中恢复默认值。按 `download setting` 与 `download restored` 核对每次请求前后的询问值 3。独立的原生请求、Frame、来源和文件核对仍逐项执行。
+- 通过 stderr 核对同步检索及独立等待的同一介入请求。中断等待后再中断同步调用。结果页另测隐藏介入后继续、重载与取消。以独立启动的执行服务模拟失联，核对读取不补写，重新选入后原 UUID 才取得新 PMID。
+- 选入缺摘要且带合成 DOI 的 WoS 结果。CLI 和执行服务禁止 IP 外连，沿用 `web` 样本专属的 DOI 环回导航。通过 `completion wait` 与 `library show` 核对一次文章访问取得的摘要、在线日期和 PDF 证据，删除调查后再核对 UUID。
+- 集中前台验收时加 `--foreground`。测试宿主第一次呈现时模拟窗口不可用，查看反馈，再呈现并请求复核。查看 `wos-intervention.png` 中的原页按钮、未通过反馈和 `wos-popup.png` 中的验证页。放行后同一次查询取得两批。
 
 查询语义和控件参考 Allfold 固定提交 [wos.py](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/src/allfold/providers/wos.py) 和 [page-actions.cjs](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/workflows/page-actions.cjs)。CEF 用原生主文档响应和独占页面的实际运行上下文核实目标。
 

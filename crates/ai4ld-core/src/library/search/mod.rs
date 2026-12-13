@@ -406,6 +406,8 @@ impl Library {
                 Plan::WosKeyword(q) => Some(wos::Report {
                     native: q.native.clone(),
                     batch: None,
+                    batches: vec![],
+                    intervention: None,
                     total: None,
                     limit: q.limit,
                 }),
@@ -556,7 +558,9 @@ impl Library {
             ],
         )
         .map_err(|e| self.problem(e))?;
-        if summary.provider == "crossref" && summary.state != State::Running {
+        if matches!(summary.provider.as_str(), "crossref" | "wos")
+            && summary.state != State::Running
+        {
             revisions::retire(db, summary.search_id).map_err(|e| self.problem(e))?;
         }
         Ok(())
@@ -626,6 +630,9 @@ impl Library {
         let previous = summary.state.clone();
         *summary = self.read_summary(&tx, id)?;
         if summary.state == previous {
+            if let Some(wos) = &mut summary.wos {
+                wos.intervention = None;
+            }
             summary.state = if summary.has_results() {
                 State::Partial
             } else {
@@ -842,7 +849,11 @@ fn classify(
         },
         paper.as_ref().map(|p| p.paper_id),
         result.conflict.is_none().then_some(evidence),
-        None,
+        if evidence.discovery.wos.is_some() && result.first {
+            result.candidate_id
+        } else {
+            None
+        },
     )?;
     result.conflict = result.conflict.take().or(conflict);
     if result.conflict.is_none() && !ids.is_empty() {
@@ -917,14 +928,9 @@ fn save_page(
     original: &HashMap<Identifier, Uuid>,
     relations: &mut [pages::RelationRow<'_>],
     mut revisions: Option<&mut interval::Revisions>,
-    crossref_batch: bool,
+    staged: bool,
 ) -> rusqlite::Result<HashMap<Uuid, super::Paper>> {
     let mut before = HashMap::new();
-    let mut bindings = if summary.wos.is_some() {
-        batch::wos_bindings(db, summary.session_id, &page.rows)?
-    } else {
-        HashMap::new()
-    };
     let plain = relations.is_empty();
     let rows = page
         .rows
@@ -983,18 +989,10 @@ fn save_page(
             summary.valid += 1;
             if let Some(revisions) = revisions.as_deref_mut() {
                 revisions.retain(result.result_id, evidence);
-            } else if crossref_batch {
+            } else if staged {
                 batch::stage(db, summary, &mut result, evidence)?;
             } else {
-                let conflict = if evidence.discovery.wos.is_some() {
-                    match bindings.remove(&index).unwrap() {
-                        Ok(ids) => {
-                            result.wos_identifiers = ids;
-                            None
-                        }
-                        Err(c) => Some(c),
-                    }
-                } else if evidence.discovery.rxiv.is_some() && page.rows.len() > 1 {
+                let conflict = if evidence.discovery.rxiv.is_some() && page.rows.len() > 1 {
                     let targets = page
                         .rows
                         .iter()
@@ -1518,60 +1516,6 @@ impl Execution<'_> {
             original,
         } = self;
         let result = match exact {
-            Plan::WosKeyword(mut q) if q.export.is_none() => {
-                if let Some(native) = &q.native {
-                    let watch = async {
-                        loop {
-                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                            if let Err(error) = library.read_summary(&db, summary.search_id) {
-                                break error;
-                            }
-                        }
-                    };
-                    let query = wos::query::search(native, &wait, summary.wos.as_mut().unwrap());
-                    tokio::pin!(query);
-                    let result = tokio::select! {
-                        error = watch => {
-                            // Let the provider settle its owned task before returning.
-                            wait.cancel.cancel();
-                            let _ = query.await;
-                            return Err(error);
-                        }
-                        result = &mut query => result,
-                    };
-                    match result {
-                        Ok(Some(export)) => {
-                            q.export = Some(export);
-                        }
-                        Ok(None) => summary.state = State::Completed,
-                        Err(problem) => {
-                            summary.first_problem = Some(problem);
-                            summary.state = if wait.cancel.is_cancelled() {
-                                State::Cancelled
-                            } else {
-                                State::Failed
-                            };
-                        }
-                    }
-                } else {
-                    summary.state = State::Completed;
-                }
-                if q.export.is_some() {
-                    Self::execute_pages(
-                        library,
-                        &mut db,
-                        &mut summary,
-                        Plan::WosKeyword(q),
-                        original,
-                        client,
-                        wait,
-                    )
-                    .await
-                } else {
-                    summary.finished_at_ms = Some(now());
-                    library.update_summary(&db, &summary)
-                }
-            }
             Plan::Group(q, grouping) => {
                 library
                     .execute_groups(&mut db, &mut summary, (q, grouping), client, wait)
@@ -1616,6 +1560,9 @@ impl Execution<'_> {
             } else {
                 State::Failed
             };
+            if let Some(wos) = &mut saved.wos {
+                wos.intervention = None;
+            }
             saved.execution_problem = Some(ExecutionProblem::local(error));
             saved.first_delivery_problem = summary.first_delivery_problem;
             saved.preference_warning = summary.preference_warning.clone();
@@ -1695,40 +1642,49 @@ impl Execution<'_> {
                 }
                 Ok(())
             };
-        let crossref_batch =
-            matches!(&exact, Plan::Crossref(q) if q.groups().flatten().nth(1).is_some());
+        let staged = matches!(exact, Plan::WosKeyword(_))
+            || matches!(&exact, Plan::Crossref(q) if q.groups().flatten().nth(1).is_some());
         let mut revisions =
             matches!(exact, Plan::RxivInterval(_)).then(interval::Revisions::default);
-        let mut commit = |page: &pages::Page,
-                          group: &pages::Group,
-                          relations: &mut [pages::RelationRow<'_>]| {
-            let tx =
-                rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
-                    .map_err(|e| library.problem(e))?;
-            check(&tx)?;
-            if !relations.is_empty() || summary.included.is_some() {
-                summary.limited |= group.limited;
-            }
-            if !relations.is_empty() && summary.included.is_some() {
-                summary.retrieved = group.retrieved;
-            }
-            let before = save_page(
-                &tx,
-                summary,
-                page,
-                &original,
-                relations,
-                revisions.as_mut(),
-                crossref_batch,
-            )
-            .map_err(|e| library.problem(e))?;
-            save_group(&tx, search_id, page.group, group).map_err(|e| library.problem(e))?;
-            deliver(tx, before)
-        };
+        let wos_query = matches!(exact, Plan::WosKeyword(_));
+        let cancellation = wait.cancel.clone();
         let fetch = async {
+            if let Plan::WosKeyword(q) = exact {
+                return batch::export(library, db, summary, q, &original, &wait).await;
+            }
+            let mut commit =
+                |page: &pages::Page,
+                 group: &pages::Group,
+                 relations: &mut [pages::RelationRow<'_>]| {
+                    let tx = rusqlite::Transaction::new_unchecked(
+                        db,
+                        rusqlite::TransactionBehavior::Immediate,
+                    )
+                    .map_err(|e| library.problem(e))?;
+                    check(&tx)?;
+                    if !relations.is_empty() || summary.included.is_some() {
+                        summary.limited |= group.limited;
+                    }
+                    if !relations.is_empty() && summary.included.is_some() {
+                        summary.retrieved = group.retrieved;
+                    }
+                    let before = save_page(
+                        &tx,
+                        summary,
+                        page,
+                        &original,
+                        relations,
+                        revisions.as_mut(),
+                        staged,
+                    )
+                    .map_err(|e| library.problem(e))?;
+                    save_group(&tx, search_id, page.group, group)
+                        .map_err(|e| library.problem(e))?;
+                    deliver(tx, before)
+                };
             let emit = |page: &pages::Page, group: &pages::Group| commit(page, group, &mut []);
             match exact {
-                Plan::WosKeyword(q) => q.export.unwrap().deliver(&q.issn, q.limit, now(), emit),
+                Plan::WosKeyword(_) => unreachable!(),
                 Plan::Count(_) | Plan::Group(..) | Plan::Concept(_) | Plan::SourceLookup(_) => {
                     unreachable!("non-bibliographic result")
                 }
@@ -1750,9 +1706,18 @@ impl Execution<'_> {
                 Plan::Relations(q) => q.fetch(client, wait, &mut commit).await,
             }
         };
-        let mut groups = tokio::select! {
-            error = watch_deletion => Err(error),
-            fetched = fetch => fetched,
+        let mut groups = {
+            tokio::pin!(fetch);
+            tokio::select! {
+                error = watch_deletion => {
+                    if wos_query {
+                        cancellation.cancel();
+                        let _ = fetch.await;
+                    }
+                    Err(error)
+                }
+                fetched = &mut fetch => fetched,
+            }
         };
         if let (Some(revisions), Ok(groups)) = (revisions, &mut groups) {
             let tx = db
@@ -1811,7 +1776,7 @@ impl Execution<'_> {
                 }
                 Ok(())
             };
-        if crossref_batch && let Ok(groups) = &groups {
+        if staged && let Ok(groups) = &groups {
             let tx = db
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| library.problem(e))?;
@@ -1829,7 +1794,7 @@ impl Execution<'_> {
             }
         }
         let groups = groups?;
-        if crossref_batch
+        if staged
             && summary.first_delivery_problem.is_none()
             && summary.preference_warning.is_none()
         {
@@ -1839,7 +1804,7 @@ impl Execution<'_> {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| library.problem(e))?;
         check(&tx)?;
-        if crossref_batch {
+        if staged {
             library.update_summary(&tx, summary)?;
         } else {
             finish(&tx, summary, &groups)?;
@@ -1847,4 +1812,41 @@ impl Execution<'_> {
         tx.commit().map_err(|e| library.problem(e))?;
         Ok(())
     }
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn respond(
+    lib: &Library,
+    search: Uuid,
+    request: crate::browser::task::InterventionId,
+    revision: crate::browser::task::InterventionRevision,
+    action: crate::browser::task::InterventionAction,
+) -> Result<crate::browser::task::InterventionId> {
+    let status = lib.search_status(search)?;
+    if status.state != State::Running
+        || !status
+            .wos
+            .and_then(|r| r.intervention)
+            .is_some_and(|p| p.id == request && p.revision == revision)
+    {
+        return Err(Error::new(
+            ErrorKind::AccessConflict,
+            "介入请求已更新或结束，请重新查看检索状态",
+            &lib.path,
+        ));
+    }
+    let client = crate::browser::BrowserClient::existing()
+        .await
+        .map_err(|_| Error::new(ErrorKind::Runtime, "无法连接原桌面宿主", &lib.path))?;
+    client
+        .respond_at(request, revision, action)
+        .await
+        .map_err(|_| {
+            Error::new(
+                ErrorKind::Runtime,
+                "无法确认介入操作，请查看检索状态与反馈",
+                &lib.path,
+            )
+        })?;
+    Ok(request)
 }

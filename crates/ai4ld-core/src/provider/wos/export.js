@@ -1,6 +1,6 @@
 // Core Collection controls observed in Allfold 336f47f2, docs/wos-export.md.
 // All mutations stay in the captured main-world context.
-async ({address, total, first, last, token, phase}) => {
+async ({address, total, first, last, token, phase}, query) => {
   const expected = new URL(address);
   const visible = el => el.checkVisibility({visibilityProperty:true}) && el.getClientRects().length;
   const all = (selector, root=document) => [...root.querySelectorAll(selector)].filter(visible);
@@ -155,6 +155,7 @@ async ({address, total, first, last, token, phase}) => {
     }
   };
   try {
+    if (phase !== "verify" && query(expected.origin, null) === "authentication") return "authentication";
     check();
     if (phase === "verify") return true;
     if (phase === "dispatch") {

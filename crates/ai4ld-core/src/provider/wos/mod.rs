@@ -19,6 +19,10 @@ pub struct Report {
     pub total: Option<u64>,
     #[serde(default)]
     pub batch: Option<Range>,
+    #[serde(default)]
+    pub batches: Vec<Batch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intervention: Option<crate::access::prepare::Pending>,
     pub limit: Option<u64>,
 }
 
@@ -27,6 +31,16 @@ pub struct Range {
     pub first: u64,
     pub last: u64,
     pub capacity: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Batch {
+    #[serde(flatten)]
+    pub range: Range,
+    pub retrieved: u64,
+    pub valid: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<super::pages::Problem>,
 }
 
 pub(crate) struct KeywordPlan {

@@ -19,12 +19,14 @@ use tokio::time::{sleep, timeout};
 
 const ADVANCED: &str = "/wos/woscc/advanced-search";
 type QueryResult<T> = Result<T, Problem>;
+type Commit<'a> = dyn FnMut(&mut Report, Option<Export>) -> QueryResult<()> + 'a;
 
 pub(crate) async fn search(
     native: &str,
     wait: &Wait,
     report: &mut Report,
-) -> QueryResult<Option<Export>> {
+    mut commit: impl FnMut(&mut Report, Option<Export>) -> QueryResult<()>,
+) -> QueryResult<()> {
     let settings = access::settings().map_err(|_| WosServiceError)?;
     let service = settings
         .carsi_service("Web of Science")
@@ -57,12 +59,29 @@ pub(crate) async fn search(
             action: Action::Prepare,
             ..request
         }
-        .run_on(&client, |_| {}, wait.cancel.cancelled())
+        .run_on(
+            &client,
+            |status| {
+                let pending = status
+                    .latest
+                    .as_ref()
+                    .and_then(|a| a.interventions.first())
+                    .cloned();
+                if pending != report.intervention {
+                    report.intervention = pending;
+                    if commit(report, None).is_err() {
+                        wait.cancel.cancel();
+                    }
+                }
+            },
+            wait.cancel.cancelled(),
+        )
         .await
         .map_err(|_| WosServiceError)?;
         if wait.cancel.is_cancelled() {
             return Err(Transport(Failure::Cancelled));
         }
+        report.intervention = None;
         let target = match prepared.latest.map(|a| a.result) {
             Some(Outcome::Opened { target_page_id, .. }) => target_page_id,
             Some(Outcome::Failed {
@@ -105,16 +124,31 @@ pub(crate) async fn search(
         }) {
             return Err(WosResultUnconfirmed);
         }
-        let (result, total) = submit(&client, page, native).await?;
+        let (result, total) = timeout(
+            Duration::from_secs(600),
+            submit(&client, page, native, report, &mut commit),
+        )
+        .await
+        .map_err(|_| TimedOut)??;
         report.total = Some(total);
-        if total == 0 {
-            return Ok(None);
+        commit(report, None)?;
+        let target = report.limit.unwrap_or(total).min(total);
+        let mut first = 1;
+        while first <= target {
+            let file = timeout(
+                Duration::from_secs(600),
+                export(&client, &result, total, first, report, &mut commit),
+            )
+            .await
+            .map_err(|_| TimedOut)??;
+            first = file.last + 1;
+            commit(report, Some(file))?;
         }
-        export(&client, result, total, report).await.map(Some)
+        Ok(())
     };
     let result = tokio::select! {
         _ = wait.cancel.cancelled() => Err(Transport(Failure::Cancelled)),
-        result = timeout(Duration::from_secs(60), run) => result.unwrap_or(Err(WosResultUnconfirmed)),
+        result = run => result,
     };
     if result.is_err() || client.finish_task(task).await.is_err() {
         client
@@ -171,6 +205,8 @@ async fn submit(
     client: &BrowserClient,
     page: TaskPage,
     native: &str,
+    report: &mut Report,
+    commit: &mut Commit<'_>,
 ) -> QueryResult<(TaskPageState, u64)> {
     let entry = current(client, page).await?;
     let url = Url::parse(&entry.address).map_err(|_| WosResultUnconfirmed)?;
@@ -214,7 +250,9 @@ async fn submit(
                     submitted_document = state.document;
                     query = None;
                 }
-                Some("authentication") => return Err(WosAuthenticationRequired),
+                Some("authentication") => {
+                    intervene(client, &state, report, commit).await?;
+                }
                 Some("server") => return Err(WosServiceError),
                 Some("stale") => return Err(WosStaleResults),
                 _ if query.is_none() && reply.value.is_u64() => {
@@ -245,71 +283,84 @@ async fn submit(
 
 async fn export(
     client: &BrowserClient,
-    state: TaskPageState,
+    state: &TaskPageState,
     total: u64,
+    first: u64,
     report: &mut Report,
+    commit: &mut Commit<'_>,
 ) -> QueryResult<Export> {
     let token = uuid::Uuid::new_v4();
-    let document = state.document.ok_or(WosResultUnconfirmed)?;
-    let first = 1;
+    let document = state.document.clone().ok_or(WosResultUnconfirmed)?;
     let target = report.limit.unwrap_or(total).min(total);
-    let step = async |phase: &str, last: u64| {
-        let args = serde_json::json!({"phase":phase,"address":state.address,"total":total,
+    let step = async |phase: &str, last: u64, report: &mut Report, commit: &mut Commit<'_>| {
+        loop {
+            let args = serde_json::json!({"phase":phase,"address":state.address,"total":total,
             "first":first,"last":last,"token":token});
-        let expression = format!("({})({args})", include_str!("export.js"));
-        let action = if phase == "dispatch" {
-            TaskAction::Download {
-                document: document.clone(),
-                expression,
-                token,
-                return_address: state.address.clone(),
-            }
-        } else {
-            TaskAction::Evaluate {
-                document: document.clone(),
-                expression,
-            }
-        };
-        let op = client
-            .start_page_action(state.page, action)
-            .await
-            .map_err(|_| WosResultUnconfirmed)?;
-        let value = client
-            .wait_managed_page_action(op)
-            .await
-            .map_err(|_| {
-                if phase == "dispatch" {
-                    WosDownloadUnconfirmed
-                } else {
-                    WosResultUnconfirmed
+            let expression = format!(
+                "({})({args}, {})",
+                include_str!("export.js"),
+                include_str!("query.js")
+            );
+            let action = if phase == "dispatch" {
+                TaskAction::Download {
+                    document: document.clone(),
+                    expression,
+                    token,
+                    return_address: state.address.clone(),
                 }
-            })?
-            .value;
-        match value.as_str() {
-            Some("controls") => Err(WosExportControls),
-            Some("range") => Err(WosExportRange),
-            Some("results") => Err(WosResultUnconfirmed),
-            _ => Ok(value),
+            } else {
+                TaskAction::Evaluate {
+                    document: document.clone(),
+                    expression,
+                }
+            };
+            let op = client
+                .start_page_action(state.page, action)
+                .await
+                .map_err(|_| WosResultUnconfirmed)?;
+            let value = client
+                .wait_managed_page_action(op)
+                .await
+                .map_err(|_| {
+                    if phase == "dispatch" {
+                        WosDownloadUnconfirmed
+                    } else {
+                        WosResultUnconfirmed
+                    }
+                })?
+                .value;
+            if value == "authentication" {
+                // The page reports this only before clicking the export button.
+                intervene(client, state, report, commit).await?;
+                continue;
+            }
+            return match value.as_str() {
+                Some("controls") => Err(WosExportControls),
+                Some("range") => Err(WosExportRange),
+                Some("results") => Err(WosResultUnconfirmed),
+                _ => Ok(value),
+            };
         }
     };
-    let capacity = step("configure", target)
+    let capacity = step("configure", target, report, commit)
         .await?
         .as_u64()
         .filter(|n| *n > 0)
         .ok_or(WosExportRange)?;
-    let last = target.min(capacity);
+    let last = target.min(first + capacity - 1);
     report.batch = Some(Range {
         first,
         last,
         capacity,
     });
-    let result = step("dispatch", last).await?;
+    commit(report, None)?;
+    let result = step("dispatch", last, report, commit).await?;
     let path = result["path"].as_str().ok_or(WosDownloadUnconfirmed)?;
     let bytes = std::fs::read(path).map_err(|_| WosDownloadUnconfirmed)?;
     if result["bytes"].as_u64() != Some(bytes.len() as u64) {
         return Err(WosDownloadUnconfirmed);
     }
-    if step("verify", last).await? != true
+    if step("verify", last, report, commit).await? != true
         || current(client, state.page).await?.document.as_ref() != Some(&document)
     {
         return Err(WosResultUnconfirmed);
@@ -326,4 +377,82 @@ async fn export(
         total,
         bytes,
     })
+}
+
+async fn intervene(
+    client: &BrowserClient,
+    state: &TaskPageState,
+    report: &mut Report,
+    commit: &mut Commit<'_>,
+) -> QueryResult<()> {
+    let page = state.page;
+    let document = state.document.as_ref().ok_or(WosResultUnconfirmed)?;
+    let base = origin(&Url::parse(&state.address).map_err(|_| WosResultUnconfirmed)?)?;
+    let request = client
+        .request_intervention(page, document, "Web of Science", "请在原页面或弹窗完成验证")
+        .await
+        .map_err(|_| WosAuthenticationRequired)?;
+    let cancelled = Transport(Failure::Cancelled);
+    loop {
+        let active = client
+            .interventions(page.task)
+            .await
+            .map_err(|_| WosHostUnavailable)?
+            .into_iter()
+            .find(|r| r.id == request.id && r.page == page)
+            .ok_or(cancelled)?;
+        let pending = crate::access::prepare::Pending::from(active.clone());
+        if report.intervention.as_ref() != Some(&pending) {
+            report.intervention = Some(pending);
+            commit(report, None)?;
+        }
+        sleep(Duration::from_millis(150)).await;
+        let live = current(client, page).await?;
+        if report.total.is_some() && live.document != state.document {
+            return Err(WosResultUnconfirmed);
+        }
+        let doc = live.document.ok_or(WosResultUnconfirmed)?;
+        if doc != active.document {
+            if active.presented {
+                continue;
+            }
+            client
+                .withdraw_intervention(active.id)
+                .await
+                .map_err(|_| WosResultUnconfirmed)?;
+        } else {
+            let expression = format!(
+                "({})({}, null)",
+                include_str!("query.js"),
+                serde_json::json!(base)
+            );
+            let op = client
+                .start_page_action(
+                    page,
+                    TaskAction::Evaluate {
+                        document: doc,
+                        expression,
+                    },
+                )
+                .await
+                .map_err(|_| WosResultUnconfirmed)?;
+            let Ok(reply) = client.wait_managed_page_action(op).await else {
+                continue;
+            };
+            let waiting = reply.value == "authentication";
+            if waiting && !active.review_requested {
+                continue;
+            }
+            if client
+                .resolve_intervention(&active, !waiting)
+                .await
+                .is_err()
+                || waiting
+            {
+                continue;
+            }
+        }
+        report.intervention = None;
+        return commit(report, None);
+    }
 }
