@@ -48,19 +48,14 @@ fn offline_source_lookup_reopens_history_and_excludes_late_responses() {
         assert_eq!(items[0]["issns"], json!(["0028-0836", "1476-4687"]));
         assert_eq!(s.json(".", &["search", "results", &search]), json!([]));
     }
-    assert_eq!(
-        s.json(project, &["search", "history", id])
-            .as_array()
-            .unwrap()
-            .len(),
-        3
-    );
+    let history = s.json(project, &["search", "history", id]);
+    assert_eq!(history.as_array().unwrap().len(), 3);
     assert_eq!(s.json(".", &["search", "candidates", id]), json!([]));
+    let search = history[2]["search_id"].as_str().unwrap();
     let late=source_sample(&app,id.parse().unwrap(),SourceLookup{target:SourceTarget::Id("S123".into()),limit:25},br#"{"id":"https://openalex.org/S123","display_name":"Late","type":"journal","issn":null,"issn_l":null}"#,||{
         s.json(project,&["search","session","delete",id]);
     });
-    assert!(late.is_err());
-    assert_eq!(s.json(".", &["search", "session", "list"]), json!([]));
+    assert_deleted_search(&s, late, "sources", search);
     assert_eq!(
         s.json(project, &["source", "known", "--source-id", "S123"]),
         json!([])
@@ -799,6 +794,7 @@ fn offline_journal_discovery_continues_through_terms_aggregates_and_selection() 
     );
     block_services(&s);
     let selected = s.json(PROJECT, &["search", "select", id, a, b]);
+    assert_eq!(selected.as_array().unwrap().len(), 2);
     for item in selected.as_array().unwrap() {
         assert_eq!(item["delivery"], "accepted");
         let cid = item["completion_id"].as_str().unwrap();

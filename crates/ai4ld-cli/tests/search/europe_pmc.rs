@@ -520,6 +520,7 @@ fn online_europe_pmc_keyword_nature_and_preprints() {
         assert_eq!(result["valid"], 2, "{detail}");
         assert_eq!(result["limited"], true);
         let rows = s.json(".", &["search", "results", search]);
+        assert_eq!(rows.as_array().unwrap().len(), 2, "{scope}: {detail}");
         for row in rows.as_array().unwrap() {
             let record = s.json(
                 ".",

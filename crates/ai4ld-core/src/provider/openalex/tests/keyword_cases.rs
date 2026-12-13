@@ -915,23 +915,33 @@ async fn count_cannot_sum_distinct_primary_topics_when_the_same_work_is_observed
     let lib = Library::in_app_dir(tmp.path());
     let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
     let query = json!({"kind":"openalex_count","scope":"preprint","primary_topic_id":topics});
-    let (result, _) = run(
-        &lib,
-        query,
-        vec![count_response(12), count_response(12)],
-        false,
-    )
-    .await;
-    let s = result.summary;
-    assert_eq!(s.state, State::Partial);
-    assert_eq!(s.first_problem, Some(Problem::Duplicate));
-    assert_eq!(s.aggregate.unwrap().work_count, None);
-    assert_eq!(
-        lib.search_counts(s.search_id, Default::default())
-            .unwrap()
-            .len(),
-        2
-    );
+    for (second, id, total) in [(12, "W12", None), (12, "W13", Some(24)), (13, "W12", None)] {
+        let mut other = count_response(second);
+        other["results"][0]["id"] = json!(format!("https://openalex.org/{id}"));
+        let (result, _) = run(&lib, query.clone(), vec![count_response(12), other], false).await;
+        let s = result.summary;
+        assert_eq!(
+            s.state,
+            if total.is_some() {
+                State::Completed
+            } else {
+                State::Partial
+            }
+        );
+        assert_eq!(
+            s.first_problem,
+            total.is_none().then_some(Problem::Duplicate)
+        );
+        assert_eq!(s.aggregate.unwrap().work_count, total);
+        let parts = lib.search_counts(s.search_id, Default::default()).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].sample_work_id.as_deref(), Some("W12"));
+        assert_eq!(parts[1].sample_work_id.as_deref(), Some(id));
+        assert_eq!(
+            (parts[0].work_count, parts[1].work_count),
+            (Some(12), Some(second))
+        );
+    }
 }
 
 #[tokio::test]
@@ -1444,30 +1454,93 @@ async fn group_one_boolean_bucket_can_hide_the_global_winner() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = Library::in_app_dir(tmp.path());
     let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
-    let q = json!({"kind":"openalex_group","scope":"preprint","primary_topic_id":topics,"group_by":["has_doi"],"group_limit":1});
-    let mut parts = vec![
-        distributions(10, &[("true", 10)], None),
-        distributions(19, &[("false", 11)], None),
-    ];
-    for part in &mut parts {
-        part["meta"]["per_page"] = json!(1);
+    for (field, limit, second, limited) in [
+        ("has_doi", 1, vec![("false", 11)], [true, true]),
+        ("is_retracted", 1, vec![("false", 19)], [true, true]),
+        ("has_doi", 25, vec![("false", 11)], [false, true]),
+        (
+            "has_doi",
+            25,
+            vec![("false", 11), ("true", 8)],
+            [false, false],
+        ),
+    ] {
+        let q = json!({"kind":"openalex_group","scope":"preprint","primary_topic_id":topics,"group_by":[field],"group_limit":limit});
+        let mut parts = vec![
+            distributions(10, &[("true", 10)], None),
+            distributions(19, &second, None),
+        ];
+        for part in &mut parts {
+            part["meta"]["per_page"] = json!(limit);
+        }
+        let (result, _) = run(&lib, q, parts, false).await;
+        let s = result.summary;
+        let pages = lib
+            .search_group_pages(s.search_id, Default::default())
+            .unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(
+            [pages[0].limited, pages[1].limited],
+            limited,
+            "{field}, {limit}"
+        );
+        let a = s.aggregate.unwrap();
+        assert_eq!(a.work_count, Some(29));
+        let rows = lib
+            .search_groups(s.search_id, Some(2), Default::default())
+            .unwrap();
+        assert_eq!(rows.len(), second.len());
+        assert_eq!(rows[0].count, second[0].1);
+        let global = lib
+            .search_groups(s.search_id, None, Default::default())
+            .unwrap();
+        if limited.contains(&true) {
+            assert_eq!(s.first_problem, Some(Problem::PossiblyTruncated));
+            assert_eq!(s.state, State::Partial);
+            assert_eq!(a.groups_count, None);
+            assert!(global.is_empty());
+        } else {
+            assert_eq!(s.state, State::Completed);
+            assert_eq!(a.groups_count, Some(2));
+            assert_eq!(global.len(), 2);
+            assert_eq!(global[0].key, "true");
+            assert_eq!(global[1].key, "false");
+            assert_eq!((global[0].count, global[1].count), (18, 11));
+        }
     }
-    let (result, _) = run(&lib, q, parts, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_preserves_native_means_without_ranking_across_disjoint_parts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let topics = (1..=101).map(|i| format!("T{i}")).collect::<Vec<_>>();
+    let q = json!({"kind":"openalex_group","scope":"preprint","primary_topic_id":topics,
+        "group_by":["publication_year"],"group_sort":"cited_by_count.mean:desc"});
+    let part = |count, mean| {
+        let mut page = distributions(count, &[("2024", count)], None);
+        page["group_by"][0]["mean_cited_by_count"] = json!(mean);
+        page
+    };
+    let (result, _) = run(&lib, q, vec![part(2, 5.0), part(3, 1.0)], false).await;
     let s = result.summary;
-    assert_eq!(s.first_problem, Some(Problem::PossiblyTruncated));
+    assert_eq!(s.first_problem, Some(Problem::UnconfirmedRanking));
+    assert_eq!(s.state, State::Partial);
+    assert!(!s.limited);
     let a = s.aggregate.unwrap();
-    assert_eq!((a.work_count, a.groups_count), (Some(29), None));
+    assert_eq!((a.work_count, a.groups_count), (Some(5), None));
     assert!(
         lib.search_groups(s.search_id, None, Default::default())
             .unwrap()
             .is_empty()
     );
-    assert_eq!(
-        lib.search_groups(s.search_id, Some(2), Default::default())
-            .unwrap()[0]
-            .count,
-        11
-    );
+    for (part, mean) in [(1, 5.0), (2, 1.0)] {
+        let rows = lib
+            .search_groups(s.search_id, Some(part), Default::default())
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].metric["mean_cited_by_count"], mean);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1559,6 +1632,57 @@ async fn group_cursor_unknown_does_not_mask_a_reversed_year() {
     .await;
     assert_eq!(result.summary.first_problem, Some(Problem::NoProgress));
     assert_eq!(result.summary.state, State::Partial);
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_cursor_compares_known_text_keys_across_unknown_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let q = json!({"kind":"openalex_group","scope":"journal","issn":["00280836"],
+        "group_by":["type"],"all_groups":true,"include_unknown":true});
+    for split in [1, 2] {
+        for (last, problem) in [("review", None), ("article", Some(Problem::NoProgress))] {
+            let keys = [("editorial", 3), ("unknown", 1), (last, 3)];
+            let (result, requests) = run(
+                &lib,
+                q.clone(),
+                vec![
+                    distributions(7, &keys[..split], Some("next")),
+                    distributions(7, &keys[split..], None),
+                ],
+                true,
+            )
+            .await;
+            let s = result.summary;
+            assert_eq!(requests.len(), 2);
+            let pages = lib
+                .search_group_pages(s.search_id, Default::default())
+                .unwrap();
+            assert_eq!(pages.len(), 2);
+            assert_eq!(pages[0].problem, None);
+            assert_eq!(pages[1].params["cursor"], "next");
+            assert_eq!(pages[1].problem, problem);
+            assert_eq!(s.first_problem, problem);
+            assert_eq!(
+                s.state,
+                if problem.is_some() {
+                    State::Partial
+                } else {
+                    State::Completed
+                }
+            );
+            let rows = lib
+                .search_groups(s.search_id, None, Default::default())
+                .unwrap();
+            let retained = if problem.is_some() { split } else { 3 };
+            assert_eq!(rows.len(), retained);
+            for (row, (key, count)) in rows.iter().zip(keys) {
+                assert_eq!(row.key, key);
+                assert_eq!(row.count, count);
+                assert_eq!(row.unknown, key == "unknown");
+            }
+        }
+    }
 }
 
 #[tokio::test]

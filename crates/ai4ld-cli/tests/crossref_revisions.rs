@@ -1,5 +1,8 @@
 mod common;
 #[allow(dead_code)]
+#[path = "common/providers.rs"]
+mod providers;
+#[allow(dead_code)]
 #[path = "common/run.rs"]
 mod run;
 use run::RunSandbox;
@@ -8,19 +11,16 @@ use std::fs;
 
 const EARLY: &str = "10.26434/chemrxiv.5901226.v1";
 const LATE: &str = "10.26434/chemrxiv.5901226.v3";
+const ARTICLE: &str = "10.1021/acsinfecdis.9b00099";
 const PROJECT: &str = "Research/study/main";
 const APP: &str = "Library/Application Support/AI4ld";
 
 fn select(s: &RunSandbox, session: &str, candidate: &str) -> String {
-    let app = s.path(APP);
-    fs::write(app.join("private"), "blocked").unwrap();
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    fs::write(
-        app.join("provider-cooldowns.json"),
-        json!({"europe-pmc-service":deadline,"ncbi-service":deadline}).to_string(),
-    )
-    .unwrap();
+    fs::write(s.path(APP).join("private"), "blocked").unwrap();
+    providers::block_services(s);
     let r = s.json(PROJECT, &["search", "select", session, candidate]);
+    assert_eq!(r.as_array().unwrap().len(), 1);
+    assert_eq!(r[0]["candidate_id"], candidate);
     let done = s.json(
         ".",
         &[
@@ -29,8 +29,13 @@ fn select(s: &RunSandbox, session: &str, candidate: &str) -> String {
             r[0]["completion_id"].as_str().unwrap(),
         ],
     );
-    assert_eq!(done["state"], "failed", "{done}");
+    assert_eq!(r[0]["delivery"], "accepted");
+    assert_eq!(done["completion_id"], r[0]["completion_id"]);
+    assert_eq!(done["paper_id"], r[0]["paper_id"]);
+    providers::assert_private_blocked_completion(&done);
     s.wait_for_exit();
+    let cid = r[0]["completion_id"].as_str().unwrap();
+    assert_eq!(s.json(PROJECT, &["completion", "status", cid]), done);
     r[0]["paper_id"].as_str().unwrap().into()
 }
 
@@ -159,28 +164,51 @@ fn offline_crossref_revision_completion_tracks_the_unbound_target_and_retry() {
     let original = s.json(".", &["search", "result", first]);
     let id = select(&s, session, rows[0]["candidate_id"].as_str().unwrap());
     let auto = s.json(".", &["completion", "history", &id]);
-    let target = json!({"direct":{"doi":EARLY}});
-    assert!(
-        auto[0]["attempts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|a| a["target"]["provider"] == "crossref" && a["target"]["key"] == target)
+    assert_eq!(auto.as_array().unwrap().len(), 1);
+    let exact = |provider: &str, doi: &str| {
+        json!({
+            "provider":provider,"purpose":"exact","version":{"doi":LATE},"key":{"direct":{"doi":doi}}
+        })
+    };
+    let attempts = auto[0]["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 3);
+    for target in [
+        exact("crossref", ARTICLE),
+        exact("crossref", EARLY),
+        exact("openalex", LATE),
+    ] {
+        assert!(
+            attempts.iter().any(|a| a["target"] == target),
+            "missing {target} in {auto}"
+        );
+    }
+    let paper = s.json(".", &["library", "show", LATE]);
+    let coverage = &paper["bibliography"]["coverage"];
+    assert_eq!(coverage.as_array().unwrap().len(), 1);
+    assert_eq!(coverage[0]["source"]["provider"], "crossref");
+    assert_eq!(
+        coverage[0]["lookup"],
+        json!({"target":{"direct":{"doi":LATE}},"purpose":"exact","status":"matched"})
     );
     save_note(&s, &id, "Trace earlier results");
     let done = s.json(
         PROJECT,
         &["library", "refresh", &id, "--doi", EARLY, "--wait"],
     );
+    providers::assert_private_blocked_completion(&done);
     assert_eq!(done["attempts"].as_array().unwrap().len(), 1);
-    assert_eq!(done["attempts"][0]["target"]["key"], target);
+    assert_eq!(done["attempts"][0]["target"], exact("crossref", EARLY));
+    assert_eq!(done["paper_id"], id);
     assert_eq!(done["attempts"][0]["status"], "failed");
     s.wait_for_exit();
     assert_eq!(
         s.json(".", &["completion", "history", &id]),
         json!([auto[0], done])
     );
-    s.failure(".", &["library", "show", EARLY], "paper_not_found");
+    assert_eq!(s.json(PROJECT, &["library", "show", &id]), paper);
+    for doi in [EARLY, ARTICLE] {
+        s.failure(".", &["library", "show", doi], "paper_not_found");
+    }
     assert_eq!(
         s.json(PROJECT, &["search", "history", session])
             .as_array()
@@ -199,17 +227,14 @@ fn offline_crossref_revision_completion_tracks_the_unbound_target_and_retry() {
 #[ignore = "uses public Crossref REST for three releases and the article"]
 fn online_crossref_chemrxiv_revision_completion_and_promotion() {
     const MIDDLE: &str = "10.26434/chemrxiv.5901226.v2";
-    const ARTICLE: &str = "10.1021/acsinfecdis.9b00099";
     let s = RunSandbox::new();
     let session = s.json(".", &["search", "session", "create"]);
     let session = session["session_id"].as_str().unwrap();
-    let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-    fs::write(
-        s.path(APP).join("provider-cooldowns.json"),
-        json!({"europe-pmc-service":deadline,"ncbi-service":deadline,"openalex-service":deadline})
-            .to_string(),
-    )
-    .unwrap();
+    providers::cool_except(
+        &s,
+        std::time::Duration::from_secs(600),
+        &["crossref-service"],
+    );
     let search = s.json(
         ".",
         &[
@@ -245,6 +270,8 @@ fn online_crossref_chemrxiv_revision_completion_and_promotion() {
             receipt[0]["completion_id"].as_str().unwrap(),
         ],
     );
+    assert_eq!(receipt[0]["delivery"], "accepted");
+    assert_eq!(done["delivery"], "accepted");
     assert_eq!(done["state"], "partial", "{done}");
     let attempts = done["attempts"].as_array().unwrap();
     assert_eq!(
@@ -255,6 +282,18 @@ fn online_crossref_chemrxiv_revision_completion_and_promotion() {
         3,
         "{done}"
     );
+    assert!(attempts.len() > 3, "{done}");
+    for a in attempts
+        .iter()
+        .filter(|a| a["target"]["provider"] != "crossref")
+    {
+        assert_eq!(a["status"], "failed", "{a}");
+        assert_eq!(
+            a["problem"],
+            json!({"provider":{"transport":"service_limit"}}),
+            "{a}"
+        );
+    }
     for doi in [EARLY, MIDDLE, ARTICLE] {
         assert!(
             attempts
@@ -297,6 +336,12 @@ fn online_crossref_chemrxiv_revision_completion_and_promotion() {
         refresh["attempts"].as_array().unwrap().len(),
         1,
         "{refresh}"
+    );
+    assert_eq!(refresh["state"], "completed", "{refresh}");
+    assert_eq!(refresh["attempts"][0]["target"]["provider"], "crossref");
+    assert_eq!(
+        refresh["attempts"][0]["target"]["key"]["direct"]["doi"],
+        EARLY
     );
     assert_eq!(refresh["attempts"][0]["status"], "matched", "{refresh}");
     assert_eq!(

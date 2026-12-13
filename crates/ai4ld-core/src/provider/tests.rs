@@ -243,7 +243,7 @@ async fn local_queue_wait_is_excluded_from_execution_time_but_counts_towards_dea
         },
     );
     assert_eq!(third.await.unwrap(), Err(Failure::BudgetExhausted));
-    let (request, reply) = wire.recv().await.unwrap();
+    let (request, reply) = wire.recv_within(Duration::from_secs(121)).await.unwrap();
     assert_eq!(request.url().path(), "/works/10.1234%2Fb");
     assert_eq!(start.elapsed(), Duration::from_secs(120));
     assert_eq!(
