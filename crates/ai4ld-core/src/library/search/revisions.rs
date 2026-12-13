@@ -10,15 +10,65 @@ use std::collections::HashSet;
 // keys for running searches instead of snapshotting every Paper on each request.
 pub(in crate::library) fn withdraw(db: &Connection, id: Uuid) -> rusqlite::Result<()> {
     let mut stmt = db.prepare("SELECT identity FROM identities WHERE paper_id=?1")?;
-    for key in stmt.query_map([id], |r| r.get::<_, Identifier>(0))? {
-        if let Identifier::Doi(doi) = key? {
-            db.execute("INSERT OR IGNORE INTO withdrawn_revisions
-                SELECT search_id,?1 FROM searches
-                WHERE json_extract(summary,'$.state')='running' AND json_extract(summary,'$.provider')='crossref'",
-                [Sha256::digest(doi).as_slice()])?;
+    // Hash the canonical, namespaced identity. For example, a has-preprint
+    // DOI can resolve to an arXiv ID with no DOI stored on the Paper.
+    let removed = stmt
+        .query_map([id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
+    for key in &removed {
+        db.execute("INSERT OR IGNORE INTO withdrawn_revisions
+            SELECT search_id,?1 FROM searches
+            WHERE json_extract(summary,'$.state')='running' AND json_extract(summary,'$.provider')='crossref'",
+            [Sha256::digest(key).as_slice()])?;
+    }
+    // After executor loss only committed evidence can still be selected.
+    // Never accumulate unrelated future deletions against abandoned searches.
+    let mut pending = db.prepare(
+        "SELECT r.search_id,r.evidence FROM search_results r
+        JOIN searches s USING(search_id) WHERE json_extract(r.summary,'$.pending_identity')
+        AND json_extract(s.summary,'$.state')!='running'",
+    )?;
+    for row in pending.query_map([], |r| {
+        Ok((r.get::<_, Uuid>(0)?, decode::<Evidence>(r, 1)?))
+    })? {
+        let (search, e) = row?;
+        for key in guarded_claims(db, &e)? {
+            let encoded = encode(&key)?;
+            if removed.contains(&encoded) {
+                db.execute(
+                    "INSERT OR IGNORE INTO withdrawn_revisions VALUES(?1,?2)",
+                    params![search, Sha256::digest(encoded).as_slice()],
+                )?;
+            }
         }
     }
     Ok(())
+}
+
+pub(super) fn retire(db: &Connection, search: Uuid) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM withdrawn_revisions WHERE search_id=?1 AND NOT EXISTS
+        (SELECT 1 FROM search_results WHERE search_id=?1 AND json_extract(summary,'$.pending_identity'))",
+        [search])?;
+    Ok(())
+}
+
+fn claims(e: &Evidence) -> Vec<Identifier> {
+    e.with_publication(|r| {
+        let mut keys = r.identifiers();
+        keys.extend(r.published_targets(&keys));
+        keys.extend(r.preprint_targets());
+        keys.extend(r.revision_targets());
+        keys
+    })
+}
+
+// A reverse declaration on the owner may be the only link to the response.
+fn guarded_claims(db: &Connection, e: &Evidence) -> rusqlite::Result<Vec<Identifier>> {
+    let mut keys = claims(e);
+    if let RecordMatch::Matched(paper) = resolve(db, e)? {
+        keys.extend(paper.direct_identifiers);
+    }
+    Ok(keys)
 }
 
 fn endpoints(e: &Evidence) -> Vec<Identifier> {
@@ -36,6 +86,21 @@ fn publications(e: &Evidence) -> Vec<Identifier> {
     e.with_publication(|r| r.published_targets(&r.identifiers()))
 }
 
+fn publication_edges(e: &Evidence) -> Vec<(Identifier, bool)> {
+    match e.publication_type {
+        None => vec![],
+        Some(library::PublicationType::Preprint) => publications(e)
+            .into_iter()
+            .map(|key| (key, false))
+            .collect(),
+        Some(_) => e
+            .with_publication(|r| r.preprint_targets())
+            .into_iter()
+            .map(|key| (key, true))
+            .collect(),
+    }
+}
+
 pub(super) fn index(
     db: &Connection,
     session: Uuid,
@@ -45,10 +110,10 @@ pub(super) fn index(
 ) -> rusqlite::Result<()> {
     // Retain contradictory roles for conflict checks only, never for merging candidates.
     if disputed {
-        for key in publications(e) {
+        for (key, reverse) in publication_edges(e) {
             db.execute(
-                "INSERT OR IGNORE INTO candidate_versions VALUES(?1,?2,0,?3,1)",
-                params![session, key, id],
+                "INSERT OR IGNORE INTO candidate_versions VALUES(?1,?2,?3,?4,1)",
+                params![session, key, reverse, id],
             )?;
         }
     }
@@ -111,6 +176,13 @@ pub(super) fn competing_numbers(records: &[Evidence], paper: Option<&library::Pa
         }
     }
     for draft in paper.into_iter().flat_map(|p| &p.preprints) {
+        // A native version list can establish one draft without a
+        // Crossref revision declaration between its DOIs.
+        for key in &draft.direct_identifiers {
+            if matches!(key, Identifier::Doi(_)) && key != &draft.primary_identity {
+                connect(draft.primary_identity.clone(), key.clone());
+            }
+        }
         for (source, target) in draft.revision_links() {
             connect(source, target);
         }
@@ -140,10 +212,15 @@ pub(super) fn competing_numbers(records: &[Evidence], paper: Option<&library::Pa
 
 // Walk only indexed Library declarations. These extra endpoints are for
 // conflict checks, never for claiming the identity of a missing revision.
-fn connected(db: &Connection, e: &Evidence) -> rusqlite::Result<Vec<Identifier>> {
-    let mut keys = endpoints(e);
+fn library_links(db: &Connection, e: &Evidence) -> rusqlite::Result<Vec<Identifier>> {
+    let mut keys = if e.source.provider == "crossref" {
+        guarded_claims(db, e)?
+    } else {
+        let mut keys = publications(e);
+        keys.extend(e.doi.as_deref().and_then(library::normalize_doi));
+        keys
+    };
     let mut pending = keys.clone();
-    pending.extend(e.doi.as_deref().and_then(library::normalize_doi));
     let mut stmt = db.prepare(
         "SELECT source FROM revision_links WHERE paper_id IS NOT NULL AND target=?1
         UNION SELECT target FROM revision_links WHERE paper_id IS NOT NULL AND source=?1",
@@ -160,13 +237,37 @@ fn connected(db: &Connection, e: &Evidence) -> rusqlite::Result<Vec<Identifier>>
     Ok(keys)
 }
 
-pub(super) fn conflict(
+pub(super) struct Response<'a> {
+    pub search: Uuid,
+    pub page: &'a [pages::Row],
+    pub missing: &'a HashSet<Identifier>,
+}
+
+// Follow the same session evidence on normal settlement and when
+// finding the pending rows to check after executor loss.
+pub(super) fn connected(
+    db: &Connection,
+    session: Uuid,
+    e: &Evidence,
+) -> rusqlite::Result<HashSet<Identifier>> {
+    Ok(related_evidence(db, session, std::slice::from_ref(e), &[])?.1)
+}
+
+fn related_evidence(
     db: &Connection,
     session: Uuid,
     records: &[Evidence],
-    response: Option<(Uuid, &[pages::Row])>,
-) -> rusqlite::Result<Option<IdentityConflict>> {
-    let page = response.map_or(&[][..], |(_, page)| page);
+    page: &[pages::Row],
+) -> rusqlite::Result<(Vec<Evidence>, HashSet<Identifier>)> {
+    let mut stmt = db.prepare(
+        "SELECT current_id FROM candidate_versions JOIN candidates USING(candidate_id,session_id)
+         WHERE session_id=?1 AND target=?2 AND (toward_preprint OR NOT ?3)
+         UNION SELECT current_id FROM revision_links JOIN candidates USING(candidate_id)
+         WHERE session_id=?1 AND target=?2
+         UNION SELECT current_id FROM candidate_identities JOIN candidates USING(candidate_id,session_id)
+         WHERE session_id=?1 AND identity=?2",
+    )?;
+    let mut keys = HashSet::new();
     let mut checked = HashSet::new();
     let mut related = records.to_vec();
     let mut offset = 0;
@@ -177,51 +278,24 @@ pub(super) fn conflict(
         if e.publication_type.is_none() {
             continue;
         }
-        if let Some((search, _)) = response {
-            for key in endpoints(e) {
-                if let Identifier::Doi(doi) = &key
-                    && db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM withdrawn_revisions
-                         WHERE search_id=?1 AND doi_hash=?2)",
-                        params![search, Sha256::digest(doi).as_slice()],
-                        |r| r.get::<_, bool>(0),
-                    )?
-                {
-                    return Ok(Some(IdentityConflict {
-                        reason: library::ConflictReason::TargetMismatch,
-                        owners: vec![(key.clone(), library::owner(db, &key)?)],
-                    }));
+        // Include incoming declarations in either direction, even when
+        // their common target was only observed in another session.
+        // Independent drafts can share a formal publication. Their own
+        // declarations alone do not make them revisions of one another.
+        let formal = publications(e);
+        let targets = library_links(db, e)?;
+        keys.extend(targets.iter().cloned());
+        for target in &targets {
+            for row in stmt.query_map(params![session, target, formal.contains(target)], |r| {
+                r.get::<_, Uuid>(0)
+            })? {
+                let candidate = row?;
+                if checked.insert(candidate) {
+                    related.extend(screening::evidence(db, candidate)?);
                 }
             }
         }
-        let mut candidates = peers(db, session, e)?;
-        // A declaration reserves no identity, but an unobserved DOI cannot
-        // simultaneously denote a release and a formal publication.
-        let targets = connected(db, e)?;
-        for target in &targets {
-            let mut stmt=db.prepare("SELECT current_id FROM candidate_versions JOIN candidates USING(candidate_id,session_id)
-                WHERE session_id=?1 AND target=?2 AND toward_preprint=0
-                UNION SELECT current_id FROM revision_links JOIN candidates USING(candidate_id)
-                WHERE session_id=?1 AND target=?2
-                UNION SELECT current_id FROM candidate_identities JOIN candidates USING(candidate_id,session_id)
-                WHERE session_id=?1 AND identity=?2")?;
-            for row in stmt.query_map(params![session, target], |r| r.get(0))? {
-                candidates.push(row?);
-            }
-        }
-        let formal = publications(e);
-        for target in &formal {
-            let mut stmt = db.prepare(
-                "SELECT current_id FROM revision_links JOIN candidates USING(candidate_id)
-                    WHERE session_id=?1 AND target=?2",
-            )?;
-            for row in stmt.query_map(params![session, target], |r| r.get(0))? {
-                candidates.push(row?);
-            }
-        }
-        if !page.is_empty()
-            && let Some(own) = e.doi.as_deref().and_then(library::normalize_doi)
-        {
+        if !page.is_empty() {
             for (i, item) in page.iter().enumerate() {
                 let Some(other) = item
                     .evidence
@@ -230,31 +304,70 @@ pub(super) fn conflict(
                 else {
                     continue;
                 };
-                if !seen.contains(&i)
-                    && (other
-                        .doi
-                        .as_deref()
-                        .and_then(library::normalize_doi)
-                        .is_some_and(|k| targets.contains(&k))
-                        || endpoints(other)
-                            .iter()
-                            .any(|t| t == &own || targets.contains(t) || formal.contains(t))
-                        || publications(other).iter().any(|t| targets.contains(t)))
-                {
+                if !seen.contains(&i) && claims(other).iter().any(|key| targets.contains(key)) {
                     seen.insert(i);
                     related.push(other.clone());
                 }
             }
         }
-        candidates.retain(|id| checked.insert(*id));
-        for id in candidates {
-            related.extend(screening::evidence(db, id)?);
+    }
+    Ok((related, keys))
+}
+
+pub(super) fn conflict(
+    db: &Connection,
+    session: Uuid,
+    records: &[Evidence],
+    response: Option<Response<'_>>,
+) -> rusqlite::Result<Option<IdentityConflict>> {
+    let page = response.as_ref().map_or(&[][..], |r| r.page);
+    let withdrawn = match &response {
+        Some(Response { search, .. }) => db
+            .prepare("SELECT doi_hash FROM withdrawn_revisions WHERE search_id=?1")?
+            .query_map([search], |r| r.get::<_, Vec<u8>>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?,
+        None => HashSet::new(),
+    };
+    let (related, _) = related_evidence(db, session, records, page)?;
+    if !withdrawn.is_empty() {
+        for e in &related {
+            for key in guarded_claims(db, e)? {
+                if withdrawn.contains(Sha256::digest(encode(&key)?).as_slice()) {
+                    return Ok(Some(IdentityConflict {
+                        reason: library::ConflictReason::TargetMismatch,
+                        owners: vec![(key.clone(), library::owner(db, &key)?)],
+                    }));
+                }
+            }
         }
     }
     if related.len() > records.len()
         && let RecordMatch::Conflict(c) = screening::resolve_set(db, &related)?
     {
         return Ok(Some(c));
+    }
+    if let Some(response) = response.filter(|r| !r.missing.is_empty()) {
+        // An interrupted lookup cannot establish the other end's role. A direct
+        // identity already verified in the Library or session is still usable.
+        for e in &related {
+            for key in endpoints(e)
+                .into_iter()
+                .chain(publication_edges(e).into_iter().map(|p| p.0))
+            {
+                if response.missing.contains(&key)
+                    && library::owner(db, &key)?.is_none()
+                    && !related.iter().any(|other| {
+                        other.publication_type.is_some()
+                            && other.with_publication(|r| r.identifiers().contains(&key))
+                    })
+                {
+                    return Ok(Some(IdentityConflict {
+                        reason: library::ConflictReason::IncompleteEvidence,
+                        owners: vec![(key, None)],
+                    }));
+                }
+            }
+        }
     }
     Ok(None)
 }

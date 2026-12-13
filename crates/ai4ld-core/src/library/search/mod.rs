@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, fs, os::unix::fs::OpenOptionsExt};
 use uuid::Uuid;
 
+mod batch;
 mod conference;
 mod discovery;
 pub(super) mod publication;
@@ -246,6 +247,8 @@ pub struct RelationPosition {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SearchResult {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_identity: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation: Option<RelationPosition>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -262,6 +265,22 @@ pub struct SearchResult {
     pub title: Option<String>,
     pub doi: Option<String>,
     pub problem: Option<pages::Problem>,
+}
+
+impl SearchResult {
+    // Withdrawn and unresolved Crossref claims remain visible in history,
+    // but cannot supply a link for conflict checks, merging or admission.
+    fn can_bind(&self, evidence: &Evidence) -> bool {
+        !self.pending_identity
+            && !(evidence.source.provider == "crossref"
+                && matches!(
+                    self.conflict.as_ref().map(|c| &c.reason),
+                    Some(
+                        super::ConflictReason::TargetMismatch
+                            | super::ConflictReason::IncompleteEvidence
+                    )
+                ))
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -512,11 +531,7 @@ impl Library {
         )
         .map_err(|e| self.problem(e))?;
         if summary.provider == "crossref" && summary.state != State::Running {
-            db.execute(
-                "DELETE FROM withdrawn_revisions WHERE search_id=?1",
-                [summary.search_id],
-            )
-            .map_err(|e| self.problem(e))?;
+            revisions::retire(db, summary.search_id).map_err(|e| self.problem(e))?;
         }
         Ok(())
     }
@@ -815,13 +830,15 @@ fn classify(
             }
         }
     }
-    revisions::index(
-        db,
-        summary.session_id,
-        candidate,
-        evidence,
-        result.conflict.is_some(),
-    )?;
+    if result.can_bind(evidence) {
+        revisions::index(
+            db,
+            summary.session_id,
+            candidate,
+            evidence,
+            result.conflict.is_some(),
+        )?;
+    }
     result.candidate_id = Some(candidate);
     result.first = first;
     summary.new_candidates += u64::from(first);
@@ -854,6 +871,7 @@ fn save_page(
     original: &HashMap<Identifier, Uuid>,
     relations: &mut [pages::RelationRow<'_>],
     mut revisions: Option<&mut interval::Revisions>,
+    crossref_batch: bool,
 ) -> rusqlite::Result<HashMap<Uuid, super::Paper>> {
     let mut before = HashMap::new();
     let plain = relations.is_empty();
@@ -869,6 +887,7 @@ fn save_page(
         );
     for (index, (row, link)) in rows.enumerate() {
         let mut result = SearchResult {
+            pending_identity: false,
             relation: link.as_ref().map(|r| RelationPosition {
                 group: r.group,
                 page: r.page,
@@ -908,6 +927,8 @@ fn save_page(
             result.title = evidence.title.clone();
             if let Some(revisions) = revisions.as_deref_mut() {
                 revisions.retain(result.result_id, evidence);
+            } else if crossref_batch {
+                batch::stage(db, summary, &mut result, evidence)?;
             } else {
                 let conflict = if evidence.discovery.rxiv.is_some() && page.rows.len() > 1 {
                     let targets = page
@@ -921,7 +942,11 @@ fn save_page(
                         db,
                         summary.session_id,
                         std::slice::from_ref(evidence),
-                        Some((summary.search_id, &page.rows)),
+                        Some(revisions::Response {
+                            search: summary.search_id,
+                            page: &page.rows,
+                            missing: &Default::default(),
+                        }),
                     )?
                 } else {
                     None
@@ -1068,7 +1093,10 @@ fn discover(
     if verified.is_none() {
         db.execute(
         "INSERT INTO candidates (candidate_id,current_id,session_id,decision,latest_result)
-         VALUES(?1,?1,?2,?3,?4) ON CONFLICT(candidate_id) DO UPDATE SET latest_result=excluded.latest_result",
+         VALUES(?1,?1,?2,?3,?4) ON CONFLICT(candidate_id) DO UPDATE SET latest_result=excluded.latest_result
+         WHERE NOT EXISTS (SELECT 1 FROM search_results incoming JOIN search_results prior
+           ON prior.result_id=candidates.latest_result
+           WHERE incoming.result_id=excluded.latest_result AND incoming.rowid<prior.rowid)",
         params![id,session,encode(&Decision::Pending)?,result],
     )?;
     }
@@ -1134,7 +1162,13 @@ fn unresolved_doi(evidence: &Evidence, problem: Option<pages::Problem>) -> bool 
 fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
     let evidence: Evidence = decode(row, 4)?;
     let records = screening::evidence(db, row.get(1)?)?;
-    let resolved = match revisions::conflict(db, row.get(0)?, &records, None)? {
+    let result: SearchResult = decode(row, 5)?;
+    let conflict = if records.is_empty() {
+        result.conflict
+    } else {
+        revisions::conflict(db, row.get(0)?, &records, None)?
+    };
+    let resolved = match conflict {
         Some(c) => RecordMatch::Conflict(c),
         None => screening::resolve_set(db, &records)?,
     };
@@ -1144,7 +1178,6 @@ fn current(db: &Connection, row: &Row<'_>) -> rusqlite::Result<Candidate> {
         RecordMatch::Matched(p) => (MatchStatus::Matched, Some(p.paper_id), None),
         RecordMatch::Conflict(c) => (MatchStatus::Conflict, None, Some(c)),
     };
-    let result: SearchResult = decode(row, 5)?;
     let problems = match result.problem {
         Some(problem)
             if let Some(position) = &result.relation
@@ -1536,6 +1569,8 @@ impl Execution<'_> {
                 }
                 Ok(())
             };
+        let crossref_batch =
+            matches!(&exact, Plan::Crossref(q) if q.groups().flatten().nth(1).is_some());
         let mut revisions =
             matches!(exact, Plan::RxivInterval(_)).then(interval::Revisions::default);
         let mut commit = |page: &pages::Page,
@@ -1551,8 +1586,16 @@ impl Execution<'_> {
             if !relations.is_empty() && summary.included.is_some() {
                 summary.retrieved = group.retrieved;
             }
-            let before = save_page(&tx, summary, page, &original, relations, revisions.as_mut())
-                .map_err(|e| library.problem(e))?;
+            let before = save_page(
+                &tx,
+                summary,
+                page,
+                &original,
+                relations,
+                revisions.as_mut(),
+                crossref_batch,
+            )
+            .map_err(|e| library.problem(e))?;
             save_group(&tx, search_id, page.group, group).map_err(|e| library.problem(e))?;
             deliver(tx, before)
         };
@@ -1594,6 +1637,61 @@ impl Execution<'_> {
                 .map_err(|e| library.problem(e))?;
             deliver(tx, before)?;
         }
+        let finish =
+            |tx: &Connection, summary: &mut Summary, groups: &[pages::Group]| -> Result<()> {
+                summary.limited = groups.iter().any(|g| g.limited);
+                summary.first_problem = groups.iter().flat_map(|g| &g.problems).next().copied();
+                summary.state = if groups.iter().any(|g| {
+                    g.problems.contains(&pages::Problem::Transport(
+                        crate::provider::Failure::Cancelled,
+                    ))
+                }) {
+                    State::Cancelled
+                } else if summary.first_problem.is_none() {
+                    State::Completed
+                } else if summary.valid > 0
+                    || (matches!(
+                        summary.kind.as_str(),
+                        "citation" | "related" | "keyword" | "interval"
+                    ) && summary.retrieved > 0)
+                    || groups
+                        .iter()
+                        .any(|g| g.observed_at > 0 && g.problems.is_empty())
+                {
+                    State::Partial
+                } else {
+                    State::Failed
+                };
+                summary.retrieved = groups.iter().map(|g| g.retrieved).sum();
+                summary.finished_at_ms = Some(now());
+                library.update_summary(tx, summary)?;
+                for (position, group) in groups.iter().enumerate() {
+                    for empty in group.empty_coverage() {
+                        if let super::LookupTarget::Direct(key) = &empty.lookup.target
+                            && let Some(id) = original.get(key)
+                            && super::owner(tx, key).map_err(|e| library.problem(e))? == Some(*id)
+                        {
+                            let paper =
+                                super::read_paper(tx, *id).map_err(|e| library.problem(e))?;
+                            super::metadata::apply_empty(tx, paper, &empty)
+                                .map_err(|e| library.problem(e))?;
+                        }
+                    }
+                    save_group(tx, search_id, position, group).map_err(|e| library.problem(e))?;
+                }
+                Ok(())
+            };
+        if crossref_batch && let Ok(groups) = &groups {
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| library.problem(e))?;
+            check(&tx)?;
+            let before =
+                batch::settle(&tx, summary, &original, groups).map_err(|e| library.problem(e))?;
+            // Publish the final state and the selectable candidates atomically.
+            finish(&tx, summary, groups)?;
+            deliver(tx, before)?;
+        }
         summary.preference_warning = preference_warning;
         while let Some(done) = handoffs.join_next().await {
             if let Some(id) = done.map_err(|e| library.problem(e))? {
@@ -1601,48 +1699,20 @@ impl Execution<'_> {
             }
         }
         let groups = groups?;
-        summary.limited = groups.iter().any(|g| g.limited);
-        summary.first_problem = groups.iter().flat_map(|g| &g.problems).next().copied();
-        summary.state = if groups.iter().any(|g| {
-            g.problems.contains(&pages::Problem::Transport(
-                crate::provider::Failure::Cancelled,
-            ))
-        }) {
-            State::Cancelled
-        } else if summary.first_problem.is_none() {
-            State::Completed
-        } else if summary.valid > 0
-            || (matches!(
-                summary.kind.as_str(),
-                "citation" | "related" | "keyword" | "interval"
-            ) && summary.retrieved > 0)
-            || groups
-                .iter()
-                .any(|g| g.observed_at > 0 && g.problems.is_empty())
+        if crossref_batch
+            && summary.first_delivery_problem.is_none()
+            && summary.preference_warning.is_none()
         {
-            State::Partial
-        } else {
-            State::Failed
-        };
-        summary.retrieved = groups.iter().map(|g| g.retrieved).sum();
-        summary.finished_at_ms = Some(now());
+            return Ok(());
+        }
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| library.problem(e))?;
         check(&tx)?;
-        library.update_summary(&tx, summary)?;
-        for (position, group) in groups.iter().enumerate() {
-            for empty in group.empty_coverage() {
-                if let super::LookupTarget::Direct(key) = &empty.lookup.target
-                    && let Some(id) = original.get(key)
-                    && super::owner(&tx, key).map_err(|e| library.problem(e))? == Some(*id)
-                {
-                    let paper = super::read_paper(&tx, *id).map_err(|e| library.problem(e))?;
-                    super::metadata::apply_empty(&tx, paper, &empty)
-                        .map_err(|e| library.problem(e))?;
-                }
-            }
-            save_group(&tx, search_id, position, group).map_err(|e| library.problem(e))?;
+        if crossref_batch {
+            library.update_summary(&tx, summary)?;
+        } else {
+            finish(&tx, summary, &groups)?;
         }
         tx.commit().map_err(|e| library.problem(e))?;
         Ok(())

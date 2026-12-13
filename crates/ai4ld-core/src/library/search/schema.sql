@@ -5,11 +5,12 @@ CREATE TABLE IF NOT EXISTS searches (
     query TEXT NOT NULL
 );
 -- Crossref can reveal the other DOI only after the request returns.
--- Retain a deletion guard only for requests already in flight.
+-- Retain the deletion guard until all committed rows have been checked.
 CREATE INDEX IF NOT EXISTS active_crossref ON searches(search_id)
     WHERE json_extract(summary,'$.state')='running' AND json_extract(summary,'$.provider')='crossref';
 CREATE TABLE IF NOT EXISTS withdrawn_revisions (
     search_id BLOB NOT NULL REFERENCES searches(search_id) ON DELETE CASCADE,
+    -- Legacy name. SHA-256 of the canonical, namespaced Identifier JSON, including non-DOI keys.
     doi_hash BLOB NOT NULL,
     PRIMARY KEY(search_id,doi_hash)
 );
@@ -46,6 +47,8 @@ CREATE TABLE IF NOT EXISTS search_results (
     evidence TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS search_order ON search_results(search_id);
+CREATE INDEX IF NOT EXISTS pending_crossref ON search_results(search_id)
+    WHERE json_extract(summary,'$.pending_identity');
 CREATE INDEX IF NOT EXISTS candidate_occurrences ON search_results(candidate_id);
 CREATE TABLE IF NOT EXISTS screening_decisions (
     candidate_id BLOB NOT NULL REFERENCES candidates(candidate_id) ON DELETE CASCADE,

@@ -17,6 +17,7 @@ pub enum Outcome {
     Promoted,
     Conflict(IdentityConflict),
     InsufficientEvidence,
+    SearchInProgress,
     VerificationUnavailable,
     VerificationFailed(pages::Problem),
 }
@@ -131,7 +132,20 @@ impl Library {
                 continue;
             }
             *failed_id = Some(id);
+            let mut interrupted = Vec::new();
+            let mut pending_identity = false;
+            if decision == Decision::Selected {
+                for (search, candidate, latest) in
+                    batch::pending(&db, session, id).map_err(|e| self.problem(e))?
+                {
+                    pending_identity |= latest;
+                    if self.search_status(search)?.execution_problem.is_some() {
+                        interrupted.push((self.search(search)?, candidate));
+                    }
+                }
+            }
             let needs_verification = decision == Decision::Selected
+                && !pending_identity
                 && (db
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM candidates c
@@ -158,6 +172,9 @@ impl Library {
             let tx = db
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| self.problem(e))?;
+            for (search, candidate) in interrupted {
+                batch::recheck(&tx, search, candidate).map_err(|e| self.problem(e))?;
+            }
             let origin: Option<(Uuid, Uuid)> = tx
                 .query_row(
                     "SELECT c.current_id,c.latest_result FROM candidates o
@@ -441,15 +458,24 @@ impl Evidence {
 }
 
 pub(super) fn evidence(db: &Connection, id: Uuid) -> rusqlite::Result<Vec<Evidence>> {
-    let mut records = db
-        .prepare(
-            "SELECT coalesce(v.evidence,r.evidence) FROM candidates c
+    let mut stmt = db.prepare(
+        "SELECT coalesce(v.evidence,r.evidence),r.summary FROM candidates c
          JOIN search_results r USING(candidate_id)
          LEFT JOIN candidate_verifications v USING(result_id)
-                WHERE c.current_id=?1 ORDER BY r.rowid",
-        )?
-        .query_map([id], |r| decode(r, 0))?
-        .collect::<rusqlite::Result<Vec<Evidence>>>()?;
+         WHERE c.current_id=?1 ORDER BY r.rowid",
+    )?;
+    let mut records = Vec::new();
+    let mut rows = stmt.query([id])?;
+    while let Some(row) = rows.next()? {
+        let result: SearchResult = decode(row, 1)?;
+        let evidence: Evidence = decode(row, 0)?;
+        if result.can_bind(&evidence) {
+            records.push(evidence);
+        }
+    }
+    if records.is_empty() {
+        return Ok(records);
+    }
     // Use only the verified link for matching and admission. The original
     // SearchResult and the latest provider observation remain unchanged.
     let mut stmt = db.prepare(
@@ -603,6 +629,18 @@ fn admit(
     before: &mut Option<library::Paper>,
 ) -> rusqlite::Result<Outcome> {
     let mut records = evidence(db, current)?;
+    if records.is_empty() {
+        let result: SearchResult = db.query_row(
+            "SELECT summary FROM candidates JOIN search_results ON latest_result=result_id WHERE candidates.candidate_id=?1",
+            [current], |r| decode(r, 0)
+        )?;
+        if result.pending_identity {
+            return Ok(Outcome::SearchInProgress);
+        }
+        return Ok(result
+            .conflict
+            .map_or(Outcome::InsufficientEvidence, Outcome::Conflict));
+    }
     let session = db.query_row(
         "SELECT session_id FROM candidates WHERE candidate_id=?1",
         [current],

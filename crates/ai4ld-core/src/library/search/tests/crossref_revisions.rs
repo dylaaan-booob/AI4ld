@@ -5,13 +5,22 @@ use serde_json::{Value, json};
 
 use crossref::revisions::*;
 async fn search(lib: &Library, session: Uuid, works: &[Value]) -> Vec<SearchResult> {
-    let tmp = tempfile::tempdir().unwrap();
-    let (client, mut wire) = controlled(tmp.path());
-    let id = Uuid::new_v4();
     let doi = works
         .iter()
         .map(|item| item["DOI"].as_str().unwrap().to_owned())
         .collect();
+    search_in_order(lib, session, doi, works).await
+}
+
+async fn search_in_order(
+    lib: &Library,
+    session: Uuid,
+    doi: Vec<String>,
+    works: &[Value],
+) -> Vec<SearchResult> {
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = controlled(tmp.path());
+    let id = Uuid::new_v4();
     let body = if works.len() == 1 {
         json!({"status":"ok","message-type":"work","message":works[0]})
     } else {
@@ -222,73 +231,287 @@ async fn declaration_cannot_relabel_an_existing_article_or_merge_owners() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AdmissionTiming {
+    AlreadySelected,
+    FirstSelection,
+    Replaced,
+}
+
+async fn delayed_response(first: Value, delayed: Value, timing: AdmissionTiming) {
+    let known = first["DOI"].as_str().unwrap();
+    let requested = delayed["DOI"].as_str().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let original = search(&lib, s, std::slice::from_ref(&first)).await[0]
+        .candidate_id
+        .unwrap();
+    let old = if timing == AdmissionTiming::FirstSelection {
+        None
+    } else {
+        Some(select(&lib, s, original).await.paper_id.unwrap())
+    };
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let (client, mut wire) = controlled(tmp.path());
+    let (done, before) = tokio::join!(
+        lib.execute_search(
+            session,
+            id,
+            Query::CrossrefExact {
+                doi: vec![requested.into()]
+            },
+            &client,
+            Wait::default()
+        ),
+        async {
+            let (req, reply) = wire.recv().await.unwrap();
+            assert_eq!(
+                req.url().path(),
+                format!("/works/{}", requested.replace('/', "%2F"))
+            );
+            let lib = Library::in_app_dir(tmp.path());
+            if timing == AdmissionTiming::Replaced {
+                let old = old.unwrap();
+                lib.delete(old, lib.delete_preview(old).unwrap().revision)
+                    .unwrap();
+            }
+            if timing != AdmissionTiming::AlreadySelected {
+                let new = select(&lib, s, original).await.paper_id.unwrap();
+                assert_ne!(old, Some(new));
+            }
+            let current = lib.get(known).unwrap().paper_id;
+            assert!(lib.lookup(requested).unwrap().is_none());
+            lib.save_note(current, &lib.read_note(current).unwrap(), "Current")
+                .unwrap();
+            let before = lib.get(known).unwrap();
+            assert_eq!(
+                lib.completion_history(current, Page::default())
+                    .unwrap()
+                    .len(),
+                1
+            );
+            let body = json!({"status":"ok","message-type":"work","message":delayed});
+            reply
+                .send(Ok(response(200, body.to_string().as_bytes())))
+                .unwrap();
+            before
+        }
+    );
+    done.unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let row = lib
+        .search_results(id, false, Page::default())
+        .unwrap()
+        .remove(0);
+    let evidence = lib.search_result(row.result_id).unwrap().evidence.unwrap();
+    assert_eq!(evidence.source.record_id, requested);
+    for (kind, links) in delayed["relation"].as_object().into_iter().flatten() {
+        assert!(
+            evidence
+                .relations
+                .iter()
+                .any(|e| e.kind == *kind && e.target == links[0]["id"])
+        );
+    }
+    let current = before.paper_id;
+    assert_eq!(lib.get(known).unwrap().paper_id, current);
+    assert_eq!(lib.read_note(current).unwrap().markdown, "Current");
+    if timing == AdmissionTiming::Replaced {
+        assert_eq!(
+            row.conflict.as_ref().map(|c| &c.reason),
+            Some(&ConflictReason::TargetMismatch)
+        );
+        assert_eq!(row.paper_id, None);
+        assert!(
+            row.conflict
+                .unwrap()
+                .owners
+                .contains(&(Identifier::Doi(known.into()), Some(current)))
+        );
+        assert!(lib.lookup(requested).unwrap().is_none());
+        assert_eq!(lib.get(known).unwrap(), before);
+        assert_eq!(
+            lib.completion_history(current, Page::default())
+                .unwrap()
+                .len(),
+            1
+        );
+        let history = lib.decision_history(original).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].paper_id, old);
+        assert!(!history[0].paper_exists);
+        assert_eq!(history[1].paper_id, Some(current));
+        assert!(history[1].paper_exists);
+        let candidate = row.candidate_id.unwrap();
+        let receipt = select(&lib, session, candidate).await;
+        assert!(
+            matches!(receipt.outcome, Outcome::Conflict(c) if c.reason == ConflictReason::TargetMismatch)
+        );
+        assert!(receipt.completion_id.is_none());
+        assert_eq!(
+            lib.candidate(candidate).unwrap().match_status,
+            MatchStatus::Conflict
+        );
+        assert_eq!(lib.get(known).unwrap(), before);
+        assert!(lib.lookup(requested).unwrap().is_none());
+        // A fresh request can supply the same declaration without reviving the stale occurrence.
+        let fresh = search(&lib, session, &[delayed]).await;
+        assert_eq!(fresh[0].paper_id, Some(current));
+        assert_eq!(lib.candidate(candidate).unwrap().paper_id, Some(current));
+        assert_eq!(
+            select(&lib, session, candidate).await.paper_id,
+            Some(current)
+        );
+        assert!(
+            lib.search_result(row.result_id)
+                .unwrap()
+                .result
+                .conflict
+                .is_some()
+        );
+    } else {
+        assert_eq!(row.conflict, None);
+        assert_eq!(row.paper_id, Some(current));
+        assert_eq!(lib.get(requested).unwrap().paper_id, current);
+    }
+}
+
 #[tokio::test]
 async fn delayed_response_cannot_follow_a_declaration_to_a_replacement_uuid() {
-    for (first, delayed, replaced) in [
-        (late(), early(), true),
-        (early(), late(), true),
-        (early(), late(), false),
-    ] {
-        let known = first["DOI"].as_str().unwrap().to_owned();
-        let requested = delayed["DOI"].as_str().unwrap().to_owned();
-        let tmp = tempfile::tempdir().unwrap();
-        let lib = Library::in_app_dir(tmp.path());
-        let s = lib.create_session(None).unwrap().session_id;
-        let original = search(&lib, s, &[first])
-            .await
-            .remove(0)
-            .candidate_id
-            .unwrap();
-        let old = if replaced {
-            select(&lib, s, original).await.paper_id
-        } else {
-            None
-        };
-        let session = lib.create_session(None).unwrap().session_id;
-        let id = Uuid::new_v4();
-        let (client, mut wire) = controlled(tmp.path());
-        let (done, replacement) = tokio::join!(
-            lib.execute_search(
-                session,
-                id,
-                Query::CrossrefExact {
-                    doi: vec![requested.clone()]
-                },
-                &client,
-                Wait::default()
-            ),
-            async {
-                let (_, reply) = wire.recv().await.unwrap();
-                if let Some(old) = old {
-                    lib.delete(old, lib.delete_preview(old).unwrap().revision)
-                        .unwrap();
-                }
-                let replacement = select(&lib, s, original).await.paper_id.unwrap();
-                assert_ne!(old, Some(replacement));
-                let body = json!({"status":"ok","message-type":"work","message":delayed});
-                reply
-                    .send(Ok(response(200, body.to_string().as_bytes())))
-                    .unwrap();
-                replacement
-            }
-        );
-        done.unwrap();
-        let row = lib
-            .search_results(id, false, Page::default())
-            .unwrap()
-            .remove(0);
-        if replaced {
-            assert_eq!(
-                row.conflict.map(|c| c.reason),
-                Some(ConflictReason::TargetMismatch)
-            );
-            assert!(lib.lookup(&requested).unwrap().is_none());
-        } else {
-            assert_eq!(row.paper_id, Some(replacement));
-            assert_eq!(lib.get(&requested).unwrap().paper_id, replacement);
-        }
-        assert_eq!(lib.get(&known).unwrap().paper_id, replacement);
+    use AdmissionTiming::*;
+    delayed_response(late(), early(), Replaced).await;
+    delayed_response(early(), late(), Replaced).await;
+    delayed_response(early(), late(), FirstSelection).await;
+}
+
+#[tokio::test]
+async fn delayed_publication_checks_the_owner_without_blocking_a_first_selection() {
+    const ARTICLE: &str = "10.1234/formal";
+    let article = json!({"DOI": ARTICLE, "type":"journal-article","title":["Article"]});
+    let mut draft = early();
+    draft["relation"] = json!({"is-preprint-of":[{"id-type":"doi","id":ARTICLE}]});
+    let mut reverse = article.clone();
+    reverse["relation"] = json!({"has-preprint":[{"id-type":"doi","id":EARLY}]});
+    use AdmissionTiming::*;
+    for timing in [AlreadySelected, FirstSelection, Replaced] {
+        delayed_response(article.clone(), draft.clone(), timing).await;
+        delayed_response(early(), reverse.clone(), timing).await;
+        // The incoming record can also be silent, or share only the unbound article DOI.
+        delayed_response(reverse.clone(), early(), timing).await;
+        delayed_response(draft.clone(), article.clone(), timing).await;
+        let mut sibling = draft.clone();
+        sibling["DOI"] = json!("10.1234/sibling");
+        delayed_response(sibling, draft.clone(), timing).await;
     }
+}
+
+#[tokio::test]
+async fn a_replacement_newly_declaring_the_requested_preprint_cannot_receive_a_late_reply() {
+    const ARTICLE: &str = "10.1234/formal";
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let mut article = json!({"DOI": ARTICLE, "type":"journal-article","title":["Article"]});
+    let original = search(&lib, s, std::slice::from_ref(&article)).await[0]
+        .candidate_id
+        .unwrap();
+    let old = select(&lib, s, original).await.paper_id.unwrap();
+    let session = lib.create_session(None).unwrap().session_id;
+    let id = Uuid::new_v4();
+    let (client, mut wire) = controlled(tmp.path());
+    let query = Query::CrossrefExact {
+        doi: vec![EARLY.into()],
+    };
+    let (done, before) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            lib.delete(old, lib.delete_preview(old).unwrap().revision)
+                .unwrap();
+            let replacement = select(&lib, s, original).await.paper_id.unwrap();
+            assert_ne!(old, replacement);
+            article["relation"] = json!({"has-preprint":[{"id-type":"doi","id":EARLY}]});
+            assert_eq!(
+                search(&lib, s, &[article]).await[0].paper_id,
+                Some(replacement)
+            );
+            let before = lib.get(ARTICLE).unwrap();
+            assert!(lib.lookup(EARLY).unwrap().is_none());
+            let body = json!({"status":"ok","message-type":"work","message":early()});
+            reply
+                .send(Ok(response(200, body.to_string().as_bytes())))
+                .unwrap();
+            before
+        }
+    );
+    done.unwrap();
+    let row = lib
+        .search_results(id, false, Page::default())
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        row.conflict.map(|c| c.reason),
+        Some(ConflictReason::TargetMismatch)
+    );
+    assert!(lib.lookup(EARLY).unwrap().is_none());
+    assert_eq!(lib.get(ARTICLE).unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_late_has_preprint_doi_cannot_promote_a_replaced_native_arxiv_record() {
+    use crate::library::{Admission, NativePreprint, Publication};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let session = lib.create_session(None).unwrap().session_id;
+    let draft = Publication {
+        preprint: Some(NativePreprint::Arxiv("1706.03762")),
+        title: Some("Draft"),
+        ..Default::default()
+    };
+    let Admission::Created(old) = lib.admit(draft).unwrap() else {
+        panic!()
+    };
+    let id = Uuid::new_v4();
+    let (client, mut wire) = controlled(tmp.path());
+    let query = Query::CrossrefExact {
+        doi: vec!["10.1234/formal".into()],
+    };
+    let (done, before) = tokio::join!(
+        lib.execute_search(session, id, query, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            lib.delete(
+                old.paper_id,
+                lib.delete_preview(old.paper_id).unwrap().revision,
+            )
+            .unwrap();
+            let Admission::Created(new) = lib.admit(draft).unwrap() else {
+                panic!()
+            };
+            assert_ne!(old.paper_id, new.paper_id);
+            let body = json!({"status":"ok","message-type":"work","message":{
+                "DOI":"10.1234/formal","type":"journal-article","title":["Article"],
+                "relation":{"has-preprint":[{"id-type":"doi","id":"10.48550/arXiv.1706.03762"}]}
+            }});
+            reply
+                .send(Ok(response(200, body.to_string().as_bytes())))
+                .unwrap();
+            new
+        }
+    );
+    done.unwrap();
+    assert!(lib.lookup("10.1234/formal").unwrap().is_none());
+    assert_eq!(lib.get("1706.03762").unwrap(), before);
+    let row = lib
+        .search_results(id, false, Page::default())
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        row.conflict.map(|c| c.reason),
+        Some(ConflictReason::TargetMismatch)
+    );
 }
 
 #[tokio::test]
@@ -1254,6 +1477,449 @@ async fn later_order_evidence_reselects_an_already_observed_book() {
                     .as_deref(),
                 Some(LATE)
             );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn competing_numbers_block_the_batch_across_pages_and_native_filters() {
+    const THIRD: &str = "10.1234/third";
+    // A comma forces a singleton request. Keep this control in every query.
+    const CONTROL: &str = "10.1234/one,two";
+    for (split, separate) in [(false, false), (true, false), (false, true)] {
+        for reverse in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = Library::in_app_dir(tmp.path());
+            let s = lib.create_session(None).unwrap().session_id;
+            let original = search(&lib, s, &[release(EARLY, 1, None)]).await[0]
+                .candidate_id
+                .unwrap();
+            let owner = select(&lib, s, original).await.paper_id.unwrap();
+            lib.save_note(owner, &lib.read_note(owner).unwrap(), "Keep")
+                .unwrap();
+            let before = lib.get(EARLY).unwrap();
+            let history = || {
+                serde_json::to_value(lib.completion_history(owner, Page::default()).unwrap())
+                    .unwrap()
+            };
+            let previous = history();
+            let mut works = vec![release(LATE, 2, Some(EARLY)), release(THIRD, 1, Some(LATE))];
+            if reverse {
+                works.reverse();
+            }
+            works.insert(if separate { 1 } else { 2 }, release(CONTROL, 2, None));
+            let query = Query::CrossrefExact {
+                doi: works
+                    .iter()
+                    .map(|v| v["DOI"].as_str().unwrap().into())
+                    .collect(),
+            };
+            let id = Uuid::new_v4();
+            let (client, mut wire) = controlled(tmp.path());
+            let (done, ()) = tokio::join!(
+                lib.execute_search(s, id, query, &client, Wait::default()),
+                async {
+                    for (i, chunk) in works
+                        .chunks(if split || separate { 1 } else { 2 })
+                        .enumerate()
+                    {
+                        let (request, reply) = wire.recv().await.unwrap();
+                        let body = if separate || chunk[0]["DOI"] == CONTROL {
+                            assert!(request.url().query_pairs().all(|(key, _)| key != "cursor"));
+                            json!({"status":"ok","message-type":"work","message":chunk[0]})
+                        } else {
+                            assert!(
+                                request.url().query_pairs().any(|(k, v)| k == "cursor"
+                                    && v == if i == 0 { "*" } else { "next" })
+                            );
+                            let mut body = json!({"status":"ok","message-type":"work-list","message":{"items":chunk,"total-results":2}});
+                            if split && i == 0 {
+                                body["message"]["next-cursor"] = json!("next");
+                            }
+                            body
+                        };
+                        reply
+                            .send(Ok(response(200, body.to_string().as_bytes())))
+                            .unwrap();
+                    }
+                }
+            );
+            let done = done.unwrap();
+            let rows = lib.search_results(id, false, Page::default()).unwrap();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(done.confirmed, 1);
+            assert_eq!(done.distinct_candidates, 3);
+            assert_eq!(done.matched_papers, 0);
+            assert!(done.first_delivery_problem.is_none());
+            assert_eq!(
+                lib.search(id).unwrap().groups.len(),
+                if separate { 3 } else { 2 }
+            );
+            for (i, (row, work)) in rows.iter().zip(&works).enumerate() {
+                let position = if separate {
+                    (i, 0, 0)
+                } else if i == 2 {
+                    (1, 0, 0)
+                } else if split {
+                    (0, i, 0)
+                } else {
+                    (0, 0, i)
+                };
+                assert_eq!((row.group, row.page, row.index), position);
+                let evidence = lib.search_result(row.result_id).unwrap().evidence.unwrap();
+                assert_eq!(evidence.source.record_id, work["DOI"]);
+                let candidate = row.candidate_id.unwrap();
+                assert_ne!(candidate, original);
+                if work["DOI"] == CONTROL {
+                    assert_eq!(select(&lib, s, candidate).await.outcome, Outcome::Created);
+                } else {
+                    assert_eq!(
+                        evidence.relations[0].target,
+                        work["relation"]["has-version"][0]["id"]
+                    );
+                    assert_eq!(
+                        row.conflict.as_ref().unwrap().reason,
+                        ConflictReason::IncompatibleVersion
+                    );
+                    assert!(matches!(
+                        select(&lib, s, candidate).await.outcome,
+                        Outcome::Conflict(_)
+                    ));
+                }
+            }
+            assert_eq!(lib.get(EARLY).unwrap(), before);
+            assert!(lib.lookup(LATE).unwrap().is_none());
+            assert!(lib.lookup(THIRD).unwrap().is_none());
+            assert_eq!(lib.read_note(owner).unwrap().markdown, "Keep");
+            assert_eq!(
+                lib.candidate(original).unwrap().decision,
+                Decision::Selected
+            );
+            assert_eq!(lib.decision_history(original).unwrap().len(), 1);
+            assert_eq!(history(), previous);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_complete_chain_rechecks_the_live_owner_even_when_the_bridge_arrives_last() {
+    const THIRD: &str = "10.1234/third";
+    for reverse in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let s = lib.create_session(None).unwrap().session_id;
+        let original = search(&lib, s, &[release(EARLY, 1, None)]).await[0]
+            .candidate_id
+            .unwrap();
+        let mut works = [release(LATE, 2, Some(EARLY)), release(THIRD, 3, Some(LATE))];
+        if reverse {
+            works.reverse();
+        }
+        let id = Uuid::new_v4();
+        let query = Query::CrossrefExact {
+            doi: vec![LATE.into(), THIRD.into()],
+        };
+        let (client, mut wire) = controlled(tmp.path());
+        let (done, owner) = tokio::join!(
+            lib.execute_search(s, id, query, &client, Wait::default()),
+            async {
+                let (_, reply) = wire.recv().await.unwrap();
+                let page = json!({"status":"ok","message-type":"work-list","message":{"items":[works[0]],"total-results":2,"next-cursor":"next"}});
+                reply
+                    .send(Ok(response(200, page.to_string().as_bytes())))
+                    .unwrap();
+                let (_, reply) = wire.recv().await.unwrap();
+                let initial = lib.search_results(id, false, Page::default()).unwrap()[0]
+                    .candidate_id
+                    .unwrap();
+                assert_ne!(initial, original);
+                assert_eq!(
+                    select(&lib, s, initial).await.outcome,
+                    Outcome::SearchInProgress
+                );
+                let owner = select(&lib, s, original).await.paper_id.unwrap();
+                assert!(lib.lookup(LATE).unwrap().is_none());
+                assert!(lib.lookup(THIRD).unwrap().is_none());
+                let page = json!({"status":"ok","message-type":"work-list","message":{"items":[works[1]],"total-results":2}});
+                reply
+                    .send(Ok(response(200, page.to_string().as_bytes())))
+                    .unwrap();
+                owner
+            }
+        );
+        let done = done.unwrap();
+        let paper = lib.get(EARLY).unwrap();
+        assert_eq!(lib.get(THIRD).unwrap(), paper);
+        assert_eq!(lib.get(LATE).unwrap(), paper);
+        assert_eq!(paper.title, THIRD);
+        assert_eq!(done.distinct_candidates, 1);
+        assert_eq!(done.new_candidates, 0);
+        for row in lib.search_results(id, false, Page::default()).unwrap() {
+            assert_eq!(row.paper_id, Some(owner));
+            assert_eq!(row.candidate_id, Some(original));
+            assert!(!row.first);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_publication_role_conflict_protects_the_entire_revision_chain() {
+    for reverse in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let s = lib.create_session(None).unwrap().session_id;
+        let original = search(&lib, s, &[release(EARLY, 1, None)]).await[0]
+            .candidate_id
+            .unwrap();
+        select(&lib, s, original).await;
+        let before = lib.get(EARLY).unwrap();
+        let mut bridge = release(LATE, 2, Some(EARLY));
+        bridge["relation"]["is-preprint-of"] = json!([{"id-type":"doi","id":ARTICLE}]);
+        let mut works = [bridge, release(ARTICLE, 3, None)];
+        if reverse {
+            works.reverse();
+        }
+        let rows = search(&lib, s, &works).await;
+        for row in rows {
+            assert_eq!(
+                row.conflict.map(|c| c.reason),
+                Some(ConflictReason::IncompatibleVersion)
+            );
+            assert!(matches!(
+                select(&lib, s, row.candidate_id.unwrap()).await.outcome,
+                Outcome::Conflict(_)
+            ));
+        }
+        assert_eq!(lib.get(EARLY).unwrap(), before);
+        assert!(lib.lookup(ARTICLE).unwrap().is_none());
+        assert!(lib.lookup(LATE).unwrap().is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_withdrawn_batch_cannot_rejoin_candidates_on_later_independent_hits() {
+    const THIRD: &str = "10.1234/third";
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(tmp.path());
+    let s = lib.create_session(None).unwrap().session_id;
+    let original = search(&lib, s, &[release(EARLY, 1, None)]).await[0]
+        .candidate_id
+        .unwrap();
+    let old = select(&lib, s, original).await.paper_id.unwrap();
+    let id = Uuid::new_v4();
+    let (client, mut wire) = controlled(tmp.path());
+    let query = Query::CrossrefExact {
+        doi: vec![LATE.into(), THIRD.into()],
+    };
+    let (done, before) = tokio::join!(
+        lib.execute_search(s, id, query, &client, Wait::default()),
+        async {
+            let (_, reply) = wire.recv().await.unwrap();
+            let page = json!({"status":"ok","message-type":"work-list","message":{"items":[release(LATE,2,Some(EARLY))],"total-results":2,"next-cursor":"next"}});
+            reply
+                .send(Ok(response(200, page.to_string().as_bytes())))
+                .unwrap();
+            let (_, reply) = wire.recv().await.unwrap();
+            lib.delete(old, lib.delete_preview(old).unwrap().revision)
+                .unwrap();
+            let new = select(&lib, s, original).await.paper_id.unwrap();
+            assert_ne!(new, old);
+            let before = lib.get(EARLY).unwrap();
+            let page = json!({"status":"ok","message-type":"work-list","message":{"items":[release(THIRD,3,Some(LATE))],"total-results":2}});
+            reply
+                .send(Ok(response(200, page.to_string().as_bytes())))
+                .unwrap();
+            before
+        }
+    );
+    assert_eq!(done.unwrap().confirmed, 0);
+    let rows = lib.search_results(id, false, Page::default()).unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(
+            row.conflict.as_ref().unwrap().reason,
+            ConflictReason::TargetMismatch
+        );
+        let receipt = select(&lib, s, row.candidate_id.unwrap()).await;
+        assert!(
+            matches!(receipt.outcome,Outcome::Conflict(c) if c.reason==ConflictReason::TargetMismatch)
+        );
+        assert!(receipt.completion_id.is_none());
+    }
+    // No new relation in either reply. A withdrawn reverse index would join B and C.
+    for (i, key) in [LATE, THIRD].into_iter().enumerate() {
+        let hit = search(&lib, s, &[release(key, i as u32 + 2, None)])
+            .await
+            .remove(0);
+        assert_eq!(hit.candidate_id, rows[i].candidate_id);
+        assert_eq!(
+            select(&lib, s, hit.candidate_id.unwrap()).await.outcome,
+            Outcome::Created
+        );
+    }
+    assert_ne!(
+        lib.get(LATE).unwrap().paper_id,
+        lib.get(THIRD).unwrap().paper_id
+    );
+    assert_eq!(lib.get(EARLY).unwrap(), before);
+}
+mod interrupted;
+
+fn formal_claim(doi: &str, draft: &str) -> Value {
+    json!({"DOI":doi,"type":"journal-article","title":[doi],"relation":{"has-preprint":[{"id-type":"doi","id":draft}]}})
+}
+
+#[tokio::test(start_paused = true)]
+async fn competing_articles_cannot_promote_an_existing_preprint_in_another_session() {
+    for reverse in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let archive = lib.create_session(None).unwrap().session_id;
+        let key = search(&lib, archive, &[release(EARLY, 1, None)]).await[0]
+            .candidate_id
+            .unwrap();
+        select(&lib, archive, key).await;
+        let before = lib.get(EARLY).unwrap();
+        let session = lib.create_session(None).unwrap().session_id;
+        let mut works = [ARTICLE, OTHER].map(|doi| formal_claim(doi, EARLY));
+        if reverse {
+            works.reverse();
+        }
+        let rows = search(&lib, session, &works).await;
+        assert_eq!(
+            lib.get(EARLY).unwrap().primary_identity,
+            before.primary_identity
+        );
+        for row in rows {
+            assert_eq!(
+                row.conflict.map(|c| c.reason),
+                Some(ConflictReason::CompetingPublication)
+            );
+            let receipt = select(&lib, session, row.candidate_id.unwrap()).await;
+            assert!(
+                matches!(receipt.outcome, Outcome::Conflict(c) if c.reason == ConflictReason::CompetingPublication)
+            );
+            assert!(receipt.completion_id.is_none());
+        }
+        assert_eq!(lib.get(EARLY).unwrap(), before);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_discovery_counts_the_final_candidate_when_the_bridge_arrives_last() {
+    const THIRD: &str = "10.1234/third";
+    for existing in [false, true] {
+        for reverse in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let lib = Library::in_app_dir(tmp.path());
+            let s = lib.create_session(None).unwrap().session_id;
+            let mut works = vec![
+                release(EARLY, 1, None),
+                release(THIRD, 3, Some(LATE)),
+                release(LATE, 2, Some(EARLY)),
+            ];
+            let original = if existing {
+                let id = search(&lib, s, &[works.remove(0)]).await[0].candidate_id;
+                works.reverse();
+                id
+            } else {
+                None
+            };
+            let targets = works
+                .iter()
+                .map(|w| w["DOI"].as_str().unwrap().to_owned())
+                .collect();
+            if reverse {
+                works.reverse();
+            }
+            let rows = search_in_order(&lib, s, targets, &works).await;
+            let id = rows[0].search_id;
+            let lib = Library::in_app_dir(tmp.path());
+            let summary = lib.search_status(id).unwrap();
+            let first = lib.search_results(id, true, Page::default()).unwrap();
+            assert_eq!(
+                (
+                    summary.distinct_candidates,
+                    summary.new_candidates,
+                    first.len()
+                ),
+                (1, u64::from(!existing), usize::from(!existing))
+            );
+            let candidates = lib.candidates(s, Page::default()).unwrap();
+            assert_eq!(candidates.len(), 1);
+            let current = candidates[0].candidate_id;
+            if existing {
+                assert_eq!(original, Some(current));
+            }
+            assert_eq!(rows.len(), works.len());
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(row.candidate_id, Some(current));
+                assert_eq!(row.first, !existing && i == 0);
+            }
+            let owner = select(&lib, s, current).await.paper_id.unwrap();
+            for doi in [EARLY, LATE, THIRD] {
+                assert_eq!(lib.get(doi).unwrap().paper_id, owner);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_claims_respect_native_revision_groups_and_independent_papers() {
+    for shared in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::in_app_dir(tmp.path());
+        let archive = lib.create_session(None).unwrap().session_id;
+        for later in [false, true] {
+            let row = if shared {
+                native(&lib, archive, ppr(later)).await
+            } else {
+                let doi = if later { LATE } else { EARLY };
+                search(&lib, archive, &[release(doi, 1, None)])
+                    .await
+                    .remove(0)
+            };
+            select(&lib, archive, row.candidate_id.unwrap()).await;
+        }
+        let early = lib.get(EARLY).unwrap();
+        let late = lib.get(LATE).unwrap();
+        assert_eq!(early.paper_id == late.paper_id, shared);
+        if shared {
+            let s = lib.create_session(None).unwrap().session_id;
+            let same_number = search(
+                &lib,
+                s,
+                &[
+                    release(ARTICLE, 4, Some(EARLY)),
+                    release(OTHER, 4, Some(LATE)),
+                ],
+            )
+            .await;
+            assert!(
+                same_number.iter().all(|r| matches!(
+                    r.conflict.as_ref().map(|c| &c.reason),
+                    Some(ConflictReason::IncompatibleVersion)
+                )),
+                "{same_number:?}"
+            );
+            assert_eq!(lib.get(EARLY).unwrap(), early);
+        }
+        let s = lib.create_session(None).unwrap().session_id;
+        let rows = search(
+            &lib,
+            s,
+            &[formal_claim(ARTICLE, EARLY), formal_claim(OTHER, LATE)],
+        )
+        .await;
+        if shared {
+            assert!(rows.iter().all(|r| matches!(
+                r.conflict.as_ref().map(|c| &c.reason),
+                Some(ConflictReason::CompetingPublication)
+            )));
+            assert_eq!(lib.get(EARLY).unwrap(), early);
+        } else {
+            assert_eq!(lib.get(ARTICLE).unwrap().paper_id, early.paper_id);
+            assert_eq!(lib.get(OTHER).unwrap().paper_id, late.paper_id);
         }
     }
 }
