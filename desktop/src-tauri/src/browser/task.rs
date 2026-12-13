@@ -392,6 +392,22 @@ impl BrowserSession {
                 }
                 Ok(TaskReply::Retained(retained))
             }
+            TaskCommand::Present(target) => {
+                let id = session
+                    .pages
+                    .iter()
+                    .find(|p| p.service == Some(target) && !p.closing)
+                    .ok_or("服务页已关闭或替换")?
+                    .id;
+                drop(session);
+                let window = app.get_webview_window("browser").ok_or("未找到浏览窗口")?;
+                Self::apply(&window, super::PageAction::Select { id })?;
+                window
+                    .eval("window.dispatchEvent(new Event('service-presented'))")
+                    .map_err(|e| e.to_string())?;
+                crate::host::reopen(app)?;
+                Ok(TaskReply::Responded)
+            }
             TaskCommand::Service(service) => {
                 let current = session.pages.iter().find_map(|p| {
                     let page = p.service.filter(|s| s.service == service)?;
@@ -1069,6 +1085,9 @@ impl Control {
                 if !matches!(url.scheme(), "https" | "http") {
                     return Err("请输入 HTTP 或 HTTPS 网址".into());
                 }
+                // Isolated, synthetic Direct entries must never depend on DNS or proxies.
+                #[cfg(feature = "desktop-test")]
+                let url = crate::fixture::loopback_entry(url);
                 if let Some(deadline) = deadline {
                     recovery = Some(Recovery {
                         address: url.to_string(),

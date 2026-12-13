@@ -408,6 +408,23 @@ fn direct_and_carsi_inputs_cannot_be_mixed() {
 }
 
 #[test]
+fn preparing_an_unknown_service_fails_before_starting_a_browser() {
+    let s = Sandbox::new();
+    for action in ["open", "prepare", "status"] {
+        s.failure(
+            ".",
+            &["access", action, "00000000-0000-0000-0000-000000000001"],
+            "access_conflict",
+        );
+    }
+    assert!(
+        !s.home()
+            .join("Library/Application Support/AI4ld/browser-start.lock")
+            .exists()
+    );
+}
+
+#[test]
 fn journal_service_needs_no_openalex_identity_school_or_follow() {
     let s = Sandbox::new();
     let added = s.json(

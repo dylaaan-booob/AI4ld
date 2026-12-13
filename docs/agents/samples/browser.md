@@ -30,6 +30,7 @@ scripts/review-desktop HEAD --all
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
+| prepare | Direct 跨站跳转、页面关联、重新准备和原页保留 | 首次打开、回到原页、关闭再开 |
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
 | task | 连续建页、等待中断和取消 | 用户页焦点、任务占用、隐藏后继续 |
@@ -63,6 +64,12 @@ scripts/review-desktop HEAD --all
 | concurrent_writers_merge_independent_changes_and_reject_stale_edits、failed_publication_preserves_the_original_configuration、malformed_access_settings_do_not_echo_form_values_or_get_overwritten | 两个 CLI 争改同一服务时只接受一个版本，保留并发新增服务和关注偏好。阻止建立临时文件后原配置仍可用 |
 
 `scripts/review-desktop HEAD --case access` 在隔离宿主中操作受信任设置，按英文选校后从 CLI 读取 IdP，搜索 VIP-CSTJ 并保存。CLI 更新服务后，旧编辑应收到冲突。刷新设置后核对 Direct 入口，移除并通过 CLI 复核。集中前台验收时加 `--foreground`，查看 `access-product.png` 和 `access-settings.png`。此样本不打开外部页面。
+
+`preparing_an_unknown_service_fails_before_starting_a_browser` 通过正式 CLI 核对未知服务在启动宿主前即被拒绝。
+
+`scripts/review-desktop HEAD --case prepare` 通过正式 CLI 和受信任设置操作同一 Direct 服务。仅在 `desktop-test` 包中，原生导航派发前将合成地址 `http://entry.test:端口` 的主机替换为 `127.0.0.1`。本机站点返回 302 跳转到 localhost，正式配置仍拒绝本地地址字面量。样本不验证公网 DNS、代理或机构登录。
+
+对照实际入口请求、跨站主文档、同步进度与页面编号。200 登录表单和 403 都应保留旧页，原址刷新和关闭不改历史。再次从 GUI 准备后，用 `use_prepared_service` 独占已保留页，核对 CLI 报告占用、拒绝替换且没有再次请求入口。集中前台检查 `direct-opened.png`、`direct-status.png`、`direct-reopened.png` 和 `direct-occupied.png`。
 
 ## 期刊访问途径发现
 

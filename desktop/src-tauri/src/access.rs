@@ -17,6 +17,13 @@ pub async fn access_settings(change: Option<Change>) -> Result<AccessSettings, S
 }
 
 #[tauri::command]
+pub async fn access_service(
+    request: access::prepare::Request,
+) -> Result<access::prepare::Status, String> {
+    request.run(|_| {}).await.map_err(|error| error.message)
+}
+
+#[tauri::command]
 pub async fn access_resolve(paper: String) -> Result<Vec<access::RecordAccess>, String> {
     access::resolve(&paper).map_err(|error| error.message)
 }

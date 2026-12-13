@@ -1,10 +1,12 @@
 pub(crate) mod gokb;
 pub use gokb::Discovery;
 mod mapping;
+pub mod prepare;
 pub use mapping::*;
 mod url;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
+pub use url::display_address;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Institution {

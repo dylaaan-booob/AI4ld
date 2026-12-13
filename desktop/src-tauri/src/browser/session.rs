@@ -135,6 +135,7 @@ impl BrowserSession {
         // Mark everything before calling CEF. Cancel can synchronously call
         // OnRequestComplete and closing a browser can reenter the UI.
         session.ending = Some(action);
+        app.state::<ai4ld_core::access::prepare::Session>().clear();
         session.selected = None;
         session.interventions.clear();
         for task in impact.tasks.into_keys() {

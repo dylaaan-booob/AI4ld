@@ -1,4 +1,5 @@
 use crate::print_value;
+use ai4ld_core::access::prepare::{self, Action};
 use ai4ld_core::access::{self, Change, Entry, MappingTarget};
 use clap::Subcommand;
 use std::process::ExitCode;
@@ -8,6 +9,12 @@ use uuid::Uuid;
 pub enum Access {
     /// 查看本机共享的机构和访问服务配置及其版本
     Show,
+    /// 重新访问 Direct 入口并同步等待验证结果，后台保留成功页
+    Prepare { id: Uuid },
+    /// 呈现现有 Direct 服务页，无保留页时先准备。任务占用期间仅可查看
+    Open { id: Uuid },
+    /// 查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
+    Status { id: Uuid },
     /// 选择机构或清除选择，换校时清除原校专用参数并保留服务
     Institution {
         /// 来自 institutions 的完整 IdP Entity ID
@@ -149,6 +156,9 @@ impl Access {
                 idp_entity_id,
                 revision: revision.unwrap_or_default(),
             })),
+            Self::Status { id } => service(id, Action::Status),
+            Self::Prepare { id } => service(id, Action::Prepare),
+            Self::Open { id } => service(id, Action::Open),
             Self::Unmap { revision } => print_value(access::change(Change::Unmap { revision })),
             Self::Discover { issn, source_id } => {
                 print_value(ai4ld_core::run::discover(&issn, source_id.as_deref()))
@@ -216,4 +226,27 @@ impl Access {
             }
         }
     }
+}
+
+fn service(id: Uuid, action: Action) -> ExitCode {
+    let result = prepare::execute(id, action, |state| {
+        eprintln!(
+            "{}",
+            serde_json::json!({"level":"info","code":"preparing","message":"正在准备服务","service_id":state.service_id})
+        );
+    });
+    if !matches!(action, Action::Status)
+        && let Ok(state) = &result
+        && !state.presented
+        && let Some(prepare::Attempt {
+            result: prepare::Outcome::Failed { error },
+            ..
+        }) = &state.latest
+    {
+        eprintln!(
+            "{}",
+            serde_json::json!({"level":"warning","code":"prepare_failed","message":error,"service_id":id})
+        );
+    }
+    print_value(result)
 }

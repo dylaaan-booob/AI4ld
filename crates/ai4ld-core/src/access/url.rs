@@ -109,3 +109,23 @@ fn sensitive(raw: &str) -> bool {
     }
     true
 }
+
+/// For managed pages only. Keep the native URL private to the browser.
+/// Same-document changes can introduce authentication data after preparation.
+pub fn display_address(raw: &str) -> String {
+    if raw == "about:blank" {
+        return raw.into();
+    }
+    let Ok(mut url) = reqwest::Url::parse(raw) else {
+        return String::new();
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return String::new();
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    if sensitive(url.as_str()) {
+        return url.origin().ascii_serialization();
+    }
+    url.to_string()
+}

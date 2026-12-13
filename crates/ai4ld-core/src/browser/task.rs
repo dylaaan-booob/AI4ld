@@ -145,6 +145,7 @@ pub enum TaskCommand {
     Acquire(TaskId, ServicePage),
     Service(Uuid),
     Release(ServicePage),
+    Present(ServicePage),
     RequestIntervention(TaskPage, String, String, String),
     Interventions(TaskId),
     Respond(InterventionId, InterventionAction),
@@ -521,6 +522,13 @@ impl BrowserClient {
     ) -> io::Result<TaskPage> {
         match self.task(TaskCommand::Acquire(task, target)).await? {
             TaskReply::Created(page) => Ok(page),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn present_service_page(&self, target: ServicePage) -> io::Result<()> {
+        match self.task(TaskCommand::Present(target)).await? {
+            TaskReply::Responded => Ok(()),
             _ => Err(unexpected()),
         }
     }

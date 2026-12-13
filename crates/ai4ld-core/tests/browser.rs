@@ -1872,3 +1872,29 @@ fn session_research() {
     let session = env::var("AI4LD_SAMPLE_SESSION").unwrap().parse().unwrap();
     ai4ld_core::provider::crossref_sample(&ai4ld_core::app_dir().unwrap(), session);
 }
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn use_prepared_service() {
+    use ai4ld_core::{
+        access,
+        browser::{BrowserClient, task::TaskStatus},
+    };
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let service = access::settings().unwrap().services[0].id;
+    let client = BrowserClient::existing().await.unwrap();
+    let target = client.service_page(service).await.unwrap().unwrap();
+    let task = client.begin_task().await.unwrap();
+    let held = client
+        .acquire_service_page(task, target.page)
+        .await
+        .unwrap();
+    println!("held {}", held.id);
+    let mut signal = String::new();
+    std::io::stdin().read_line(&mut signal).unwrap();
+    client.finish_task(task).await.unwrap();
+    assert_eq!(
+        client.wait_task_end(task).await.unwrap(),
+        TaskStatus::Finished
+    );
+}

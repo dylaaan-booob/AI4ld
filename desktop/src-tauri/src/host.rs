@@ -45,6 +45,7 @@ pub fn reopen(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn serve(app: &AppHandle, service: DesktopService) {
+    let client = service.client();
     let check = app.clone();
     let handler = app.clone();
     async_runtime::spawn(service.run(
@@ -71,8 +72,14 @@ pub fn serve(app: &AppHandle, service: DesktopService) {
         },
         move |command| {
             let app = handler.clone();
+            let client = client.clone();
             async move {
                 match command {
+                    BrowserCommand::Prepare(request) => {
+                        let session = app.state::<ai4ld_core::access::prepare::Session>();
+                        let result = session.handle(client, request).await;
+                        Ok(BrowserReply::Prepared(Box::new(result)))
+                    }
                     BrowserCommand::Task(command) => {
                         let handle = app.clone();
                         app.run_on_main_thread_blocking(move || {
