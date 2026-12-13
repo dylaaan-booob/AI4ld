@@ -63,6 +63,33 @@ fn request(s: &RunSandbox, index: usize) -> Value {
 }
 
 #[test]
+fn discovery_for_a_shared_number_does_not_traverse_competing_identities() {
+    use ai4ld_core::library::sources::{SourceLookup, SourceTarget};
+    let s = RunSandbox::new();
+    let session = s.json(".", &["search", "session", "create"]);
+    for (id, other) in [("S85", "1476-4687"), ("S86", "0036-8075")] {
+        ai4ld_core::provider::source_sample(
+            &s.path("Library/Application Support/AI4ld"),
+            session["session_id"].as_str().unwrap().parse().unwrap(),
+            SourceLookup {
+                target: SourceTarget::Id(id.into()),
+                limit: 25,
+            },
+            json!({"id":id,"display_name":"Journal","type":"journal","issn":["0028-0836",other]})
+                .to_string()
+                .as_bytes(),
+            || {},
+        )
+        .unwrap();
+    }
+    let worker = controlled(&s, vec![page(vec![])]);
+    let result = s.json(".", DISCOVER);
+    assert_eq!(result["issns"], json!(["0028-0836"]));
+    assert_eq!(request(&s, 0)["identifier"], "0028-0836");
+    assert!(worker.wait_with_output().unwrap().status.success());
+}
+
+#[test]
 fn empty_discovery_checks_both_numbers_even_when_only_one_is_selected_for_search() {
     use ai4ld_core::library::sources::{SourceLookup, SourceTarget};
     let s = RunSandbox::new();

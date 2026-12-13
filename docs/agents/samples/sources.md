@@ -117,7 +117,7 @@ scripts/review-cli "$sha" --case openalex::journal_id_guide_and_help_describe_th
 
 ```sh
 scripts/test-offline -p ai4ld-cli --test access -- journal_service_needs concurrent_mapping_edits
-scripts/test-offline -p ai4ld-cli --test search -- shared_number_offers a_later_verified_eissn a_native_print_electronic_pair conference_service_applies service_resolution_rejects
+scripts/test-offline -p ai4ld-cli --test search -- shared_number_offers a_later_verified_eissn a_native_print_electronic_pair a_later_crossref_pair conference_service_applies service_resolution_rejects
 ```
 
-这些样本使用隔离 CLI、受控 OpenAlex 来源与 Work、本机 Library，核对无身份映射、共享号码、后续反证、印刷与电子刊号、ISSN-L、会议与预印本分别归属、托管副本、并发改写及删除前的关联确认。无须启动桌面或登录任何服务。桌面与 CLI 共用配置的检查见 [access 样本](browser.md)。
+这些样本使用隔离 CLI、受控 OpenAlex 来源与 Work、本机 Library，核对无身份映射、共享号码、后续反证、印刷与电子刊号、先后取得的 OpenAlex 身份与 Crossref 配对、删除文献后保存的映射、ISSN-L、会议与预印本分别归属、托管副本、并发改写及删除前的关联确认。无须启动桌面或登录任何服务。桌面与 CLI 共用配置的检查见 [access 样本](browser.md)。

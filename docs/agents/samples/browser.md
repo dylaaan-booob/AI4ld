@@ -69,7 +69,7 @@ scripts/review-desktop HEAD --all
 | only_applicable_public_parameters_can_be_saved_for_a_catalog_product、direct_entries_reject_private_and_transient_addresses_without_echoing_secrets、public_search_terms_are_distinct_from_authorization_parameters、direct_and_carsi_inputs_cannot_be_mixed | 模板参数、合法公开查询、编码后的敏感参数、本地地址和诊断脱敏 |
 | concurrent_writers_merge_independent_changes_and_reject_stale_edits、failed_publication_preserves_the_original_configuration、malformed_access_settings_do_not_echo_form_values_or_get_overwritten | 两个 CLI 争改同一服务时只接受一个版本，保留并发新增服务和关注偏好。阻止建立临时文件后原配置仍可用 |
 
-`scripts/review-desktop HEAD --case access` 在隔离宿主中操作受信任设置，按英文选校后从 CLI 读取 IdP，搜索 VIP-CSTJ 并保存。CLI 更新服务后，旧编辑应收到冲突。刷新设置后核对 Direct 入口，移除并通过 CLI 复核。集中前台验收时加 `--foreground`，查看 `access-product.png` 和 `access-settings.png`。此样本不打开外部页面。
+`scripts/review-desktop HEAD --case access` 在隔离宿主中操作受信任设置，按英文选校后从 CLI 读取 IdP，搜索 VIP-CSTJ 并保存。CLI 更新服务后，旧编辑应收到冲突。刷新设置后核对 Direct 入口，移除并通过 CLI 复核。集中前台验收时加 `--foreground`，查看 `access-product.png` 和 `access-settings.png`。再为共用号码的两个来源分别配置环回服务，在文献查询结果中选择第二项并准备。核对实际到站请求，确认配置保持不变。
 
 `preparing_an_unknown_service_fails_before_starting_a_browser` 和 `prepare_checks_the_whole_selection_before_starting_the_desktop` 通过正式 CLI 核对未知服务在启动宿主前即被拒绝。
 
@@ -81,9 +81,9 @@ scripts/review-desktop HEAD --all
 
 `scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 Web of Science 跳转、GALE、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。检查错误主机、未跳离的发起页、入口 404、410 和 403，缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
 
-`scripts/review-desktop HEAD --case portal` 使用隐藏宿主、桌面设置和 CLI。合成门户通过原生 XHR 模拟页面自身的筛选和查询，检查延迟控件、遮罩、隐藏模板、误回 HTML 的脚本、无关请求、混合数组、尾随空格、多 ID 和异常详情地址。核对首次选校及介入后接续、查询期间原页重新加载、迟到登录跳转、相似地址、详情页失效、原页换文档、空白弹窗后跳转、竞争目标和未抵达目标。用站点收到的点击信号和最终服务页编号核实结果。测试包将控件等待缩至 3 秒。配合 `wayfless` 核对转入门户前的入口次数。两个样本均只访问环回站点。
+`scripts/review-desktop HEAD --case portal` 使用隐藏宿主、桌面设置和 CLI。合成门户通过原生 XHR 模拟页面自身的筛选和查询，检查延迟控件、遮罩、隐藏模板、误回 HTML 的脚本、无关请求、混合数组、缺少 res、尾随空格、多 ID、资源与详情 ID 不一致及详情重定向。核对首次选校及介入后接续、查询期间原页重新加载、迟到登录跳转、相似地址、详情页失效、原页换文档、空白弹窗后跳转、即时竞争、验证期间原页后到的竞争目标和未抵达目标。用站点收到的点击信号和最终服务页编号核实结果。测试包将控件等待缩至 3 秒。配合 `wayfless` 核对转入门户前的入口次数。两个样本均只访问环回站点。
 
-`scripts/review-desktop HEAD --case mixed` 用两个重叠批次核对同机构的串行阶段。首项环回响应 429 后检查 Retry-After 等待、Direct 独立成功及共享服务只访问一次。首次打开后让一个服务保持在途，另一个服务的筛选请求返回登录页。对照调试包的 `carsi-delay`、`carsi-entry` 和服务器 `received` 记录，核对实际入口间隔、未发起原因、在途结算与保留页。入口和目标均限环回。再从桌面准备混合批次，两个文献任务用 `concurrent_record_recovery` 共享在途服务。取消批次后两项任务仍取得同一页面，待发项未访问。后台对照清理、完整重置、延后关闭和重启，检查已准备状态失效。前台集中检查 `mixed-progress.png`。
+`scripts/review-desktop HEAD --case mixed` 用两个重叠批次核对同机构的串行阶段。首项环回响应 429 后检查 Retry-After 等待、Direct 独立成功及共享服务只访问一次。首次打开后让一个服务保持在途，另一个服务的筛选请求返回登录页。对照调试包的 `carsi-delay`、`carsi-entry` 和服务器 `received` 记录，核对实际入口间隔、未发起原因、在途结算与保留页。入口和目标均限环回。再从桌面准备混合批次，两个文献任务用 `concurrent_record_recovery` 共享在途服务。取消批次后两项任务仍取得同一页面，待发项未访问。后台在六个保留页下批量替换四个服务，确认首项有空间打开门户详情。再对照清理、完整重置、延后关闭和重启，检查已准备状态失效。前台集中检查 `mixed-progress.png`。
 
 `scripts/review-desktop HEAD --case batch` 先保留两个用户页，按与配置列表不同的顺序提交八个 Direct 服务。对照环回服务器收到的请求，检查慢响应、单项 HTTP 403、按序补位、容量不足时未派发和释放后的重试。用 `capacity::batch_competition` 占用服务页并创建任务页与弹窗，核对占用期间拒绝替换、等待可取消。桌面设置读取 CLI 批次，重试未完成项，重新选择并取消新批次。集中前台对照 `batch-retry.png` 和 `batch-progress.png`。
 
@@ -104,7 +104,7 @@ scripts/review-desktop HEAD --all
 | 样本 | 判据 |
 | --- | --- |
 | discovery_uses_public_runtime_even_without_provider_credentials_and_obeys_cooldown、interrupting_a_shared_lookup_cancels_only_the_interrupted_cli | 无效号码本地拒绝，私有配置不可读时仍遵守冷却。两个同号 CLI 共用查询，中断其中之一，另一个完整取得结果 |
-| empty_discovery_checks_both_numbers_even_when_only_one_is_selected_for_search、unique_product_preserves_current_associations_and_verified_route_without_saving | 印刷号和电子号独立查证，空结果、Current TIPP 及路由目标可核对，查询不写配置 |
+| discovery_for_a_shared_number_does_not_traverse_competing_identities、empty_discovery_checks_both_numbers_even_when_only_one_is_selected_for_search、unique_product_preserves_current_associations_and_verified_route_without_saving | 仅按共享号码查证，不扩大到不同来源的其他号码。印刷号和电子号独立查证，空结果、Current TIPP 及路由目标可核对，查询不写配置 |
 | ambiguous_journals_keep_all_products_and_explain_conflicts_books_and_unavailable_entries | 多 UUID、多个平台、同 Host 多产品、连字符全名、电子书、冲突、停用产品及无协议目录地址 |
 | incomplete_pages_never_suggest_even_when_the_first_hundred_tipps_share_one_platform、empty_records_from_an_unexpected_media_type_are_not_no_results | 对照第 101 条 TIPP，核验缺页、记录类型、重复 UUID、总量、偏移、关联、媒体类型 |
 | rejects_false_identifiers_windows_and_associations_without_overwriting_a_concurrent_mapping、explicit_choice_creates_and_maps_a_service_atomically_and_rejects_late_saves、conference_mapping_rejects_journal_only_parameters | 命名空间、错误响应、超窗、平台错误、跨期刊 TIPP 冲突与并发保存。旧版本不能额外创建服务，会议拒绝期刊专用参数 |
@@ -140,7 +140,7 @@ scripts/test-offline -p ai4ld-cli --test runtime
 ### 托管服务准备
 
 - 运行 `scripts/test-offline -p ai4ld-cli --test access`。其中 `detached_preparation_never_relaunches_a_missing_host` 核对按调用标识查询、等待和取消都不会重启宿主。
-- 运行 `scripts/test-offline -p ai4ld-core --test browser -- --exact managed_preparation_settles_only_after_native_closure`。通过原生 IPC 和受控任务回执验证调用期限、迟到关闭、未确认结局、跨会话取消和配置占用。这里的页面回执来自测试端。
+- 运行 `scripts/test-offline -p ai4ld-core --test browser -- --exact managed_preparation_settles_only_after_native_closure unconfirmed_service_does_not_prevent_batch_cancellation_or_hide_other_results`。通过原生 IPC 和受控任务回执验证调用期限、迟到关闭、未确认结局、跨会话取消和配置占用。批次中首项无法确认时，其他项仍可取消并取得实际结局。这里的页面回执来自测试端。
 - 运行 `scripts/review-desktop HEAD --case managed --case prepare`。用隔离的 Direct 环回站点暂缓响应，检查 CLI 返回后 GUI 可看到准备，等待时 Ctrl-C 不撤销需求，同步调用 Ctrl-C 只撤销自己的需求。检查 GUI 取消、超时与原生关闭之间的状态和重新准备后的旧回执。修改入口或删除服务应拒绝尚未结算的准备和占用中的服务页。换校与仅修改映射均应保留 Direct 页。
 - `recovery_requires_a_definite_barrier_and_target_record` 核对公开访问、单独 403、可选登录、权限未知、目标记录不适用和共享会话失效。上述托管离线样本同时检查恢复调用撤回及等待原生保留回执期间加入共享。
 - `managed` 中，GUI 发起准备后让 CLI 加入，重新打开设置并撤回 GUI 的调用，确认 CLI 仍在等待。宿主重启后运行 `concurrent_record_recovery`，让两个 Rust 调用从同一篇合成期刊记录发起恢复，再从 CLI 主动准备。核对三个不同调用标识、一次入口请求、同一目标页和代次。再次遇阻时不得循环准备，显式重新准备必须产生新代次。

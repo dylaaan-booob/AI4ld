@@ -37,12 +37,13 @@ pub enum MappingTarget {
 }
 
 pub fn journal(issn: &str, source_id: Option<&str>) -> Result<MappingSource> {
-    identify_journal(issn, source_id, &mut None)
+    identify_journal(issn, source_id, &[], &mut None)
 }
 
 fn identify_journal(
     issn: &str,
     source_id: Option<&str>,
+    saved: &[String],
     pairs: &mut Option<Vec<(String, String)>>,
 ) -> Result<MappingSource> {
     let path = crate::config::config_path()?;
@@ -112,6 +113,21 @@ fn identify_journal(
                 if !issns.contains(&n) {
                     issns.push(n);
                 }
+            }
+        }
+    }
+    // Removing a Paper need not invalidate the verified identifiers saved
+    // with a mapping. Do not restore them across conflicting pairs or IDs.
+    let has_pair = |number: &str| pairs.iter().any(|(a, b)| a == number || b == number);
+    if !saved.is_empty() && known.len() <= 1 && !has_pair(&issns[0]) {
+        for n in saved {
+            if !issns.contains(n)
+                && !has_pair(n)
+                && library
+                    .known_sources(&SourceTarget::Issn(n.clone()))?
+                    .is_empty()
+            {
+                issns.push(n.clone());
             }
         }
     }
@@ -261,7 +277,7 @@ impl MappingSource {
             }
             Self::Journal { issns, source_id } => (issns, source_id),
         };
-        match identify_journal(&issns[0], source_id.as_deref(), pairs) {
+        match identify_journal(&issns[0], source_id.as_deref(), &issns[1..], pairs) {
             Ok(source) => Ok(Some(source)),
             Err(error) if error.kind == ErrorKind::Config => Ok(None),
             Err(error) => Err(error),

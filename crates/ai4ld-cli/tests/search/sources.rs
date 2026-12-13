@@ -2692,7 +2692,39 @@ fn check_journal_pair(known_first: bool) {
     );
     assert_eq!(resolve()["service_ids"], json!([id]));
     if !known_first {
+        let settings = s.json(".", &["access", "show"]);
+        let revision = settings["mappings"][0]["revision"].as_str().unwrap();
+        let saved = s.json(
+            ".",
+            &[
+                "access",
+                "map",
+                id,
+                "--issn",
+                "0028-0836",
+                "--revision",
+                revision,
+            ],
+        );
+        assert_eq!(
+            saved["mappings"][0]["source"]["issns"],
+            json!(["0028-0836", "1476-4687"])
+        );
         print_only();
+        assert_eq!(resolve()["default_service_id"], id);
+        // Removing the paper does not revoke the pair the researcher saved.
+        let paired = lib.get("10.1234/paired").unwrap().paper_id.to_string();
+        let preview = s.json(".", &["library", "delete-preview", &paired]);
+        s.cli(
+            ".",
+            &[
+                "library",
+                "delete",
+                &paired,
+                "--authorized-revision",
+                preview["revision"].as_str().unwrap(),
+            ],
+        );
     }
     assert_eq!(resolve()["default_service_id"], id);
     observe_source(
