@@ -1,5 +1,6 @@
 //! A service attempt runs in the desktop host. Clients only submit or read
 //! short requests, always against the original desktop instance.
+mod carsi;
 mod intervention;
 use super::{AccessService, Entry, settings};
 use crate::{
@@ -263,9 +264,6 @@ impl Session {
         if current.revision != revision {
             return Err(conflict());
         }
-        let Entry::Direct { .. } = current.entry else {
-            return Err(error(ErrorKind::Config, "当前仅支持准备 Direct 服务"));
-        };
         let page = client
             .service_page(id)
             .await
@@ -387,29 +385,33 @@ async fn prepare(
     let _ = tracking.set(task);
     let limit = Duration::from_secs(600);
     let result = tokio::time::timeout(limit, async {
-        let Entry::Direct { url } = &service.entry else {
-            return Err("无可用入口".into());
+        let (page, document) = match &service.entry {
+            Entry::Carsi { .. } => carsi::visit(client, task, service).await?,
+            Entry::Direct { url } => {
+                let page = client
+                    .new_task_page(task)
+                    .await
+                    .map_err(|_| "无法创建任务页")?;
+                let op = client
+                    .start_page_action(
+                        page,
+                        TaskAction::RepeatableNavigation {
+                            address: url.clone(),
+                            from_document: None,
+                            deadline: SystemTime::now() + limit,
+                        },
+                    )
+                    .await
+                    .map_err(|_| "无法访问入口")?;
+                let result = client
+                    .wait_managed_page_action(op)
+                    .await
+                    .map_err(|_| "主文档导航失败")?;
+                intervention::verify(client, page, result, service, None)
+                    .await
+                    .map_err(carsi::VisitError::message)?
+            }
         };
-        let page = client
-            .new_task_page(task)
-            .await
-            .map_err(|_| "无法创建任务页")?;
-        let op = client
-            .start_page_action(
-                page,
-                TaskAction::RepeatableNavigation {
-                    address: url.clone(),
-                    from_document: None,
-                    deadline: SystemTime::now() + limit,
-                },
-            )
-            .await
-            .map_err(|_| "无法访问入口")?;
-        let result = client
-            .wait_managed_page_action(op)
-            .await
-            .map_err(|_| "主文档导航失败")?;
-        let (page, document) = intervention::verify(client, page, result, service).await?;
         if !matches!(self::service(service.id),Ok(s) if s==*service) {
             return Err("服务配置已变更".into());
         }

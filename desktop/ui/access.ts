@@ -111,7 +111,7 @@ function render() {
           unlink: linked.map(m => m.revision) })));
     });
     row.append(summary);
-    if (entry.kind === "direct") serviceControls(service, summary, row);
+    if (!product?.unavailable_reason) serviceControls(service, summary, row);
     row.append(edit, remove);
     return row;
   }));

@@ -44,8 +44,8 @@ Usage: ai4ld access [OPTIONS] <COMMAND>
 
 Commands:
   show          查看本机共享的机构和访问服务配置及其版本
-  prepare       重新访问 Direct 入口并同步等待验证结果，后台保留成功页
-  open          呈现现有 Direct 服务页，无保留页时先准备。任务占用期间仅可查看
+  prepare       重新访问 CARSI 或 Direct 入口并同步等待验证结果，后台保留成功页
+  open          呈现现有服务页，无保留页时先准备。任务占用期间仅可查看
   status        查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
   present       按研究者的选择呈现待介入的原页或弹窗
   review        请求复核当前介入页面，结果见同步进度或 status
@@ -91,7 +91,7 @@ Options:
 ## `ai4ld access prepare`
 
 ```text
-重新访问 Direct 入口并同步等待验证结果，后台保留成功页
+重新访问 CARSI 或 Direct 入口并同步等待验证结果，后台保留成功页
 
 Usage: ai4ld access prepare [OPTIONS] <ID>
 
@@ -112,7 +112,7 @@ Options:
 ## `ai4ld access open`
 
 ```text
-呈现现有 Direct 服务页，无保留页时先准备。任务占用期间仅可查看
+呈现现有服务页，无保留页时先准备。任务占用期间仅可查看
 
 Usage: ai4ld access open [OPTIONS] <ID>
 

@@ -32,3 +32,5 @@ da494ef001455afbbfa4ce45b8554de9e362b0c3939c760102f74a25fa6b71d7  SPlist_en.html
 ## 出处与许可
 
 Allfold copyright © 2026 Adrian Gao。[上游声明](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/third-party.md)将 Allfold 自有代码列为 AGPL-3.0-only，附[许可证原文](LICENSE-Allfold.txt)。本次复用上表列出的数据，2026-12-13 按本页记录投影产品字段并补全名称。保留原有权利和声明。CARSI 公共目录和第三方产品信息未查到独立的开放数据许可，不能由代码许可推定其再分发授权。对外分发前另行核实。未打包 CARSI 的页面、脚本或商标图形。
+
+2026-12-13 按同一提交的 [carsi_entry.py](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/src/allfold/application/carsi_entry.py)、[入口样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_carsi_entries.py) 和 [serviceLanding](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/workflows/browser-operations.cjs#L235-L249) 的规则，在 Rust Core 中实现模板编码和目标页识别。使用 AI4ld 的实际主文档和任务归属核实结果，未引入 Electron 运行时。

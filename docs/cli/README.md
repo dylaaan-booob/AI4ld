@@ -29,7 +29,7 @@ ai4ld access add --carsi 'ASCE电子书'
 ai4ld access add --direct 'https://library.example/catalog?lang=zh'
 ```
 
-省略查找条件可列出完整[固定目录](../../tools/carsi/README.md)。按中英文名或 IdP Entity ID 查机构，用完整的 `idp_entity_id` 选定。按 `product_name` 或 `production` 查 CARSI 产品，用完整的 `production` 配置服务。`url` 只提供目录证据，可能没有协议。`unavailable_reason` 非空的产品保留不可用原因。可用产品没有 WAYFless 模板或缺少专用参数时，从 Portal 进入。模板所需 IdP 来自所选机构，Statista 的嵌套目标也使用该身份。
+省略查找条件可列出完整[固定目录](../../tools/carsi/README.md)。按中英文名或 IdP Entity ID 查机构，用完整的 `idp_entity_id` 选定。按 `product_name` 或 `production` 查 CARSI 产品，用完整的 `production` 配置服务。`url` 只提供目录证据，可能没有协议。`unavailable_reason` 非空的产品保留不可用原因。可用产品没有 WAYFless 模板或缺少专用参数时，从 Portal 进入。模板所需 IdP 来自所选机构，Statista 的嵌套目标也使用该身份。直接提供原始公开参数，应用按模板编码。Gale location 和机构资源网址各编码一次，产品 tenant 编码两次，Statista 使用 Base64 编码后的 IdP 构造嵌套目标。
 
 变更后返回与 `show` 同形的最新配置。下例中 `SCHOOL_REV` 取自 `institution_revision`，首次选择机构可省略版本。换校或取消选择时清除原校专用参数，保留服务和文献浏览数据。仅在适用产品上填写公开的 `--gale-location-id`、`--product-tenant-id` 或 `--institution-resource-url`。服务 `ID` 和 `REV` 分别取自 `services` 中目标项的 `id` 和 `revision`。修改会替换完整入口，未提供的专用参数一并移除。
 
@@ -44,9 +44,9 @@ ai4ld access institution --clear --revision "$SCHOOL_REV"
 
 只提供稳定、公开的 HTTP(S) 入口和公开机构标识。不要在命令行或配置中输入账号、密码、临时票据、含签名的链接或回调信息。离线校验会拒绝用户信息、片段、明显的临时参数及本地和私有地址字面量，无法核实 DNS 结果或识别任意私密字符串。配置服务不表示取得订阅权限。
 
-### 准备和打开 Direct 服务
+### 准备和打开服务
 
-在配有 AI4ld.app 的 Mac 上，以下命令按需连接或后台启动桌面宿主。将 `ID` 换成 `access show` 中 Direct 服务的 UUID。
+在配有 AI4ld.app 的 Mac 上，以下命令按需连接或后台启动桌面宿主。将 `ID` 换成 `access show` 中 CARSI 或 Direct 服务的 UUID。
 
 ```sh
 ai4ld access prepare "$ID"
@@ -55,6 +55,8 @@ ai4ld access open "$ID"
 ```
 
 `prepare` 在共享的文献浏览数据中重新访问入口，同步等待并将进度逐行写入 stderr。检查最新主文档的实际响应、加载和认证障碍后，成功才替换旧页。准备本身不会激活窗口。`open` 请求呈现服务页，成功呈现时返回 `presented: true`。已有页面时保留当前浏览位置，任务占用期间仅可查看。没有保留页才发起准备。`status` 只读取状态。
+
+CARSI 服务按当前机构使用 WAYFless 入口。仅当目标主机能由目录、模板或适用的机构资源网址核实，且主文档已加载、HTTP 为 2xx 并已离开认证页面，才返回 `Opened`。同名页面和仍停留在 IdP 的页面不足以证明成功。缺模板、缺参数、明确落错平台或尚未介入时同源入口返回 404 或 410，会报告需从 Portal 进入。断连、认证失败或回执不明时不会自动重放入口。
 
 提交并读取结局成功时退出 0，stdout 返回业务状态。准备未成功时另有 `prepare_failed` 诊断。服务不存在、桌面宿主无法连接或无法确认结果时退出 1，stdout 为空。发现失联时请先核实状态，避免重复访问。
 

@@ -27,11 +27,13 @@ dependencies = [
 name = "ai4ld-core"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bytes",
  "caseless",
  "form_urlencoded",
  "httpdate",
  "libc",
+ "percent-encoding",
  "quick-xml",
  "regex",
  "reqwest",
