@@ -27,3 +27,26 @@ jobs:
       - run: python3 scripts/test_review.py
       - run: scripts/test-offline --workspace
       - run: cargo build --workspace --locked
+
+  desktop:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      CEF_PATH: ${{ github.workspace }}/desktop/cef
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check Apple Silicon environment
+        run: |
+          test "$(uname -m)" = arm64
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          node --version
+          npm --version
+          cmake --version
+          ninja --version
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
+      - run: npm ci
+      - run: npm run bundle -- --debug -- --locked
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features --locked -- -D warnings
+      - run: cargo build --manifest-path src-tauri/Cargo.toml --features desktop-test --locked
