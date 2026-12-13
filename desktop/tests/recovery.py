@@ -175,6 +175,7 @@ def visit(home, server, caller):
         assert loaders("/redirect") == loaders("/token")
         for path in ("/callback-once", "/submit-once", "/token", "/redirect", "/callback", "/unknown", "/submit", "/deadline", "/slow"):
             assert docs[path] == 1, docs
+        assert events.count("host retry /backoff") == 1
         assert docs["/backoff"] == 2, docs
         assert docs["/invalid"] == docs["/one-use"] == 1, docs
         for path in ("/recover", "/empty", "/exhausted", "/next"):

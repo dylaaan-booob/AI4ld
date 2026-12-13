@@ -44,6 +44,9 @@ fn start() -> std::io::Result<()> {
     let reset = Rc::new(Cell::new(false));
     let on_exit = reset.clone();
     let runtime = Cef::default()
+        // Chromium may reload a visible network error page independently
+        // of the task's retry policy, including during another page's 429.
+        .command_line_arg("disable-auto-reload", None::<String>)
         .root_cache_path(&root)
         .sandbox(SandboxPolicy::Required)
         .devtools(tauri_runtime_cef::DevToolsPolicy::Disallowed);

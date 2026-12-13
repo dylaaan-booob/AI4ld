@@ -1704,6 +1704,13 @@ wrap_task! {
                     control.result = Some(Err(recovery.failure.take().unwrap()));
                     return;
                 }
+                #[cfg(feature="desktop-test")]
+                if std::env::var_os("AI4LD_TEST_NAVIGATION").is_some()
+                    && let Ok(url) = tauri::Url::parse(&self.address)
+                    && url.host_str() == Some("127.0.0.1")
+                {
+                    println!("host retry {}", url.path());
+                }
                 control.prior_failure = recovery.failure.take();
                 control.recovery = None;
             } else {
