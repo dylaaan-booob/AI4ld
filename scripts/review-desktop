@@ -122,7 +122,19 @@ def digest(path, exclude=()):
 
 
 def save(path, value):
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    pending = path.with_suffix(".tmp")
+    pending.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    pending.replace(path)
+
+
+def load_record(path):
+    try:
+        record = json.loads(path.read_text())
+    except ValueError as error:
+        raise ValueError(f"invalid record {path}: {error}") from error
+    if not isinstance(record, dict):
+        raise ValueError(f"expected a JSON object in {path}")
+    return record
 
 
 def output(*args, **opts):
@@ -131,13 +143,15 @@ def output(*args, **opts):
 
 def cef_lock(desktop, env, timeout):
     # cef-dll-sys downloads into the shared version directory, then writes archive.json.
+    cache = Path(env["CEF_PATH"])
     lockfile = (desktop / "src-tauri/Cargo.lock").read_text()
     version = re.search(r'name = "cef-dll-sys"\nversion = "[^"]+\+([^"]+)"', lockfile)
     if version:
-        dist = Path(env["CEF_PATH"]) / version[1] / "cef_macos_aarch64"
+        dist = cache / version[1] / "cef_macos_aarch64"
         if (dist / "archive.json").is_file():
             return nullcontext()
-    return locked(Path.home() / "Library/Caches/AI4ld-Review/cef.lock", "CEF download", timeout)
+    cache.mkdir(parents=True, exist_ok=True)
+    return locked(cache / ".ai4ld-review.lock", "CEF download", timeout)
 
 
 def prepare(source, env, artifacts, report, timeout):
@@ -256,7 +270,11 @@ def locked(path, label, timeout):
         yield
 
 
-def snapshot(git, env, source):
+def snapshot(git, source):
+    # Respect global excludes for this listing only. Never inherit repository overrides.
+    keys = ("PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_NOSYSTEM")
+    env = {key: os.environ[key] for key in keys if key in os.environ}
     paths = subprocess.check_output([*git, "ls-files", "-z", "--cached", "--others",
                                      "--exclude-standard", "--", ".", ":!target"], env=env)
     for name in paths.decode().split("\0"):
@@ -286,12 +304,13 @@ def build_and_install(args, source, cache, report, env, identity, commit):
         return built
 
     with locked(lock, "build", args.lock_timeout):
-        previous = json.loads(metadata.read_text()) if metadata.exists() else {}
-        if (not args.rebuild and previous.get("identity") == identity
-                and artifacts.is_dir() and digest(artifacts) == previous.get("digest")):
-            print("Verified build from", previous["built_in"], flush=True)
-            install(source, artifacts)
-            return previous
+        if not args.rebuild and metadata.exists():
+            previous = load_record(metadata)
+            if (previous.get("identity") == identity and previous.get("built_in")
+                    and artifacts.is_dir() and digest(artifacts) == previous.get("digest")):
+                print("Verified build from", previous["built_in"], flush=True)
+                install(source, artifacts)
+                return previous
         if args.worktree:
             # Keep Cargo fingerprints and unchanged inputs, including their mtimes.
             build_source = cache / "src"
@@ -310,12 +329,11 @@ def build_and_install(args, source, cache, report, env, identity, commit):
 
 
 def review(args, plan, cache, report, root):
-    from test_env import environment
-    env = environment(str(root))
+    import test_env
+    env = test_env.environment(str(root))
     env.update(AI4LD_REVIEW_TMP=str(root), CARGO_NET_OFFLINE="true", CFFIXED_USER_HOME=env["HOME"],
                npm_config_cache=str(Path.home() / ".npm"),
-               CEF_PATH=os.environ.get("CEF_PATH", str(cache / "cef")))
-    desktop_lock = cache / "lock"
+               CEF_PATH=str(Path(os.environ.get("CEF_PATH", cache / "cef")).resolve()))
     git = ["git", "--no-replace-objects", "-C", ROOT]
     commit = output(*git, "rev-parse", "--verify", "--end-of-options", args.revision + "^{commit}", env=env)
     origin = "worktree" if args.worktree else "archive"
@@ -323,7 +341,7 @@ def review(args, plan, cache, report, root):
     source = root / "src"
     source.mkdir()
     if args.worktree:
-        snapshot(git, env, source)
+        snapshot(git, source)
         cache = ROOT / "target/review-desktop"
         targets = (cache / "src/target", cache / "src/desktop/src-tauri/target")
         if any(target.resolve() != target for target in targets):
@@ -345,6 +363,7 @@ def review(args, plan, cache, report, root):
     identity = dict(inputs=digest(source, ("docs/", "scripts/", "desktop/tests/")), tools=tools,
                     feature=FEATURES, cef=env["CEF_PATH"])
     context = dict(source=origin, commit=commit, python=sys.version, runner=digest(Path(__file__)),
+                   runner_env=digest(Path(test_env.__file__)), sample_env=digest(source / "scripts/test_env.py"),
                    build=identity, samples=digest(source / "desktop/tests"))
     if args.system_keychain:
         context["system_keychain"] = True
@@ -355,10 +374,12 @@ def review(args, plan, cache, report, root):
     artifacts = (source / CLI).parent
     prior = {}
     if args.reuse:
-        prior = json.loads((args.reuse / "results.json").read_text())
-        if (json.loads((args.reuse / "build.json").read_text()) != previous
-                or json.loads((args.reuse / "run.json").read_text())["context"] != context):
+        prior = load_record(args.reuse / "results.json")
+        if (load_record(args.reuse / "build.json") != previous
+                or load_record(args.reuse / "run.json").get("context") != context):
             raise ValueError("incompatible build or runtime for --reuse")
+    # All reviews in the same macOS account share a desktop, even with isolated HOME.
+    desktop_lock = Path(output("getconf", "DARWIN_USER_TEMP_DIR", env=env)) / "ai4ld-review-desktop.lock"
     with locked(desktop_lock, "desktop", args.lock_timeout):
         run_plan(plan, source, env, artifacts, report, prior, args.reuse)
 
