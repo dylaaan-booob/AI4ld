@@ -143,7 +143,7 @@ pub fn drive(app: &AppHandle) {
                 "expand-evidence" => "document.querySelector('#discovery-result details summary')?.click()".into(),
                 "access" | "choose-school" | "save-school" | "new-service" | "save-service" |
                 "discover" | "new-mapping" | "save-mapping" | "resolve-paper" |
-                "open-service" | "prepare-service" | "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>
+                "cancel-prepare" | "open-service" | "prepare-service" | "edit-service" | "remove-service" | "delete-service" | "refresh-access" =>
                     format!("document.querySelector('#{step},.{step}')?.click()"),
                 "choose-existing" => "{const box = document.getElementById('mapping-service'); box.value=box.querySelector('option[value]:not([value=\"\"])').value; box.dispatchEvent(new Event('change'));}".into(),
                 "find-school" | "find-product" | "enter-journal" | "enter-paper" => {

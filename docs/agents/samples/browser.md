@@ -32,6 +32,7 @@ scripts/review-desktop HEAD --all
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
 | prepare | Direct 跨站跳转、页面关联、等待介入、同址复核、取消和保留旧页 | 首次打开、回到原页、关闭再开、原页与弹窗介入 |
 | wayfless | CARSI 模板编码、跨站跳转、错误落点、原页认证与换校保护 | 从机构页面打开弹窗，保留弹窗中的实际目标 |
+| managed | CLI 托管、共享、取消、超时、配置保护、会话清理与重置、宿主失联 | 准备进度与影响预览 |
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
 | task | 连续建页、等待中断和取消 | 用户页焦点、任务占用、隐藏后继续 |
@@ -72,7 +73,7 @@ scripts/review-desktop HEAD --all
 
 对照实际入口请求、跨站主文档、同步进度与页面编号。200 登录表单等待介入时取消和普通 403 失败都应保留旧页，原址刷新和关闭不改历史。再次从 GUI 准备后，用 `use_prepared_service` 独占已保留页，核对 CLI 报告占用、拒绝替换且没有再次请求入口。集中前台检查 `direct-opened.png`、`direct-status.png`、`direct-reopened.png` 和 `direct-occupied.png`。
 
-同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
+同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。两个 CLI 调用共享一次介入时，第一次点击取消必须说明会影响所有等待方，确认后两次调用均应收到实际取消结果。前台对照 `prepare-cancel-all.png`。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
 
 `scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 Web of Science 跳转、GALE、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。检查错误主机、未跳离的发起页、入口 404、410 和 403，缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
 
@@ -115,6 +116,15 @@ scripts/test-offline -p ai4ld-cli --test runtime
 
 - 隔离 HOME 内的配套应用指向该调试包。6 个独立 Rust 进程并发连接，比较实际 PID 和实例 UUID。每个进程发起一个地址不同的原生 GET，核对响应及服务端收到的完整路径列表，确保各到达一次。通过 AppKit 和 Core Graphics 采样前台应用及屏幕窗口。重复启动应用应显示原窗口。强制结束样本宿主后重新连接，原客户端不得操作新实例。用新客户端打开任务页后，核对旧任务和旧页引用不能取消或关闭新页面。
 - 打开本地合成文献页和第二个用户页，选中第一页并记录当前 Document 生成的随机值。触发关闭窗口请求，核实屏幕上无宿主窗口，再运行隔离的 Managed Run 并等待执行服务进程消失。通过 macOS `open` 重新显示同一 PID 的窗口，核对两页和选中状态，此时允许页面回传随机值并核实文献只加载一次。截图见 `background-reopened.png`、`document.png` 和 `document-reopened.png`。
+
+### 托管服务准备
+
+- 运行 `scripts/test-offline -p ai4ld-cli --test access`。其中 `detached_preparation_never_relaunches_a_missing_host` 核对按调用标识查询、等待和取消都不会重启宿主。
+- 运行 `scripts/test-offline -p ai4ld-core --test browser -- --exact managed_preparation_settles_only_after_native_closure`。通过原生 IPC 和受控任务回执验证调用期限、迟到关闭、未确认结局、跨会话取消和配置占用。这里的页面回执来自测试端。
+- 运行 `scripts/review-desktop HEAD --case managed --case prepare`。用隔离的 Direct 环回站点暂缓响应，检查 CLI 返回后 GUI 可看到准备，等待时 Ctrl-C 不撤销需求，同步调用 Ctrl-C 只撤销自己的需求。检查 GUI 取消、超时与原生关闭之间的状态和重新准备后的旧回执。修改入口或删除服务应拒绝尚未结算的准备和占用中的服务页。换校与仅修改映射均应保留 Direct 页。
+- `recovery_requires_a_definite_barrier_and_target_record` 核对公开访问、单独 403、可选登录、权限未知、目标记录不适用和共享会话失效。上述托管离线样本同时检查恢复调用撤回及等待原生保留回执期间加入共享。
+- `managed` 中，GUI 发起准备后让 CLI 加入，重新打开设置并撤回 GUI 的调用，确认 CLI 仍在等待。宿主重启后运行 `concurrent_record_recovery`，让两个 Rust 调用从同一篇合成期刊记录发起恢复，再从 CLI 主动准备。核对三个不同调用标识、一次入口请求、同一目标页和代次。再次遇阻时不得循环准备，显式重新准备必须产生新代次。
+- 在准备进行中确认清理和完整重置，延迟原生关闭，检查新的 Prepare 被拒绝。清理后同一宿主可以再次准备，重置或崩溃后新宿主不能恢复旧状态或重发访问。前台对照 `managed-progress.png`、`managed-clear.png` 和 `managed-reset.png`。
 
 ## 后台任务页
 

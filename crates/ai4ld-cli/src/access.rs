@@ -11,7 +11,21 @@ pub enum Access {
     /// 查看本机共享的机构和访问服务配置及其版本
     Show,
     /// 重新访问 CARSI 或 Direct 入口并同步等待验证结果，后台保留成功页
-    Prepare { id: Uuid },
+    Prepare {
+        id: Uuid,
+        /// 提交后立即返回，用 latest.id 查询、等待或取消
+        #[arg(long)]
+        background: bool,
+        /// 缩短本次调用期限，单位秒。单服务执行最长 600 秒，含人工等待
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=600))]
+        timeout: Option<u64>,
+    },
+    /// 按准备标识读取进度或结局，不会启动新宿主
+    Progress { attempt: Uuid },
+    /// 等待指定准备结算，Ctrl-C 只停止本次等待
+    Wait { attempt: Uuid },
+    /// 请求取消指定准备，仍需用 wait 确认实际结束
+    Cancel { attempt: Uuid },
     /// 呈现现有服务页，无保留页时先准备。任务占用期间仅可查看
     Open { id: Uuid },
     /// 查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
@@ -182,11 +196,26 @@ impl Access {
                 idp_entity_id,
                 revision: revision.unwrap_or_default(),
             })),
-            Self::Status { id } => service(id, Action::Status),
+            Self::Progress { attempt } => service(attempt, Action::Progress, None),
+            Self::Wait { attempt } => service(attempt, Action::Wait, None),
+            Self::Cancel { attempt } => service(attempt, Action::Cancel, None),
+            Self::Status { id } => service(id, Action::Status, None),
+            Self::Prepare {
+                id,
+                background,
+                timeout,
+            } => service(
+                id,
+                if background {
+                    Action::Submit
+                } else {
+                    Action::Prepare
+                },
+                timeout,
+            ),
+            Self::Open { id } => service(id, Action::Open, None),
             Self::Present(input) => input.respond(InterventionAction::Present),
             Self::Review(input) => input.respond(InterventionAction::Review),
-            Self::Prepare { id } => service(id, Action::Prepare),
-            Self::Open { id } => service(id, Action::Open),
             Self::Unmap { revision } => print_value(access::change(Change::Unmap { revision })),
             Self::Discover { issn, source_id } => {
                 print_value(ai4ld_core::run::discover(&issn, source_id.as_deref()))
@@ -256,14 +285,14 @@ impl Access {
     }
 }
 
-fn service(id: Uuid, action: Action) -> ExitCode {
-    let result = prepare::execute(id, action, |state| {
+fn service(id: Uuid, action: Action, timeout: Option<u64>) -> ExitCode {
+    let result = prepare::execute_with_timeout(id, action, timeout, |state| {
         if intervention_progress(state) {
             return;
         }
         eprintln!(
             "{}",
-            serde_json::json!({"level":"info","code":"preparing","message":"正在准备服务","service_id":state.service_id})
+            serde_json::json!({"level":"info","code":"preparing","message":"服务准备进度","service_id":state.service_id,"attempt_id":state.latest.as_ref().map(|a|a.id),"attempt":state.latest})
         );
     });
     if !matches!(action, Action::Status)
@@ -276,7 +305,7 @@ fn service(id: Uuid, action: Action) -> ExitCode {
     {
         eprintln!(
             "{}",
-            serde_json::json!({"level":"warning","code":"prepare_failed","message":error,"service_id":id})
+            serde_json::json!({"level":"warning","code":"prepare_failed","message":error,"service_id":state.service_id})
         );
     }
     print_value(result)

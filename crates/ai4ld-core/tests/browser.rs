@@ -1898,3 +1898,513 @@ async fn use_prepared_service() {
         TaskStatus::Finished
     );
 }
+
+#[test]
+fn managed_preparation_settles_only_after_native_closure() {
+    use ai4ld_core::{
+        access::{self, prepare::*},
+        browser::{BrowserCommand, BrowserReply, task::*},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::{Duration, SystemTime};
+    use tokio::time::timeout;
+    isolated(|| {
+        let settings = access::change(access::Change::Add {
+            entry: access::Entry::Direct {
+                url: "https://journal.example/".into(),
+            },
+            institution_revision: None,
+        })
+        .unwrap();
+        let id = settings.services[0].id;
+        let article = admit_recovery_record();
+        let revision = access::change(access::Change::Map {
+            target: access::MappingTarget::Journal {
+                issn: "0028-0836".into(),
+                source_id: None,
+            },
+            service_id: id,
+            revision: None,
+        })
+        .unwrap()
+        .mappings[0]
+            .revision;
+        let host = DesktopHost::claim().unwrap();
+        let server = host.service().unwrap();
+        let client = server.client();
+        let session = Session::default();
+        let reader = client.clone();
+        let owner = session.clone();
+        let detached = Arc::new(AtomicBool::new(false));
+        let missing = detached.clone();
+        let released = Arc::new(AtomicBool::new(false));
+        let closed = released.clone();
+        let created = Arc::new(tokio::sync::Notify::new());
+        let native = created.clone();
+        let retain = Arc::new(AtomicBool::new(false));
+        let retaining = retain.clone();
+        let receipt = Arc::new(tokio::sync::Notify::new());
+        let retained = receipt.clone();
+        let dispatch = Arc::new(tokio::sync::Notify::new());
+        let sent = dispatch.clone();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                // Model the CEF boundary with a page waiting for its observer and a
+                // delayed OnBeforeClose. Use real IPC for every preparation request.
+                let server = tokio::spawn(server.run(
+                    || std::future::ready(true),
+                    move |command| {
+                        let client = client.clone();
+                        let session = session.clone();
+                        let closed = closed.clone();
+                        let native = native.clone();
+                        let missing = missing.clone();
+                        let retaining = retaining.clone();
+                        let retained = retained.clone();
+                        let sent = sent.clone();
+                        async move {
+                            match command {
+                                BrowserCommand::Prepare(request) => Ok(BrowserReply::Prepared(
+                                    Box::new(session.handle(client, request).await),
+                                )),
+                                BrowserCommand::ChangeAccess(change) => {
+                                    Ok(BrowserReply::AccessChanged(Box::new(
+                                        session
+                                            .change(change, |_| false)
+                                            .map(|(settings, _)| settings),
+                                    )))
+                                }
+                                BrowserCommand::Task(command) => {
+                                    Ok(BrowserReply::Task(match command {
+                                        TaskCommand::Service(_) => TaskReply::Service(None),
+                                        TaskCommand::Begin => TaskReply::Started(TaskId::new_v4()),
+                                        TaskCommand::NewPage(task) => {
+                                            TaskReply::Created(TaskPage { task, id: 2 })
+                                        }
+                                        TaskCommand::Ready(_)
+                                            if retaining.load(Ordering::SeqCst) =>
+                                        {
+                                            TaskReply::Ready(true)
+                                        }
+                                        TaskCommand::Start(page, _) => {
+                                            TaskReply::Accepted(PageOperation { page, sequence: 1 })
+                                        }
+                                        TaskCommand::Poll(_) => {
+                                            TaskReply::Result(Some(PageResult {
+                                                main_document: MainDocument {
+                                                    committed: true,
+                                                    status: Some(200),
+                                                    loaded: true,
+                                                    error: None,
+                                                },
+                                                address: "https://journal.example/".into(),
+                                                document: "landing".into(),
+                                                popup: None,
+                                                value: "target".into(),
+                                            }))
+                                        }
+                                        TaskCommand::Retain { service, .. } => {
+                                            sent.notify_one();
+                                            retained.notified().await;
+                                            TaskReply::Retained(ServicePage {
+                                                service,
+                                                generation: ServiceGeneration::new_v4(),
+                                            })
+                                        }
+                                        TaskCommand::Finish(_) | TaskCommand::Status(_)
+                                            if retaining.load(Ordering::SeqCst) =>
+                                        {
+                                            TaskReply::Status(TaskStatus::Finished)
+                                        }
+                                        TaskCommand::Ready(_) => {
+                                            native.notify_one();
+                                            TaskReply::Ready(false)
+                                        }
+                                        TaskCommand::Interventions(_) => {
+                                            TaskReply::Interventions(vec![])
+                                        }
+                                        TaskCommand::Cancel(_) => {
+                                            TaskReply::Status(TaskStatus::Cancelling)
+                                        }
+                                        TaskCommand::Status(_)
+                                            if missing.load(Ordering::SeqCst) =>
+                                        {
+                                            return Err("任务引用已失效".into());
+                                        }
+                                        TaskCommand::Status(_) => {
+                                            TaskReply::Status(if closed.load(Ordering::SeqCst) {
+                                                TaskStatus::Cancelled
+                                            } else {
+                                                TaskStatus::Cancelling
+                                            })
+                                        }
+                                        _ => return Err("不支持的页面操作".into()),
+                                    }))
+                                }
+                                _ => Err("不支持的宿主操作".into()),
+                            }
+                        }
+                    },
+                ));
+                let request = |id, action| Request::new(id, action).unwrap().run(|_| {});
+                let call = request(id, Action::Submit).await.unwrap().latest.unwrap();
+                assert!(!call.settled);
+                timeout(Duration::from_secs(3), created.notified())
+                    .await
+                    .unwrap();
+                let mut task =
+                    RecordRecovery::new(&reader, article.paper_id, &article.primary_identity);
+                let stop = ai4ld_core::provider::CancellationToken::new();
+                let mut joined = None;
+                let _ = timeout(
+                    Duration::from_secs(3),
+                    task.observe(
+                        AccessEvidence::AuthenticationRequired,
+                        None,
+                        stop.clone(),
+                        |state| {
+                            let attempt = state.latest.as_ref().unwrap();
+                            assert_eq!(state.service_id, id);
+                            joined = Some(attempt.id);
+                            stop.cancel();
+                        },
+                    ),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let joined = joined.expect("the target journal must join active preparation");
+                assert_ne!(joined, call.id);
+                assert_eq!(
+                    request(joined, Action::Progress)
+                        .await
+                        .unwrap()
+                        .latest
+                        .unwrap()
+                        .result,
+                    Outcome::Cancelled
+                );
+                assert!(matches!(
+                    task.observe(
+                        AccessEvidence::AuthenticationRequired,
+                        None,
+                        stop,
+                        |_| panic!()
+                    )
+                    .await
+                    .unwrap(),
+                    Recovery::Stopped
+                ));
+                access::change_async(access::Change::Unmap { revision })
+                    .await
+                    .unwrap();
+                let mut shorter = Request::new(id, Action::Submit).unwrap();
+                shorter.deadline = Some(SystemTime::now() + Duration::from_millis(180));
+                let other = shorter.run(|_| {}).await.unwrap().latest.unwrap();
+                assert_ne!(call.id, other.id);
+                let expired = timeout(Duration::from_secs(2), request(other.id, Action::Wait))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .latest
+                    .unwrap();
+                assert_eq!(expired.result, Outcome::TimedOut);
+                assert!(
+                    !request(call.id, Action::Progress)
+                        .await
+                        .unwrap()
+                        .latest
+                        .unwrap()
+                        .settled
+                );
+                let cancel = request(call.id, Action::Cancel)
+                    .await
+                    .unwrap()
+                    .latest
+                    .unwrap();
+                assert_eq!(cancel.result, Outcome::Cancelling);
+                assert!(!cancel.settled);
+                let revision = access::settings().unwrap().services[0].revision;
+                let remove = || {
+                    access::change_async(access::Change::Remove {
+                        id,
+                        revision,
+                        unlink: vec![],
+                    })
+                };
+                let blocked = remove().await.unwrap_err();
+                assert_eq!(blocked.kind, ai4ld_core::ErrorKind::AccessConflict);
+                assert!(blocked.message.contains(&call.id.to_string()));
+                assert!(
+                    timeout(Duration::from_millis(150), request(call.id, Action::Wait))
+                        .await
+                        .is_err()
+                );
+                released.store(true, Ordering::SeqCst);
+                let result = timeout(Duration::from_secs(3), request(call.id, Action::Wait))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .latest
+                    .unwrap();
+                assert!(result.settled);
+                assert_eq!(result.result, Outcome::Cancelled);
+                assert!(owner.begin_clear(&owner.impact()));
+                assert!(owner.clear());
+                assert!(request(id, Action::Status).await.unwrap().latest.is_none());
+                assert!(
+                    request(call.id, Action::Progress)
+                        .await
+                        .unwrap()
+                        .latest
+                        .unwrap()
+                        .settled
+                );
+                detached.store(true, Ordering::SeqCst);
+                let lost = request(id, Action::Submit)
+                    .await
+                    .unwrap()
+                    .latest
+                    .unwrap()
+                    .id;
+                request(lost, Action::Cancel).await.unwrap();
+                let old = lost;
+                let lost = timeout(Duration::from_secs(2), request(lost, Action::Wait))
+                    .await
+                    .unwrap()
+                    .unwrap_err();
+                assert!(lost.message.contains("无法确认"));
+                assert_eq!(
+                    remove().await.unwrap_err().kind,
+                    ai4ld_core::ErrorKind::AccessConflict
+                );
+                assert!(owner.begin_clear(&owner.impact()));
+                assert!(owner.clear());
+                detached.store(false, Ordering::SeqCst);
+                let current = request(id, Action::Submit)
+                    .await
+                    .unwrap()
+                    .latest
+                    .unwrap()
+                    .id;
+                assert!(request(old, Action::Cancel).await.is_err());
+                assert!(
+                    !request(current, Action::Progress)
+                        .await
+                        .unwrap()
+                        .latest
+                        .unwrap()
+                        .settled
+                );
+                request(current, Action::Cancel).await.unwrap();
+                assert!(
+                    request(current, Action::Wait)
+                        .await
+                        .unwrap()
+                        .latest
+                        .unwrap()
+                        .settled
+                );
+                // A late subscriber joins until the native retention receipt
+                // has been collected, even after navigation has succeeded.
+                retain.store(true, Ordering::SeqCst);
+                let first = request(id, Action::Submit)
+                    .await
+                    .unwrap()
+                    .latest
+                    .unwrap()
+                    .id;
+                timeout(Duration::from_secs(2), dispatch.notified())
+                    .await
+                    .unwrap();
+                let last = request(id, Action::Submit)
+                    .await
+                    .unwrap()
+                    .latest
+                    .unwrap()
+                    .id;
+                let withdrawn = request(id, Action::Submit)
+                    .await
+                    .unwrap()
+                    .latest
+                    .unwrap()
+                    .id;
+                assert_eq!(
+                    request(withdrawn, Action::Cancel)
+                        .await
+                        .unwrap()
+                        .latest
+                        .unwrap()
+                        .result,
+                    Outcome::Cancelled
+                );
+                receipt.notify_one();
+                for call in [first, last] {
+                    assert_eq!(
+                        timeout(Duration::from_secs(2), request(call, Action::Wait))
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .latest
+                            .unwrap()
+                            .result,
+                        Outcome::Opened {
+                            target_opened: true,
+                            target_page_id: 2
+                        }
+                    );
+                }
+                assert!(remove().await.unwrap().services.is_empty());
+                server.abort();
+            });
+    });
+}
+
+#[test]
+fn recovery_requires_a_definite_barrier_and_target_record() {
+    use ai4ld_core::{
+        access::{
+            self, Change, Entry, MappingTarget,
+            prepare::{AccessEvidence::*, RecordRecovery, Recovery},
+        },
+        library::Identifier,
+        provider::CancellationToken,
+    };
+    isolated(|| {
+        let paper = admit_recovery_record();
+        let host = DesktopHost::claim().unwrap();
+        let server = host.service().unwrap();
+        let client = server.client();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut task = RecordRecovery::new(&client, paper.paper_id, &paper.primary_identity);
+            for fact in [Accessible, HttpForbidden, OptionalSignIn, Unknown] {
+                assert!(matches!(
+                    task.observe(fact, None, CancellationToken::new(), |_| panic!()).await.unwrap(),
+                    Recovery::NotRequired
+                ));
+            }
+            assert!(matches!(
+                task.observe(AuthenticationRequired, None, CancellationToken::new(), |_| panic!()).await.unwrap(),
+                Recovery::NoDefault(ids) if ids.is_empty()
+            ));
+            let mut expected = Vec::new();
+            for (name, issn) in [("first", "0028-0836"), ("second", "0036-8075")] {
+                let settings = access::change_async(Change::Add {
+                    entry: Entry::Direct { url: format!("https://{name}.example/") },
+                    institution_revision: None,
+                }).await.unwrap();
+                let id = settings.services.last().unwrap().id;
+                expected.push(id);
+                access::change_async(Change::Map {
+                    service_id: id,
+                    target: MappingTarget::Journal { issn: issn.into(), source_id: None },
+                    revision: None,
+                }).await.unwrap();
+            }
+            let ambiguous = tokio::time::timeout(std::time::Duration::from_secs(1),
+                task.observe(AuthenticationRequired, None, CancellationToken::new(), |_| panic!())
+            ).await.unwrap().unwrap();
+            assert!(matches!(ambiguous, Recovery::NoDefault(ids) if ids == expected));
+            let other = Identifier::Doi("10.1234/other".into());
+            let mut wrong = RecordRecovery::new(&client, paper.paper_id, &other);
+            assert!(wrong.observe(AuthenticationRequired, None, CancellationToken::new(), |_| panic!()).await.is_err());
+            let mut expired = RecordRecovery::new(&client, paper.paper_id, &paper.primary_identity);
+            for fact in [SharedSessionExpired, AuthenticationRequired] {
+                assert!(matches!(
+                    expired.observe(fact, None, CancellationToken::new(), |_| panic!()).await.unwrap(),
+                    Recovery::Stopped
+                ));
+            }
+        });
+    });
+}
+
+fn admit_recovery_record() -> ai4ld_core::library::Paper {
+    use ai4ld_core::library::{Library, Metadata, Observation, Publication, PublicationType};
+    let library = Library::local().unwrap();
+    let doi = "10.1234/recovery";
+    library
+        .admit(Publication {
+            title: Some("Journal article"),
+            doi: Some(doi),
+            source: Some(&Observation {
+                provider: "crossref".into(),
+                record_id: doi.into(),
+                observed_at: 1781000000000,
+            }),
+            metadata: Metadata {
+                // Two untyped observations do not establish a print/electronic pair.
+                issns: &["0028-0836", "0036-8075"],
+                publication_type: Some(PublicationType::Journal),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    library.get(doi).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "isolated Apple Silicon desktop fixture"]
+async fn concurrent_record_recovery() {
+    use ai4ld_core::{
+        access::prepare::{AccessEvidence::AuthenticationRequired, RecordRecovery, Recovery},
+        browser::BrowserClient,
+        provider::CancellationToken,
+    };
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let article = admit_recovery_record();
+    let client = BrowserClient::existing().await.unwrap();
+    let recover = async || {
+        let mut task = RecordRecovery::new(&client, article.paper_id, &article.primary_identity);
+        let mut call = None;
+        let result = task
+            .observe(
+                AuthenticationRequired,
+                None,
+                CancellationToken::new(),
+                |state| {
+                    let id = state.latest.as_ref().unwrap().id;
+                    if call.replace(id).is_none() {
+                        println!("joined {id}");
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        let Recovery::Resume(page) = result else {
+            panic!("{result:?}")
+        };
+        assert!(matches!(
+            task.observe(
+                AuthenticationRequired,
+                None,
+                CancellationToken::new(),
+                |_| panic!()
+            )
+            .await
+            .unwrap(),
+            Recovery::Stopped
+        ));
+        (call.unwrap(), page)
+    };
+    let (left, right) = tokio::join!(recover(), recover());
+    assert_ne!(left.0, right.0);
+    assert_eq!(left.1, right.1);
+    let current = client.service_page(left.1.service).await.unwrap().unwrap();
+    assert_eq!(left.1, current.page);
+    println!(
+        "resumed {}",
+        serde_json::to_string(&left.1.generation).unwrap()
+    );
+}

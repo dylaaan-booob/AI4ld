@@ -57,9 +57,14 @@ def visit(home, server):
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
     cli = DESKTOP.parent / "target/debug/ai4ld"
 
-    def access(*args):
+    def access(*args, failure=None):
         result = subprocess.run([cli, "access", *args], cwd=home, env=env,
                                 text=True, capture_output=True, timeout=15)
+        if failure is not None:
+            assert result.returncode == 1 and not result.stdout, result.stderr
+            diagnostic = json.loads(result.stderr)
+            assert diagnostic["code"] == failure, diagnostic
+            return diagnostic
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
@@ -102,6 +107,10 @@ def visit(home, server):
         pending = access("status", sid)
         request, = pending["latest"]["interventions"]
         assert not request["presented"] and pending["page"] == opened["page"]
+        switch = ["institution", "https://idp.afc.edu.cn/idp/shibboleth", "--revision", school["institution_revision"]]
+        conflict = access(*switch, failure="access_conflict")
+        assert sid in conflict["message"] and pending["latest"]["id"] in conflict["message"]
+        assert access("show")["idp_entity_id"] == SCHOOL
         original = request["page"]["id"]
         if BACKGROUND:
             server.release.set()
@@ -148,6 +157,12 @@ def visit(home, server):
             assert status["prepared"], status
             assert any(expected in p for p in server.paths[before:]), product
         assert access("prepare", nature)["prepared"]
+        changed = access(*switch)
+        assert changed["idp_entity_id"] == switch[1]
+        wait_for(lambda: not ui.view()["tabs"])
+        for service_id in (sid, nature, other["id"]):
+            current = access("status", service_id)
+            assert not current["prepared"] and not current["page"] and not current["latest"], current
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 

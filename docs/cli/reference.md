@@ -45,6 +45,9 @@ Usage: ai4ld access [OPTIONS] <COMMAND>
 Commands:
   show          查看本机共享的机构和访问服务配置及其版本
   prepare       重新访问 CARSI 或 Direct 入口并同步等待验证结果，后台保留成功页
+  progress      按准备标识读取进度或结局，不会启动新宿主
+  wait          等待指定准备结算，Ctrl-C 只停止本次等待
+  cancel        请求取消指定准备，仍需用 wait 确认实际结束
   open          呈现现有服务页，无保留页时先准备。任务占用期间仅可查看
   status        查看最近尝试、本次会话成功记录和当前服务页。已准备不表示论文访问权限
   present       按研究者的选择呈现待介入的原页或弹窗
@@ -97,6 +100,75 @@ Usage: ai4ld access prepare [OPTIONS] <ID>
 
 Arguments:
   <ID>
+
+
+Options:
+      --background
+          提交后立即返回，用 latest.id 查询、等待或取消
+
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --timeout <TIMEOUT>
+          缩短本次调用期限，单位秒。单服务执行最长 600 秒，含人工等待
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access progress`
+
+```text
+按准备标识读取进度或结局，不会启动新宿主
+
+Usage: ai4ld access progress [OPTIONS] <ATTEMPT>
+
+Arguments:
+  <ATTEMPT>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access wait`
+
+```text
+等待指定准备结算，Ctrl-C 只停止本次等待
+
+Usage: ai4ld access wait [OPTIONS] <ATTEMPT>
+
+Arguments:
+  <ATTEMPT>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld access cancel`
+
+```text
+请求取消指定准备，仍需用 wait 确认实际结束
+
+Usage: ai4ld access cancel [OPTIONS] <ATTEMPT>
+
+Arguments:
+  <ATTEMPT>
 
 
 Options:

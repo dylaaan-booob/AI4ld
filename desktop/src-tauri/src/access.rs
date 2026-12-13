@@ -10,7 +10,7 @@ pub fn access_catalog() -> (&'static [Institution], &'static [Product]) {
 #[tauri::command]
 pub async fn access_settings(change: Option<Change>) -> Result<AccessSettings, String> {
     match change {
-        Some(change) => access::change(change),
+        Some(change) => access::change_async(change).await,
         None => access::settings(),
     }
     .map_err(|error| error.message)

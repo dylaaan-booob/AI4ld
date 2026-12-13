@@ -2,21 +2,24 @@
 //! short requests, always against the original desktop instance.
 mod carsi;
 mod intervention;
+mod recovery;
 use super::{AccessService, Entry, settings};
 use crate::{
     Error, ErrorKind, Result,
     browser::{BrowserClient, BrowserCommand, BrowserReply, task::*},
 };
 pub use intervention::{Receipt, respond};
+pub use recovery::{AccessEvidence, RecordRecovery, Recovery};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-fn error(kind: ErrorKind, message: &str) -> Error {
+pub(super) fn error(kind: ErrorKind, message: &str) -> Error {
     Error {
         kind,
         message: message.into(),
@@ -26,6 +29,13 @@ fn error(kind: ErrorKind, message: &str) -> Error {
         search_id: None,
         completion_id: None,
     }
+}
+
+fn unknown() -> Error {
+    error(
+        ErrorKind::Runtime,
+        "桌面宿主失联或准备标识已失效，无法确认原操作结果",
+    )
 }
 
 fn conflict() -> Error {
@@ -48,7 +58,11 @@ fn service(id: Uuid) -> Result<AccessService> {
 pub enum Action {
     Open,
     Prepare,
+    Submit,
     Status,
+    Progress,
+    Wait,
+    Cancel,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -56,6 +70,7 @@ pub struct Request {
     pub id: Uuid,
     pub revision: Uuid,
     pub action: Action,
+    pub deadline: Option<SystemTime>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,19 +98,26 @@ impl From<Intervention> for Pending {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interventions: Vec<Pending>,
+    pub settled: bool,
     pub id: Uuid,
     #[serde(flatten)]
     pub result: Outcome,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub interventions: Vec<Pending>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome")]
 pub enum Outcome {
+    Queued,
     Preparing,
+    TimingOut,
+    TimedOut,
+    Cancelling,
+    Unconfirmed,
+    Cancelled,
     Opened {
         target_opened: bool,
         target_page_id: i32,
@@ -130,15 +152,32 @@ pub async fn execute(id: Uuid, action: Action, progress: impl FnMut(&Status)) ->
     Request::new(id, action)?.run(progress).await
 }
 
+#[tokio::main(flavor = "current_thread")]
+pub async fn execute_with_timeout(
+    id: Uuid,
+    action: Action,
+    timeout_seconds: Option<u64>,
+    progress: impl FnMut(&Status),
+) -> Result<Status> {
+    let mut request = Request::new(id, action)?;
+    request.deadline = timeout_seconds.map(|s| SystemTime::now() + Duration::from_secs(s.min(600)));
+    request.run(progress).await
+}
+
 impl Request {
-    fn new(id: Uuid, action: Action) -> Result<Self> {
+    pub fn new(id: Uuid, action: Action) -> Result<Self> {
+        let revision = if matches!(action, Action::Progress | Action::Wait | Action::Cancel) {
+            Uuid::nil()
+        } else {
+            service(id)?.revision
+        };
         Ok(Self {
             id,
-            revision: service(id)?.revision,
+            revision,
             action,
+            deadline: None,
         })
     }
-
     async fn send(self, client: &BrowserClient) -> Result<Status> {
         match client.execute(BrowserCommand::Prepare(self)).await {
             Ok(BrowserReply::Prepared(report)) => *report,
@@ -149,64 +188,101 @@ impl Request {
         }
     }
 
-    pub async fn run(self, mut progress: impl FnMut(&Status)) -> Result<Status> {
-        let client = BrowserClient::connect()
-            .await
-            .map_err(|e| error(ErrorKind::Runtime, "无法连接桌面宿主").because(e))?;
-        let status = Self {
-            action: Action::Status,
-            ..self
+    pub async fn run(self, progress: impl FnMut(&Status)) -> Result<Status> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut interrupt = signal(SignalKind::interrupt())
+            .map_err(|_| error(ErrorKind::Runtime, "无法接收等待中断"))?;
+        let client = if matches!(
+            self.action,
+            Action::Progress | Action::Wait | Action::Cancel
+        ) {
+            BrowserClient::existing().await.map_err(|_| unknown())?
+        } else {
+            BrowserClient::connect()
+                .await
+                .map_err(|e| error(ErrorKind::Runtime, "无法连接桌面宿主").because(e))?
         };
-        if matches!(self.action, Action::Status) {
-            return status.send(&client).await;
+        self.run_on(&client, progress, interrupt.recv()).await
+    }
+
+    async fn run_on(
+        self,
+        client: &BrowserClient,
+        mut progress: impl FnMut(&Status),
+        interrupt: impl Future,
+    ) -> Result<Status> {
+        tokio::pin!(interrupt);
+        if matches!(
+            self.action,
+            Action::Status | Action::Progress | Action::Cancel
+        ) {
+            return self.send(client).await;
         }
         if matches!(self.action, Action::Open) {
-            let mut state = status.send(&client).await?;
+            let mut state = Self {
+                action: Action::Status,
+                ..self
+            }
+            .send(client)
+            .await?;
             if state.page.is_some() {
-                state.present(&client).await?;
+                state.present(client).await?;
                 return Ok(state);
             }
         }
+        let waiting = matches!(self.action, Action::Wait);
         let mut state = Self {
-            action: Action::Prepare,
+            action: if waiting {
+                Action::Progress
+            } else {
+                Action::Prepare
+            },
             ..self
         }
-        .send(&client)
+        .send(client)
         .await?;
-        if let Some(Attempt {
-            id,
-            result: Outcome::Preparing,
-            ..
-        }) = state.latest
-        {
-            progress(&state);
-            loop {
-                tokio::time::sleep(Duration::from_millis(75)).await;
-                let previous = state.latest.take().unwrap().interventions;
-                state = status.send(&client).await?;
-                match &state.latest {
-                    Some(item) if item.id == id => {
-                        if !matches!(item.result, Outcome::Preparing) {
-                            break;
-                        }
-                        if item.interventions != previous {
-                            progress(&state);
-                        }
+        let id = state.latest.as_ref().ok_or_else(unknown)?.id;
+        let query = Self::new(id, Action::Progress)?;
+        let mut last = None;
+        loop {
+            let attempt = state
+                .latest
+                .as_ref()
+                .filter(|a| a.id == id)
+                .ok_or_else(unknown)?;
+            if matches!(attempt.result, Outcome::Unconfirmed) {
+                return Err(unknown());
+            }
+            if attempt.settled {
+                break;
+            }
+            if last.as_ref() != Some(attempt) {
+                progress(&state);
+                last = Some(attempt.clone());
+            }
+            if matches!(self.action, Action::Submit) {
+                return Ok(state);
+            }
+            tokio::select! {
+                _ = &mut interrupt => {
+                    if waiting {
+                        return Err(error(ErrorKind::Runtime, "已停止等待，托管准备未取消"));
                     }
-                    _ => return Err(error(ErrorKind::Runtime, "无法确认原准备结果")),
+                    return Self { action: Action::Cancel, ..query }.send(client).await;
                 }
+                next = async {
+                    tokio::time::sleep(Duration::from_millis(75)).await;
+                    query.send(client).await
+                } => state=next?,
             }
         }
         if matches!(self.action, Action::Open)
             && matches!(
-                state.latest,
-                Some(Attempt {
-                    result: Outcome::Opened { .. },
-                    ..
-                })
+                state.latest.as_ref().map(|a| &a.result),
+                Some(Outcome::Opened { .. })
             )
         {
-            state.present(&client).await?;
+            state.present(client).await?;
         }
         Ok(state)
     }
@@ -238,106 +314,346 @@ struct Success {
     id: i32,
 }
 
-#[derive(Clone)]
+// Several calls can need the same browser task. Keep individual receipts
+// separate from the service's most recent attempt and last retained page.
+#[derive(Default)]
+struct State {
+    generation: u64,
+    ending: bool,
+    calls: HashMap<Uuid, (Uuid, Attempt)>,
+    histories: HashMap<Uuid, History>,
+    active: HashMap<Uuid, Work>,
+}
+
 struct History {
     revision: Uuid,
-    latest: Attempt,
-    task: Arc<OnceLock<TaskId>>,
+    latest: Uuid,
     success: Option<Success>,
 }
 
-#[derive(Default, Clone)]
-pub struct Session(Arc<Mutex<HashMap<Uuid, History>>>);
+#[derive(Default)]
+struct Work {
+    task: Option<TaskId>,
+    calls: Vec<Uuid>,
+    stop: CancellationToken,
+    committing: bool,
+}
 
-impl Session {
-    pub fn clear(&self) {
-        self.0.lock().unwrap().clear();
+#[derive(Default, Clone)]
+pub struct Session(Arc<Mutex<State>>);
+
+pub type Impact = HashMap<Uuid, Uuid>;
+
+impl State {
+    fn unconfirmed(&self, id: Uuid) -> bool {
+        self.histories
+            .get(&id)
+            .is_some_and(|h| matches!(self.calls[&h.latest].1.result, Outcome::Unconfirmed))
+    }
+    fn impact(&self) -> Impact {
+        self.active
+            .iter()
+            .flat_map(|(&service, work)| work.calls.iter().map(move |&call| (call, service)))
+            .collect()
     }
 
-    pub async fn handle(&self, client: BrowserClient, request: Request) -> Result<Status> {
-        let Request {
-            id,
-            revision,
-            action,
-        } = request;
+    fn cancel(&mut self, id: Uuid, timeout: bool) -> Result<()> {
+        let (service, attempt) = self.calls.get_mut(&id).ok_or_else(unknown)?;
+        if attempt.settled {
+            return Ok(());
+        }
+        let work = self
+            .active
+            .get_mut(service)
+            .filter(|work| work.calls.contains(&id))
+            .ok_or_else(unknown)?;
+        if work.stop.is_cancelled() || (work.committing && work.calls.len() == 1) {
+            return Ok(());
+        }
+        if work.calls.len() > 1 {
+            work.calls.retain(|&call| call != id);
+            attempt.result = if timeout {
+                Outcome::TimedOut
+            } else {
+                Outcome::Cancelled
+            };
+            attempt.settled = true;
+            self.histories.get_mut(service).unwrap().latest = *work.calls.last().unwrap();
+        } else {
+            attempt.result = if timeout {
+                Outcome::TimingOut
+            } else {
+                Outcome::Cancelling
+            };
+            work.stop.cancel();
+        }
+        Ok(())
+    }
+
+    fn settle(&mut self, id: Uuid, result: std::result::Result<Target, Failure>) {
+        let work = self.active.remove(&id).unwrap();
+        let result = if self.ending {
+            Err("浏览器会话已结束".into())
+        } else {
+            result
+        };
+        let history = self.histories.get_mut(&id).unwrap();
+        for call in work.calls {
+            let (_, item) = self.calls.get_mut(&call).unwrap();
+            item.settled = !matches!(result, Err(Failure::Unconfirmed));
+            item.result = match &result {
+                Err(Failure::Unconfirmed) => Outcome::Unconfirmed,
+                Err(Failure::Cancelled) => Outcome::Cancelled,
+                Ok((_, _, target)) => Outcome::Opened {
+                    target_opened: true,
+                    target_page_id: *target,
+                },
+                Err(_) if matches!(item.result, Outcome::TimingOut) => Outcome::TimedOut,
+                Err(_) if work.stop.is_cancelled() => Outcome::Cancelled,
+                Err(Failure::Known(reason)) => Outcome::Failed {
+                    error: reason.clone(),
+                },
+            };
+        }
+        if let Ok((page, document, target)) = result {
+            history.success = Some(Success {
+                page,
+                document,
+                id: target,
+                attempt: self.calls[&history.latest].1.clone(),
+            });
+        }
+    }
+}
+
+impl Session {
+    /// The host holds its page ownership lock until the invalidated pages
+    /// are marked closing. Configuration publication can still fail safely.
+    pub fn change(
+        &self,
+        change: super::Change,
+        occupied: impl Fn(Uuid) -> bool,
+    ) -> Result<(super::AccessSettings, Vec<Uuid>)> {
+        let mut state = self.0.lock().unwrap();
+        let mut invalid = Vec::new();
+        let settings = crate::config::access_settings(Some(change), |affected| {
+            for &id in affected {
+                if let Some(work) = state.active.get(&id) {
+                    let calls = work
+                        .calls
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    return Err(error(
+                        ErrorKind::AccessConflict,
+                        &format!("服务 {id} 的准备 {calls} 尚未结束，请等待或取消后再修改"),
+                    ));
+                }
+                if state.unconfirmed(id) {
+                    return Err(error(
+                        ErrorKind::AccessConflict,
+                        &format!("无法确认服务 {id} 的准备是否结束，请先检查浏览器会话"),
+                    ));
+                }
+                if occupied(id) {
+                    return Err(error(
+                        ErrorKind::AccessConflict,
+                        &format!("服务 {id} 的页面正由任务占用，请等待任务结束"),
+                    ));
+                }
+            }
+            invalid.extend_from_slice(affected);
+            Ok(())
+        })?;
+        for id in &invalid {
+            state.histories.remove(id);
+        }
+        Ok((settings, invalid))
+    }
+
+    pub fn impact(&self) -> Impact {
+        self.0.lock().unwrap().impact()
+    }
+
+    pub fn begin_clear(&self, expected: &Impact) -> bool {
+        let mut state = self.0.lock().unwrap();
+        if state.ending || state.impact() != *expected {
+            return false;
+        }
+        state.ending = true;
+        state.generation += 1;
+        for work in state.active.values() {
+            work.stop.cancel();
+        }
+        for call in expected.keys() {
+            let item = &mut state.calls.get_mut(call).unwrap().1;
+            if !matches!(item.result, Outcome::TimingOut) {
+                item.result = Outcome::Cancelling;
+            }
+        }
+        true
+    }
+
+    pub async fn wait_drained(&self) {
+        while !self.0.lock().unwrap().active.is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    // Keep completed receipts addressable for existing waiters. They do
+    // not carry the page or Prepared state into the next browser session.
+    pub fn clear(&self) -> bool {
+        let mut state = self.0.lock().unwrap();
+        if !state.active.is_empty() {
+            return false;
+        }
+        state.histories.clear();
+        state.ending = false;
+        true
+    }
+
+    fn submit(
+        &self,
+        client: BrowserClient,
+        generation: u64,
+        request: Request,
+        previous: Option<(ServicePage, bool)>,
+    ) -> Result<Uuid> {
+        let mut state = self.0.lock().unwrap();
+        if state.ending || state.generation != generation {
+            return Err(error(
+                ErrorKind::AccessConflict,
+                "浏览器会话已变更或正在结束",
+            ));
+        }
+        if request.deadline.is_some_and(|d| d <= SystemTime::now()) {
+            return Err(error(ErrorKind::Runtime, "调用期限已到，未发起服务准备"));
+        }
+        let id = request.id;
         let current = service(id)?;
-        if current.revision != revision {
+        if current.revision != request.revision {
             return Err(conflict());
         }
-        let page = client
-            .service_page(id)
-            .await
-            .map_err(|_| error(ErrorKind::Runtime, "无法确认服务页状态"))?;
-        let task = self
-            .0
-            .lock()
-            .unwrap()
-            .get(&id)
-            .filter(|h| h.revision == revision && matches!(h.latest.result, Outcome::Preparing))
-            .and_then(|h| h.task.get().copied());
-        let pending_requests = match task {
-            Some(task) => client.interventions(task).await.unwrap_or_default(),
-            None => vec![],
+        let call = Uuid::new_v4();
+        if state.unconfirmed(id) {
+            return Err(unknown());
+        }
+        let start = !state.active.contains_key(&id);
+        let work = state.active.entry(id).or_default();
+        if work.stop.is_cancelled() {
+            return Err(error(
+                ErrorKind::AccessConflict,
+                "原准备正在结算，请稍后再试",
+            ));
+        }
+        work.calls.push(call);
+        let stop = work.stop.clone();
+        let phase = if work.task.is_some() {
+            Outcome::Preparing
+        } else {
+            Outcome::Queued
         };
-        let mut histories = self.0.lock().unwrap();
-        let mut history = histories
-            .get(&id)
-            .filter(|h| h.revision == revision)
-            .cloned();
-        if matches!(action, Action::Prepare)
-            && !history
-                .as_ref()
-                .is_some_and(|h| matches!(h.latest.result, Outcome::Preparing))
-        {
-            let attempt = Uuid::new_v4();
-            let previous = page.as_ref().map(|p| (p.page, p.occupied || p.closing));
-            let tracking = Arc::new(OnceLock::new());
-            let pending = History {
-                revision,
-                task: tracking.clone(),
-                latest: Attempt {
-                    id: attempt,
-                    result: Outcome::Preparing,
+        state.calls.insert(
+            call,
+            (
+                id,
+                Attempt {
+                    id: call,
+                    settled: false,
+                    result: phase,
                     interventions: Vec::new(),
                 },
-                success: history.and_then(|h| h.success),
-            };
-            histories.insert(id, pending.clone());
-            history = Some(pending);
+            ),
+        );
+        if let Some(deadline) = request.deadline {
             let session = self.clone();
+            let done = stop.clone();
             tokio::spawn(async move {
-                let result = prepare(&client, &current, previous, &tracking).await;
-                let mut histories = session.0.lock().unwrap();
-                let Some(item) = histories
-                    .get_mut(&id)
-                    .filter(|item| item.latest.id == attempt)
-                else {
-                    return;
-                };
-                match result {
-                    Ok((page, document, target)) => {
-                        item.latest.result = Outcome::Opened {
-                            target_opened: true,
-                            target_page_id: target,
-                        };
-                        item.success = Some(Success {
-                            page,
-                            document,
-                            id: target,
-                            attempt: item.latest.clone(),
-                        });
+                tokio::select! {
+                    _=done.cancelled()=>{},
+                    _=tokio::time::sleep(deadline.duration_since(SystemTime::now()).unwrap_or_default().min(Duration::from_secs(600)))=>{
+                        let _=session.0.lock().unwrap().cancel(call,true);
                     }
-                    Err(reason) => item.latest.result = Outcome::Failed { error: reason },
                 }
             });
         }
-        if let Some(h) = &mut history
-            && matches!(h.latest.result, Outcome::Preparing)
-            && task == h.task.get().copied()
-        {
-            h.latest.interventions = pending_requests.into_iter().map(Pending::from).collect();
+        let history = state.histories.entry(id).or_insert(History {
+            revision: current.revision,
+            latest: call,
+            success: None,
+        });
+        history.latest = call;
+        if start {
+            let session = self.clone();
+            tokio::spawn(async move {
+                let done = stop.clone();
+                let result = prepare(&client, &current, previous, &session, stop).await;
+                let result = if matches!(service(id),Ok(ref s) if *s==current) {
+                    result
+                } else {
+                    if let Ok((page, _, _)) = result {
+                        let _ = client.release_service_page(page).await;
+                    }
+                    Err("服务配置已变更".into())
+                };
+                session.0.lock().unwrap().settle(id, result);
+                done.cancel();
+            });
         }
-        let success = history.as_ref().and_then(|h| h.success.as_ref());
+        Ok(call)
+    }
+
+    pub async fn handle(&self, client: BrowserClient, request: Request) -> Result<Status> {
+        let generation = self.0.lock().unwrap().generation;
+        let lookup = matches!(
+            request.action,
+            Action::Progress | Action::Wait | Action::Cancel
+        );
+        let id = if lookup {
+            let mut state = self.0.lock().unwrap();
+            if matches!(request.action, Action::Cancel) {
+                state.cancel(request.id, false)?;
+            }
+            state.calls.get(&request.id).ok_or_else(unknown)?.0
+        } else {
+            let current = service(request.id)?;
+            if current.revision != request.revision {
+                return Err(conflict());
+            }
+            request.id
+        };
+        let task = self.0.lock().unwrap().active.get(&id).and_then(|w| w.task);
+        let pending = if let Some(task) = task {
+            client.interventions(task).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let page = client.service_page(id).await.map_err(|_| unknown())?;
+        let call = if lookup {
+            Some(request.id)
+        } else if matches!(request.action, Action::Prepare) {
+            let previous = page.as_ref().map(|p| (p.page, p.occupied || p.closing));
+            Some(self.submit(client, generation, request, previous)?)
+        } else {
+            None
+        };
+        let state = self.0.lock().unwrap();
+        let history = state
+            .histories
+            .get(&id)
+            .filter(|h| lookup || h.revision == request.revision);
+        let mut latest = call
+            .or_else(|| history.map(|h| h.latest))
+            .map(|call| state.calls[&call].1.clone());
+        if let Some(attempt) = latest.as_mut()
+            && matches!(attempt.result, Outcome::Preparing)
+            && task.is_some()
+            && task == state.active.get(&id).and_then(|w| w.task)
+        {
+            attempt.interventions = pending.into_iter().map(Pending::from).collect();
+        }
+        let success = history.and_then(|h| h.success.as_ref());
         Ok(Status {
             service_id: id,
             presented: false,
@@ -357,7 +673,7 @@ impl Session {
                             .then(|| "页面加载失败".into())
                     }),
                 }),
-            latest: history.map(|h| h.latest),
+            latest,
         })
     }
 }
@@ -370,21 +686,44 @@ fn http_error(document: &MainDocument) -> Option<String> {
 }
 
 type Target = (ServicePage, String, i32);
+enum Failure {
+    Known(String),
+    Unconfirmed,
+    Cancelled,
+}
+impl From<&str> for Failure {
+    fn from(reason: &str) -> Self {
+        Self::Known(reason.into())
+    }
+}
 
 async fn prepare(
     client: &BrowserClient,
     service: &AccessService,
     previous: Option<(ServicePage, bool)>,
-    tracking: &OnceLock<TaskId>,
-) -> std::result::Result<Target, String> {
+    session: &Session,
+    stop: CancellationToken,
+) -> std::result::Result<Target, Failure> {
     if matches!(previous, Some((_, true))) {
         return Err("服务页占用中或正在关闭，请稍后再试".into());
     }
     let previous = previous.map(|(page, _)| page);
-    let task = client.begin_task().await.map_err(|_| "无法启动准备任务")?;
-    let _ = tracking.set(task);
     let limit = Duration::from_secs(600);
-    let result = tokio::time::timeout(limit, async {
+    let deadline = SystemTime::now() + limit;
+    let until = tokio::time::Instant::now() + limit;
+    let task = client.begin_task().await.map_err(|_| "无法启动准备任务")?;
+    {
+        let mut state = session.0.lock().unwrap();
+        let State { calls, active, .. } = &mut *state;
+        let work = active.get_mut(&service.id).unwrap();
+        work.task = Some(task);
+        if !stop.is_cancelled() {
+            for call in &work.calls {
+                calls.get_mut(call).unwrap().1.result = Outcome::Preparing;
+            }
+        }
+    }
+    let visit = async {
         let (page, document) = match &service.entry {
             Entry::Carsi { .. } => carsi::visit(client, task, service).await?,
             Entry::Direct { url } => {
@@ -392,13 +731,16 @@ async fn prepare(
                     .new_task_page(task)
                     .await
                     .map_err(|_| "无法创建任务页")?;
+                if !matches!(self::service(service.id),Ok(s) if s==*service) {
+                    return Err("服务配置已变更".into());
+                }
                 let op = client
                     .start_page_action(
                         page,
                         TaskAction::RepeatableNavigation {
                             address: url.clone(),
                             from_document: None,
-                            deadline: SystemTime::now() + limit,
+                            deadline,
                         },
                     )
                     .await
@@ -415,25 +757,56 @@ async fn prepare(
         if !matches!(self::service(service.id),Ok(s) if s==*service) {
             return Err("服务配置已变更".into());
         }
+        Ok((page, document))
+    };
+    let result = tokio::select! {
+        biased;
+        _=stop.cancelled()=>Err("准备已取消".to_string()),
+        _=tokio::time::sleep_until(until)=>{
+            let mut state=session.0.lock().unwrap();
+            for call in state.active[&service.id].calls.clone() { let _=state.cancel(call,true); }
+            Err("服务准备超时".into())
+        },
+        result=visit=>result,
+    };
+    // Once retention is dispatched its receipt must be collected. Never
+    // discard an in-flight replacement on a timeout or cancellation.
+    let result = async {
+        let (page, document) = result?;
+        {
+            let mut state = session.0.lock().unwrap();
+            if stop.is_cancelled() {
+                return Err("准备已取消".to_string());
+            }
+            state.active.get_mut(&service.id).unwrap().committing = true;
+        }
         let retained = client
             .retain_service_page(service.id, previous, page, &document)
             .await
             .map_err(|_| "服务页占用中、已变更或无法保留")?;
         Ok((retained, document, page.id))
-    })
-    .await
-    .unwrap_or(Err("服务准备超时".into()));
+    }
+    .await;
+    let cancelled = !stop.is_cancelled()
+        && result.is_err()
+        && matches!(
+            client.task_status(task).await,
+            Ok(TaskStatus::Cancelling | TaskStatus::Cancelled)
+        );
     let ending = if result.is_ok() {
         client.finish_task(task).await
     } else {
         client.cancel_task(task).await
     };
-    ending.map_err(|_| "无法确认任务结束")?;
-    client
+    ending.map_err(|_| Failure::Unconfirmed)?;
+    let terminal = client
         .wait_task_end(task)
         .await
-        .map_err(|_| "无法确认任务结束")?;
-    result
+        .map_err(|_| Failure::Unconfirmed)?;
+    if cancelled || (result.is_ok() && terminal == TaskStatus::Cancelled) {
+        return Err(Failure::Cancelled);
+    }
+    result.map_err(Failure::Known)
 }
 
 fn authentication_page(address: &str) -> bool {

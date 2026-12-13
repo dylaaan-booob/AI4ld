@@ -40,7 +40,7 @@ ai4ld access remove "$ID" --revision "$NEW_REV"
 ai4ld access institution --clear --revision "$SCHOOL_REV"
 ```
 
-若收到 `access_conflict`，重新查看当前配置再决定是否修改。保存机构专用参数需核对机构版本。服务 UUID 在修改入口后保持不变。更换机构会更新 CARSI 服务的版本。并发修改其他服务或其他设置会合并。
+若收到 `access_conflict`，重新查看当前配置再决定是否修改。保存机构专用参数需核对机构版本。服务 UUID 在修改入口后保持不变。更换机构会更新 CARSI 服务的版本。更新或移除入口会释放失效的保留页。相关服务正在准备或页面被占用时，先等待或取消并确认结算，再保存配置。单独修改映射不影响服务页。并发修改其他服务或其他设置会合并。
 
 只提供稳定、公开的 HTTP(S) 入口和公开机构标识。不要在命令行或配置中输入账号、密码、临时票据、含签名的链接或回调信息。离线校验会拒绝用户信息、片段、明显的临时参数及本地和私有地址字面量，无法核实 DNS 结果或识别任意私密字符串。配置服务不表示取得订阅权限。
 
@@ -52,15 +52,24 @@ ai4ld access institution --clear --revision "$SCHOOL_REV"
 ai4ld access prepare "$ID"
 ai4ld access status "$ID"
 ai4ld access open "$ID"
+
+ai4ld access prepare "$ID" --background --timeout 120
+ai4ld access progress "$ATTEMPT"
+ai4ld access cancel "$ATTEMPT"
+ai4ld access wait "$ATTEMPT"
 ```
 
 `prepare` 在共享的文献浏览数据中重新访问入口，同步等待并将进度逐行写入 stderr。检查最新主文档的实际响应、加载和认证障碍后，成功才替换旧页。准备本身不会激活窗口。`open` 请求呈现服务页，成功呈现时返回 `presented: true`。已有页面时保留当前浏览位置，任务占用期间仅可查看。没有保留页才发起准备。`status` 只读取状态。
 
 CARSI 服务按当前机构使用 WAYFless 入口。仅当目标主机能由目录、模板或适用的机构资源网址核实，且主文档已加载、HTTP 为 2xx 并已离开认证页面，才返回 `Opened`。同名页面和仍停留在 IdP 的页面不足以证明成功。缺模板、缺参数、明确落错平台或尚未介入时同源入口返回 404 或 410，会报告需从 Portal 进入。断连、认证失败或回执不明时不会自动重放入口。
 
-提交并读取结局成功时退出 0，stdout 返回业务状态。准备未成功时另有 `prepare_failed` 诊断。服务不存在、桌面宿主无法连接或无法确认结果时退出 1，stdout 为空。发现失联时请先核实状态，避免重复访问。
+`--background` 在宿主受理后返回。用结果里的 `latest.id` 作为 `ATTEMPT`，它标识这次调用，和服务 UUID 不同。`progress` 查看这次调用，`wait` 等待它结束，两者和 `cancel` 都不会启动新宿主。普通同步准备收到 Ctrl-C 时请求取消本次调用。中断 `wait` 只停止等待。人工等待计入单服务默认 600 秒的执行期限，`--timeout` 可以指定更早的调用期限（秒）。
 
-- `latest` 是最近一次尝试。成功时 `outcome` 为 `Opened`，`target_opened` 为真，`target_page_id` 标识当时核实的实际页面。失败时另看 `error`。
+`latest.outcome` 中的 `Queued` 和 `Preparing` 表示排队与执行。`Cancelling` 和 `TimingOut` 表示已请求结束，等待 `settled: true` 后再核对 `Cancelled`、`TimedOut`、`Failed` 或 `Opened`。多个调用共用一次准备时，各调用保留自己的标识，撤回其中一项不影响其他需求。此时 `settled` 只表达该调用已结束。`Unconfirmed` 表示无法确认原生操作结束，请检查浏览器会话。清理会话会撤销本会话的已准备状态，仍可在原宿主上按准备标识查已结束的调用。
+
+提交或读取成功时退出 0，stdout 返回业务状态。准备结果为 `Failed` 时另有 `prepare_failed` 诊断。服务不存在、桌面宿主无法连接或无法确认结果时退出 1，stdout 为空。发现失联时请先核实状态，避免重复访问。
+
+- `status` 中的 `latest` 表示当前或最近一次准备。按准备标识操作时，`latest` 对应指定调用。成功时 `outcome` 为 `Opened`，`target_opened` 为真，`target_page_id` 标识当时核实的实际页面。失败时另看 `error`。
 - `prepared` 和 `last_success` 表示本次浏览器会话中有无成功记录及其内容。刷新、继续浏览、关闭单页或重新准备失败仍保留该记录。它不能证明论文全文访问权限。
 - `page` 为 `null` 表示没有当前保留页，否则可检查页面编号、`original_document`、`occupied`、`closing` 和当前加载错误。同址刷新也会更换文档。
 
@@ -75,6 +84,8 @@ ai4ld access review "$ID" "$REQUEST" "$CURRENT_REVISION"
 ```
 
 从 `latest.interventions` 取请求的 `id` 与最新 `revision`。呈现、换文档和复核都可能更新版本，旧版本失效。同步诊断和请求的 `feedback` 会说明仍需处理的情况。操作回执只表明请求已受理。继续后由原任务检查当前文档，障碍解除后才继续准备。隐藏窗口保留请求，不延长准备期限。
+
+主动准备与文献任务按需发起的恢复可以共享同一项准备。`access cancel "$ATTEMPT"` 只撤回指定调用。研究者在介入页确认取消任务时，所有等待方都会收到该任务的实际结局。
 
 ### 查询期刊的 CARSI 候选
 

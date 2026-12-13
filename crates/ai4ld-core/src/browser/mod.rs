@@ -109,6 +109,7 @@ pub struct DesktopService {
 pub enum BrowserCommand {
     Reopen,
     Prepare(prepare::Request),
+    ChangeAccess(crate::access::Change),
     Task(task::TaskCommand),
     Get(GetCommand),
 }
@@ -117,6 +118,7 @@ pub enum BrowserCommand {
 pub enum BrowserReply {
     Reopened,
     Prepared(Box<crate::Result<prepare::Status>>),
+    AccessChanged(Box<crate::Result<crate::access::AccessSettings>>),
     Task(task::TaskReply),
     Get(GetReply),
 }
