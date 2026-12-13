@@ -34,6 +34,12 @@ fn openalex_exact_preserves_requested_and_normalized_targets_by_namespace() {
     );
     assert_eq!(detail["provider"], "openalex");
     assert_eq!(detail["query"]["work_id"][1], "w123");
+    for index in [0, 1] {
+        assert_eq!(
+            detail["groups"][index]["problems"],
+            json!([{"transport":"no_access"}])
+        );
+    }
     assert_eq!(
         detail["groups"][0]["targets"],
         json!([{"work_id":"W123","status":"failed"},{"work_id":"W456","status":"failed"}])
@@ -169,9 +175,12 @@ fn relation_queries_validate_one_seed_and_share_lifecycle_and_local_history() {
         ],
     );
     let related = receipt["search_id"].as_str().unwrap();
-    assert_eq!(s.json(".", &["search", "wait", related])["state"], "failed");
+    let done = s.json(".", &["search", "wait", related]);
+    assert_eq!(done["state"], "failed");
+    assert_eq!(done["first_problem"], json!({"transport":"no_access"}));
     s.wait_for_exit();
     let detail = s.json("Research/study/main", &["search", "show", search]);
+    assert_eq!(detail["first_problem"], json!({"transport":"no_access"}));
     assert_eq!(detail["query"]["seed"]["doi"], "10.1234/a");
     assert_eq!(detail["query"]["direction"], "raw_references");
     assert_eq!(
@@ -243,8 +252,13 @@ fn keyword_distinguishes_empty_scope_from_failed_transport_and_freezes_scope_at_
         detail["effective_scope"],
         json!({"scope":"journal","issn":["1476-4687"]})
     );
+    let override_detail = show(&override_);
     assert_eq!(
-        show(&override_)["effective_scope"]["issn"],
+        override_detail["first_problem"],
+        json!({"transport":"no_access"})
+    );
+    assert_eq!(
+        override_detail["effective_scope"]["issn"],
         json!(["0028-0836"])
     );
     assert_eq!(
@@ -482,8 +496,7 @@ fn offline_count_reopens_native_requests_and_rejects_late_results_after_deletion
     let late = openalex_count_sample(&app, id.parse().unwrap(), conditions(), || {
         s.json(project, &["search", "session", "delete", id]);
     });
-    assert!(late.is_err());
-    assert_eq!(s.json(".", &["search", "session", "list"]), json!([]));
+    assert_deleted_search(&s, late, "counts", &search);
     assert!(!s.path(".ai4ld/exec.sock").exists());
 }
 
@@ -703,8 +716,7 @@ fn offline_group_reopens_partial_pages_and_rejects_late_results_after_deletion()
     let late = delayed_sample(&app, id.parse().unwrap(), query(), page, || {
         s.json(project, &["search", "session", "delete", id]);
     });
-    assert!(late.is_err());
-    assert_eq!(s.json(".", &["search", "session", "list"]), json!([]));
+    assert_deleted_search(&s, late, "groups", &search);
     assert!(!s.path(".ai4ld/exec.sock").exists());
 }
 

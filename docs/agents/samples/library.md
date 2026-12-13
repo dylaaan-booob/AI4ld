@@ -1,0 +1,37 @@
+# 文献库、调查与 API 补全
+
+[隔离、选例与联网条件](../cli-review.md) · [Search](../../../crates/ai4ld-cli/tests/search.rs) · [补全](../../../crates/ai4ld-cli/tests/completion.rs)
+
+## 身份、笔记与调查
+
+```sh
+scripts/test-offline -p ai4ld-core --test library -- --exact concurrent_admissions_share_one_doi_owner
+scripts/review-cli "$sha" --case concurrent_promotion_and_note_save_preserve_both_changes \
+  --case late_relation_keeps_each_paper_and_its_own_note \
+  --case offline_select_shares_uuid_and_completion_across_processes
+```
+
+第一条在当前工作区核对并发收录。归档检查晋升与笔记并发写入、独立 UUID 之间迟到的声明，以及并发 Select 共用 UUID 和补全、删除后重选不继承旧笔记。删除调查与删除 Paper 分开验证。用 `scripts/test-offline -p ai4ld-core --lib deleting_a_session_withdraws` 在删除后放行迟到页，检查是否拒收。
+
+## 执行责任与访问失败
+
+```sh
+scripts/review-cli "$sha" --case lost_receipt_uses_the_committed_owner_instead_of_replaying_the_submission \
+  --case refresh_selects_provider_and_purpose_on_the_same_doi
+scripts/test-offline -p ai4ld-core --lib -- exact_consumers_cancel retry_after_seconds
+```
+
+核对丢失回执时的责任归属和同一 DOI 不同用途的实际目标。按每个目标检查交付、结算和失败原因。取消时用短冷却维持等待，验证限流时用超过执行预算的冷却。不可读的私有配置可能先触发 `no_access`，公共服务仍可到达 `service_limit`。意外的 `network` 不能证明两者。新增服务同步[冷却清单](../../../crates/ai4ld-cli/tests/common/providers.rs)。
+
+Core 的受控对照验证共享请求中单个订阅者退出和跨重启冷却。验证 Provider 接入还要核对该服务的原生请求、回复及其在调查或补全中的去向。
+
+## 按需联网
+
+| 完整名 | 独立观察 |
+| --- | --- |
+| `online_crossref_single_then_batch_discovery_and_cleanup` | Crossref 单查 `10.1038/nature12373`，再与 `10.1038/nature14539` 同查，核对新增候选及删除后的历史。 |
+| `online_background_crossref_can_be_read_in_another_directory` | 前一 DOI 后台提交，跨目录等待并回读。 |
+| `online_concurrent_selections_and_reselection_share_only_live_paper_notes` | Crossref 查 `10.3390/su16177745` 后执行并发选入，后续补全受阻。 |
+| `online_complete_then_force_a_specific_doi_refresh` | Crossref 对 `10.1038/nature12373` 补缺、再次跳过和显式刷新。 |
+| `online_openalex_preprint_select_and_crossref_completion` | OpenAlex 查 `10.48550/arxiv.1102.1523`，删除调查后核对 Crossref 补全与正式 DOI 的 UUID。 |
+| `online_crossref_reverse_finds_optica_preprints_with_uppercase_relation_object` | 按 `10.1364/oe.572415` 反查，核对两条预印本标识的归属，需要 Crossref 和 OpenAlex。 |

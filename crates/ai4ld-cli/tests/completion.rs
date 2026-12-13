@@ -1,6 +1,9 @@
 mod common;
 #[path = "common/network.rs"]
 mod network;
+#[allow(dead_code)]
+#[path = "common/providers.rs"]
+mod providers;
 use network::{child, hold_for_cancel, service};
 #[path = "common/run.rs"]
 mod run;
@@ -32,12 +35,13 @@ fn background_execution_reports_failed_attempts_and_keeps_its_identity_after_res
     let s = RunSandbox::new();
     let paper = seed(&s);
     fs::write(s.path(APP).join("private"), "no access").unwrap();
+    providers::block_services(&s);
     let receipt = s.json(".", &["library", "complete", &paper]);
     assert_eq!(receipt["delivery"], "accepted");
     let id = receipt["completion_id"].as_str().unwrap();
     let result = s.json("Research/study/main", &["completion", "wait", id]);
     assert_eq!(result["paper_id"], paper);
-    assert_eq!(result["state"], "failed");
+    providers::assert_private_blocked_completion(&result);
     assert_eq!(
         result["attempts"][0]["problem"],
         json!({"provider":{"transport":"no_access"}})
@@ -52,6 +56,7 @@ fn only_bound_dois_can_be_refreshed_and_waited_for() {
     let s = RunSandbox::new();
     let paper = seed(&s);
     fs::write(s.path(APP).join("private"), "no access").unwrap();
+    providers::block_services(&s);
     for target in ["bad", "10.1234/unrelated"] {
         s.failure(
             ".",
@@ -71,7 +76,9 @@ fn only_bound_dois_can_be_refreshed_and_waited_for() {
             "--wait",
         ],
     );
-    assert_eq!(result["state"], "failed");
+    providers::assert_private_blocked_completion(&result);
+    assert_eq!(result["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(result["attempts"][0]["target"]["provider"], "crossref");
     assert_eq!(
         result["attempts"][0]["target"]["key"],
         json!({"direct":{"doi":DOI}})
@@ -162,7 +169,7 @@ fn blocked_delivery_keeps_the_original_responsibility_and_explicit_complete_retr
     assert!(blocked["delivery_cause"].as_str().unwrap().contains("私有"));
     fs::set_permissions(s.path(".ai4ld"), fs::Permissions::from_mode(0o700)).unwrap();
     let retry = s.json(".", &["library", "complete", &paper, "--wait"]);
-    assert_eq!(retry["delivery"], "accepted");
+    providers::assert_private_blocked_completion(&retry);
     assert_eq!(retry["attempts"].as_array().unwrap().len(), 2);
     assert_eq!(
         s.json(".", &["completion", "history", &paper]),
@@ -172,48 +179,26 @@ fn blocked_delivery_keeps_the_original_responsibility_and_explicit_complete_retr
 
 #[test]
 fn lost_receipt_uses_the_committed_owner_instead_of_replaying_the_submission() {
-    use std::io::{Read, Write};
-    use std::os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    };
     let s = RunSandbox::new();
     let paper = seed(&s);
     fs::write(s.path(APP).join("private"), "no access").unwrap();
     let mut runtime = service(&s);
-    let socket = s.path(".ai4ld/exec.sock");
-    let real = s.path(".ai4ld/real.sock");
-    fs::rename(&socket, &real).unwrap();
-    let listener = UnixListener::bind(&socket).unwrap();
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-    let client = child(&s, &["library", "complete", &paper]);
-    let (mut incoming, _) = listener.accept().unwrap();
-    fs::rename(&real, &socket).unwrap();
-    let mut upstream = UnixStream::connect(&socket).unwrap();
-    let mut version = [0];
-    upstream.read_exact(&mut version).unwrap();
-    let pending = s.json(".", &["completion", "history", &paper]);
-    assert_eq!(pending[0]["delivery"], "recorded");
-    incoming.write_all(&version).unwrap();
-    let mut forward = upstream.try_clone().unwrap();
-    let mut from_client = incoming.try_clone().unwrap();
-    let relay = std::thread::spawn(move || std::io::copy(&mut from_client, &mut forward));
-    upstream.read_exact(&mut [0]).unwrap();
-    incoming.shutdown(std::net::Shutdown::Both).unwrap();
-    relay.join().unwrap().unwrap();
+    let mut pending = serde_json::Value::Null;
+    let (client, incoming) = network::intercept(&s, &["library", "complete", &paper], || {
+        pending = s.json(".", &["completion", "history", &paper]);
+        assert_eq!(pending[0]["delivery"], "recorded");
+    });
+    drop(incoming);
     let output = client.wait_with_output().unwrap();
     assert!(runtime.wait().unwrap().success());
     assert!(output.status.success(), "{output:?}");
     let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(receipt["delivery"], "accepted");
     assert_eq!(receipt["completion_id"], pending[0]["completion_id"]);
-    assert_eq!(
-        s.json(".", &["completion", "history", &paper])
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    let history = s.json(".", &["completion", "history", &paper]);
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["completion_id"], receipt["completion_id"]);
+    providers::assert_private_blocked_completion(&history[0]);
 }
 
 #[test]
@@ -258,12 +243,14 @@ fn refresh_selects_provider_and_purpose_on_the_same_doi() {
     };
     let paper = p.paper_id.to_string();
     fs::write(s.path(APP).join("private"), "no access").unwrap();
+    providers::block_services(&s);
     for (flag, provider, purpose) in [
         ("--doi", "crossref", "exact"),
         ("--reverse", "crossref", "reverse"),
         ("--openalex-doi", "openalex", "exact"),
     ] {
         let result = s.json(".", &["library", "refresh", &paper, flag, DOI, "--wait"]);
+        providers::assert_private_blocked_completion(&result);
         assert_eq!(result["attempts"].as_array().unwrap().len(), 1);
         assert_eq!(result["attempts"][0]["target"]["provider"], provider);
         assert_eq!(result["attempts"][0]["target"]["purpose"], purpose);

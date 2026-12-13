@@ -1,7 +1,8 @@
+pub mod process;
 use crate::common::Sandbox;
 use serde_json::Value;
 use std::{
-    fs,
+    fs, io,
     ops::Deref,
     thread,
     time::{Duration, Instant},
@@ -37,25 +38,105 @@ impl RunSandbox {
     }
 
     pub fn wait_for_exit(&self) {
-        until(|| !self.path(".ai4ld/exec.sock").exists());
-        if let Ok(pids) = fs::read_to_string(self.path("pids")) {
-            for pid in pids.split_whitespace() {
-                until(|| {
-                    !self
-                        .command("/bin/kill", ".")
-                        .args(["-0", pid])
-                        .output()
-                        .unwrap()
-                        .status
-                        .success()
-                });
+        self.cleanup().unwrap();
+    }
+
+    // The runtime keeps one ownership file per executing request. Use its
+    // UUID to ask the sample CLI to cancel, never signal an inferred PID.
+    fn cancel_requests(&self) -> io::Result<()> {
+        if !self.home().join(".ai4ld/exec.sock").try_exists()? {
+            return Ok(());
+        }
+        let app = self.home().join("Library/Application Support/AI4ld");
+        for entry in fs::read_dir(app)? {
+            let name = entry?.file_name();
+            let Some((kind, id)) = name
+                .to_str()
+                .and_then(|n| n.strip_suffix("-execute.lock"))
+                .and_then(|n| n.split_once('-'))
+            else {
+                continue;
+            };
+            if !matches!(kind, "search" | "completion") || uuid::Uuid::parse_str(id).is_err() {
+                continue;
+            }
+            let output = process::Process::try_spawn(
+                self.command(env!("CARGO_BIN_EXE_ai4ld"), ".")
+                    .args([kind, "cancel", id]),
+            )?
+            .wait_with_output()?;
+            if !output.status.success() {
+                return Err(io::Error::other(format!("cancel {kind} {id}: {output:?}")));
             }
         }
+        Ok(())
+    }
+
+    fn cleanup(&self) -> io::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let pause = |target: &str| {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("waiting for {target}"),
+                ));
+            }
+            thread::sleep(Duration::from_millis(25));
+            Ok(())
+        };
+        let owner = self
+            .home()
+            .join("Library/Application Support/AI4ld/execution.lock");
+        if owner.try_exists()? {
+            let lock = fs::File::open(owner)?;
+            loop {
+                match lock.try_lock_shared() {
+                    Ok(()) => break,
+                    Err(fs::TryLockError::WouldBlock) => pause("execution service")?,
+                    Err(fs::TryLockError::Error(e)) => return Err(e),
+                }
+            }
+        }
+        // A failed handshake can leave a test listener or stale socket.
+        if !thread::panicking() {
+            while self.home().join(".ai4ld/exec.sock").try_exists()? {
+                pause("socket cleanup")?;
+            }
+        }
+        let path = self.home().join("pids");
+        if path.try_exists()? {
+            for pid in fs::read_to_string(path)?.split_whitespace() {
+                let id = pid.parse::<u32>().map_err(io::Error::other)?;
+                if id <= 1 {
+                    return Err(io::Error::other("invalid sample PID"));
+                }
+                while std::process::Command::new("/bin/kill")
+                    .env_clear()
+                    .args(["-0", pid])
+                    .output()?
+                    .status
+                    .success()
+                {
+                    pause(pid)?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
 impl Drop for RunSandbox {
     fn drop(&mut self) {
-        self.wait_for_exit();
+        let cancellation = self.cancel_requests();
+        if thread::panicking() {
+            for result in [cancellation, self.cleanup()] {
+                if let Err(error) = result {
+                    eprintln!("sample cleanup: {error}");
+                }
+            }
+        } else {
+            self.wait_for_exit();
+            cancellation.unwrap();
+        }
     }
 }

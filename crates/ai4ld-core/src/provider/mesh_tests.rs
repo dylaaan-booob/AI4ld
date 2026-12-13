@@ -333,7 +333,7 @@ async fn mesh_mixed_links_keep_only_verified_neighbors_and_explain_omissions() {
 async fn mesh_shared_verification_respects_cancellation_and_persistent_cooling_without_blocking_pubmed()
  {
     use super::{Failure, Request, pubmed::Utility};
-    use tokio::time::{Duration, Instant, timeout};
+    use tokio::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     let lib = Library::in_app_dir(dir.path());
     let session = lib.create_session(None).unwrap().session_id;
@@ -379,10 +379,7 @@ async fn mesh_shared_verification_respects_cancellation_and_persistent_cooling_w
             assert_eq!(req.url().path(), "/mesh/sparql");
             let now = Instant::now();
             tx.send(Ok(response(429, b""))).unwrap();
-            let (retry, tx) = timeout(Duration::from_secs(35), wire.recv())
-                .await
-                .unwrap()
-                .unwrap();
+            let (retry, tx) = wire.recv_within(Duration::from_secs(35)).await.unwrap();
             assert_eq!(req.url(), retry.url());
             assert!(now.elapsed() >= Duration::from_secs(30));
             let mut limited = response(429, b"");

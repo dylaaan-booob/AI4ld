@@ -886,7 +886,7 @@ ai4ld library delete "$id" --authorized-revision "$revision"
 | 2 | 参数或用法错误，使用 clap 原生诊断。 |
 | 4 | 需要用户介入。例如，删除依据已变化时须重新取得研究者授权。 |
 
-普通 `cargo test --workspace --locked` 会比较命令参考和实际 clap 定义。更新方式见[命令参考](reference.md)。
+`scripts/test-offline --workspace` 会比较命令参考和实际 clap 定义。需要改写参考文件时，按[命令参考](reference.md)中的命令显式更新。
 
 ## 新建科研项目
 

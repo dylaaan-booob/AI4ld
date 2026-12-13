@@ -1,8 +1,23 @@
-#!/bin/sh
-# Cargo's --offline only protects dependency resolution. Apply the macOS
-# restriction to the whole process tree, including the execution runtime.
-set -eu
-exec /usr/bin/sandbox-exec -p '(version 1)
-    (allow default)
-    (deny network-outbound (remote ip "*:*"))' \
-    cargo test --locked --offline "$@"
+#!/usr/bin/env python3
+import os
+import subprocess
+import sys
+import tempfile
+
+from test_env import CARGO, SANDBOX, environment, run_tests
+
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    env = environment(directory)
+    if "CARGO_TARGET_DIR" in os.environ:
+        env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
+    command = [*SANDBOX, *CARGO, *sys.argv[1:]]
+    if any(arg in sys.argv for arg in ("--no-run", "--list", "--help", "-h")):
+        sys.exit(subprocess.run(command, env=env).returncode)
+    code, passed, pending = run_tests(command, env=env)
+    if not code and pending:
+        print("Incomplete test result", file=sys.stderr)
+        sys.exit(3)
+    if not code and not passed:
+        print("No completed tests", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(code)

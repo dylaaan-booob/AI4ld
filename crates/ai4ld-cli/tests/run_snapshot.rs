@@ -64,13 +64,13 @@ fn both_worktrees_protect_disk_c_without_moving_head_a_or_index_b() {
         assert_eq!(s.git(root, &["rev-parse", "HEAD"]), head);
         assert_eq!(s.git(root, &["symbolic-ref", "HEAD"]), branch);
         assert_eq!(s.git(root, &["show-ref", "--heads"]), refs);
-        assert_eq!(s.git(root, &["show", "HEAD:file"]), "A");
-        assert_eq!(s.git(root, &["show", ":file"]), "B");
+        assert_eq!(s.git_bytes(root, &["show", "HEAD:file"]), b"A");
+        assert_eq!(s.git_bytes(root, &["show", ":file"]), b"B");
         assert_eq!(fs::read_to_string(file).unwrap(), "D");
         let reference = result["snapshot"]["reference"].as_str().unwrap();
         assert_eq!(
-            s.git(MAIN, &["cat-file", "blob", &format!("{reference}:file")]),
-            "C"
+            s.git_bytes(MAIN, &["cat-file", "blob", &format!("{reference}:file")]),
+            b"C"
         );
     }
 }
@@ -100,7 +100,7 @@ fn tracked_paths_only_preserve_staged_additions_raw_bytes_links_and_disk_deletio
     fs::write(&new, "staged").unwrap();
     symlink("../target", root.join("link")).unwrap();
     s.git(MAIN, &["add", "new", "link"]);
-    fs::write(&new, b"disk\r\nraw").unwrap();
+    fs::write(&new, b"disk\r\nraw\xff \n").unwrap();
     fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
     let result = snapshot(&s, MAIN, "true");
     let oid = result["snapshot"]["oid"].as_str().unwrap();
@@ -117,12 +117,12 @@ fn tracked_paths_only_preserve_staged_additions_raw_bytes_links_and_disk_deletio
             .starts_with("120000 blob")
     );
     assert_eq!(
-        s.git(MAIN, &["cat-file", "blob", &format!("{oid}:link")]),
-        "../target"
+        s.git_bytes(MAIN, &["cat-file", "blob", &format!("{oid}:link")]),
+        b"../target"
     );
     assert_eq!(
-        s.git(MAIN, &["cat-file", "blob", &format!("{oid}:new")]),
-        "disk\r\nraw"
+        s.git_bytes(MAIN, &["cat-file", "blob", &format!("{oid}:new")]),
+        b"disk\r\nraw\xff \n"
     );
     assert_eq!(
         fs::read_to_string(root.join("recreated")).unwrap(),
@@ -168,8 +168,8 @@ fn empty_snapshot_requires_head_and_unborn_branch_can_protect_staged_additions()
     let result = snapshot(&s, MAIN, "true");
     let oid = result["snapshot"]["oid"].as_str().unwrap();
     assert_eq!(
-        s.git(MAIN, &["cat-file", "blob", &format!("{oid}:file")]),
-        "latest"
+        s.git_bytes(MAIN, &["cat-file", "blob", &format!("{oid}:file")]),
+        b"latest"
     );
     assert!(s.json(MAIN, &["context"])["worktree"]["head"].is_null());
 }
@@ -192,14 +192,14 @@ fn per_run_refs_outlive_branch_deletion_and_result_rechecks_the_original_reposit
     s.git(MAIN, &["branch", "-D", "temporary"]);
     s.git(MAIN, &["reflog", "expire", "--expire=now", "--all"]);
     s.git(MAIN, &["gc", "--prune=now"]);
-    for (result, expected) in [(&first, "commit"), (&second, "changed")] {
+    for (result, expected) in [(&first, "commit"), (&second, "changed\n")] {
         let reference = result["snapshot"]["reference"].as_str().unwrap();
         assert_eq!(
-            s.git(
+            s.git_bytes(
                 MAIN,
                 &["cat-file", "blob", &format!("{reference}:WORKSPACE.md")]
             ),
-            expected
+            expected.as_bytes()
         );
     }
     let read_first = || s.json(".", &["run", "result", first["run_id"].as_str().unwrap()]);
@@ -259,11 +259,11 @@ fn ordinary_run_can_later_protect_the_verified_commit_even_after_switching_branc
     );
     let reference = retained["reference"].as_str().unwrap();
     assert_eq!(
-        s.git(
+        s.git_bytes(
             MAIN,
             &["cat-file", "blob", &format!("{reference}:WORKSPACE.md")]
         ),
-        "original"
+        b"original"
     );
 }
 

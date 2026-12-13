@@ -248,7 +248,7 @@ fn unregister_from_linked_worktree_keeps_content_and_git_state() {
     );
     assert_eq!(s.git("main", &["worktree", "list", "--porcelain"]), trees);
     assert_eq!(s.git("main", &["show-ref"]), refs);
-    assert_eq!(s.git("linked", &["show", ":data"]), "staged");
+    assert_eq!(s.git_bytes("linked", &["show", ":data"]), b"staged");
     assert_eq!(
         fs::read_to_string(s.path("linked/data")).unwrap(),
         "unsaved"

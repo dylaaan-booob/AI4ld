@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/permissions.rs"]
+mod permissions;
 #[path = "common/run.rs"]
 mod run;
 
@@ -316,22 +318,38 @@ fn ordinary_commands_and_history_do_not_boot_the_service() {
 
 #[test]
 fn incomplete_git_status_never_counts_as_clean() {
-    use std::os::unix::fs::PermissionsExt;
     let s = RunSandbox::new();
     let root = "Research/study/main";
     let dir = s.path(root).join("private");
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("untracked"), "data").unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
-    let out = s
-        .command(env!("CARGO_BIN_EXE_ai4ld"), root)
-        .args(["run", "start", "--wait", "--", "/usr/bin/touch", "ran"])
-        .output()
-        .unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert_eq!(error["code"], "git_error");
+    permissions::with_mode(&dir, 0, || {
+        let status = s
+            .command("git", root)
+            .env("LC_ALL", "C")
+            .args([
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=normal",
+                "--no-renames",
+            ])
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "{status:?}");
+        assert!(
+            String::from_utf8_lossy(&status.stderr)
+                .contains("warning: could not open directory 'private/'"),
+            "{status:?}"
+        );
+        s.failure(
+            root,
+            &["run", "start", "--wait", "--", "/usr/bin/touch", "ran"],
+            "git_error",
+        );
+    });
+    assert_eq!(fs::read(dir.join("untracked")).unwrap(), b"data");
     assert!(!s.path(root).join("ran").exists());
 }
 
@@ -351,16 +369,18 @@ fn git_filter_output_stays_out_of_diagnostics_and_run_records() {
         &[
             "config",
             "filter.observe.clean",
-            r#"echo "$TOKEN" >&2; exit 1"#,
+            r#"touch "$HOME/filter-ran"; echo "$TOKEN" >&2; exit 1"#,
         ],
     );
     let out = s
         .command(env!("CARGO_BIN_EXE_ai4ld"), root)
         .env("TOKEN", "synthetic-test-only")
-        .args(["run", "start", "--", "/usr/bin/true"])
+        .args(["run", "start", "--", "/usr/bin/touch", "ran"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
+    assert!(s.path("filter-ran").exists());
+    assert!(!s.path(root).join("ran").exists());
     let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(err["code"], "git_error");
     let result = s.json(".", &["run", "result", err["run_id"].as_str().unwrap()]);

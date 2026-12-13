@@ -2,6 +2,9 @@ mod common;
 #[path = "common/network.rs"]
 mod network;
 use network::{child, hold_for_cancel, service};
+#[path = "common/providers.rs"]
+mod providers;
+use providers::{assert_cooled_completion, assert_private_blocked_completion, block_services};
 #[path = "common/run.rs"]
 mod run;
 use run::RunSandbox;
@@ -197,38 +200,21 @@ fn background_receipt_and_reading_a_failed_outcome_succeed_independently() {
     s.failure(".", &["search", "wait", id], "search_not_found");
 }
 
-fn block_services(s: &RunSandbox) {
-    network::cool_services(s, std::time::Duration::from_secs(600));
-}
-
-fn assert_cooled_completion(done: &serde_json::Value) {
-    assert_blocked_completion(done, &[]);
-}
-
-// Credentialed services see the deliberately unreadable private directory
-// before checking cooldowns. Public services still reach the cooldown.
-fn assert_private_blocked_completion(done: &serde_json::Value) {
-    assert_blocked_completion(done, &["openalex", "crossref", "pubmed"]);
-}
-
-fn assert_blocked_completion(done: &serde_json::Value, no_access: &[&str]) {
-    assert_eq!(done["state"], "failed");
-    let attempts = done["attempts"].as_array().unwrap();
-    assert!(!attempts.is_empty());
-    for attempt in attempts {
-        let provider = attempt["target"]["provider"].as_str().unwrap();
-        let reason = if no_access.contains(&provider) {
-            "no_access"
-        } else {
-            "service_limit"
-        };
-        assert_eq!(
-            attempt["problem"],
-            json!({"provider":{"transport":reason}}),
-            "{}",
-            attempt["target"]
-        );
-    }
+fn assert_deleted_search(
+    s: &RunSandbox,
+    late: ai4ld_core::Result<ai4ld_core::library::search::Summary>,
+    command: &str,
+    search: &str,
+) {
+    use ai4ld_core::ErrorKind::{SearchNotFound, SearchSessionNotFound};
+    // Deletion may be observed by the session poll or the page transaction.
+    let error = late.unwrap_err();
+    assert!(
+        matches!(error.kind, SearchSessionNotFound | SearchNotFound),
+        "{error:?}"
+    );
+    s.failure(".", &["search", command, search], "search_not_found");
+    assert_eq!(s.json(".", &["search", "session", "list"]), json!([]));
 }
 
 fn cooling(s: &RunSandbox) -> String {
@@ -252,6 +238,30 @@ fn background(s: &RunSandbox, session: &str) -> String {
         ],
     );
     receipt["search_id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn panic_before_cancellation_releases_the_background_service() {
+    let mut sample = None;
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let s = RunSandbox::new();
+        let session = cooling(&s);
+        let id = background(&s, &session);
+        run::until(|| s.json(".", &["search", "status", &id])["state"] == "running");
+        let lock =
+            fs::File::open(s.path("Library/Application Support/AI4ld/execution.lock")).unwrap();
+        assert!(matches!(
+            lock.try_lock_shared(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        sample = Some((s.path(""), lock));
+        panic!("before cancel");
+    }))
+    .unwrap_err();
+    assert_eq!(failure.downcast_ref::<&str>(), Some(&"before cancel"));
+    let (home, lock) = sample.unwrap();
+    lock.try_lock_shared().unwrap();
+    assert!(!home.exists());
 }
 
 #[test]
@@ -397,11 +407,6 @@ fn interrupting_synchronous_search_withdraws_only_its_own_request() {
 
 #[test]
 fn lost_background_receipt_is_recovered_from_the_record_even_if_execution_failed() {
-    use std::io::{Read, Write};
-    use std::os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    };
     let s = RunSandbox::new();
     let session = s.json(".", &["search", "session", "create"]);
     let id = session["session_id"].as_str().unwrap();
@@ -411,14 +416,8 @@ fn lost_background_receipt_is_recovered_from_the_record_even_if_execution_failed
     )
     .unwrap();
     let mut runtime = service(&s);
-    // Forward the real handshake and submission, then drop the reply before
-    // it reaches the CLI. Keep the service socket ready for normal cleanup.
-    let socket = s.path(".ai4ld/exec.sock");
-    let real = s.path(".ai4ld/real.sock");
-    fs::rename(&socket, &real).unwrap();
-    let listener = UnixListener::bind(&socket).unwrap();
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-    let client = child(
+    let mut pending = serde_json::Value::Null;
+    let (client, incoming) = network::intercept(
         &s,
         &[
             "search",
@@ -430,23 +429,14 @@ fn lost_background_receipt_is_recovered_from_the_record_even_if_execution_failed
             "10.1234/a",
             "--background",
         ],
+        || {
+            pending = s.json(".", &["search", "history", id]);
+            assert_eq!(pending[0]["delivery"], "recorded");
+            assert_eq!(pending[0]["state"], "recorded");
+        },
     );
-    let (mut incoming, _) = listener.accept().unwrap();
-    fs::rename(&real, &socket).unwrap();
-    let mut upstream = UnixStream::connect(&socket).unwrap();
-    let mut version = [0];
-    upstream.read_exact(&mut version).unwrap();
-    let pending = s.json(".", &["search", "history", id]);
-    assert_eq!(pending[0]["delivery"], "recorded");
-    assert_eq!(pending[0]["state"], "recorded");
-    incoming.write_all(&version).unwrap();
-    let mut forward = upstream.try_clone().unwrap();
-    let mut from_client = incoming.try_clone().unwrap();
-    let relay = std::thread::spawn(move || std::io::copy(&mut from_client, &mut forward));
-    upstream.read_exact(&mut [0]).unwrap();
     run::until(|| s.json(".", &["search", "history", id])[0]["state"] == "failed");
-    incoming.shutdown(std::net::Shutdown::Both).unwrap();
-    relay.join().unwrap().unwrap();
+    drop(incoming);
     let output = client.wait_with_output().unwrap();
     assert!(runtime.wait().unwrap().success());
     assert!(output.status.success(), "{output:?}");
@@ -456,6 +446,10 @@ fn lost_background_receipt_is_recovered_from_the_record_even_if_execution_failed
     assert_eq!(history.as_array().unwrap().len(), 1);
     assert_eq!(receipt["search_id"], pending[0]["search_id"]);
     assert_eq!(receipt["search_id"], history[0]["search_id"]);
+    assert_eq!(
+        history[0]["first_problem"],
+        json!({"transport":"no_access"})
+    );
 }
 
 #[test]
@@ -471,7 +465,9 @@ fn background_submission_near_idle_exit_is_delivered_once() {
     for delay in [0, 980, 1000, 1020] {
         std::thread::sleep(std::time::Duration::from_millis(delay));
         let search = background(&s, id);
-        assert_eq!(s.json(".", &["search", "wait", &search])["state"], "failed");
+        let done = s.json(".", &["search", "wait", &search]);
+        assert_eq!(done["state"], "failed");
+        assert_eq!(done["first_problem"], json!({"transport":"no_access"}));
     }
     assert_eq!(
         s.json(".", &["search", "history", id])
@@ -783,6 +779,7 @@ fn online_opencitations_native_seeds_and_explicit_crossref_followup() {
             assert_eq!(result["relations"], 3);
             assert_eq!(result["new_candidates"], 0);
             let rows = s.json("Research/study/main", &["search", "relations", search]);
+            assert_eq!(rows.as_array().unwrap().len(), 3, "{direction} {value}");
             for row in rows.as_array().unwrap() {
                 assert!(
                     row[side]["identifiers"]
@@ -1017,6 +1014,7 @@ fn offline_publication_pair_select_pending_and_reverse_refresh() {
             "--wait",
         ],
     );
+    assert_private_blocked_completion(&attempts);
     assert_eq!(attempts["attempts"].as_array().unwrap().len(), 1);
     assert_eq!(attempts["attempts"][0]["target"]["purpose"], "reverse");
     assert_eq!(
@@ -1074,6 +1072,18 @@ fn online_europe_pmc_chemrxiv_revision_dois_and_article() {
     }
 }
 
+fn assert_two_occurrences_of_one_candidate(rows: &serde_json::Value) {
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{rows}");
+    assert_ne!(
+        rows[0]["result_id"].as_str().unwrap(),
+        rows[1]["result_id"].as_str().unwrap()
+    );
+    assert_eq!(
+        rows[0]["candidate_id"].as_str().unwrap(),
+        rows[1]["candidate_id"].as_str().unwrap()
+    );
+}
+
 #[test]
 fn offline_pubmed_elink_mixed_history_selection_and_late_efetch() {
     use ai4ld_core::provider::{opencitations_sample, pubmed_elink_sample};
@@ -1099,9 +1109,9 @@ fn offline_pubmed_elink_mixed_history_selection_and_late_efetch() {
     assert_eq!(facts[1]["pmid"], "999");
     assert_eq!(facts[1]["problem"], "missing_pmid");
     let rows = s.json(".", &["search", "results", &id]);
+    assert_two_occurrences_of_one_candidate(&rows);
     assert_eq!(rows[1]["relation"]["index"], 2);
     assert_eq!(rows[1]["result_id"], facts[2]["result_id"]);
-    assert_eq!(rows[0]["candidate_id"], rows[1]["candidate_id"]);
     assert_eq!(s.json(".", &["library", "list"]), json!([]));
     assert_eq!(other, s.json(project, &["search", "relations", &oc]));
     let late = pubmed_elink_sample(&app, uid, || {

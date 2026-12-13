@@ -1,6 +1,8 @@
 mod common;
 #[path = "common/run.rs"]
 mod run;
+#[path = "common/run_file.rs"]
+mod run_file;
 
 use run::RunSandbox;
 use std::fs;
@@ -328,9 +330,9 @@ fn concurrent_runs_share_one_copy_of_identical_binary_content() {
     let [a, b] = ids.map(|id| s.finished(&id)["files"][0].clone());
     assert_ne!(a["path"], b["path"]);
     assert_eq!(a["copy"]["path"], b["copy"]["path"]);
-    for file in [&a, &b] {
+    for (name, file) in [("a", &a), ("b", &b)] {
         assert!(file["observed_at_ms"].is_number());
-        fs::remove_file(file["path"].as_str().unwrap()).unwrap();
+        fs::remove_file(run_file::sample(&s, name, &file["path"])).unwrap();
     }
     assert_eq!(
         fs::read(a["copy"]["path"].as_str().unwrap()).unwrap(),
@@ -367,17 +369,26 @@ fn a_damaged_copy_is_neither_reused_nor_overwritten() {
     );
     let id = first["run_id"].as_str().unwrap();
     let result = s.finished(id);
-    let path = result["files"][0]["copy"]["path"].as_str().unwrap();
-    fs::remove_file(path).unwrap();
+    let path = run_file::sample(
+        &s,
+        format!("Library/Application Support/AI4ld/runs/copies/{C}"),
+        &result["files"][0]["copy"]["path"],
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"C");
+    fs::remove_file(&path).unwrap();
     let missing = s.json(".", &["run", "result", id]);
     assert_eq!(missing["files"][0]["current"]["readable"], true);
     assert_eq!(missing["files"][0]["copy"]["readable"], false);
 
-    fs::write(path, "D").unwrap();
+    use std::io::Write;
+    fs::File::create_new(&path)
+        .unwrap()
+        .write_all(b"D")
+        .unwrap();
     let verified = s.cli(".", &["run", "result", id, "--verify"]);
     let warning: serde_json::Value = serde_json::from_slice(&verified.stderr).unwrap();
     assert_eq!(warning["code"], "run_file_failed");
-    assert_eq!(warning["path"], path);
+    assert_eq!(warning["path"], path.to_str().unwrap());
     let result: serde_json::Value = serde_json::from_slice(&verified.stdout).unwrap();
     assert_eq!(result["files"][0]["copy"]["matches"], false);
     assert_eq!(result["files"][0]["current"]["matches"], true);
@@ -428,4 +439,26 @@ fn waiting_surfaces_exit_capture_warnings_without_changing_program_status() {
         assert_eq!(warning["code"], "run_file_failed");
         assert_eq!(warning["run_id"], id);
     }
+}
+
+#[test]
+fn fault_injection_refuses_another_samples_file_or_a_link_to_it() {
+    use std::{os::unix::fs::symlink, panic::catch_unwind};
+    let s = common::Sandbox::new();
+    let other = common::Sandbox::new();
+    let marker = other.path("marker");
+    fs::write(&marker, "preserve").unwrap();
+    symlink(&marker, s.path("alias")).unwrap();
+    symlink(other.path(""), s.path("dir")).unwrap();
+    fs::hard_link(&marker, s.path("linked")).unwrap();
+    for (expected, reported) in [
+        ("local", marker.clone()),
+        ("alias", s.path("alias")),
+        ("dir/marker", s.path("dir/marker")),
+        ("linked", s.path("linked")),
+    ] {
+        let result = catch_unwind(|| run_file::sample(&s, expected, &serde_json::json!(reported)));
+        assert!(result.is_err(), "accepted {reported:?}");
+    }
+    assert_eq!(fs::read(marker).unwrap(), b"preserve");
 }

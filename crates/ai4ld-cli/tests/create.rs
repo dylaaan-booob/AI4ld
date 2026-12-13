@@ -24,10 +24,14 @@ fn new_project_uses_git_initial_branch_and_returns_final_context() {
     assert_eq!(fs::read(note).unwrap(), b"");
     assert_eq!(s.git(&main, &["rev-list", "--count", "HEAD"]), "1");
     assert_eq!(
+        s.git(&main, &["log", "-1", "--format=%an <%ae>"]),
+        "Scientist <test@example.org>"
+    );
+    assert_eq!(
         s.git(&main, &["ls-tree", "--name-only", "HEAD"]),
         "WORKSPACE.md"
     );
-    assert_eq!(s.git(&main, &["show", "HEAD:WORKSPACE.md"]), "");
+    assert_eq!(s.git_bytes(&main, &["show", "HEAD:WORKSPACE.md"]), b"");
     assert_eq!(
         s.git(&main, &["config", "--local", "ai4ld.worktreeRoot"]),
         ".."
@@ -183,7 +187,7 @@ fn initial_commit_excludes_other_staged_paths() {
         s.git(&main, &["ls-tree", "--name-only", "HEAD"]),
         "WORKSPACE.md"
     );
-    assert_eq!(s.git(&main, &["show", ":data"]), "protected");
+    assert_eq!(s.git_bytes(&main, &["show", ":data"]), b"protected");
     assert_eq!(s.git(&main, &["diff", "--cached", "--name-only"]), "data");
 }
 
@@ -246,7 +250,10 @@ fn preserves_note_deletion_and_staged_content_from_git_template() {
     );
     let main = s.path("Research/P/main");
     assert!(!main.join("WORKSPACE.md").exists());
-    assert_eq!(s.git(&main, &["show", ":WORKSPACE.md"]), "keep staged");
+    assert_eq!(
+        s.git_bytes(&main, &["show", ":WORKSPACE.md"]),
+        b"keep staged"
+    );
     assert_eq!(s.json(&main, &["context"])["worktree"]["head"], Value::Null);
 }
 

@@ -1,4 +1,5 @@
 mod common;
+use run::process::{Process, set_handshake_timeouts};
 #[path = "common/run.rs"]
 mod run;
 
@@ -7,6 +8,13 @@ use std::{collections::HashSet, fs, sync::Barrier, thread};
 
 const ROOT: &str = "Research/study/main";
 const SOCKET: &str = ".ai4ld/exec.sock";
+
+const HOLD_RUN: &str = r#"echo "$$ $PPID" > "$HOME/pids"
+        for i in {1..200}; do
+            if [ -e "$HOME/resume" ]; then echo done >> "$HOME/effects"; exit 0; fi
+            /bin/sleep 0.05
+        done
+        exit 1"#;
 
 #[test]
 fn simultaneous_submissions_share_one_service_and_each_run_once() {
@@ -87,9 +95,6 @@ fn a_refused_socket_is_replaced_but_an_unrelated_file_is_preserved() {
         .args(command)
         .output()
         .unwrap();
-    if !result.status.success() {
-        fs::remove_file(&path).unwrap();
-    }
     assert!(result.status.success(), "{result:?}");
     let receipt: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     let id = receipt["run_id"].as_str().unwrap();
@@ -114,13 +119,7 @@ fn a_replaced_endpoint_does_not_allow_takeover_or_cleanup_of_the_replacement() {
         os::unix::{fs::MetadataExt, net::UnixListener},
     };
     let s = RunSandbox::new();
-    let script = r#"echo "$$ $PPID" > "$HOME/pids"
-        for i in {1..200}; do
-            if [ -e "$HOME/resume" ]; then echo done >> "$HOME/effects"; exit 0; fi
-            /bin/sleep 0.05
-        done
-        exit 1"#;
-    let receipt = s.json(ROOT, &["run", "start", "--", "/bin/bash", "-c", script]);
+    let receipt = s.json(ROOT, &["run", "start", "--", "/bin/bash", "-c", HOLD_RUN]);
     let path = s.path(SOCKET);
     let directory = s.path(".ai4ld").symlink_metadata().unwrap();
     let original = path.symlink_metadata().unwrap();
@@ -136,17 +135,14 @@ fn a_replaced_endpoint_does_not_allow_takeover_or_cleanup_of_the_replacement() {
     let local = s.failure(ROOT, &command, "runtime_error");
     let replacement = UnixListener::bind(&path).unwrap();
     let new_inode = path.symlink_metadata().unwrap().ino();
-    let incompatible = thread::spawn(move || {
-        let (mut client, _) = replacement.accept().unwrap();
-        client.write_all(&[255]).unwrap();
-        client
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
-        assert_eq!(client.read(&mut [0]).unwrap(), 0);
-        replacement
-    });
-    let rejected = s.failure(ROOT, &command, "runtime_error");
-    let listener = incompatible.join().unwrap();
+    let mut rejected = Process::cli(&s, ROOT, &command);
+    let mut client = rejected.accept(&replacement);
+    // The client closes immediately on seeing a different version. Configure
+    // timeouts in accept(), before this write, to avoid EINVAL on macOS.
+    client.write_all(&[255]).unwrap();
+    assert_eq!(client.read(&mut [0]).unwrap(), 0);
+    let rejected =
+        common::Sandbox::failure_output(rejected.wait_with_output().unwrap(), "runtime_error");
     fs::write(s.path("resume"), "").unwrap();
     let result = s.finished(receipt["run_id"].as_str().unwrap());
     let pid = fs::read_to_string(s.path("pids")).unwrap();
@@ -160,7 +156,7 @@ fn a_replaced_endpoint_does_not_allow_takeover_or_cleanup_of_the_replacement() {
             .success()
     });
     let after = path.symlink_metadata().unwrap();
-    drop(listener);
+    drop(replacement);
     fs::remove_file(&path).unwrap();
     assert_eq!(after.ino(), new_inode);
     assert_eq!(result["exit_code"], 0);
@@ -186,8 +182,9 @@ fn invalid_clients_are_disconnected_without_interrupting_an_active_run() {
         time::Duration,
     };
     let s = RunSandbox::new();
-    let script = r#"echo "$$ $PPID" >> "$HOME/pids"; /bin/sleep 1.5; echo done >> "$HOME/effects""#;
-    let receipt = s.json(ROOT, &["run", "start", "--", "/bin/bash", "-c", script]);
+    let receipt = s.json(ROOT, &["run", "start", "--", "/bin/bash", "-c", HOLD_RUN]);
+    let id = receipt["run_id"].as_str().unwrap();
+    assert_eq!(s.json(".", &["run", "status", id])["state"], "running");
     for frame in [
         None,
         Some(&[0, 0][..]),
@@ -215,6 +212,7 @@ fn invalid_clients_are_disconnected_without_interrupting_an_active_run() {
             other => panic!("{payload:?}: {other:?}"),
         }
     }
+    assert_eq!(s.json(".", &["run", "status", id])["state"], "running");
     let other = s.json(
         ROOT,
         &[
@@ -230,10 +228,8 @@ fn invalid_clients_are_disconnected_without_interrupting_an_active_run() {
         s.finished(other["run_id"].as_str().unwrap())["exit_code"],
         0
     );
-    assert_eq!(
-        s.finished(receipt["run_id"].as_str().unwrap())["exit_code"],
-        0
-    );
+    fs::write(s.path("resume"), "").unwrap();
+    assert_eq!(s.finished(id)["exit_code"], 0);
     assert_eq!(fs::read_to_string(s.path("effects")).unwrap(), "done\n");
 }
 
@@ -254,6 +250,20 @@ fn oversized_bursts_of_unfinished_frames_are_cut_off_before_the_read_timeout() {
         r#"echo "$$ $PPID" >> "$HOME/pids""#,
     ];
     let first = s.json(ROOT, &command);
+    // A valid request occupying exactly one full frame must be accepted
+    // before testing that concurrent incomplete frames exhaust the budget.
+    let mut control = UnixStream::connect(s.path(SOCKET)).unwrap();
+    set_handshake_timeouts(&control);
+    let mut version = [0];
+    control.read_exact(&mut version).unwrap();
+    let mut frame =
+        serde_json::to_vec(&serde_json::json!({"Wait": uuid::Uuid::nil().to_string()})).unwrap();
+    frame.resize(4 * 1024 * 1024, b' ');
+    control.write_all(&[version[0], 0, 64, 0, 0]).unwrap();
+    control.write_all(&frame).unwrap();
+    let mut reply = [0; 8];
+    control.read_exact(&mut reply).unwrap();
+    assert_eq!(&reply, b"\0\0\0\x04null");
     let mut clients = Vec::new();
     for _ in 0..24 {
         let mut client = UnixStream::connect(s.path(SOCKET)).unwrap();
@@ -321,8 +331,6 @@ fn private_endpoints_are_isolated_and_remain_available_until_work_finishes() {
 fn a_suspended_client_cannot_hold_other_clients_indefinitely() {
     use std::{
         os::unix::{fs::DirBuilderExt, net::UnixListener},
-        process::Stdio,
-        sync::mpsc,
         time::Duration,
     };
     let s = RunSandbox::new();
@@ -333,13 +341,8 @@ fn a_suspended_client_cannot_hold_other_clients_indefinitely() {
     let path = s.path(SOCKET);
     let stalled = UnixListener::bind(&path).unwrap();
     let args = ["run", "start", "--", "/usr/bin/true"];
-    let mut first = s
-        .command(env!("CARGO_BIN_EXE_ai4ld"), ROOT)
-        .args(args)
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let (client, _) = stalled.accept().unwrap();
+    let mut first = Process::cli(&s, ROOT, &args);
+    let client = first.accept(&stalled);
     let pid = first.id().to_string();
     let signal = |action: &str| {
         assert!(
@@ -351,21 +354,15 @@ fn a_suspended_client_cannot_hold_other_clients_indefinitely() {
         )
     };
     signal("-STOP");
-    let (tx, rx) = mpsc::channel();
-    let completed = thread::scope(|scope| {
-        scope.spawn(|| {
-            s.failure(ROOT, &args, "runtime_error");
-            let _ = tx.send(());
-        });
-        let result = rx.recv_timeout(Duration::from_secs(7));
-        signal("-CONT");
-        drop(client);
-        result
-    });
-    first.wait().unwrap();
+    let started = std::time::Instant::now();
+    let second = Process::cli(&s, ROOT, &args).wait_with_output().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(7), "{second:?}");
+    common::Sandbox::failure_output(second, "runtime_error");
+    signal("-CONT");
+    drop(client);
+    common::Sandbox::failure_output(first.wait_with_output().unwrap(), "runtime_error");
     drop(stalled);
     fs::remove_file(&path).unwrap();
-    assert!(completed.is_ok());
 }
 
 #[test]
@@ -411,5 +408,38 @@ fn a_submission_near_idle_exit_is_served_exactly_once() {
     assert_eq!(
         fs::read_to_string(s.path("effects")).unwrap(),
         "once\nonce\nonce\nonce\n"
+    );
+}
+
+#[test]
+fn panic_during_handshake_reaps_the_client_and_preserves_the_original_failure() {
+    let observer = common::Sandbox::new();
+    let mut pid = None;
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let s = RunSandbox::new();
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(s.path(".ai4ld"))
+            .unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(s.path(SOCKET)).unwrap();
+        // Keep the peer open while unwinding so the client cannot exit on EOF.
+        let _connection;
+        let mut client = Process::cli(&s, ROOT, &["run", "start", "--", "/usr/bin/true"]);
+        _connection = client.accept(&listener);
+        assert!(client.try_wait().unwrap().is_none());
+        pid = Some(client.id());
+        panic!("handshake failed");
+    }))
+    .unwrap_err();
+    assert_eq!(failure.downcast_ref::<&str>(), Some(&"handshake failed"));
+    assert!(
+        !observer
+            .command("/bin/kill", ".")
+            .args(["-0", &pid.unwrap().to_string()])
+            .output()
+            .unwrap()
+            .status
+            .success()
     );
 }

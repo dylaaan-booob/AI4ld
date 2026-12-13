@@ -1,0 +1,29 @@
+cli-review.md行,文档命令,匹配,其中忽略
+44,scripts/test-offline -p ai4ld-core --lib '::rxiv',12,0
+54,scripts/test-offline -p ai4ld-core --lib arxiv,26,0
+66,scripts/test-offline -p ai4ld-core --lib arxiv,26,0
+76,scripts/test-offline -p ai4ld-core --lib pubmed_keyword,7,0
+87,scripts/test-offline -p ai4ld-core --lib pubmed_elink,5,0
+98,scripts/test-offline -p ai4ld-core --lib pubmed,27,0
+108,scripts/test-offline -p ai4ld-core --lib opencitations,6,0
+137,cargo test --locked -p ai4ld-core --lib crossref_revisions,36,0
+146,cargo test --locked -p ai4ld-core --lib crossref_revisions,36,0
+157,cargo test --locked -p ai4ld-core --lib -- crossref_revisions::completion library::completion,53,0
+167,scripts/test-offline -p ai4ld-core --lib pmlr,20,0
+177,scripts/test-offline -p ai4ld-core --lib europe_pmc,52,0
+187,scripts/test-offline -p ai4ld-core --lib europe_pmc_doi,5,0
+197,scripts/test-offline -p ai4ld-core --lib europe_pmc,52,0
+206,scripts/test-offline -p ai4ld-core --lib medical_completion,7,0
+216,scripts/test-offline -p ai4ld-core --lib europe_pmc::citations,6,0
+227,scripts/test-offline -p ai4ld-core --lib europe_pmc::keyword,4,0
+238,scripts/test-offline -p ai4ld-core --lib keyword_cases::count_,9,0
+249,scripts/test-offline -p ai4ld-core --lib concept_tests,8,0
+262,scripts/test-offline -p ai4ld-core --lib mesh_tests,8,0
+275,scripts/test-offline -p ai4ld-core --lib lcsh_tests,8,0
+291,scripts/test-offline -p ai4ld-core --lib registry::installation -- --include-ignored,10,1
+307,scripts/test-offline -p ai4ld-core --lib -- ::sources:: identical_source_lookups,9,0
+319,scripts/test-offline -p ai4ld-core --lib -- verification_reuses_the_publisher_uuid a_newly_verified_competitor_blocks,2,0
+333,scripts/test-offline -p ai4ld-core --lib -- completion::tests::source verified_positions_compete,13,0
+348,scripts/test-offline -p ai4ld-core --lib source_completion_supplies,1,0
+379,scripts/test-offline -p ai4ld-core --lib keyword_cases::journal_ids_,2,0
+390,scripts/test-offline -p ai4ld-core --lib keyword_cases::group_,15,0

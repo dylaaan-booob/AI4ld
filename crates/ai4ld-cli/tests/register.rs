@@ -55,7 +55,7 @@ fn register_from_linked_subdirectory_uses_main_name_and_preserves_changes() {
         result["workspace_note"],
         json!({"path":s.path("external/WORKSPACE.md"),"exists":true})
     );
-    assert_eq!(s.git("external", &["show", ":change"]), "staged");
+    assert_eq!(s.git_bytes("external", &["show", ":change"]), b"staged");
     assert_eq!(
         fs::read_to_string(s.path("external/change")).unwrap(),
         "more"

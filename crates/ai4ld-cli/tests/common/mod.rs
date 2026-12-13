@@ -11,18 +11,20 @@ pub struct Sandbox(TempDir);
 impl Sandbox {
     pub fn new() -> Self {
         let s = Self(tempfile::tempdir().unwrap());
-        for (key, value) in [
-            ("user.name", "Scientist"),
-            ("user.email", "test@example.org"),
-            ("init.defaultBranch", "trunk"),
-        ] {
-            s.git(".", &["config", "--global", key, value]);
-        }
+        std::fs::write(
+            s.home().join(".gitconfig"),
+            "[user]\n\tname = Scientist\n\temail = test@example.org\n[init]\n\tdefaultBranch = trunk\n",
+        )
+        .unwrap();
         s
     }
 
+    pub fn home(&self) -> &Path {
+        self.0.path()
+    }
+
     pub fn path(&self, path: impl AsRef<Path>) -> PathBuf {
-        self.0.path().canonicalize().unwrap().join(path)
+        self.home().canonicalize().unwrap().join(path)
     }
 
     pub fn command(&self, program: &str, cwd: impl AsRef<Path>) -> Command {
@@ -43,10 +45,18 @@ impl Sandbox {
         command
     }
 
-    pub fn git(&self, cwd: impl AsRef<Path>, args: &[&str]) -> String {
+    pub fn git_bytes(&self, cwd: impl AsRef<Path>, args: &[&str]) -> Vec<u8> {
         let out = self.command("git", cwd).args(args).output().unwrap();
         assert!(out.status.success(), "{args:?} {out:?}");
-        String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+        out.stdout
+    }
+
+    #[allow(dead_code, reason = "Git helpers vary by test target")]
+    pub fn git(&self, cwd: impl AsRef<Path>, args: &[&str]) -> String {
+        String::from_utf8(self.git_bytes(cwd, args))
+            .unwrap()
+            .trim_end()
+            .to_owned()
     }
 
     pub fn cli(&self, cwd: impl AsRef<Path>, args: &[&str]) -> Output {
@@ -74,7 +84,12 @@ impl Sandbox {
     }
 
     pub fn failure(&self, cwd: impl AsRef<Path>, args: &[&str], code: &str) -> Value {
-        let out = self.expect_exit(cwd, args, 1);
+        Self::failure_output(self.expect_exit(cwd, args, 1), code)
+    }
+
+    pub fn failure_output(out: Output, code: &str) -> Value {
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
         let value: Value =
             serde_json::from_slice(&out.stderr).unwrap_or_else(|_| panic!("{out:?}"));
         assert_eq!(value["level"], "error");

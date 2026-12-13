@@ -224,8 +224,9 @@ fn release_requires_matching_identity_digest_relationships_and_database_integrit
 }
 
 #[test]
-fn manifest_and_sqlite_checks_alone_cannot_confirm_broken_linking_issns() {
+fn manifest_and_sqlite_checks_alone_cannot_confirm_broken_search_or_linking_issns() {
     for change in [
+        "UPDATE identifiers SET issn='2698-6751' WHERE issn='2698-6752'",
         "UPDATE sources SET issn_l='0028-0835' WHERE id=7407053284",
         "UPDATE identifiers SET issn='2698-6751' WHERE issn='2698-6752';
          UPDATE sources SET issn_l='2698-6751' WHERE id=7407053284",
@@ -236,12 +237,13 @@ fn manifest_and_sqlite_checks_alone_cannot_confirm_broken_linking_issns() {
             .unwrap()
             .execute_batch(change)
             .unwrap();
+        let error = Registry::verify(path, &fixture_manifest(path)).unwrap_err();
         assert_eq!(
-            Registry::verify(path, &fixture_manifest(path))
-                .unwrap_err()
-                .kind,
-            ai4ld_core::ErrorKind::InvalidRegistry
+            error.kind,
+            ai4ld_core::ErrorKind::InvalidRegistry,
+            "{change}"
         );
+        assert_eq!(error.cause.as_deref(), Some("名录含无效 ISSN"), "{change}");
     }
 }
 
@@ -264,4 +266,83 @@ fn a_linking_issn_can_be_verified_without_becoming_a_search_number() {
             .total,
         0
     );
+}
+
+#[test]
+fn projected_registry_keeps_linking_and_search_numbers_distinct() {
+    let work = tempfile::tempdir().unwrap();
+    let inputs = work.path().join("sample");
+    let output = std::process::Command::new("python3")
+        .args([
+            "-I",
+            "-B",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tools/registry/sample.py"
+            ),
+        ])
+        .arg(&inputs)
+        .current_dir(work.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let manifest = serde_json::from_slice(&output.stdout).unwrap();
+    let registry = Registry::verify(&inputs.join("candidate.sqlite"), &manifest).unwrap();
+    assert_eq!(registry.release(), "2026-01-01");
+    let one = |query| {
+        let hits = registry.lookup(query, None).unwrap();
+        assert_eq!(hits.total, 1);
+        assert_eq!(hits.sources.len(), 1);
+        hits.sources.into_iter().next().unwrap()
+    };
+    let linking = one(RegistryQuery::Id("S100000117"));
+    assert_eq!(linking.id, "S100000117");
+    assert_eq!(linking.issn_l.as_deref(), Some("0036-8075"));
+    assert!(linking.issns.is_empty());
+    let by_number = registry
+        .lookup(RegistryQuery::Issn("0036-8075"), None)
+        .unwrap();
+    assert_eq!(by_number.total, 0);
+    assert!(by_number.sources.is_empty());
+
+    let nature = one(RegistryQuery::Id("S137773608"));
+    assert_eq!(nature.id, "S137773608");
+    assert_eq!(nature.issn_l.as_deref(), Some("0028-0836"));
+    assert_eq!(nature.issns, ["0028-0836", "1476-4687"]);
+    assert_eq!(nature.publisher.as_deref(), Some("Nature Portfolio"));
+    assert_eq!(nature.abbreviation.as_deref(), Some("Nat."));
+    assert_eq!(nature.aliases, ["Example"]);
+    for number in ["0028-0836", "1476-4687"] {
+        assert_eq!(one(RegistryQuery::Issn(number)), nature);
+    }
+    for name in ["Nature", " ＥＸample ", "NAT."] {
+        assert_eq!(one(RegistryQuery::Name(name)), nature);
+    }
+
+    check_shared_issn(&registry);
+    for (id, linking, numbers) in [
+        ("S7407053284", "2698-6752", &["2698-6752"][..]),
+        ("S7407061930", "2198-4298", &["2198-4298", "2698-6752"]),
+    ] {
+        let source = one(RegistryQuery::Id(id));
+        assert_eq!(source.id, id);
+        assert_eq!(source.issn_l.as_deref(), Some(linking));
+        assert_eq!(source.issns, numbers);
+    }
+
+    let conference = one(RegistryQuery::Id("S10"));
+    assert_eq!(conference.kind, "conference");
+    assert_eq!(conference.aliases, ["Ｆormer   Straße"]);
+    assert_eq!(conference.publisher, None);
+    assert_eq!(one(RegistryQuery::Name("former STRASSE")), conference);
+    for id in ["S10", "S11", "S12"] {
+        let source = one(RegistryQuery::Id(id));
+        assert_eq!(source.id, id);
+        assert_eq!(source.issn_l, None);
+        assert!(source.issns.is_empty());
+    }
 }
