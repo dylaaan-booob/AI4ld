@@ -97,3 +97,13 @@ Wiley 和 Europe PMC 的最小结构见 [web.py](../../desktop/tests/web.py)。�
 - 现场默认选中 All records on page，两个区间框均禁用，但结束框的可访问说明已给出当次上限 1000。原程序读取上限时就要求控件可写。实际切换到 Records from 后两个框均启用。打开 Edit 核对四组、28 个叶子字段和当时默认选中的 10 项，取消返回原页，未手动保存或导出。[后台样本](../../desktop/tests/wos-export.html)复现同一错误。参照 [Allfold](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/page-actions.cjs#L251-L270)，读上限时只要求唯一可见，选中区间后才检查可写性。
 - 12:43，研究者授权再提交一次相同查询。只更新 CLI 和执行服务中的导出逻辑，复用本次服务页，没有重启宿主或重发机构登录。再次确认命中 1 条，完成八项自定义选择、保存和重新打开核对，读取上限 1000，进入第 1 至第 1 条的下载操作。结算为 `wos_download_unconfirmed`，该批取得 0 条，CLI 跨进程回读 0 条。未重新派发下载。
 - 准备历史仍为 Opened，但服务页已关闭。现场没有保留页面回执、下载请求和 CEF 原生回调之间的对应证据。无法判断具体失败环节，也无法据此判定 F24 失效。完整 TXT 接收、解析、候选回读以及连续多批仍待实站验证。
+
+### 12 月 14 日 13:22、13:29，同一版本从 CLI 发起的两次检索
+
+两次均由研究者退出上一实例后分别授权。使用 `992d941` 的同一套 CLI、执行服务和桌面验收包，沿用独立数据目录与文献 Profile。验收包调整了数据根目录，增加脱敏的导航和原生下载阶段记录。两次都从 `search keyword --provider wos` 发起，使用 11:53 的条件，限取两条。每次学校登录表单各提交一次，经 Portal 目录和产品详情页进入 WoS，Core Collection 都命中一条。
+
+- 13:22，首次打开 Plain Text 设置时，Record Content 只有四个基础选项，缺少 Custom selection。任务以 `wos_export_controls` 结束，未派发下载，CLI 读回零条。呈现同一页、选择 Records from 和重开下拉菜单均未补出该项。取消设置后，在同一结果页重新打开 Plain Text，出现 Custom selection (10) 和 Edit。没有再次提交检索或导出。无法确定首次缺项的原因。
+- 13:29，未改代码，重新从 CLI 发起相同检索。这次未复现缺项，无需人工介入或重开设置。任务完成八个字段的选择、保存和回读，读取当次上限 1000，导出第 1 至第 1 条。宿主记录一次 F24 派发成功，页面回执是 Blob 链接，主 Frame 下载事件与原生请求匹配，唯一下载完成，共 1185 字节。
+- `search show` 返回 `completed`，命中、取得、有效记录和确认候选均为 1。独立 CLI 进程用 `search results` 和 `search result --abstract` 读回 LeCun、Bengio 和 Hinton 的《Deep learning》，Nature，2015 年 5 月 28 日，DOI `10.1038/nature14539`，UT `WOS:000355286600030`。两种 ISSN 均匹配，摘要与原生 AB 一致。该次查询只新增一条历史，未选入文献库。
+
+本次确认了单批真实检索至 CLI 回读。尚未验证连续多批实站导出，单批成功也不能证明 F24 对后续批次的作用。保留 13:22 的失败记录，未增加自动重开设置的逻辑。
