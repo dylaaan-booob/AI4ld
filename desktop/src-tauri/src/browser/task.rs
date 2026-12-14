@@ -200,6 +200,15 @@ impl BrowserSession {
                 self.tasks.recent.pop_front();
             }
             self.tasks.recent.push_back((id, ended));
+            review::task(
+                id,
+                0,
+                if ended == TaskStatus::Cancelled {
+                    "task.cancelled"
+                } else {
+                    "task.finished"
+                },
+            );
         }
     }
 
@@ -548,7 +557,7 @@ impl BrowserSession {
                 let mut session = state.lock().unwrap();
                 let page = session.idle_service(target)?;
                 page.owner = Some(task);
-                review::event(page.id, "service.acquired");
+                review::task(task, page.id, "service.acquired");
                 let id = page.id;
                 drop(session);
                 super::publish(app);
@@ -858,16 +867,15 @@ impl BrowserSession {
                     .collect();
                 session.interventions.retain(|r| r.page.task != task);
                 session.tasks.live.insert(task, next);
-                for p in session.pages.iter().filter(|p| p.owner == Some(task)) {
-                    review::event(
-                        p.id,
-                        if next == TaskStatus::Cancelling {
-                            "task.cancelling"
-                        } else {
-                            "task.finishing"
-                        },
-                    );
-                }
+                review::task(
+                    task,
+                    0,
+                    if next == TaskStatus::Cancelling {
+                        "task.cancelling"
+                    } else {
+                        "task.finishing"
+                    },
+                );
                 let mut released = Vec::new();
                 for page in session
                     .pages
@@ -1059,6 +1067,7 @@ impl BrowserSession {
         let registration = host
             .add_dev_tools_message_observer(Some(&mut Events::new(app.clone(), page)))
             .ok_or("无法跟踪任务页")?;
+        review::task(page.task, page.id, "page.attached");
         state
             .lock()
             .unwrap()
@@ -1455,19 +1464,10 @@ impl Control {
                 };
                 let start = message["method"] == "Network.requestWillBeSent";
                 if start && let Some(page) = page {
-                    review::event(
+                    review::request(
                         page.id,
-                        if params["request"]["method"] == "POST" {
-                            if params["request"]["url"].as_str().is_some_and(|s| {
-                                s.starts_with("https://ids.xmu.edu.cn/authserver/login")
-                            }) {
-                                "document.school_post"
-                            } else {
-                                "document.post"
-                            }
-                        } else {
-                            "document.request"
-                        },
+                        params["request"]["method"] == "POST",
+                        params["request"]["url"].as_str().unwrap_or_default(),
                     );
                 }
                 let nav = if self.frame.is_null() {

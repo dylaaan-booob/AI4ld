@@ -165,6 +165,14 @@ def visit(home, site):
            '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))',
            command[0].with_name("ai4ld-loopback")]
 
+    def check_export(start, terminal, *expected):
+        lines = [row.split() for row in trace.read_text()[start:].splitlines()]
+        owner, = [row for row in lines if row[3] == "service.acquired"]
+        page, task = owner[2], owner[4]
+        stages = {row[3] for row in lines if row[2] == page}
+        assert set(expected) <= stages, (expected, stages)
+        assert any(row[3:] == [terminal, task] for row in lines), lines
+
     def search(*args, failure=False):
         return invoke("search", *args, failure=failure)
 
@@ -329,7 +337,10 @@ def visit(home, site):
             for site.case in ("rebuilt", "blob", "redirect", "async-url"):
                 print("export", site.case)
                 before = len(site.files)
+                start = trace.stat().st_size
                 limited = search(*args, "--limit", "1")
+                check_export(start, "task.finished", "query.confirmed", "download.request",
+                             "download.completed", "file.received", "service.released")
                 assert limited["limited"] and limited["retrieved"] == 1
                 assert len(site.files) == before + 1 and site.files[-1]["last"] == ["1"]
                 assert limited["wos"]["batch"] == dict(first=1,last=1,capacity=3)
@@ -448,6 +459,7 @@ def visit(home, site):
                     assert settled["state"]=="completed" and settled["confirmed"]==2
             site.case = ""
             site.slow = True
+            start = trace.stat().st_size
             slow = search(*args, "--background")["search_id"]
             wait_for(lambda: any(home.glob("ai4ld-export-*/*")))
             assert access("status", sid)["page"]["occupied"]
@@ -456,6 +468,7 @@ def visit(home, site):
             assert site.stopped.wait(3)
             assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
             assert search("results", slow) == []
+            check_export(start, "task.cancelled", "download.request", "download.cancelled", "page.closed")
             site.slow = False
             submitted = len(site.queries)
             site.query_mode = "pending"

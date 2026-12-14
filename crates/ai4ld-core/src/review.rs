@@ -7,13 +7,21 @@ use std::{
     path::Path,
 };
 
-use crate::storage;
+use crate::{browser::task::TaskId, storage};
 
 pub fn event(page: i32, stage: &'static str) {
     record(page, stage, None);
 }
 
 pub fn record(page: i32, stage: &'static str, status: Option<u16>) {
+    write(page, stage, status, None)
+}
+
+pub fn task(task: TaskId, page: i32, stage: &'static str) {
+    write(page, stage, None, Some(task))
+}
+
+fn write(page: i32, stage: &'static str, status: Option<u16>, task: Option<TaskId>) {
     if !(storage::PLATFORM || cfg!(feature = "test-support")) {
         return;
     }
@@ -23,10 +31,10 @@ pub fn record(page: i32, stage: &'static str, status: Option<u16>) {
     if !storage::PLATFORM && !root.join("AI4LD_DESKTOP_SAMPLE").is_file() {
         return;
     }
-    append(&root, page, stage, status);
+    append(&root, page, stage, status, task);
 }
 
-fn append(root: &Path, page: i32, stage: &'static str, status: Option<u16>) {
+fn append(root: &Path, page: i32, stage: &'static str, status: Option<u16>, task: Option<TaskId>) {
     // An existing private file opts in. Removing it stops further events even in
     // a long-lived host. Never truncate or follow links, or wait on a FIFO.
     let Ok(mut file) = fs::OpenOptions::new()
@@ -50,11 +58,48 @@ fn append(root: &Path, page: i32, stage: &'static str, status: Option<u16>) {
         .unwrap_or_default()
         .as_millis();
     let code = status.map(|n| format!(" status={n}")).unwrap_or_default();
+    let owner = task.map(|id| format!(" task={id:?}")).unwrap_or_default();
     let line = format!(
-        "{millis} pid={} page={page} {stage}{code}\n",
+        "{millis} pid={} page={page} {stage}{code}{owner}\n",
         std::process::id()
     );
     let _ = file.write_all(line.as_bytes());
+}
+
+// Only classify the request. Never include its URL or any form data.
+pub fn request(page: i32, post: bool, url: &str) {
+    if !(storage::PLATFORM || cfg!(feature = "test-support")) {
+        return;
+    }
+    event(
+        page,
+        if !post {
+            "document.request"
+        } else if school_login(url) {
+            "document.school_post"
+        } else {
+            "document.post"
+        },
+    );
+}
+
+fn school_login(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| {
+        u.origin().ascii_serialization() == "https://ids.xmu.edu.cn"
+            && matches!(u.path(), "/authserver/login" | "/authserver/login/")
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn distinguish_school_form_from_other_posts() {
+    assert!(school_login(
+        "https://ids.xmu.edu.cn/authserver/login/?q=test"
+    ));
+    assert!(!school_login(
+        "https://ids.xmu.edu.cn/authserver/loginStatus"
+    ));
+    assert!(!school_login("https://example.org/authserver/login"));
 }
 
 pub fn landing(page: i32, value: &str) {
@@ -83,7 +128,7 @@ mod tests {
     fn diagnostics_require_private_regular_file() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("trace.log");
-        let emit = || append(root.path(), 3, "document.response", Some(203));
+        let emit = || append(root.path(), 3, "document.response", Some(203), None);
         emit();
         assert!(!path.exists());
         let other = root.path().join("other");

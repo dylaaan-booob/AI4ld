@@ -208,7 +208,12 @@ def visit(home, server):
         assert result["latest"]["automatic_login_authorized"]
         server.mode = "delayed"
         server.posts.clear()
+        start = trace.stat().st_size
         result = access("prepare", sid, "--timeout", "6")
+        records = [row.split() for row in trace.read_text()[start:].splitlines()]
+        login, = [row for row in records if row[3] == "auth.login_dispatched"]
+        steps = [row[3] for row in records if row[2] == login[2]]
+        assert steps.count("document.post") == 3 and "auth.account_dispatched" in steps, steps
         assert server.switches == 1 and server.posts == [True, True, True], (server.switches,server.posts,result)
         assert result["latest"]["outcome"] == "Opened"
         server.mode = "shared"

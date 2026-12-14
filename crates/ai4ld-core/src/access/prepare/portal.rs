@@ -319,7 +319,7 @@ async fn search(
                 Some("incomplete") => "portal.incomplete",
                 Some("missing") => "portal.missing",
                 Some(_) => "portal.error",
-                None => "portal.match",
+                None => "portal.response",
             },
         );
         if code == Some("expired") {
@@ -375,6 +375,7 @@ async fn search(
                         .map(|(_, value)| value)
                         .eq(selected["id"].as_str())
             })
+            .inspect(|_| crate::review::event(page.id, "portal.match"))
             .ok_or_else(|| "无法确认官方资源详情地址 (invalid_detail)".into());
     }
 }

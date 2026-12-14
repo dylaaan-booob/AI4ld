@@ -619,26 +619,22 @@ impl BrowserSession {
             PageAction::Respond { .. } => unreachable!(),
             PageAction::New => "about:blank".to_string(),
             PageAction::Select { id } => {
-                if session
-                    .pages
-                    .iter()
-                    .any(|p| p.id == id && p.owner.is_some())
-                {
-                    ai4ld_core::review::event(id, "page.selected");
-                }
-                let browser = session
+                let page = session
                     .pages
                     .iter()
                     .find(|p| p.id == id && !p.closing)
-                    .ok_or("页面已关闭")?
-                    .browser
-                    .clone();
+                    .ok_or("页面已关闭")?;
+                let browser = page.browser.clone();
+                let occupied = page.owner.is_some();
                 let previous = session.select(id);
                 drop(session);
                 if let Some(previous) = previous {
                     show(&previous, false);
                 }
                 show(&browser, true);
+                if occupied {
+                    ai4ld_core::review::event(id, "page.selected");
+                }
                 publish(window.app_handle());
                 return Ok(());
             }
