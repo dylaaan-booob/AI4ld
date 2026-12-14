@@ -290,3 +290,188 @@ fn separate_papers_keep_independent_originals_and_notes_when_one_copy_is_missing
         "invalid_directory",
     );
 }
+
+fn original(item: &serde_json::Value) -> [&str; 3] {
+    ["paper_id", "material_id", "original_id"].map(|field| item[field].as_str().unwrap())
+}
+
+#[test]
+fn remove_only_the_selected_supplement_and_invalidate_the_paper_preview() {
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    let base = s.json(".", &["library", "note", "read", &paper, "--base"]);
+    fs::write(s.path("base"), base.to_string()).unwrap();
+    fs::write(s.path("note"), "Observations").unwrap();
+    s.json(
+        ".",
+        &[
+            "library",
+            "note",
+            "save",
+            &paper,
+            "--base",
+            "base",
+            "--proposed",
+            "note",
+        ],
+    );
+    fs::write(s.path("body.pdf"), b"%PDF-1.7").unwrap();
+    fs::write(s.path("data.csv"), b"n,value\n1,2").unwrap();
+    let body = s.json(".", &["material", "import", &paper, "body", "body.pdf"]);
+    let supplement = || {
+        s.json(
+            ".",
+            &["material", "import", &paper, "supplement", "data.csv"],
+        )
+    };
+    let first = supplement();
+    let second = supplement();
+    let preview = s.json(".", &["library", "delete-preview", &paper]);
+    let [id, material, current] = original(&first);
+    let remove = ["material", "remove", id, material, current];
+    let removed = s.json(".", &remove);
+    assert_eq!(
+        removed,
+        json!({"paper_id": id, "material_id":material, "original_id":current})
+    );
+    assert!(!Path::new(first["path"].as_str().unwrap()).exists());
+    s.failure(".", &remove, "stale_original");
+    s.expect_exit(
+        ".",
+        &[
+            "library",
+            "delete",
+            &paper,
+            "--authorized-revision",
+            preview["revision"].as_str().unwrap(),
+        ],
+        4,
+    );
+    let list = s.json(".", &["material", "list", &paper]);
+    assert_eq!(list["items"], json!([body, second]));
+    assert_eq!(
+        fs::read(body["path"].as_str().unwrap()).unwrap(),
+        b"%PDF-1.7"
+    );
+    assert_eq!(
+        fs::read(second["path"].as_str().unwrap()).unwrap(),
+        b"n,value\n1,2"
+    );
+    assert_eq!(fs::read(s.path("data.csv")).unwrap(), b"n,value\n1,2");
+    assert_eq!(
+        s.cli(".", &["library", "note", "read", &paper]).stdout,
+        b"Observations"
+    );
+}
+
+#[test]
+fn changed_or_inaccessible_original_keeps_its_association_and_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    fs::write(s.path("data"), b"own").unwrap();
+    let item = s.json(".", &["material", "import", &paper, "supplement", "data"]);
+    let [id, material, current] = original(&item);
+    let path = Path::new(item["path"].as_str().unwrap());
+    let check = |availability: &str, error: &str| {
+        let observed = || s.json(".", &["material", "list", id])["items"][0].clone();
+        let before = observed();
+        assert_eq!(before["availability"], availability);
+        assert_eq!(before["original_id"], current);
+        assert!(before["path"].is_null());
+        for action in ["open", "locate", "remove"] {
+            s.failure(".", &["material", action, id, material, current], error);
+        }
+        assert_eq!(observed(), before);
+    };
+    fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+    check("inaccessible", "original_inaccessible");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(path, s.path("displaced")).unwrap();
+    fs::write(path, b"foreign").unwrap();
+    check("changed", "original_changed");
+    assert_eq!(fs::read(path).unwrap(), b"foreign");
+    assert_eq!(fs::read(s.path("displaced")).unwrap(), b"own");
+    fs::remove_file(path).unwrap();
+    for action in ["open", "locate"] {
+        s.failure(
+            ".",
+            &["material", action, id, material, current],
+            "original_missing",
+        );
+    }
+    s.json(".", &["material", "remove", id, material, current]);
+    assert_eq!(s.json(".", &["material", "list", id])["items"], json!([]));
+}
+
+#[test]
+fn replace_a_body_at_a_fresh_path_and_reject_old_requests() {
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    let pdf = include_bytes!("material/manuscript.pdf");
+    fs::write(s.path("first.pdf"), pdf).unwrap();
+    let old = s.json(
+        ".",
+        &[
+            "material",
+            "import",
+            &paper,
+            "body",
+            "first.pdf",
+            "--version",
+            "v1",
+        ],
+    );
+    let [id, material, current] = original(&old);
+    let path = Path::new(old["path"].as_str().unwrap());
+    let updated = String::from_utf8_lossy(pdf).replace("Material 170", "Material 171");
+    fs::write(s.path("next.pdf"), updated.as_bytes()).unwrap();
+    let preview = s.json(".", &["library", "delete-preview", &paper]);
+    let replace = [
+        "material",
+        "replace",
+        id,
+        material,
+        current,
+        "next.pdf",
+        "--version",
+        "v2",
+    ];
+    let new = s.json(".", &replace);
+    assert_eq!(new["material_id"], material);
+    assert_ne!(new["original_id"], current);
+    assert_ne!(new["path"], old["path"]);
+    assert_eq!(new["version"], "v2");
+    assert_eq!(new["acquisition"], "import");
+    assert!(new["source"].is_null());
+    assert!(!path.exists());
+    assert_eq!(fs::read(s.path("first.pdf")).unwrap(), pdf);
+    assert_eq!(fs::read(s.path("next.pdf")).unwrap(), updated.as_bytes());
+    assert_eq!(
+        fs::read(new["path"].as_str().unwrap()).unwrap(),
+        updated.as_bytes()
+    );
+    s.expect_exit(
+        ".",
+        &[
+            "library",
+            "delete",
+            id,
+            "--authorized-revision",
+            preview["revision"].as_str().unwrap(),
+        ],
+        4,
+    );
+    s.failure(".", &replace, "stale_original");
+    for action in ["open", "locate", "remove"] {
+        s.failure(
+            ".",
+            &["material", action, id, material, current],
+            "stale_original",
+        );
+    }
+    assert_eq!(
+        s.json(".", &["material", "list", id])["items"],
+        json!([new])
+    );
+}

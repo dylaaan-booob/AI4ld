@@ -36,8 +36,7 @@ pub enum Kind {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Import {
-    pub paper_id: Uuid,
-    pub kind: Kind,
+    pub target: Target,
     pub file: PathBuf,
     pub version: Option<String>,
 }
@@ -102,6 +101,33 @@ impl Identity {
     }
 }
 
+#[derive(Debug, Copy, Clone, Serialize, Deserialize)]
+pub struct Original {
+    pub paper_id: Uuid,
+    pub material_id: Uuid,
+    pub original_id: Uuid,
+}
+
+#[derive(Debug, Copy, Clone, Serialize, Deserialize)]
+pub enum Target {
+    New { paper_id: Uuid, kind: Kind },
+    Replace(Original),
+}
+
+impl Target {
+    pub fn paper_id(self) -> Uuid {
+        match self {
+            Self::New { paper_id, .. } => paper_id,
+            Self::Replace(item) => item.paper_id,
+        }
+    }
+}
+
+pub enum Access {
+    Open,
+    Locate,
+}
+
 impl Material {
     fn observe(&mut self, directory: &Path, identity: Identity) {
         let path = directory
@@ -153,15 +179,24 @@ impl Library {
         db: &Connection,
         paper_id: Uuid,
     ) -> Result<Vec<(Material, Identity)>> {
+        self.selected_originals(db, paper_id, None)
+    }
+
+    fn selected_originals(
+        &self,
+        db: &Connection,
+        paper_id: Uuid,
+        material_id: Option<Uuid>,
+    ) -> Result<Vec<(Material, Identity)>> {
         let dir = self.documents(paper_id)?;
         let mut query = db
             .prepare(
                 "SELECT material_id, original_id, body, filename, version, is_pdf, device, inode
-             FROM materials WHERE paper_id=?1 ORDER BY body DESC, rowid",
+             FROM materials WHERE paper_id=?1 AND (?2 IS NULL OR material_id=?2) ORDER BY body DESC, rowid",
             )
             .map_err(|e| self.problem(e))?;
         query
-            .query_map([paper_id], |row| {
+            .query_map(params![paper_id, material_id], |row| {
                 let identity = Identity {
                     device: row.get(6)?,
                     inode: row.get(7)?,
@@ -190,7 +225,106 @@ impl Library {
             .map_err(|e| self.problem(e))
     }
 
-    fn check_target(&self, db: &Connection, paper_id: Uuid, kind: Kind) -> Result<()> {
+    fn current_original(&self, db: &Connection, target: Original) -> Result<(Material, Identity)> {
+        let observed = self
+            .selected_originals(db, target.paper_id, Some(target.material_id))?
+            .pop()
+            .filter(|(item, _)| item.original_id == target.original_id)
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::StaleOriginal,
+                    "材料或原件已变化，请重新核对 material list",
+                    &self.path,
+                )
+                .because(target.original_id)
+            })?;
+        let (kind, reason) = match observed.0.availability {
+            Availability::Available | Availability::Missing => return Ok(observed),
+            Availability::Changed => (
+                ErrorKind::OriginalChanged,
+                "原件路径处的文件已被替换，保留现场",
+            ),
+            Availability::Inaccessible => {
+                (ErrorKind::OriginalInaccessible, "原件无法访问，保留现场")
+            }
+        };
+        Err(Error::new(kind, reason, &self.path).because(target.original_id))
+    }
+
+    pub fn access_original(&self, target: Original, action: Access) -> Result<Material> {
+        let db = self
+            .reader()?
+            .ok_or_else(|| self.missing_paper(target.paper_id))?;
+        let (item, _) = self.current_original(&db, target)?;
+        let path = item.path.as_ref().ok_or_else(|| {
+            Error::new(
+                ErrorKind::OriginalMissing,
+                "原件已缺失，可用 material repair 修复",
+                &self.path,
+            )
+            .because(target.original_id)
+        })?;
+        let mut command = std::process::Command::new("/usr/bin/open");
+        if matches!(action, Access::Locate) {
+            command.arg("-R");
+        }
+        let failure = Error::new(
+            ErrorKind::OriginalOpenFailed,
+            "macOS 无法打开或定位原件",
+            path,
+        );
+        match command.arg(path).output() {
+            Ok(result) if result.status.success() => Ok(item),
+            Ok(result) => Err(failure.because(String::from_utf8_lossy(&result.stderr).trim())),
+            Err(error) => Err(failure.because(error)),
+        }
+    }
+
+    pub fn remove_material(&self, target: Original) -> Result<Report<Original>> {
+        let mut db = self
+            .open_existing(OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.missing_paper(target.paper_id))?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        let (item, identity) = self.current_original(&tx, target)?;
+        tx.execute(
+            "DELETE FROM materials WHERE material_id=?1",
+            [target.material_id],
+        )
+        .map_err(|e| self.problem(e))?;
+        tx.execute(
+            "UPDATE papers SET revision=?1 WHERE paper_id=?2",
+            params![Uuid::new_v4(), target.paper_id],
+        )
+        .map_err(|e| self.problem(e))?;
+        tx.commit().map_err(|e| self.problem(e))?;
+        Ok(Report {
+            value: target,
+            warnings: identity.retire(item).err().into_iter().collect(),
+        })
+    }
+
+    fn check_target(
+        &self,
+        db: &Connection,
+        target: Target,
+    ) -> Result<Option<(Material, Identity)>> {
+        let (paper_id, kind) = match target {
+            Target::New { paper_id, kind } => (paper_id, kind),
+            Target::Replace(original) => {
+                let observed = self.current_original(db, original)?;
+                if observed.0.availability == Availability::Missing {
+                    return Err(Error::new(
+                        ErrorKind::OriginalMissing,
+                        "原件已缺失，请使用 material repair",
+                        &self.path,
+                    )
+                    .because(original.original_id));
+                }
+                return Ok(Some(observed));
+            }
+        };
         let occupied = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM materials WHERE paper_id=?1 AND body=1)
@@ -209,7 +343,7 @@ impl Library {
             )
             .because(paper_id));
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Copy a local original under the execution service's ownership. Progress
@@ -220,16 +354,24 @@ impl Library {
         mut progress: impl FnMut(u64, u64),
     ) -> Result<Report<Material>> {
         let Import {
-            paper_id,
-            kind,
+            target,
             file,
             version,
         } = request;
+        let paper_id = target.paper_id();
         let mut db = self
             .open_existing(OpenFlags::SQLITE_OPEN_READ_WRITE)?
             .ok_or_else(|| self.missing_paper(paper_id))?;
         let dir = self.documents(paper_id)?;
-        self.check_target(&db, paper_id, kind)?;
+        let (material_id, kind) = match self.check_target(&db, target)? {
+            Some((item, _)) => (item.material_id, item.kind),
+            None => {
+                let Target::New { kind, .. } = target else {
+                    unreachable!()
+                };
+                (Uuid::new_v4(), kind)
+            }
+        };
         ensure_directory(dir.parent().unwrap())?;
         // The Paper directory is the one shared Body target. New Supplements
         // have unique IDs, so no two writers ever contend for those targets.
@@ -241,7 +383,7 @@ impl Library {
                 }
                 fs::TryLockError::Error(e) => Error::io(&dir, e),
             })?;
-            self.check_target(&db, paper_id, kind)?;
+            self.check_target(&db, target)?;
         }
         let failure =
             |e| Error::new(ErrorKind::MaterialCopyFailed, "无法复制本地普通文件", &file).because(e);
@@ -294,7 +436,7 @@ impl Library {
         }
         let mut item = Material {
             paper_id,
-            material_id: Uuid::new_v4(),
+            material_id,
             original_id,
             kind,
             filename,
@@ -312,27 +454,32 @@ impl Library {
                 Error::new(ErrorKind::MaterialPublicationFailed, "无法发布原件", &path).because(e);
             return Err(cleanup_error(error, identity.remove(&part)));
         }
-        let result = self.associate(&mut db, &owner, &mut item, identity);
+        let result = self.associate(&mut db, target, &owner, &mut item, identity);
         let cleanup = identity.remove(&part);
-        if let Err(error) = result {
-            return Err(cleanup_error(
-                cleanup_error(error, cleanup),
+        let previous = result.map_err(|error| {
+            cleanup_error(
+                cleanup_error(error, cleanup.clone()),
                 identity.remove(&path),
-            ));
+            )
+        })?;
+        let mut warnings: Vec<_> = cleanup.err().into_iter().collect();
+        if let Some((old, old_identity)) = previous {
+            warnings.extend(old_identity.retire(old).err());
         }
         Ok(Report {
             value: item,
-            warnings: cleanup.err().into_iter().collect(),
+            warnings,
         })
     }
 
     fn associate(
         &self,
         db: &mut Connection,
+        target: Target,
         owner: &File,
         item: &mut Material,
         identity: Identity,
-    ) -> Result<()> {
+    ) -> Result<Option<(Material, Identity)>> {
         let paper_id = item.paper_id;
         let kind = item.kind;
         let dir = self.documents(paper_id)?;
@@ -347,7 +494,7 @@ impl Library {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(failure)?;
-        self.check_target(&tx, paper_id, kind)?;
+        let previous = self.check_target(&tx, target)?;
         let current = open_directory(&dir)
             .and_then(|d| d.metadata())
             .map_err(|e| Error::io(&dir, e))?;
@@ -376,7 +523,11 @@ impl Library {
         tx.execute(
             "INSERT INTO materials (paper_id, material_id, original_id, body, filename,
                                    version, is_pdf, device, inode)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             ON CONFLICT(material_id) DO UPDATE SET
+                 original_id=excluded.original_id, filename=excluded.filename,
+                 version=excluded.version, is_pdf=excluded.is_pdf,
+                 device=excluded.device, inode=excluded.inode",
             params![
                 paper_id,
                 item.material_id,
@@ -390,7 +541,8 @@ impl Library {
             ],
         )
         .map_err(failure)?;
-        tx.commit().map_err(failure)
+        tx.commit().map_err(failure)?;
+        Ok(previous)
     }
 }
 

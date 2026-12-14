@@ -15,8 +15,10 @@ fn fixture() -> (tempfile::TempDir, Library, Import) {
         app,
         lib,
         Import {
-            paper_id,
-            kind: Kind::Body,
+            target: Target::New {
+                paper_id,
+                kind: Kind::Body,
+            },
             file,
             version: Some("v1".to_owned()),
         },
@@ -55,7 +57,7 @@ fn files(root: &Path) -> Vec<std::path::PathBuf> {
 #[test]
 fn source_truncated_during_copy_cannot_publish_a_shorter_original() {
     let (app, lib, request) = fixture();
-    let id = request.paper_id;
+    let id = request.target.paper_id();
     let before = files(app.path());
     let file = request.file.clone();
     let mut interrupted = false;
@@ -74,7 +76,7 @@ fn source_truncated_during_copy_cannot_publish_a_shorter_original() {
 #[test]
 fn deletion_during_copy_withdraws_authority_even_if_the_doi_returns() {
     let (app, lib, request) = fixture();
-    let id = request.paper_id;
+    let id = request.target.paper_id();
     let before = files(app.path());
     let review = lib.delete_preview(id).unwrap();
     let mut replacement = None;
@@ -98,7 +100,7 @@ fn deletion_during_copy_withdraws_authority_even_if_the_doi_returns() {
 #[test]
 fn changed_temporary_output_is_neither_published_nor_removed() {
     let (app, lib, request) = fixture();
-    let id = request.paper_id;
+    let id = request.target.paper_id();
     let before = files(app.path());
     let mut replaced = None;
     let result = lib.import_material(request, |written, total| {
@@ -127,7 +129,7 @@ fn changed_temporary_output_is_neither_published_nor_removed() {
 fn staging_cleanup_failure_is_reported_after_successful_association() {
     use std::process::Command;
     let (app, lib, request) = fixture();
-    let id = request.paper_id;
+    let id = request.target.paper_id();
     let before = files(app.path());
     let mut blocked = None;
     let result = lib.import_material(request, |written, total| {

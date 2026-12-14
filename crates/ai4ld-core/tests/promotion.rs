@@ -930,8 +930,7 @@ fn promotion_and_note_save_during_local_import_preserve_each_original() {
     let file = app.path().join("local.pdf");
     std::fs::write(&file, b"%PDF-local").unwrap();
     let request = |kind| Import {
-        paper_id: id,
-        kind,
+        target: material::Target::New { paper_id: id, kind },
         file: file.clone(),
         version: Some("preprint v2".to_owned()),
     };
