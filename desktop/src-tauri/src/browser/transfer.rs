@@ -46,6 +46,14 @@ impl Receiver {
             .cancel = Some(Box::new(f));
     }
 
+    pub(super) fn redirect(&self, head: Response) {
+        let state = self.app.state::<Mutex<BrowserSession>>();
+        let mut session = state.lock().unwrap();
+        if let Some(t) = session.transfers.get_mut(&self.id).filter(|t| t.active()) {
+            t.snapshot.redirects.push(head);
+        }
+    }
+
     pub(super) fn progress(&self, bytes: u64, total: Option<u64>) {
         let state = self.app.state::<Mutex<BrowserSession>>();
         let mut session = state.lock().unwrap();

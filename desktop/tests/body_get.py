@@ -14,6 +14,18 @@ PDF = (DESKTOP.parent / "crates/ai4ld-cli/tests/material/manuscript.pdf").read_b
 class Origin(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.requests.append((self.command, self.path))
+        self.server.received[self.path] = self.headers
+        if self.path in ("/redirect", "/same", "/cross"):
+            self.send_response(302)
+            self.send_header("Location", {
+                "/redirect": "/same",
+                "/same": f"http://localhost:{self.server.server_port}/cross",
+                "/cross": f"http://127.0.0.1:{self.server.server_port}/body",
+            }[self.path])
+            if self.path == "/redirect":
+                self.send_header("Set-Cookie", "sample=first; Path=/; SameSite=Lax")
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
         self.end_headers()
@@ -49,7 +61,20 @@ def exercise(home, server):
         assert result["material"] == item and item["version"] == "accepted manuscript"
         assert Path(item["path"]).read_bytes() == PDF
         assert not ui.view()["tabs"]
-        assert server.requests == [("GET", "/body")], server.requests
+        assert server.requests == [("GET", path) for path in ("/redirect", "/same", "/cross", "/body")], server.requests
+        headers = server.received
+        for path, fields in headers.items():
+            print(path, fields.get("Referer"), fields.get("Accept"), fields.get("X-Article"), fields.get("Cookie"))
+            assert fields["Accept"] == "application/pdf"
+        origin = env["GET_ORIGIN"]
+        assert headers["/same"]["Cookie"] == "sample=first"
+        assert not headers["/cross"].get("Cookie")
+        for path in ("/redirect", "/same"):
+            assert headers[path]["X-Article"] == "sample"
+            assert headers[path]["Referer"] == origin + "/articles/123"
+        for path in ("/cross", "/body"):
+            assert not headers[path].get("X-Article")
+            assert headers[path]["Referer"] == origin + "/"
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 
@@ -59,7 +84,7 @@ if __name__ == "__main__":
         home = Path(root) / "home"
         home.mkdir()
         with ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:
-            server.requests = []
+            server.requests, server.received = [], {}
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
                 exercise(home, server)

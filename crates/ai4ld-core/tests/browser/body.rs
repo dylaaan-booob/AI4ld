@@ -7,85 +7,109 @@ use uuid::Uuid;
 
 #[test]
 fn downloaded_body_keeps_the_known_version_and_source_without_an_abstract() {
+    super::isolated(|| download_response(200, None, true));
+}
+
+#[test]
+fn strict_subranges_are_not_complete_bodies() {
     super::isolated(|| {
-        let host = DesktopHost::claim().unwrap();
-        let lib = Library::local().unwrap();
-        let Admission::Created(paper) = lib
-            .admit(Publication {
-                title: Some("test"),
-                doi: Some("10.1234/article"),
-                ..Default::default()
-            })
-            .unwrap()
-        else {
-            panic!()
-        };
-        let server = host.service().unwrap();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async move {
-                let service = tokio::spawn(server.run(
-                    || std::future::ready(true),
-                    |cmd| async move {
-                        let BrowserCommand::Transfer(command) = cmd else {
-                            panic!()
-                        };
-                        let mut reply = Snapshot::default();
-                        if let Command::Start(TransferRequest { path, .. }) = command {
-                            fs::write(&path, b"%PDF-data").unwrap();
-                            let metadata = path.metadata().unwrap();
-                            reply.bytes = 9;
-                            reply.outcome = Some(Outcome {
-                                status: Status::Completed,
-                                file: Some((metadata.dev(), metadata.ino())),
-                                writer_closed: true,
-                                response: Some(Response {
-                                    url: "https://paper.example/doc?signature=secret".into(),
-                                    status: 200,
-                                    headers: vec![],
-                                    cached: false,
-                                }),
-                            });
-                        }
-                        Ok(BrowserReply::Transfer(reply))
-                    },
-                ));
-                let paper_id = paper.paper_id;
-                let id = Uuid::new_v4();
-                tokio::task::spawn_blocking(move || {
-                    lib.download_body(
-                        id,
-                        BodyDownload {
-                            paper_id,
-                            article: Article::current(&paper),
-                            source: Source::Get(Get {
-                                url: "https://paper.example/doc?signature=secret".into(),
-                                ..Default::default()
-                            }),
-                            version: Some("published".into()),
-                        },
-                        |_| {},
-                    )
-                    .unwrap();
-                })
-                .await
-                .unwrap();
-                let lib = Library::local().unwrap();
-                let item = lib.materials(paper_id).unwrap().items.pop().unwrap();
-                assert_eq!(item.acquisition, "download");
-                assert_eq!(item.source.as_deref(), Some("https://paper.example"));
-                assert_eq!(item.version.as_deref(), Some("published"));
-                assert_eq!(fs::read(item.path.unwrap()).unwrap(), b"%PDF-data");
-                assert!(
-                    !serde_json::to_string(&lib.acquisition_status(id).unwrap())
-                        .unwrap()
-                        .contains("secret")
-                );
-                service.abort();
-            });
+        download_response(206, Some("bytes 0-8/100"), false);
+        download_response(206, Some("bytes 2-10/11"), false);
+        download_response(206, Some("bytes 0-8/9"), true);
     });
+}
+
+fn download_response(status: i32, range: Option<&'static str>, accepted: bool) {
+    let host = DesktopHost::claim().unwrap();
+    let lib = Library::local().unwrap();
+    let Admission::Created(paper) = lib
+        .admit(Publication {
+            title: Some("test"),
+            doi: Some(&format!("10.1234/{}", Uuid::new_v4())),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let server = host.service().unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async move {
+            let service = tokio::spawn(server.run(
+                || std::future::ready(true),
+                move |cmd| async move {
+                    let BrowserCommand::Transfer(command) = cmd else {
+                        panic!()
+                    };
+                    let mut reply = Snapshot::default();
+                    if let Command::Start(TransferRequest { path, .. }) = command {
+                        fs::write(&path, b"%PDF-data").unwrap();
+                        let metadata = path.metadata().unwrap();
+                        reply.bytes = 9;
+                        reply.outcome = Some(Outcome {
+                            status: Status::Completed,
+                            file: Some((metadata.dev(), metadata.ino())),
+                            writer_closed: true,
+                            response: Some(Response {
+                                url: "https://paper.example/doc?signature=secret".into(),
+                                status,
+                                headers: range
+                                    .into_iter()
+                                    .map(|r| ("Content-Range".into(), r.into()))
+                                    .collect(),
+                                cached: false,
+                            }),
+                        });
+                    }
+                    Ok(BrowserReply::Transfer(reply))
+                },
+            ));
+            let paper_id = paper.paper_id;
+            let id = Uuid::new_v4();
+            let result = tokio::task::spawn_blocking(move || {
+                lib.download_body(
+                    id,
+                    BodyDownload {
+                        paper_id,
+                        article: Article::current(&paper),
+                        source: Source::Get(Get {
+                            url: "https://paper.example/doc?signature=secret".into(),
+                            ..Default::default()
+                        }),
+                        version: Some("published".into()),
+                    },
+                    |_| {},
+                )
+            })
+            .await
+            .unwrap();
+            let lib = Library::local().unwrap();
+            if !accepted {
+                assert_eq!(result.unwrap_err().kind, ai4ld_core::ErrorKind::InvalidBody);
+                let task = lib.acquisition_status(id).unwrap();
+                assert!(
+                    task.writer_closed && task.bytes == 9 && task.transfer == Transfer::Completed
+                );
+                assert!(lib.materials(paper_id).unwrap().items.is_empty());
+                service.abort();
+                return;
+            }
+            result.unwrap();
+            let item = lib.materials(paper_id).unwrap().items.pop().unwrap();
+            assert_eq!(item.acquisition, "download");
+            assert_eq!(item.source.as_deref(), Some("https://paper.example"));
+            assert_eq!(item.version.as_deref(), Some("published"));
+            assert_eq!(fs::read(item.path.unwrap()).unwrap(), b"%PDF-data");
+            assert!(
+                !serde_json::to_string(&lib.acquisition_status(id).unwrap())
+                    .unwrap()
+                    .contains("secret")
+            );
+            service.abort();
+        });
 }
 
 #[test]
@@ -111,8 +135,12 @@ fn profile_get() {
             paper_id: paper.paper_id,
             article: Article::current(&paper),
             source: Source::Get(Get {
-                url: format!("{origin}/body"),
-                ..Default::default()
+                url: format!("{origin}/redirect"),
+                referer: Some(format!("{origin}/articles/123#abstract")),
+                headers: vec![
+                    ("X-Article".into(), "sample".into()),
+                    ("Accept".into(), "application/pdf".into()),
+                ],
             }),
             version: Some("accepted manuscript".into()),
         },
