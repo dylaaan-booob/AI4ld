@@ -7,6 +7,7 @@ edition = "2024"
 publish = false
 
 [features]
+platform-review = ["ai4ld-core/platform-review"]
 desktop-test = ["ai4ld-core/test-support"]
 
 [dependencies]

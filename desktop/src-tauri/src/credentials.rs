@@ -77,6 +77,13 @@ pub async fn xmu_credentials(
     edit: Option<Edit>,
     session: tauri::State<'_, access::prepare::Session>,
 ) -> Result<bool, &'static str> {
+    if cfg!(all(
+        feature = "platform-review",
+        not(feature = "desktop-test")
+    )) && edit.is_some()
+    {
+        return Err("验收环境仅可使用已保存的机构凭据，请在日常应用中管理");
+    }
     let (saved, drained) = {
         let mut store = STORE.lock().unwrap();
         let saved = match edit {
