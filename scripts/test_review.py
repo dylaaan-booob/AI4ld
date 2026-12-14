@@ -183,4 +183,5 @@ fn outer() {
 
 if __name__ == "__main__":
     from test_review_desktop import DesktopReview
+    from test_release import Release
     unittest.main()
