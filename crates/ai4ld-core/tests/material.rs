@@ -80,7 +80,15 @@ fn deletion_during_copy_withdraws_authority_even_if_the_doi_returns() {
     let mut replacement = None;
     let result = lib.import_material(request, |written, total| {
         if written == total {
-            lib.delete(id, review.revision).unwrap();
+            let active = lib.delete_preview(id).unwrap();
+            let active_json = serde_json::to_value(&active).unwrap();
+            assert_eq!(active_json["acquisitions"][0]["kind"], "body");
+            assert_eq!(active_json["acquisitions"][0]["bytes"], total);
+            assert_eq!(
+                lib.delete(id, review.revision).unwrap_err().kind,
+                ErrorKind::UserInterventionRequired
+            );
+            lib.delete(id, active.revision).unwrap();
             let new = create(&lib);
             assert_ne!(new, id);
             lib.save_note(new, &lib.read_note(new).unwrap(), "new")
@@ -166,4 +174,26 @@ fn staging_cleanup_failure_is_reported_after_successful_association() {
         fs::read(current.path.as_ref().unwrap()).unwrap(),
         b"%PDF-0123456789"
     );
+}
+
+#[test]
+fn authorized_deletion_requests_stop_during_transfer_and_settles_on_release() {
+    let (_app, lib, request) = fixture();
+    let paper = request.paper_id;
+    let mut acquisition = None;
+    let result = lib.import_material(request, |written, total| {
+        if written < total {
+            let preview = lib.delete_preview(paper).unwrap();
+            let id = preview.acquisitions[0].acquisition_id;
+            acquisition = Some(id);
+            lib.delete(paper, preview.revision).unwrap();
+            let task = lib.acquisition_status(id).unwrap();
+            assert!(task.cancel_requested);
+            assert!(!task.writer_closed && !task.settled);
+        }
+    });
+    assert_eq!(result.unwrap_err().kind, ErrorKind::MaterialCancelled);
+    let task = lib.acquisition_status(acquisition.unwrap()).unwrap();
+    assert_eq!(task.transfer, Transfer::Cancelled);
+    assert!(task.writer_closed && task.settled && task.material.is_none());
 }

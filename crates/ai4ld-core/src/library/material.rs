@@ -1,6 +1,8 @@
 //! Shared originals. File bytes never cross the execution service socket.
+mod acquisition;
 use super::Library;
 use crate::{Error, ErrorKind, Report, Result};
+pub use acquisition::{Acquisition, State, Transfer};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,6 +14,14 @@ use std::{
 use uuid::Uuid;
 
 pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS material_acquisitions (
+    acquisition_id BLOB PRIMARY KEY NOT NULL,
+    paper_id BLOB NOT NULL,
+    summary TEXT NOT NULL,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS paper_acquisitions ON material_acquisitions(paper_id) WHERE active;
 CREATE TABLE IF NOT EXISTS materials (
     paper_id BLOB NOT NULL REFERENCES papers(paper_id) ON DELETE CASCADE,
     material_id BLOB PRIMARY KEY NOT NULL,
@@ -49,7 +59,7 @@ pub struct Materials {
     pub items: Vec<Material>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Material {
     pub paper_id: Uuid,
     pub material_id: Uuid,
@@ -214,8 +224,10 @@ impl Library {
 
     /// Copy a local original under the execution service's ownership. Progress
     /// reports bytes written and the initial source size, before publication.
-    pub fn import_material(
+    fn copy_import(
         &self,
+        db: &mut Connection,
+        task: &mut Acquisition,
         request: Import,
         mut progress: impl FnMut(u64, u64),
     ) -> Result<Report<Material>> {
@@ -225,24 +237,11 @@ impl Library {
             file,
             version,
         } = request;
-        let mut db = self
-            .open_existing(OpenFlags::SQLITE_OPEN_READ_WRITE)?
-            .ok_or_else(|| self.missing_paper(paper_id))?;
+
         let dir = self.documents(paper_id)?;
-        self.check_target(&db, paper_id, kind)?;
+        self.check_target(db, paper_id, kind)?;
         ensure_directory(dir.parent().unwrap())?;
-        // The Paper directory is the one shared Body target. New Supplements
-        // have unique IDs, so no two writers ever contend for those targets.
         let owner = ensure_directory(&dir)?;
-        if kind == Kind::Body {
-            owner.try_lock().map_err(|e| match e {
-                fs::TryLockError::WouldBlock => {
-                    Error::new(ErrorKind::MaterialBusy, "正文正在写入", &dir)
-                }
-                fs::TryLockError::Error(e) => Error::io(&dir, e),
-            })?;
-            self.check_target(&db, paper_id, kind)?;
-        }
         let failure =
             |e| Error::new(ErrorKind::MaterialCopyFailed, "无法复制本地普通文件", &file).because(e);
         let mut input = File::options()
@@ -274,7 +273,7 @@ impl Library {
             .to_owned();
         let original_id = Uuid::new_v4();
         let part = dir.join(format!(".{original_id}.part"));
-        let writer = File::options()
+        let mut writer = File::options()
             .create_new(true)
             .write(true)
             .custom_flags(libc::O_NOFOLLOW_ANY)
@@ -282,19 +281,53 @@ impl Library {
             .open(&part)
             .map_err(failure)?;
         let identity = Identity::of(&writer.metadata().map_err(failure)?);
+        let mut last = None;
         let copied = copy_file(
             input,
-            writer,
+            &mut writer,
             &prefix[..count as usize],
             metadata.len(),
-            &mut progress,
+            |written, total| {
+                task.bytes = written;
+                task.total = Some(total);
+                if written == total
+                    || last.is_none_or(|t: std::time::Instant| t.elapsed().as_millis() >= 50)
+                {
+                    self.save_acquisition(db, task)
+                        .map_err(|e| io::Error::other(e.message))?;
+                    last = Some(std::time::Instant::now());
+                    progress(written, total);
+                    if written<total && db.query_row("SELECT cancel_requested FROM material_acquisitions WHERE acquisition_id=?1",[task.acquisition_id],|r|r.get::<_,bool>(0)).map_err(io::Error::other)? {
+                        return Ok(false);
+                    }
+                } else {
+                    progress(written, total);
+                }
+                Ok(true)
+            },
         );
-        if let Err(error) = copied {
+        task.transfer = match copied {
+            Ok(true) => Transfer::Completed,
+            Ok(false) => Transfer::Cancelled,
+            Err(_) => Transfer::Failed,
+        };
+        let closed = close_writer(writer);
+        task.writer_closed = closed.is_ok();
+        if let Err(error) = closed.and(copied) {
             return Err(cleanup_error(failure(error), identity.remove(&part)));
+        }
+        if task.transfer == Transfer::Cancelled {
+            return Err(cleanup_error(
+                Error::new(ErrorKind::MaterialCancelled, "材料获取已取消", &file),
+                identity.remove(&part),
+            ));
+        }
+        if let Err(error) = self.save_acquisition(db, task) {
+            return Err(cleanup_error(error, identity.remove(&part)));
         }
         let mut item = Material {
             paper_id,
-            material_id: Uuid::new_v4(),
+            material_id: task.material_id,
             original_id,
             kind,
             filename,
@@ -312,7 +345,7 @@ impl Library {
                 Error::new(ErrorKind::MaterialPublicationFailed, "无法发布原件", &path).because(e);
             return Err(cleanup_error(error, identity.remove(&part)));
         }
-        let result = self.associate(&mut db, &owner, &mut item, identity);
+        let result = self.associate(db, task, &owner, &mut item, identity);
         let cleanup = identity.remove(&part);
         if let Err(error) = result {
             return Err(cleanup_error(
@@ -329,6 +362,7 @@ impl Library {
     fn associate(
         &self,
         db: &mut Connection,
+        task: &mut Acquisition,
         owner: &File,
         item: &mut Material,
         identity: Identity,
@@ -390,6 +424,9 @@ impl Library {
             ],
         )
         .map_err(failure)?;
+        task.state = State::Succeeded;
+        task.material = Some(item.clone());
+        self.save_acquisition(&tx, task)?;
         tx.commit().map_err(failure)
     }
 }
@@ -530,15 +567,17 @@ impl Identity {
 
 fn copy_file(
     mut input: File,
-    mut writer: File,
+    writer: &mut File,
     prefix: &[u8],
     total: u64,
-    mut progress: impl FnMut(u64, u64),
-) -> io::Result<()> {
-    use std::{io::Write, os::fd::IntoRawFd};
+    mut progress: impl FnMut(u64, u64) -> io::Result<bool>,
+) -> io::Result<bool> {
+    use std::io::Write;
     writer.write_all(prefix)?;
     let mut written = prefix.len() as u64;
-    progress(written, total);
+    if !progress(written, total)? {
+        return Ok(false);
+    }
     let mut buffer = [0; 64 * 1024];
     loop {
         let n = input.read(&mut buffer)?;
@@ -547,12 +586,19 @@ fn copy_file(
         }
         writer.write_all(&buffer[..n])?;
         written += n as u64;
-        progress(written, total);
+        if !progress(written, total)? {
+            return Ok(false);
+        }
     }
     if written != total {
         return Err(io::Error::other("复制期间源文件长度发生变化"));
     }
     writer.sync_all()?;
+    Ok(true)
+}
+
+fn close_writer(writer: File) -> io::Result<()> {
+    use std::os::fd::IntoRawFd;
     // SAFETY: into_raw_fd transfers sole ownership. Do not retry a failed close.
     if unsafe { libc::close(writer.into_raw_fd()) } != 0 {
         return Err(io::Error::last_os_error());

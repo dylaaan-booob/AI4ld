@@ -26,7 +26,16 @@ pub enum Material {
         /// 原件的版本说明，省略表示未知
         #[arg(long)]
         version: Option<String>,
+        /// 执行服务接管后即返回 acquisition_id
+        #[arg(long)]
+        background: bool,
     },
+    /// 查看材料获取进度、传输终态、原件关联及清理结果
+    Status { acquisition_id: Uuid },
+    /// 等待材料获取结算，中断等待不取消任务
+    Wait { acquisition_id: Uuid },
+    /// 请求停止尚未完成的传输。受理后请用 wait 核对实际结果
+    Cancel { acquisition_id: Uuid },
     /// 查看笔记是否有内容、各份材料与原件身份、版本、可用性和可读路径
     List { paper_id: Uuid },
 }
@@ -47,20 +56,39 @@ impl Material {
             Self::List { paper_id } => {
                 print_value(Library::local().and_then(|lib| lib.materials(paper_id)))
             }
+            Self::Status { acquisition_id } => {
+                print_value(Library::local().and_then(|lib| lib.acquisition_status(acquisition_id)))
+            }
+            Self::Cancel{acquisition_id}=>print_value(Library::local().and_then(|lib|lib.cancel_acquisition(acquisition_id)).map(|accepted|serde_json::json!({"acquisition_id":acquisition_id,"accepted":accepted}))),
+            Self::Wait { acquisition_id } => print_value(run::wait_material(acquisition_id)),
             Self::Import {
                 paper_id,
                 kind,
                 file,
                 version,
-            } => print_result(run::import_material(Import {
-                paper_id,
-                kind: match kind {
-                    Role::Body => Kind::Body,
-                    Role::Supplement => Kind::Supplement,
-                },
-                file: dir.join(file),
-                version,
-            })),
+                background,
+            } => {
+                let id = Uuid::new_v4();
+                if let Err(error) = run::submit_material(
+                    id,
+                    Import {
+                        paper_id,
+                        kind: match kind {
+                            Role::Body => Kind::Body,
+                            Role::Supplement => Kind::Supplement,
+                        },
+                        file: dir.join(file),
+                        version,
+                    },
+                ) {
+                    return crate::print_error(&error);
+                }
+                if background {
+                    print_value(Ok(serde_json::json!({"acquisition_id":id})))
+                } else {
+                    print_result(run::wait_material(id).and_then(|task| task.result()))
+                }
+            }
         }
     }
 }

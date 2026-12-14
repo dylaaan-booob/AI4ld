@@ -59,6 +59,8 @@ pub enum ErrorKind {
     RegistryAccess,
     RegistryChanged,
     UnsupportedRegistryFormat,
+    MaterialCancelled,
+    AcquisitionNotFound,
     MaterialCopyFailed,
     InvalidBody,
     BodyExists,
