@@ -327,6 +327,7 @@ def visit(home, site):
             assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
             for name, problem in [("missing", "wos_export_controls"), ("duplicate", "wos_export_controls"),
                                   ("disabled", "wos_export_controls"), ("wrong-fields", "wos_export_controls"),
+                                  ("locked-range", "wos_export_controls"),
                                   ("no-cap", "wos_export_range"), ("sort", "wos_result_unconfirmed"),
                                   ("other-set", "wos_result_unconfirmed"),
                                   ("replacement", "wos_result_unconfirmed"), ("wrong-site", "wos_download_unconfirmed"),

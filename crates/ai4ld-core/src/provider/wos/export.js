@@ -44,7 +44,10 @@ async ({address, total, first, last, token, phase}, query) => {
     for (const event of ["input","change"]) input.dispatchEvent(new Event(event,{bubbles:true}));
   };
   const capacity = () => {
-    const label = one('input[name="markTo"]',dialog()).getAttribute('aria-label') || "";
+    // WoS exposes the limit before selecting Records from enables the inputs.
+    const ends = all('input[name="markTo"]',dialog());
+    require(ends.length === 1);
+    const label = ends[0].getAttribute('aria-label') || "";
     const matches = [...label.matchAll(/\bmaximum of (\d+|\d{1,3}(?:,\d{3})+) records\b/gi)];
     const cap = Number(matches[0]?.[1].replace(/,/g,""));
     require(matches.length === 1 && Number.isSafeInteger(cap) && cap > 0,"range");
@@ -192,6 +195,7 @@ async ({address, total, first, last, token, phase}, query) => {
       await ready(()=>!custom().length && all('app-export-out-details input[name="markTo"]').length);
     }
     if (!range().checked) toggle(range());
+    require(range().checked,"range");
     set(one('input[name="markFrom"]',dialog()),first);
     set(one('input[name="markTo"]',dialog()),Math.min(first+cap-1,last));
     return cap;

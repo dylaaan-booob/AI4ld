@@ -107,7 +107,7 @@ scripts/review-desktop HEAD --all
 
 `scripts/review-desktop --worktree --case wos` 在隐藏宿主中使用独立的 `ai4ld-loopback`，命令与常规 CLI 一致，Core 启用 `test-support`，仅接受带端口的 HTTP localhost 代替 WoS 来源。其他桌面样本仍使用普通 CLI。环回站点复用 Portal 的预选、资源查询和访问控件。检查 WoS 只走门户，区分登录错误、全空白、延迟验证和 Smart Search 延迟显示。核对检索直接进入 Core Collection 高级检索，未点击通往 All Databases 的顶栏链接。核对站点实收表达式、入口次数、页面切换、焦点、取消和跨进程回读。实站机构访问与导出不在本样本内。
 
-[合成结果页](../../../desktop/tests/wos-export.html)按 [Allfold 自定义控件样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/wos-custom.test.cjs)建立 28 个叶子。首批在同文档导出浮层上配置，核对站点收到的八个字段、两次保存、区间和文件请求。核对 CEF 下载请求、主 Frame、原生编号、文件长度和实际终态。以多个 CLI 进程回读原始位置、排除、选入。CLI 和执行服务禁止 IP 外连，独立后台 CEF 访问环回站点。
+[WoS 导出样本](../../../desktop/tests/wos-export.html)结合 [Allfold 自定义控件样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/wos-custom.test.cjs)与[实站观察](../../research/verification-web.md)。核对当时 28 个叶子字段的顺序、10 项默认选择及分组的混合选中状态。默认导出本页时两个区间框都禁用，但结束框仍说明上限。选择 Records from 后再写入，若仍禁用则不得下载。首批在同文档导出浮层上配置，核对站点收到的八个字段、两次保存、区间和文件请求。核对 CEF 下载请求、主 Frame、原生编号、文件长度和实际终态。以多个 CLI 进程回读原始位置、排除、选入。CLI 和执行服务禁止 IP 外连，独立后台 CEF 访问环回站点。
 
 - 完整命中使用同步下载链接。限量样本从本次按钮触发的请求异步取得 Blob，核对链接来源及导出位置。WoS 真实导出的链接类型在 [Allfold 历史观察](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/wos-export.md)中没有披露。仅接受同源原始链接和有本次请求依据的异步 Blob，无法归属的链接、非锚点下载和重定向不交付。
 - 使用[实站结果页头样本](../../desktop/tests/wos-export.html)核对提交回执、Core Collection 结果地址和命中数。移除检索式回显、排序按钮及地址中的排序段，让计数从占位值更新后再显示导出按钮，仍能导出且省略 `wos.sort`。对照提交异常后换页、验证后进入其他数据库和导出时切换结果集。

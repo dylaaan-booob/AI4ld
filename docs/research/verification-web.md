@@ -87,4 +87,13 @@ Wiley 和 Europe PMC 的最小结构见 [web.py](../../desktop/tests/web.py)。�
 - 12:18，直接运行一次 `search keyword --provider wos`，沿用 11:53 的检索条件。自动登录后 CARSI 资源目录主文档返回 200。尚未呈现原页时，目录只发出首次加载请求，输入框、搜索按钮和筛选框各有一个，都有布局且自身可见。`document.hidden` 为 true，整个 body 的 opacity 过渡处于 running，时间停在 0，透明度为 0。原逻辑检查祖先透明度，三个控件都被排除。
 - 仅呈现同一页后，过渡结束，body 透明度变为 1，三个控件都通过检查，目录请求数未变。未手动代办后续步骤。准备结算为 `resource_uninitialized`，检索报告 `wos_service_error`，未向 WoS 提交，命中数未知，CLI 读回 0 条记录。
 - [后台门户样本](../../desktop/tests/portal.py)延长同类过渡的延迟，在旧版本复现相同错误。实站只在目录页确认过该现象。
-- 对照 Allfold 的历史验收记录（2026-10-28，Run WoS）及[目录与详情控件判断](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/page-actions.cjs#L54-L66)。历史空白页曾出现脚本误回登录 HTML、jQuery 不可用。此次脚本正常，两种情况均可表现为 body 透明。目录和详情页按控件自身、所在面板、加载状态及实际操作结果判断，忽略 body 透明度，不依赖动画类型。修复后从登录到 CLI 读回的连续实站流程仍待验证。
+- 对照 Allfold 的历史验收记录（2026-10-28，Run WoS）及[目录与详情控件判断](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/page-actions.cjs#L54-L66)。历史空白页曾出现脚本误回登录 HTML、jQuery 不可用。此次脚本正常，两种情况均可表现为 body 透明。目录和详情页按控件自身、所在面板、加载状态及实际操作结果判断，忽略 body 透明度，不依赖动画类型。后续实站结果见下节。
+
+### 12 月 14 日 12:38、12:43，CLI 连续检索与原生导出
+
+研究者授权使用修复版再试一次。基于 `b756797` 的独立验收包，沿用原数据目录与文献 Profile，保留脱敏的主文档分类观察。两次查询均使用 11:53 的条件。以下两次分别记入 Search 历史，未选入文献。
+
+- 12:38，从 CLI 发起 WoS 检索，自动提交一次学校登录表单，经过 Portal 目录、详情页和 WoS 主页。准备成功后自动进入 Core Collection，确认命中 1 条，排序为 relevance。Plain Text 设置已打开，CLI 报 `wos_export_controls`，读回 0 条。
+- 现场默认选中 All records on page，两个区间框均禁用，但结束框的可访问说明已给出当次上限 1000。原程序读取上限时就要求控件可写。实际切换到 Records from 后两个框均启用。打开 Edit 核对四组、28 个叶子字段和当时默认选中的 10 项，取消返回原页，未手动保存或导出。[后台样本](../../desktop/tests/wos-export.html)复现同一错误。参照 [Allfold](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/page-actions.cjs#L251-L270)，读上限时只要求唯一可见，选中区间后才检查可写性。
+- 12:43，研究者授权再提交一次相同查询。只更新 CLI 和执行服务中的导出逻辑，复用本次服务页，没有重启宿主或重发机构登录。再次确认命中 1 条，完成八项自定义选择、保存和重新打开核对，读取上限 1000，进入第 1 至第 1 条的下载操作。结算为 `wos_download_unconfirmed`，该批取得 0 条，CLI 跨进程回读 0 条。未重新派发下载。
+- 准备历史仍为 Opened，但服务页已关闭。现场没有保留页面回执、下载请求和 CEF 原生回调之间的对应证据。无法判断具体失败环节，也无法据此判定 F24 失效。完整 TXT 接收、解析、候选回读以及连续多批仍待实站验证。
