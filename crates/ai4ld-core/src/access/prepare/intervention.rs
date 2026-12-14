@@ -54,17 +54,41 @@ async fn observe(
     client: &BrowserClient,
     page: TaskPage,
     document: &str,
+    route: Option<&Route>,
 ) -> std::io::Result<PageResult> {
-    let op = client
-        .start_page_action(
-            page,
-            TaskAction::Evaluate {
-                document: document.into(),
-                expression: include_str!("../landing.js").into(),
-            },
-        )
-        .await?;
-    client.wait_managed_page_action(op).await
+    let wos = route.is_some_and(|r| r.wos && r.portal.is_none());
+    let landing = include_str!("../landing.js");
+    let expression = if wos {
+        include_str!("wos-landing.js").replace("LANDING", landing)
+    } else {
+        landing.to_owned()
+    };
+    let until = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let op = client
+            .start_page_action(
+                page,
+                TaskAction::Evaluate {
+                    document: document.into(),
+                    expression: expression.clone(),
+                },
+            )
+            .await?;
+        let observed = client.wait_managed_page_action(op).await?;
+        // A WoS document can load before its application renders. Give redirects,
+        // explicit errors and challenges time to appear without reloading the page.
+        if !wos
+            || observed.main_document.status != Some(200)
+            || !matches!(
+                observed.value.as_str(),
+                Some("loading" | "empty" | "wos_shell")
+            )
+            || tokio::time::Instant::now() >= until
+        {
+            return Ok(observed);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 fn blocked(
@@ -76,7 +100,10 @@ fn blocked(
     if !main.committed || !main.loaded || main.error.is_some() || main.status.is_none() {
         return Err("未确认目标主文档".into());
     }
-    if observed.value == "authentication" {
+    if observed.value == "institutional_sign_in_error" {
+        return Err("机构登录请求出错，未确认服务访问权限".into());
+    }
+    if observed.value == "authentication" || observed.value == "challenge" {
         return Ok(true);
     }
     if let Some(reason) = http_error(main) {
@@ -97,12 +124,22 @@ fn blocked(
             .iter()
             .any(|path| super::portal::official(route, &observed.address, path)));
     }
-    if observed.value != "target" {
+    if observed.value != "target" && observed.value != "wos_shell" {
         return Err("无法确认目标页面内容".into());
     }
     let authentication = authentication_page(&observed.address);
     if let Some(route) = route {
         let url = Url::parse(&observed.address).map_err(|_| "未确认目标地址")?;
+        if route.wos
+            && url.query_pairs().any(|(key, _)| {
+                matches!(
+                    key.to_ascii_lowercase().as_str(),
+                    "code" | "ticket" | "samlrequest" | "samlresponse" | "relaystate" | "execution"
+                )
+            })
+        {
+            return Err("未离开 Web of Science 认证回调页".into());
+        }
         if route.initiator(&url) {
             return Err(if initial {
                 VisitError::Portal(PortalReason::Initiator)
@@ -138,6 +175,60 @@ fn applicable(expected: &AccessService) -> Result<(), String> {
     }
 }
 
+// Entry pages can redirect themselves between the load event and inspection.
+// Only read the same reserved page. Never replay navigation or a form action.
+// The surrounding Prepare deadline and cancellation still apply.
+pub(super) async fn replacement(
+    client: &BrowserClient,
+    page: TaskPage,
+    old: Option<&str>,
+) -> Result<PageResult, VisitError> {
+    loop {
+        let current = client
+            .task_pages(page.task)
+            .await
+            .map_err(|_| "无法核实入口页面")?
+            .into_iter()
+            .find(|p| p.page == page && !p.closing)
+            .ok_or("入口页面已关闭")?;
+        if current.main_document.error.is_some() {
+            return Err("入口页面加载失败".into());
+        }
+        if let Some(next) = super::portal::loaded(&current) {
+            if Some(next.document.as_str()) == old {
+                return Err("无法核实当前文档".into());
+            }
+            return Ok(next);
+        }
+        tokio::time::sleep(Duration::from_millis(75)).await;
+    }
+}
+
+async fn landing(
+    client: &BrowserClient,
+    page: TaskPage,
+    result: PageResult,
+    service: &AccessService,
+    route: Option<&Route>,
+    flow: &mut super::auth::Flow<'_>,
+) -> Result<PageResult, VisitError> {
+    let mut result = result;
+    loop {
+        if let Some(route) = route {
+            result = flow
+                .advance(client, page, result, service, &route.idp)
+                .await?;
+        }
+        match observe(client, page, &result.document, route).await {
+            Ok(observed) => return Ok(observed),
+            Err(_) if route.is_some() => {
+                result = replacement(client, page, Some(&result.document)).await?;
+            }
+            Err(_) => return Err("无法核实当前文档".into()),
+        }
+    }
+}
+
 pub(super) async fn verify(
     client: &BrowserClient,
     page: TaskPage,
@@ -146,16 +237,7 @@ pub(super) async fn verify(
     route: Option<&Route>,
     flow: &mut super::auth::Flow<'_>,
 ) -> Result<(TaskPage, String), VisitError> {
-    let result = match route {
-        Some(route) => {
-            flow.advance(client, page, result, service, &route.idp)
-                .await?
-        }
-        None => result,
-    };
-    let mut observed = observe(client, page, &result.document)
-        .await
-        .map_err(|_| "无法核实当前文档")?;
+    let mut observed = landing(client, page, result, service, route, flow).await?;
     if !blocked(&observed, route, !flow.dispatched)? {
         return Ok((page, observed.document));
     }
@@ -195,7 +277,7 @@ pub(super) async fn verify(
                 continue;
             };
             // A navigation can invalidate the observation while it is in flight.
-            let Ok(latest) = observe(client, page, &document).await else {
+            let Ok(latest) = observe(client, page, &document, route).await else {
                 continue;
             };
             // The page may have begun loading a new main frame between the
@@ -205,7 +287,16 @@ pub(super) async fn verify(
             }
             applicable(service)?;
             if let Some(route) = route {
-                let step = super::auth::inspect(client, page, &latest, &route.idp).await?;
+                let step = match super::auth::inspect(client, page, &latest, &route.idp).await {
+                    Ok(step) => step,
+                    Err(error @ VisitError::Failed(_)) => {
+                        replacement(client, page, Some(&document))
+                            .await
+                            .map_err(|_| error)?;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 if matches!(step.as_str(), "terms" | "release") && observed.document != document {
                     // A manual login reached consent. End input on this exact
                     // request before automating the newly committed page.
@@ -219,12 +310,7 @@ pub(super) async fn verify(
                             .await
                             .map_err(|_| "介入请求已撤回")?;
                     }
-                    let next = flow
-                        .advance(client, page, latest, service, &route.idp)
-                        .await?;
-                    observed = observe(client, page, &next.document)
-                        .await
-                        .map_err(|_| "无法核实当前文档")?;
+                    observed = landing(client, page, latest, service, Some(route), flow).await?;
                     if !blocked(&observed, Some(route), false)? {
                         return Ok((page, observed.document));
                     }
@@ -264,7 +350,7 @@ pub(super) async fn verify(
                     else {
                         continue;
                     };
-                    let Ok(candidate) = observe(client, child.page, doc).await else {
+                    let Ok(candidate) = observe(client, child.page, doc, route).await else {
                         continue;
                     };
                     if matches!(blocked(&candidate, route, false), Ok(false))

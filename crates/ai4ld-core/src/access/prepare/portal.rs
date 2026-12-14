@@ -8,17 +8,27 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use std::time::SystemTime;
 use tokio::time::{Duration, Instant, sleep};
+const PORTAL_VISIBLE: &str = include_str!("portal-visible.js");
 const CONTROL_MS: u64 = if cfg!(feature = "test-support") {
     3000
 } else {
     15000
 };
 
-pub(super) fn navigation(route: &Route, deadline: SystemTime) -> TaskAction {
-    TaskAction::RepeatableNavigation {
-        address: route.address.to_string(),
-        from_document: None,
-        deadline,
+pub(super) async fn arrival(
+    client: &BrowserClient,
+    op: PageOperation,
+    failure: &str,
+) -> Result<PageResult, VisitError> {
+    match client.wait_managed_page_action(op).await {
+        Ok(result) => Ok(result),
+        Err(e)
+            if e.get_ref()
+                .is_some_and(|cause| cause.is::<NavigationReplaced>()) =>
+        {
+            intervention::replacement(client, op.page, None).await
+        }
+        Err(_) => Err(failure.into()),
     }
 }
 
@@ -70,13 +80,10 @@ pub(super) async fn visit(
             .await
             .map_err(|e| e.to_string())?;
         let op = client
-            .start_page_action(page, navigation(&route, deadline))
+            .start_page_action(page, TaskAction::Navigate(route.address.to_string()))
             .await
             .map_err(|_| "无法访问 Portal")?;
-        result = client
-            .wait_managed_page_action(op)
-            .await
-            .map_err(|_| "Portal 导航失败")?;
+        result = arrival(client, op, "Portal 导航失败").await?;
         reason
     };
     let (page, result) = login(client, page, result, service, &route, deadline, flow)
@@ -128,7 +135,7 @@ pub(super) fn official(route: &Route, address: &str, path: &str) -> bool {
 const EXPIRED: VisitError = VisitError::Stopped(super::SchoolStop::CarsiSessionExpired);
 const LOGIN: &str = "/login/index.html";
 
-fn loaded(page: &TaskPageState) -> Option<PageResult> {
+pub(super) fn loaded(page: &TaskPageState) -> Option<PageResult> {
     let main = &page.main_document;
     if page.closing
         || !main.loaded
@@ -156,77 +163,100 @@ async fn login(
     deadline: SystemTime,
     flow: &mut super::auth::Flow<'_>,
 ) -> Result<(TaskPage, PageResult), VisitError> {
-    if official(route, &result.address, LOGIN) && result.main_document.status == Some(200) {
-        let school = crate::access::INSTITUTIONS
-            .iter()
-            .find(|i| i.idp_entity_id == route.idp)
-            .ok_or("无法确认机构")?;
-        let args = json!({"origin":route.address.origin().ascii_serialization(),
-            "name":school.name, "idp":route.idp, "timeout":CONTROL_MS});
-        let action = evaluate(
-            client,
-            page,
-            &result.document,
-            format!("({})({args})", include_str!("institution.js")),
-        )
-        .await;
-        // The selector or submission may already have navigated. Re-observe
-        // this page only. Never submit again, even if the receipt is lost.
-        let until = Instant::now() + Duration::from_millis(CONTROL_MS);
-        loop {
-            let pages = client
-                .task_pages(page.task)
-                .await
-                .map_err(|_| "无法确认机构登录页面")?;
-            let current = pages
-                .iter()
-                .find(|p| p.page == page && !p.closing)
-                .ok_or("机构登录页已关闭")?;
-            if let Some(latest) = loaded(current)
-                && (latest.document != result.document
-                    || matches!(&action,Ok(v) if v=="manual")
-                    || Instant::now() >= until)
-            {
-                result = latest;
-                break;
-            }
-            if current.main_document.error.is_some() {
-                return Err("机构登录页加载失败".into());
-            }
-            sleep(Duration::from_millis(75)).await;
+    let mut selected = false;
+    let mut returned = false;
+    loop {
+        if !selected
+            && official(route, &result.address, LOGIN)
+            && result.main_document.status == Some(200)
+        {
+            // Preselection can still lead to the selector after /wxds.
+            // Allow one directory return after the single selection.
+            selected = true;
+            returned = false;
+            result = select_school(client, page, result, route).await?;
         }
+        let document;
+        (page, document) =
+            intervention::verify(client, page, result, service, Some(route), flow).await?;
+        let pages = client
+            .task_pages(page.task)
+            .await
+            .map_err(|_| "无法核实门户页面")?;
+        let current = pages
+            .iter()
+            .find(|p| p.page == page && p.document.as_ref() == Some(&document))
+            .and_then(loaded)
+            .ok_or("门户页面已变化")?;
+        if !official(route, &current.address, "/wxds") {
+            return Ok((page, current));
+        }
+        if returned {
+            return Err("门户登录后未进入资源目录".into());
+        }
+        returned = true;
+        let op = client
+            .start_page_action(
+                page,
+                TaskAction::RepeatableNavigation {
+                    address: route
+                        .address
+                        .join("/resource/resource.php")
+                        .map_err(|_| "无法构造资源页地址")?
+                        .into(),
+                    from_document: Some(document),
+                    deadline,
+                },
+            )
+            .await
+            .map_err(|_| "无法返回门户")?;
+        result = arrival(client, op, "门户导航失败").await?;
     }
-    let document;
-    (page, document) =
-        intervention::verify(client, page, result, service, Some(route), flow).await?;
-    let pages = client
-        .task_pages(page.task)
-        .await
-        .map_err(|_| "无法核实门户页面")?;
-    let current = pages
+}
+
+async fn select_school(
+    client: &BrowserClient,
+    page: TaskPage,
+    result: PageResult,
+    route: &Route,
+) -> Result<PageResult, VisitError> {
+    let school = crate::access::INSTITUTIONS
         .iter()
-        .find(|p| p.page == page && p.document.as_ref() == Some(&document))
-        .and_then(loaded)
-        .ok_or("门户页面已变化")?;
-    if !official(route, &current.address, "/wxds") {
-        return Ok((page, current));
+        .find(|i| i.idp_entity_id == route.idp)
+        .ok_or("无法确认机构")?;
+    let args = json!({"origin":route.address.origin().ascii_serialization(),
+            "name":school.name, "idp":route.idp, "timeout":CONTROL_MS});
+    let action = evaluate(
+        client,
+        page,
+        &result.document,
+        format!("({})({args})", include_str!("institution.js")),
+    )
+    .await;
+    // The selector or submission may already have navigated. Re-observe
+    // this page only. Never submit again, even if the receipt is lost.
+    let until = Instant::now() + Duration::from_millis(CONTROL_MS);
+    loop {
+        let pages = client
+            .task_pages(page.task)
+            .await
+            .map_err(|_| "无法确认机构登录页面")?;
+        let current = pages
+            .iter()
+            .find(|p| p.page == page && !p.closing)
+            .ok_or("机构登录页已关闭")?;
+        if let Some(latest) = loaded(current)
+            && (latest.document != result.document
+                || matches!(&action,Ok(v) if v=="manual")
+                || Instant::now() >= until)
+        {
+            return Ok(latest);
+        }
+        if current.main_document.error.is_some() {
+            return Err("机构登录页加载失败".into());
+        }
+        sleep(Duration::from_millis(75)).await;
     }
-    let op = client
-        .start_page_action(
-            page,
-            TaskAction::RepeatableNavigation {
-                address: route.address.to_string(),
-                from_document: Some(document),
-                deadline,
-            },
-        )
-        .await
-        .map_err(|_| "无法返回门户")?;
-    let next = client
-        .wait_managed_page_action(op)
-        .await
-        .map_err(|_| "门户导航失败")?;
-    Ok((page, next))
 }
 
 async fn checked_pages(
@@ -258,7 +288,7 @@ async fn search(
 ) -> Result<Url, VisitError> {
     let origin = route.address.origin().ascii_serialization();
     let args = json!({"origin":origin,"production":production,"timeout":CONTROL_MS});
-    let expression = format!("({})({args})", include_str!("resource.js"));
+    let expression = format!("({})({args},{PORTAL_VISIBLE})", include_str!("resource.js"));
     let mut result = evaluate(client, page, document, expression.clone()).await;
     let mut retried = false;
     'read: loop {
@@ -367,49 +397,95 @@ async fn enter(
     }
     let control = |click| {
         format!(
-            "({})({},{click})",
+            "({})({},{click},{PORTAL_VISIBLE})",
             include_str!("detail.js"),
             json!(url.as_str())
         )
     };
-    let until = Instant::now()
-        + Duration::from_secs(if cfg!(feature = "test-support") {
-            3
-        } else {
-            10
-        });
-    loop {
-        let ready = evaluate(client, detail, &source.document, control(false)).await;
+    let visit_window = Duration::from_secs(if cfg!(feature = "test-support") {
+        3
+    } else {
+        10
+    });
+    let until = Instant::now() + visit_window;
+    let mut cooling_until = SystemTime::UNIX_EPOCH;
+    let mut portal_document = None;
+    let op = loop {
         let pages = checked_pages(client, page, Some(detail), &route).await?;
-        let current = pages
+        let directory = pages
             .iter()
-            .find(|p| p.page == detail && !p.closing)
-            .ok_or("资源详情页已关闭")?;
-        if current.main_document.committed && ready? == true {
-            break;
+            .find(|p| p.page == page)
+            .and_then(loaded)
+            .filter(|p| official(&route, &p.address, "/resource/resource.php"))
+            .ok_or("门户资源页已变化")?;
+        let original = portal_document.get_or_insert(directory.document.clone());
+        if *original != directory.document
+            || !pages.iter().any(|p| {
+                p.page == detail
+                    && !p.closing
+                    && p.document.as_ref() == Some(&source.document)
+                    && p.address == source.address
+            })
+        {
+            return Err("访问资源前页面已变化".into());
         }
-        if Instant::now() >= until {
-            return Err("无法确认唯一可操作的访问资源控件".into());
+        if let Ok(remaining) = cooling_until.duration_since(SystemTime::now()) {
+            sleep(remaining.min(Duration::from_millis(200))).await;
+            continue;
         }
-        sleep(Duration::from_millis(75)).await;
-    }
-    let op = client
-        .start_page_action(
-            detail,
-            TaskAction::OpenPopup {
-                document: source.document.clone(),
-                expression: format!(
-                    "{}; await new Promise(resolve => setTimeout(resolve, 100));",
-                    control(true)
-                ),
-            },
-        )
-        .await
-        .map_err(|_| "无法发起资源访问")?;
+        let ready = evaluate(client, detail, &source.document, control(false)).await;
+        if ready.is_err() {
+            checked_pages(client, page, Some(detail), &route).await?;
+        }
+        if ready? != true {
+            if Instant::now() >= until {
+                return Err("无法确认唯一可操作的访问资源控件".into());
+            }
+            sleep(Duration::from_millis(75)).await;
+            continue;
+        }
+        // CoolingUntil guarantees that no gesture was dispatched. A lost
+        // receipt, in contrast, must never result in a second click.
+        let reply = client
+            .task(TaskCommand::VisitCarsi(
+                detail,
+                TaskAction::OpenPopup {
+                    document: source.document.clone(),
+                    expression: format!(
+                        "{}; await new Promise(resolve => setTimeout(resolve, 100));",
+                        control(true)
+                    ),
+                },
+                Box::new(CarsiVisit {
+                    portal: page,
+                    portal_document: original.clone(),
+                    portal_url: directory.address,
+                    deadline,
+                    detail_url: source.address.clone(),
+                    directory_origin: route.directory_origin.clone(),
+                }),
+            ))
+            .await;
+        let Ok(reply) = reply else {
+            checked_pages(client, page, Some(detail), &route).await?;
+            return Err("无法发起资源访问".into());
+        };
+        match reply {
+            TaskReply::Accepted(op) => break op,
+            TaskReply::CoolingUntil(end) => {
+                if end >= deadline {
+                    return Err("站点等待期超过准备期限，未点击访问资源".into());
+                }
+                cooling_until = end;
+            }
+            _ => return Err("无法确认资源访问操作".into()),
+        }
+    };
     // OpenPopup reserves one child and binds it to this operation before the
     // gesture. A same-page navigation can destroy the JS receipt immediately.
     // Only page identities, never the receipt or a URL match, can select it.
     let _ = client.wait_managed_page_action(op).await;
+    let until = Instant::now() + visit_window;
     let mut selected = None;
     let mut observe = |pages: &[TaskPageState]| -> Result<Option<TaskPage>, String> {
         for p in pages {

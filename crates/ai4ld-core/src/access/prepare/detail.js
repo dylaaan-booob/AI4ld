@@ -1,8 +1,7 @@
 // CARSI Visit control, based on Allfold 336f47f2 page-actions.cjs.
-(address, click) => {
+(address, click, visible) => {
   if (self !== top || location.href !== address)
     return false;
-  const visible = el => el.checkVisibility({opacityProperty:true, visibilityProperty:true});
   if ([...document.querySelectorAll(".x-container.shade,.loading-unit")].some(visible)) return false;
   const links = [...document.querySelectorAll("a[href]")].filter(link =>
     visible(link) && !link.matches("[disabled],[aria-disabled=true]") &&

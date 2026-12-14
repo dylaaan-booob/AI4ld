@@ -89,6 +89,8 @@ scripts/review-desktop HEAD --all
 
 `scripts/test-offline -p ai4ld-cli --test completion web_` 核对显式提交、已有摘要的原生修订、无宿主、过期介入及执行器失联。`scripts/test-offline -p ai4ld-core --test browser web_completion::` 用受控桌面响应在文章访问期间修改文献，检查日期写入、并发摘要和笔记、晋升、换版及删除重收录。
 
+[联合实站记录](../../research/verification-web.md)列出样本依据和未验项。环回用 Wiley 的摘要层级和 Europe PMC 的独立摘要区，检查导航、侧栏及重复区块不能误收。Core 的 `web_completion::conflicting_posting_dates_do_not_backdate_first_publication` 用 medRxiv 同一次观测的日期核对原值保留、摘要独立写入和首次公开日期。
+
 ### PDF 发现证据
 
 `web_completion::pmc_discovery_keeps_only_the_current_article_pdf` 在 PMC123 文章中同时提供 PMC123 和 PMC456 的 PDF，核对只保留前者并记录部分覆盖。
@@ -103,14 +105,15 @@ scripts/review-desktop HEAD --all
 
 `scripts/test-offline -p ai4ld-cli --test search wos_` 运行 `wos_records_native_scope_and_dates_before_requiring_a_service` 和 `wos_rejects_incomplete_dop_or_unsafe_grouping_without_recording_a_search`，核对默认范围、显式空范围、表达式分组、日期、未配置服务与跨进程历史。
 
-`scripts/review-desktop --worktree --case wos` 在隐藏宿主中使用独立的 `ai4ld-loopback`，命令与常规 CLI 一致，Core 启用 `test-support`，仅接受带端口的 HTTP localhost 代替 WoS 来源。其他桌面样本仍使用普通 CLI。合成 CARSI 入口、查询和结果页只访问环回站点。核对站点实收表达式、入口次数、页面切换、焦点、取消和跨进程回读。实站机构访问与导出不在本样本内。
+`scripts/review-desktop --worktree --case wos` 在隐藏宿主中使用独立的 `ai4ld-loopback`，命令与常规 CLI 一致，Core 启用 `test-support`，仅接受带端口的 HTTP localhost 代替 WoS 来源。其他桌面样本仍使用普通 CLI。环回站点复用 Portal 的预选、资源查询和访问控件。检查 WoS 只走门户，区分登录错误、全空白、延迟验证和 Smart Search 延迟显示。核对检索直接进入 Core Collection 高级检索，未点击通往 All Databases 的顶栏链接。核对站点实收表达式、入口次数、页面切换、焦点、取消和跨进程回读。实站机构访问与导出不在本样本内。
 
-[合成结果页](../../../desktop/tests/wos-export.html)按 [Allfold 自定义控件样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/wos-custom.test.cjs)建立 28 个叶子。首批在同文档导出浮层上配置，核对站点收到的八个字段、两次保存、区间和文件请求。核对 CEF 下载请求、主 Frame、原生编号、文件长度和实际终态。以多个 CLI 进程回读原始位置、排除、选入。CLI 和执行服务禁止 IP 外连，独立后台 CEF 访问环回站点。
+[WoS 导出样本](../../../desktop/tests/wos-export.html)结合 [Allfold 自定义控件样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/wos-custom.test.cjs)与[实站观察](../../research/verification-web.md)。核对当时 28 个叶子字段的顺序、10 项默认选择及分组的混合选中状态。默认导出本页时两个区间框都禁用，但结束框仍说明上限。选择 Records from 后再写入，若仍禁用则不得下载。首批在同文档导出浮层上配置，核对站点收到的八个字段、两次保存、区间和文件请求。核对 CEF 下载请求、主 Frame、原生编号、文件长度和实际终态。以多个 CLI 进程回读原始位置、排除、选入。CLI 和执行服务禁止 IP 外连，独立后台 CEF 访问环回站点。
 
-- 完整命中使用同步下载链接。限量样本从本次按钮触发的请求异步取得 Blob，核对链接来源及导出位置。WoS 真实导出的链接类型在 [Allfold 历史观察](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/wos-export.md)中没有披露。仅接受同源原始链接和有本次请求依据的异步 Blob，无法归属的链接、非锚点下载和重定向不交付。
-- 核对查询回执、可见检索式、排序控件与路径。对照提交异常后换页、返回其他查询、介入期间切换查询、缺少排序路径、同址改排序。合成页面使用 `search-info` 中的完整表达式和 `Sort by` 组合框。真实站点的表达式回显、排序文案及路径格式仍待核实。
+- 对照 [Allfold 的链接观察](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/page-actions.cjs#L405-L444)和[原生下载核对](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/wos-operations.cjs#L303-L362)。分别验证同步链接、延后点击、原始和重新构造的 Blob、带片段的同源重定向。下载链接保持原样。把页面观察到的地址、CEF 请求和主 Frame 下载事件与同一原生下载的初始或最终地址核对，忽略片段，保留查询参数。当前支持同源 HTTP(S) 和 Blob，跨来源或无法关联的下载不交付。
+- 区分异步导出与无关下载。仅延后点击不足以判定来源。反例包括未观察到对应点击的旧 Blob、点击被取消后同址下载、观察到的地址与原生下载不符以及一次导出触发两次下载。核对空结果和临时文件清理。
+- 使用[实站结果页头样本](../../desktop/tests/wos-export.html)核对提交回执、Core Collection 结果地址和命中数。移除检索式回显、排序按钮及地址中的排序段，让计数从占位值更新后再显示导出按钮，仍能导出且省略 `wos.sort`。对照提交异常后换页、验证后进入其他数据库和导出时切换结果集。
 - 分别撤掉未选字段、重复或禁用字段、重开后调换等量字段、仅留 max、换排序、同址换文档、换来源、延迟无关点击和重复下载。查看 `first_problem`、站点实收请求和空结果。另测缺失 EF 的文件及容量小于命中数的区间。
-- 慢下载在独占目录已有文件时取消，核对实际取消、服务端连接断开、临时目录清理及空结果。每次操作的 URL 片段仅供浏览器识别，服务端不接收。下载不予重放。
+- 慢下载在独占目录已有文件时取消，核对实际取消、服务端连接断开、临时目录清理及空结果。下载不予重放。
 
 - 在同一结果页连续下载。后批重新读取容量（3 变 4），按原始行限量 6，核对两次保存、字段、首尾、缺号和重复。第二批暂缓返回，另起 CLI 核对在途排除、恢复待定、逐项选入以及原文献未提前取得摘要。分别检查竞争 DOI、竞争 PMID、后批损坏、验证后同址换文档、取消和未受影响的候选。
 - 每次派发在受控页面内通过 CDP 发送 F24 按下与松开，随即恢复输入限制，复核导出控件后由脚本点击一次。隐藏 CEF 中仅设置 `Runtime.evaluate.userGesture` 会在第二次下载时超时。宿主不再写共享 Profile 的多文件下载权限，遇到明确禁止时拒绝下载。用 `download setting at dispatch` 核对隔离 Profile 各次派发均为询问值 3，并对照站点实收的请求数与区间。
@@ -144,9 +147,9 @@ scripts/review-desktop HEAD --all
 
 同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。两个 CLI 调用共享一次介入时，第一次点击取消必须说明会影响所有等待方，确认后两次调用均应收到实际取消结果。前台对照 `prepare-cancel-all.png`。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
 
-`scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 Web of Science 跳转、GALE 缺参转入门户后在原服务补参、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。检查错误主机、未跳离的发起页、入口 404、410 和 403，缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
+`scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 INCITES 跳转、GALE 缺参转入门户后在原服务补参、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。检查错误主机、未跳离的发起页、入口 404、410 和 403，缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
 
-`scripts/review-desktop HEAD --case portal` 使用隐藏宿主、桌面设置和 CLI。合成门户通过原生 XHR 模拟页面自身的筛选和查询，检查延迟控件、遮罩、隐藏模板、误回 HTML 的脚本、无关请求、混合数组、缺少 res、尾随空格、多 ID、资源与详情 ID 不一致及详情重定向。核对首次选校及介入后接续、查询期间原页重新加载、迟到登录跳转、相似地址、详情页失效、原页换文档、空白弹窗后跳转、即时竞争、验证期间原页后到的竞争目标和未抵达目标。用站点收到的点击信号和最终服务页编号核实结果。测试包将控件等待缩至 3 秒。配合 `wayfless` 核对转入门户前的入口次数。两个样本均只访问环回站点。
+`scripts/review-desktop HEAD --case portal` 使用隐藏宿主、桌面设置和 CLI。合成门户通过原生 XHR 模拟页面自身的筛选和查询，检查延迟控件、遮罩、隐藏模板、误回 HTML 的脚本、无关请求、混合数组、缺少 res、尾随空格、多 ID、资源与详情 ID 不一致及详情重定向。让已访问的目标返回带等待期的 429，并在详情页加载后由另一项访问触发门户的 503。按服务器时间和点击次数核对等待、超时、取消、等待中回到登录页和到期后只点击一次。核对预选学校的完整编码、从 wxds 返回目录且不重发登录、门户仍要求选校时的匹配及介入后接续、查询期间原页重新加载、迟到登录跳转、相似地址、详情页失效、原页换文档、空白弹窗后跳转、即时竞争、验证期间原页后到的竞争目标和未抵达目标。用站点收到的点击信号和最终服务页编号核实结果。后台目录和详情页在 body 淡入期间各记录一次实际点击。WoS 样本让 body 始终透明，保留正常脚本，核对从 CLI 发起到读回记录。对照脚本误回 HTML 的透明空白页，确认没有发出资源请求。测试包将控件等待缩至 3 秒。配合 `wayfless` 核对转入门户前的入口次数。两个样本均只访问环回站点。
 
 `scripts/review-desktop HEAD --case mixed` 用两个重叠批次核对同机构的串行阶段。首项环回响应 429 后检查 Retry-After 等待、Direct 独立成功及共享服务只访问一次。首次打开后让一个服务保持在途，另一个服务的筛选请求返回登录页。对照调试包的 `carsi-delay`、`carsi-entry` 和服务器 `received` 记录，核对实际入口间隔、未发起原因、在途结算与保留页。入口和目标均限环回。再从桌面准备混合批次，两个文献任务用 `concurrent_record_recovery` 共享在途服务。取消批次后两项任务仍取得同一页面，待发项未访问。后台在六个保留页下批量替换四个服务，确认首项有空间打开门户详情。再对照清理、完整重置、延后关闭和重启，检查已准备状态失效。前台集中检查 `mixed-progress.png`。
 
@@ -156,7 +159,9 @@ scripts/review-desktop HEAD --all
 
 `scripts/review-desktop HEAD --case authentication` 使用后台测试包的内存存储和合成身份。通过桌面设置保存、更新和删除凭据，核对 CLI 只读状态，模拟钥匙串读写失败。对照普通配置、命令输出和诊断，检查日志不含表单、凭据和临时查询内容。前台只在输入前截取 `credentials-empty.png`。
 
-环回站点用 `127.0.0.1` 表示当前机构，`localhost` 表示另一来源。对照原页、入口、表单实际到达次数及最终结果。检查旧入口在发出前被改写、密码登录切换、凭据拒绝、额外验证、缺少凭据、跨来源表单、非可信页面、其他机构、Direct、等待中变更凭据及取消。让主文档提交后丢失动作回执，核实表单没有再次提交。用站点放行模拟人工登录完成，核实同一页继续通过 Shibboleth 条款及属性释放。在 `portal` 样本中另查选校后进入厦大 CAS、回到资源页后访问产品，以及登录拒绝后未点击 Visit、未访问下一项 CARSI 入口且 Direct 成功。该样本不验证公网、学校 TLS、订阅权限或研究者真实登录。
+环回站点用 `127.0.0.1` 表示当前机构，`localhost` 表示另一来源。对照原页、入口、表单实际到达次数及最终结果。检查旧入口在发出前被改写、扫码页延迟显示账号入口与密码表单、未保存凭据时仍能切换、凭据拒绝、额外验证、缺少凭据、跨来源表单、非可信页面、其他机构、Direct、等待中变更凭据及取消。更新凭据时核对所有共享调用和排队请求的结束原因、Direct 继续等待，以及新登录使用更新后的凭据。分别检查登录已提交、删除凭据和保存失败时的原页及实际提交次数。让主文档提交后丢失动作回执，核实表单没有再次提交。用站点放行模拟人工登录完成，核实同一页继续通过 Shibboleth 条款及属性释放，检查原表单字段、提交按钮、额外验证和返回相同条款时的提交次数。在 `portal` 样本中另查选校后进入厦大 CAS、回到资源页后访问产品，以及登录拒绝后未点击 Visit、未访问下一项 CARSI 入口且 Direct 成功。该样本不验证公网、学校 TLS、订阅权限或研究者真实登录。
+
+`wayfless` 后台样本分别在落点直接显示验证组件，以及在加载后立即跳到验证页。核对同一准备请求进入待介入状态、入口只到达一次、放行后原任务完成。受控挑战不代表实站已出现 hCaptcha。`authentication` 对照自动登录授权、服务端实际收到的表单和最终结果。
 
 单独执行 `scripts/review-desktop HEAD --case authentication --system-keychain` 时，在隔离 HOME 内通过 Security.framework 创建独立的临时 macOS 钥匙串，使用本次随机生成的唯一 `org.ai4ld.review.<UUID>` 项。通过 GUI 保存并更新合成身份，完整重置后重启宿主，核对原文献 Profile 已移除、旧凭据仍可在环回页面使用，再由 GUI 删除并确认未保存。最后仅删除本次建立的临时钥匙串。测试包不能访问生产项。此模式不参与默认组、前台组或结果复用。
 
@@ -246,7 +251,7 @@ scripts/test-offline -p ai4ld-cli --test runtime
 
 ## 原生弹窗
 
-`popup` 脚本运行 Core 的 `native_popup` 和 `cancel_during_popup_creation` 两项忽略样本。
+`popup` 脚本运行 Core 的 `native_popup` 和 `cancel_during_popup_creation` 两项忽略样本。后台另在普通页用 CEF 点击新标签链接和脚本开窗按钮，核对选页、关闭后返回、请求次数及无手势开窗被拒绝。`prepare` 在空闲服务页检查容量不足和释放后再打开新页时的原服务状态。
 
 - 在任务页的当前 Document 上提交 `TaskAction::OpenPopup`。脚本作为异步函数体执行，需要延迟触发时在函数内显式等待。一次操作只接收一个原生弹窗。只有这个动作提供短暂的用户手势，普通 `Evaluate` 保持原有权限。通过 `PageResult.popup` 取得创建的页面标识，通过 `task_pages` 核对其来源、地址和当前 Document。页面创建后可能继续导航或自行关闭。
 - 检查原生 `window.open`、链接默认的 `noopener`、先开空白页再跳转、子 Frame 表单 POST 和 303 重定向。核对实际发起 Frame、操作编号、请求次数、表单正文和 Cookie。检查弹窗及其子 Frame 均无 Tauri API，原生层丢弃两者的 IPC 消息。核实 Helper 沙箱、后台弹窗与用户页的选择及焦点。切回用户页并等所有弹窗创建完成后，再让原页报告正文可见和绘制状态。核对 `popup.png` 中的 Reading 标签、Research notes 正文及后台页签。

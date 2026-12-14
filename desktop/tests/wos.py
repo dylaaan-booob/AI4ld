@@ -1,5 +1,6 @@
 """WoS searches through the execution service and a hidden real CEF host."""
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
+import portal
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 import html
@@ -17,14 +18,20 @@ ADVANCED = "/wos/woscc/advanced-search"
 SCHOOL = "https://idp.xmu.edu.cn/idp/shibboleth"
 
 
-class Site(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
+class Site(portal.Site):
+    product = "Web of Science"
 
     def do_GET(self):
         url = urlsplit(self.path)
         site = self.server
+        if self.path == portal.PRESELECT or url.path == "/wxds" or url.path.startswith("/resource/"):
+            return super().do_GET()
         site.paths.append(self.path)
+        if url.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/file?" + url.query)
+            self.end_headers()
+            return
         if url.path == "/file":
             assert not url.fragment
             request = parse_qs(url.query)
@@ -72,9 +79,9 @@ class Site(BaseHTTPRequestHandler):
                 self.wfile.write(data)
             return
         page = ""
-        if url.path == "/":
+        if url.path == "/articles":
             self.send_response(302)
-            self.send_header("Location", f"http://localhost:{site.server_port}/welcome")
+            self.send_header("Location", "/wos/woscc/smart-search")
         else:
             self.send_response(200)
             if url.path == "/confirm":
@@ -89,8 +96,22 @@ class Site(BaseHTTPRequestHandler):
                 <meta name="citation_pdf_url" content="https://journal.example/body.pdf">
                 <meta name="citation_abstract" content="Article after selection">
                 <meta name="citation_online_date" content="2024/02/29"><article>Record</article>"""
-            if url.path == "/welcome":
-                page = "<main>Web of Science</main>"
+            if url.path == "/wos/woscc/smart-search":
+                # A successful main document can precede the rendered search view.
+                page = """<title>Smart Search</title><body><script>setTimeout(() => {
+                  document.body.innerHTML = '<main>Web of Science Core Collection <input placeholder="Search documents"><a href="/wos/alldb/basic-search">Advanced Search</a></main>';
+                  fetch('/rendered');
+                }, 500)</script></body>"""
+                if site.case == "landing-error":
+                    page = "<h1>An error has occurred with this Institutional Sign In request.</h1>"
+                elif site.case == "landing-empty":
+                    page = "<title>Smart Search</title><body><script></script></body>"
+                elif site.case == "landing-shell":
+                    page = "<title>Smart Search</title><app-root></app-root>"
+                elif site.case == "landing-challenge":
+                    page = """<main>Loading...</main><script>setTimeout(() => {
+                      document.body.innerHTML = '<div class="h-captcha">Verification required</div>';
+                    }, 350)</script>"""
             if url.path == ADVANCED:
                 page = """<main>Core Collection</main><textarea id="advancedSearchInputArea"></textarea>
                   <button data-ta="run-search" onclick="run()">Search</button>
@@ -99,29 +120,28 @@ class Site(BaseHTTPRequestHandler):
                     const mode = await reply.text();
                     if(mode==='zero')document.body.insertAdjacentHTML("beforeend", '__ZERO__');
                     if(mode==='auth')document.body.innerHTML='<div role="alert">Verification required</div>';
-                    if(mode==='auth-foreign'){
+                    if(mode==='auth-other-db'){
                       document.body.innerHTML='<div role="alert">Verification required</div>';
                       await fetch('/approval');
-                      location.href='/wos/woscc/summary/set-17/relevance/1';
+                      location.href='/wos/alldb/summary/set-17/relevance/1';
                     }
                     if(mode==='server')document.body.innerHTML='<div>Server.unexpectedError</div>';
                     if(mode==='no-sort')location.href='/wos/woscc/summary/set-17';
-                    if(mode==='hits'||mode==='foreign')location.href='/wos/woscc/summary/set-17/relevance/1';
+                    if(mode==='hits')location.href='/wos/woscc/summary/set-17/relevance/1';
                   }</script>""".replace("__ZERO__", ZERO)
-                if site.mode == "failed-click":
+                if site.query_mode == "failed-click":
                     page += """<script>document.querySelector("button").click = () => {
                         location.href = "/wos/woscc/summary/set-17/relevance/1";
                         throw new Error("submission failed");
                     };</script>"""
-                if site.mode == "stale":
+                if site.query_mode == "stale":
                     page += ZERO
             if url.path == "/submit":
                 site.queries.append(parse_qs(url.query)["q"][0])
-                page = "hits" if site.mode == "stale" else site.mode
-            if url.path.startswith("/wos/woscc/summary/"):
+                page = "hits" if site.query_mode == "stale" else site.query_mode
+            if url.path.startswith(("/wos/woscc/summary/", "/wos/alldb/summary/")):
                 page = Path(__file__).with_name("wos-export.html").read_text().replace("__CASE__", site.case)
-                query = "TS=(other)" if site.mode.endswith("foreign") else site.queries[-1]
-                page = page.replace("Results</div>", html.escape(query)+"</div>")
+                page = page.replace("__NATIVE__", html.escape(site.queries[-1]))
                 if not BACKGROUND:
                     page += paint_signal(button=True).decode()
         self.send_header("Cache-Control", "no-store")
@@ -193,7 +213,23 @@ def visit(home, site):
     with desktop(home, env) as ui, subprocess.Popen([probe("focus")], stdout=subprocess.PIPE, text=True) as monitor:
         try:
             assert monitor.stdout.readline().startswith("front ")
+            for site.case, message in [("landing-empty", "无法确认目标页面内容"),
+                                       ("landing-error", "机构登录请求出错")]:
+                failure = access("prepare", sid, "--timeout", "8")["latest"]
+                assert failure["outcome"] == "Failed" and message in failure["error"], failure
+            site.case = "landing-challenge"
+            request = access("prepare", sid, "--background")["latest"]["id"]
+            wait_for(lambda: access("progress", request)["latest"].get("interventions"))
+            access("cancel", request)
+            assert access("wait", request)["latest"]["outcome"] == "Cancelled"
+            assert not site.queries and not site.files
+            site.case = ""
+            site.paths.clear()
             result = search(*args)
+            assert site.paths.count(portal.PRESELECT) == site.paths.count(portal.DETAIL) == 1
+            assert site.paths.count("/click/17") == 1 and not any(p.startswith("/?") for p in site.paths)
+            assert site.paths.index("/rendered") < site.paths.index(ADVANCED)
+            assert not any(p.startswith("/wos/alldb/") for p in site.paths)
             assert site.queries == ["(TS=(cat* NEAR/2 dog) OR TI=(fish)) AND IS=(0028-0836 OR 1476-4687) AND DOP=2024-02-29/2024-03-01"]
             assert result["state"] == "completed" and result["retrieved"] == 2
             assert result["wos"]["total"] == 2
@@ -211,16 +247,16 @@ def visit(home, site):
             assert search("candidate", candidate)["decision"] == "excluded"
             selected = search("select", session, candidate)[0]
             assert selected["paper_id"] and search("candidate", candidate)["decision"] == "selected"
-            site.mode = "stale"
+            site.query_mode = "stale"
             stale = search(*args, failure=True)
             assert search("show", stale["search_id"])["first_problem"] == "wos_stale_results"
             assert len(site.queries) == 1
-            site.mode = "zero"
+            site.query_mode = "zero"
             zero = search(*args)
             assert zero["state"] == "completed" and zero["wos"]["total"] == 0
             assert len(site.queries) == 2
-            assert sum(p.startswith("/?") for p in site.paths) == 1
-            site.mode = "pending"
+            assert site.paths.count(portal.PRESELECT) == 1
+            site.query_mode = "pending"
             ongoing = search(*args, "--background")["search_id"]
             wait_for(lambda: len(site.queries) == 3)
             assert access("status", sid)["page"]["occupied"]
@@ -233,7 +269,7 @@ def visit(home, site):
             wait_for(lambda: not (access("status", sid)["page"] or {}).get("occupied"))
             expected_entries = 1 if access("status", sid)["page"] else 2
             assert len(site.queries) == 3
-            site.mode = "auth"
+            site.query_mode = "auth"
             with subprocess.Popen([*cli, "search", *args], cwd=home, env=env, text=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as sync:
                 try:
@@ -262,14 +298,18 @@ def visit(home, site):
                     if sync.poll() is None:
                         sync.kill()
             for mode, issue in [("server", "wos_service_error")]:
-                site.mode = mode
+                site.query_mode = mode
                 sid_query = search(*args, "--background")["search_id"]
                 wait_for(lambda: search("status", sid_query)["state"] != "running")
                 settled = search("wait", sid_query)
                 assert settled["first_problem"] == issue and settled["wos"]["total"] is None
             assert len(search("history", session)) == 7
-            assert len(site.queries) == 5 and sum(p.startswith("/?") for p in site.paths) == expected_entries
-            site.mode, site.action = "auth-foreign", "continue"
+            assert len(site.queries) == 5 and site.paths.count(portal.PRESELECT) == expected_entries
+            site.case = "landing-shell"
+            shell = access("prepare", sid, "--timeout", "8")
+            assert shell["latest"]["outcome"] == "Opened", shell
+            site.case = ""
+            site.query_mode, site.action = "auth-other-db", "continue"
             site.release, site.blocked = threading.Event(), threading.Event()
             active = search(*args, "--background")["search_id"]
             try:
@@ -278,34 +318,47 @@ def visit(home, site):
             finally:
                 site.release.set()
             assert search("wait", active)["first_problem"] == "wos_result_unconfirmed"
-            for site.mode in ["foreign", "failed-click", "no-sort"]:
-                submitted = len(site.queries)
-                failed = search(*args, failure=True)["search_id"]
-                assert search("show", failed)["first_problem"] == "wos_result_unconfirmed"
-                assert len(site.queries) == submitted + (site.mode != "failed-click")
-                assert len(site.files) == 1
-            site.mode = "hits"
-            site.case = "blob"
-            limited = search(*args, "--limit", "1")
-            assert limited["limited"] and limited["retrieved"] == 1
-            assert site.files[-1]["last"] == ["1"]
-            assert limited["wos"]["batch"] == dict(first=1,last=1,capacity=3)
-            assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
+            site.query_mode = "failed-click"
+            submitted = len(site.queries)
+            failed = search(*args, failure=True)["search_id"]
+            assert search("show", failed)["first_problem"] == "wos_result_unconfirmed"
+            assert len(site.queries) == submitted and len(site.files) == 1
+            site.query_mode = "hits"
+            for site.case in ("rebuilt", "blob", "redirect", "async-url"):
+                print("export", site.case)
+                before = len(site.files)
+                limited = search(*args, "--limit", "1")
+                assert limited["limited"] and limited["retrieved"] == 1
+                assert len(site.files) == before + 1 and site.files[-1]["last"] == ["1"]
+                assert limited["wos"]["batch"] == dict(first=1,last=1,capacity=3)
+                assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
             for name, problem in [("missing", "wos_export_controls"), ("duplicate", "wos_export_controls"),
                                   ("disabled", "wos_export_controls"), ("wrong-fields", "wos_export_controls"),
+                                  ("locked-range", "wos_export_controls"),
                                   ("no-cap", "wos_export_range"), ("sort", "wos_result_unconfirmed"),
-                                  ("same-url-sort", "wos_result_unconfirmed"),
+                                  ("other-set", "wos_result_unconfirmed"),
                                   ("replacement", "wos_result_unconfirmed"), ("wrong-site", "wos_download_unconfirmed"),
-                                  ("unrelated", "wos_download_unconfirmed"), ("double", "wos_download_unconfirmed")]:
+                                  ("old-blob", "wos_download_unconfirmed"), ("canceled-link", "wos_download_unconfirmed"),
+                                  ("unrelated", "wos_download_unconfirmed"),
+                                  ("double", "wos_download_unconfirmed")]:
                 print("refusal", name)
                 site.case = name
+                before = len(site.files)
                 failed = search(*args, failure=True)["search_id"]
                 detail = search("show", failed)
-                assert detail["first_problem"] == problem and detail["wos"]["total"] == 2
+                assert detail["first_problem"] == problem and detail["wos"]["total"] == 2, detail
                 assert search("results", failed) == []
                 assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
-                if name != "double":
-                    assert len(site.files) == 2
+                if name == "unrelated":
+                    assert len(site.files) == before + 1 and "/expected" not in site.paths
+                elif name in ("canceled-link", "double"):
+                    assert len(site.files) <= before + 1
+                else:
+                    assert len(site.files) == before
+            site.query_mode, site.case = "no-sort", "no-display"
+            plain = search(*args)
+            assert plain["confirmed"] == 2 and "sort" not in plain["wos"], plain
+            site.query_mode = "hits"
             site.case = "reverted"
             reverted = search(*args, failure=True)["search_id"]
             assert search("results", reverted) == []
@@ -403,14 +456,14 @@ def visit(home, site):
             assert search("results", slow) == []
             site.slow = False
             submitted = len(site.queries)
-            site.mode = "pending"
+            site.query_mode = "pending"
             search(*args, "--background")
             wait_for(lambda: len(site.queries) == submitted + 1)
             search("session", "delete", session)
             wait_for(lambda: not (access("status", sid)["page"] or {}).get("occupied"))
             assert invoke("library","show","WOS:1530")["paper_id"]==receipt["paper_id"]
             wait_for(lambda: not (home / ".ai4ld/exec.sock").exists())
-            site.case, site.mode = "lost", "hits"
+            site.case, site.query_mode = "lost", "hits"
             session = search("session","create")["session_id"]
             args[1]=session
             site.blocked.clear()
@@ -455,7 +508,8 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
     site.stopped = threading.Event()
     site.paths = []
     site.queries = []
-    site.mode = "hits"
+    site.query_mode = "hits"
+    site.mode = "transparent" if BACKGROUND else "ok"
     threading.Thread(target=site.serve_forever, daemon=True).start()
     try:
         visit(Path(folder), site)

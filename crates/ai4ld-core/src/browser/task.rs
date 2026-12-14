@@ -94,11 +94,10 @@ pub enum TaskAction {
         deadline: std::time::SystemTime,
     },
     /// One native download from the identified main document. The action
-    /// returns the tagged anchor URL. The host owns the file until the next action.
+    /// returns the observed anchor URL. The host owns the file until the next action.
     Download {
         document: String,
         expression: String,
-        token: Uuid,
         return_address: String,
     },
     /// Only the completed "submitted" receipt survives navigation. The caller
@@ -171,6 +170,18 @@ pub struct TaskPageState {
     pub closing: bool,
 }
 
+/// Visit has two possible destinations (current page or popup) but only
+/// one gesture. The host checks both sites before reserving that gesture.
+#[derive(Serialize, Deserialize)]
+pub struct CarsiVisit {
+    pub portal: TaskPage,
+    pub portal_document: String,
+    pub portal_url: String,
+    pub deadline: std::time::SystemTime,
+    pub detail_url: String,
+    pub directory_origin: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum TaskCommand {
     Retain {
@@ -194,6 +205,7 @@ pub enum TaskCommand {
     Close(TaskPage),
     Start(TaskPage, TaskAction),
     StartCarsi(TaskPage, TaskAction, std::time::SystemTime),
+    VisitCarsi(TaskPage, TaskAction, Box<CarsiVisit>),
     Poll(PageOperation),
     Begin,
     NewPage(TaskId),
@@ -220,17 +232,28 @@ pub enum TaskReply {
     Accepted(PageOperation),
     CoolingUntil(std::time::SystemTime),
     Result(Option<PageResult>),
+    NavigationReplaced,
     Started(TaskId),
     Created(TaskPage),
     Status(TaskStatus),
 }
+
+#[derive(Debug)]
+pub(crate) struct NavigationReplaced;
+
+impl std::fmt::Display for NavigationReplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("原文档已失效")
+    }
+}
+impl std::error::Error for NavigationReplaced {}
 
 fn unexpected() -> io::Error {
     io::Error::other("桌面宿主回执类型不符")
 }
 
 impl BrowserClient {
-    async fn task(&self, command: TaskCommand) -> io::Result<TaskReply> {
+    pub(crate) async fn task(&self, command: TaskCommand) -> io::Result<TaskReply> {
         match self.execute(BrowserCommand::Task(command)).await? {
             BrowserReply::Task(reply) => Ok(reply),
             _ => Err(unexpected()),
@@ -369,17 +392,11 @@ impl BrowserClient {
     pub(crate) async fn start_carsi_entry(
         &self,
         page: TaskPage,
-        mut action: TaskAction,
+        action: TaskAction,
         limit: Duration,
     ) -> io::Result<(PageOperation, std::time::SystemTime)> {
         loop {
             let deadline = std::time::SystemTime::now() + limit;
-            if let TaskAction::RepeatableNavigation {
-                deadline: until, ..
-            } = &mut action
-            {
-                *until = deadline;
-            }
             match self
                 .task(TaskCommand::StartCarsi(page, action.clone(), deadline))
                 .await?
@@ -414,6 +431,7 @@ impl BrowserClient {
     pub async fn page_result(&self, operation: PageOperation) -> io::Result<Option<PageResult>> {
         match self.task(TaskCommand::Poll(operation)).await? {
             TaskReply::Result(result) => Ok(result),
+            TaskReply::NavigationReplaced => Err(io::Error::other(NavigationReplaced)),
             _ => Err(unexpected()),
         }
     }

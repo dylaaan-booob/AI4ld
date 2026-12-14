@@ -52,7 +52,9 @@ ai4ld access institution --clear --revision "$SCHOOL_REV"
 
 `ai4ld access credential-status` 按需连接或后台启动桌面宿主，只查询状态。`configured` 为是否已保存，无法读取时为 `null`。`available` 表示当前选中了厦门大学且能读取已保存的凭据，无法据此确定账号有效或机构已登录。`action` 提示需要检查钥匙串（`check_keychain`）、选择厦门大学（`select_xmu`）、保存凭据或手动登录（`save_or_sign_in`），无需处理时为 `null`。
 
-已选厦门大学时，CARSI 准备只在可信的厦大登录页面尝试使用已保存的凭据。其他机构登录由研究者接手。适用的机构身份提供方页面可继续确认 Shibboleth 必需条款和身份属性释放。Direct 不使用这套专项处理。没有可用凭据、需要额外验证或无法确认表单时，请研究者在原页操作。若机构明确拒绝凭据，准备以 `institution_credentials_rejected` 结束，请先由研究者核对账号和密码。
+已选厦门大学时，CARSI 准备在可信的厦大登录页尝试切换到账号登录。切换时不读取钥匙串。确认密码表单可用后，才为提交读取已保存的凭据。其他机构登录由研究者接手。适用的机构身份提供方页面可继续确认 Shibboleth 必需条款和身份属性释放。Direct 不使用这套专项处理。没有可用凭据、需要额外验证或无法确认表单时，请研究者在原页操作。若机构明确拒绝凭据，准备以 `institution_credentials_rejected` 结束，请先由研究者核对账号和密码。
+
+成功保存或删除厦大凭据后，依赖原凭据的排队和在途准备以 `institution_credentials_changed` 结束。共享同一次准备的调用方都会收到原因。已提交的表单无法撤回，应用不会自动重放。已经开始保留目标页的操作按实际结果结算。设置显示完成后可重新准备。修改失败不会撤销原任务，修改凭据也不会退出网站或清除已保留的服务页。
 
 ### 准备和打开服务
 
@@ -71,9 +73,9 @@ ai4ld access wait "$ATTEMPT"
 
 `prepare` 在共享的文献浏览数据中重新访问入口，同步等待并将进度逐行写入 stderr。检查最新主文档的实际响应、加载和认证障碍后，成功才替换旧页。准备本身不会激活窗口。`open` 请求呈现服务页，成功呈现时返回 `presented: true`。已有页面时保留当前浏览位置，任务占用期间仅可查看。没有保留页才发起准备。`status` 只读取状态。
 
-CARSI 服务按当前机构使用 WAYFless 入口。仅当目标主机能由目录、模板或适用的机构资源网址核实，且主文档已加载、HTTP 为 2xx 并已离开认证页面，才返回 `Opened`。同名页面和仍停留在 IdP 的页面不足以证明成功。缺模板或缺少必需参数时直接进入 CARSI Portal。明确落错平台，或尚未派发认证动作且同源入口返回 404 或 410 时，先关闭原入口，再从新页面进入 Portal。断连、认证失败或回执不明时不会自动重放入口。
+Web of Science 默认通过 CARSI Portal 进入，目录中保留的 WAYFless 模板仅作来源记录。其他 CARSI 服务按当前机构优先使用 WAYFless 入口。仅当目标主机能由目录、模板或适用的机构资源网址核实，且主文档已加载、HTTP 为 2xx 并已离开认证页面，才返回 `Opened`。同名页面和仍停留在 IdP 的页面不足以证明成功。缺模板或缺少必需参数时直接进入 CARSI Portal。明确落错平台，或尚未派发认证动作且同源入口返回 404 或 410 时，先关闭原入口，再从新页面进入 Portal。断连、认证失败或回执不明时不会自动重放入口。
 
-Portal 首次进入时可能需要选择机构或人工登录。进入资源阶段后，程序按完整的 `production` 核对筛选和搜索结果。请区分门户尚未初始化、请求未完成、响应损坏、未找到产品和多个资源 ID 匹配。出现 `carsi_session_expired` 表示本次门户页、详情页或对应资源请求回到了官方登录入口，本次准备停止。访问资源时可能沿用详情页或打开新窗口。无法确认唯一目标时不会再次点击。成功后仅保留实际到达的服务页。
+进入 Portal 时，AI4ld 通过 Shibboleth 预选当前机构。若门户仍显示选校页，应用尝试按机构名称和 IdP 匹配。完成认证后返回资源目录。进入资源阶段后，程序按完整的 `production` 核对筛选和搜索结果。请区分门户尚未初始化、请求未完成、响应损坏、未找到产品和多个资源 ID 匹配。出现 `carsi_session_expired` 表示本次门户页、详情页或对应资源请求回到了官方登录入口，本次准备停止。点击“访问资源”前，应用检查门户和已知目标站点的限流等待期。目标以本次浏览器会话中该详情页已核实的落点为准，首次访问时参考目录中的完整网址。等待计入执行期限，可以取消。访问资源时可能沿用详情页或打开新窗口。无法确认唯一目标时不会再次点击。成功后仅保留实际到达的服务页。
 
 `--background` 在宿主受理后返回。用结果里的 `latest.id` 作为 `ATTEMPT`，它标识这次调用，和服务 UUID 不同。`progress` 查看这次调用，`wait` 等待它结束，两者和 `cancel` 都不会启动新宿主。普通同步准备收到 Ctrl-C 时请求取消本次调用。中断 `wait` 只停止等待。人工等待计入单服务默认 600 秒的执行期限，`--timeout` 可以指定更早的调用期限（秒）。
 
@@ -99,7 +101,7 @@ ai4ld access retry "$BATCH"
 
 可以混选 CARSI 和 Direct。对同一机构，重叠的批次、单项准备和按需恢复先按顺序尝试 CARSI 服务。不可用的产品注明原因，单个产品失败后继续。首次取得 `Opened` 后，每次发起下一项前随机等待 0–1 秒，已发出的访问可以并行。站点冷却和页面容量也可能延长等待。Direct 独立进行。
 
-机构明确拒绝凭据（`institution_credentials_rejected`）或确认 CARSI 资源访问会话失效（`carsi_session_expired`）时，本轮尚未发起的 CARSI 项逐项说明停止原因。`latest.reason` 给出上述稳定代码，`latest.dispatched` 表明该项是否已派发。已发出的访问按实际结果结算。检查原因后可手动重试。显式准备会重新访问入口，同一服务已有准备正在进行时共享这次访问。
+机构明确拒绝凭据（`institution_credentials_rejected`）或确认 CARSI 资源访问会话失效（`carsi_session_expired`）时，本轮尚未发起的 CARSI 项逐项说明停止原因。`latest.reason` 给出上述稳定代码，`latest.dispatched` 表明入口访问是否已派发。准备结算时，若共享任务曾授权自动提交厦大登录表单，返回 `latest.automatic_login_authorized=true`。它不能证明学校收到表单或认证成功。字段缺失也无法排除人工登录、其他会话或旧版本的操作。已发出的访问按实际结果结算。检查原因后可手动重试。显式准备会重新访问入口，同一服务已有准备正在进行时共享这次访问。
 
 容量受用户页、服务页、任务页及弹窗影响。准备失败释放名额后，后续项按序补位。已有服务页可在原名额上替换，失败保留旧页。容量不足时，先在桌面关闭不用的用户页或服务页，再对已结算批次执行 `retry`。它按原顺序将本批未取得 `Opened` 的服务提交到新批次，支持 `--background` 和 `--timeout`。再次重试使用新批次的标识。入口发生变化或会话已结束时，请重新核对配置并选择服务。
 
@@ -536,6 +538,8 @@ arXiv 只检索预印本，使用[公开 Atom API](https://info.arxiv.org/help/a
 
 先用 `access show` 核对所选机构和服务。缺少服务时执行 `ai4ld access add --carsi "Web of Science"`。无须预先准备或逐刊建立来源映射。非空范围会按需启动后台桌面宿主并访问机构服务。
 
+准备服务只核实机构入口和实际落点，可能停在 Smart Search。发起检索时，AI4ld 直接进入 [Core Collection 高级检索](https://www.webofscience.com/wos/woscc/advanced-search)，核实原生检索控件后再提交。手动点击站点顶栏的 Advanced Search 可能打开 All Databases。
+
 ```sh
 ai4ld search keyword "$SESSION" --provider wos --search 'TS=(deep NEAR/3 learn*) OR TI=(model?)' --issn 0028-0836 1476-4687 --from 2024-02-29 --to 2024-03-01 --background
 ai4ld search status "$SEARCH"
@@ -547,7 +551,7 @@ ai4ld search show "$SEARCH"
 
 用 `query.search`、`effective_scope` 和 `wos.native` 对照原表达式、实际范围和高级检索条件。`wos.total` 是本次确认的命中数，未知时为 null。仅本次提交后原检索页仍显示本次表达式且出现明确无结果提示才记 0。正命中在同一结果文档上导出 Plain Text，`wos.batch` 记录本批的起止位置 `first`、`last`（从 1 起，含首尾）和区间控件说明给出的 `capacity`。显式 `--limit` 小于命中数时返回 `limited`，重复、无效、期刊范围外记录都计入限量。省略限量时按每批重新核实的上限连续导出至全部命中。`wos.batches` 保留已结算各批的区间、容量、取得量、有效量和问题。
 
-若旧配置中存在多个 Web of Science 服务，检索报告 `wos_service_ambiguous`。请先核对各服务 UUID 和来源映射。正命中时，`wos.sort` 记录结果页确认的排序。提交回执缺失、结果页无法核实本次检索式或排序、导出期间排序改变时，检索报告 `wos_result_unconfirmed`。
+若旧配置中存在多个 Web of Science 服务，检索报告 `wos_service_ambiguous`。请先核对各服务 UUID 和来源映射。有命中时直接从 Core Collection 结果页导出，无需读取检索式回显和排序按钮。能从结果地址识别排序时，`wos.sort` 记录其中的排序标识，否则省略。缺少提交回执、无法确认结果页，或导出时发现结果文档、结果集地址、排序路径或命中数已经改变，检索报告 `wos_result_unconfirmed`。
 
 同步检索和独立等待期间，stderr 会报告介入请求。后台用 `search status` 查看 `wos.intervention`，按研究者选择将其 `id` 和 `revision` 传给 `ai4ld search present "$SEARCH" "$REQUEST" "$REVISION"`。处理原页或弹窗后由任务复核，也可以使用最新状态中的参数执行 `search review` 请求复核。中断同步检索请求取消，中断 `search wait` 只停止等待。
 

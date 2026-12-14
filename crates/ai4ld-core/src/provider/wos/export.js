@@ -1,6 +1,6 @@
 // Core Collection controls observed in Allfold 336f47f2, docs/wos-export.md.
 // All mutations stay in the captured main-world context.
-async ({address, sort, native, total, first, last, token, phase}, query) => {
+async ({address, total, first, last, phase}, query) => {
   const expected = new URL(address);
   const visible = el => el.checkVisibility({visibilityProperty:true}) && el.getClientRects().length;
   const all = (selector, root=document) => [...root.querySelectorAll(selector)].filter(visible);
@@ -18,7 +18,6 @@ async ({address, sort, native, total, first, last, token, phase}, query) => {
     const overlay = new URL(expected);
     overlay.pathname += "(overlay:export/exp)";
     require(location.href === address || location.href === overlay.href, "results");
-    require(sort && query(expected.origin, null, native, true) === sort, "results");
     const counts = all('[data-ta="search-info"][data-ta-search-info-count]');
     const count = counts[0]?.getAttribute("data-ta-search-info-count");
     require(counts.length === 1 && /^\d+(?:[,\s]\d{3})*$/.test(count)
@@ -45,7 +44,10 @@ async ({address, sort, native, total, first, last, token, phase}, query) => {
     for (const event of ["input","change"]) input.dispatchEvent(new Event(event,{bubbles:true}));
   };
   const capacity = () => {
-    const label = one('input[name="markTo"]',dialog()).getAttribute('aria-label') || "";
+    // WoS exposes the limit before selecting Records from enables the inputs.
+    const ends = all('input[name="markTo"]',dialog());
+    require(ends.length === 1);
+    const label = ends[0].getAttribute('aria-label') || "";
     const matches = [...label.matchAll(/\bmaximum of (\d+|\d{1,3}(?:,\d{3})+) records\b/gi)];
     const cap = Number(matches[0]?.[1].replace(/,/g,""));
     require(matches.length === 1 && Number.isSafeInteger(cap) && cap > 0,"range");
@@ -80,79 +82,42 @@ async ({address, sort, native, total, first, last, token, phase}, query) => {
   };
   const combo = () => one('wos-select button[role="combobox"]',dialog());
   const observe = async button => {
-    // Preserve the site's original request. A fragment identifies this
-    // dispatch to Chromium without changing the server's request target.
+    // As in Allfold, observe the site's anchor without rewriting the link or
+    // intercepting the requests and Blob conversions used to build the file.
     const proto = HTMLAnchorElement.prototype, original = proto.click;
-    // An arbitrary later click on this page is not an export. For an
-    // asynchronous Blob require the response from a request started by
-    // the Export handler itself. Never issue a request from the observer.
-    const xhr = XMLHttpRequest.prototype, response = Response.prototype;
-    const send = xhr.send, fetch = window.fetch, blob = response.blob, create = URL.createObjectURL;
-    const responses = new WeakSet(), payloads = new WeakSet(), links = new Set();
-    let url, active, timer, dispatching = true;
-    const local = url => url && new URL(url).origin === location.origin;
-    const {promise,resolve} = Promise.withResolvers();
-    const tag = anchor => {
-      const link = new URL(anchor.href);
-      if ((!dispatching && !links.has(link.href)) || url || anchor.ownerDocument !== document || link.origin !== location.origin
-          || link.hash || !["https:","http:","blob:"].includes(link.protocol)) {
-        url = "invalid";
-        resolve();
-        return false;
-      }
-      link.hash = token;
-      anchor.href = url = link.href;
-      resolve();
-      return true;
-    };
+    const {promise, resolve} = Promise.withResolvers();
+    let observed, link;
     const capture = event => {
       const anchor = event.target.closest?.("a[href]");
-      if (anchor && anchor !== active && !tag(anchor)) event.preventDefault();
-    };
-    try {
-      proto.click = function() {
-        if (!tag(this)) return;
-        active = this;
-        try { return original.call(this); } finally { active = undefined; }
-      };
-      document.addEventListener("click",capture,true);
-      timer = setTimeout(resolve,15000);
-      window.fetch = function(...args) {
-        return fetch.apply(this,args).then(reply => {
-          if (reply.ok && local(reply.url)) responses.add(reply);
-          return reply;
-        });
-      };
-      xhr.send = function(...args) {
-        this.addEventListener("load", () => {
-          if (this.status >= 200 && this.status < 300 && local(this.responseURL)
-              && this.response instanceof Blob) payloads.add(this.response);
-        },{capture:true,once:true});
-        return send.apply(this,args);
-      };
-      response.blob = async function() {
-        const value = await blob.call(this);
-        if (responses.has(this)) payloads.add(value);
-        return value;
-      };
-      URL.createObjectURL = function(value) {
-        const href = create.call(this,value);
-        if (payloads.has(value)) links.add(href);
-        return href;
-      };
-      try { click(button); } finally {
-        dispatching = false;
-        window.fetch = fetch;
-        xhr.send = send;
+      if (!anchor?.href || event === observed) return;
+      const url = new URL(anchor.href);
+      if (link || anchor.ownerDocument !== document || url.origin !== expected.origin ||
+          !["https:", "http:", "blob:"].includes(url.protocol)) {
+        link = "invalid";
+        event.preventDefault();
+      } else {
+        observed = event;
+        link = anchor.href;
       }
+      resolve();
+    };
+    const wrapped = function(...args) {
+      // Detached anchors never bubble to the document.
+      this.addEventListener("click",capture,true);
+      try { return original.apply(this,args); }
+      finally { this.removeEventListener("click",capture,true); }
+    };
+    const timer = setTimeout(resolve,15000);
+    try {
+      proto.click = wrapped;
+      document.addEventListener("click",capture,true);
+      click(button);
       await promise;
-      return url || "invalid";
+      return observed && !observed.defaultPrevented ? link : "invalid";
     } finally {
       clearTimeout(timer);
       document.removeEventListener("click",capture,true);
-      proto.click = original;
-      response.blob = blob;
-      URL.createObjectURL = create;
+      if (proto.click === wrapped) proto.click = original;
     }
   };
   try {
@@ -168,6 +133,7 @@ async ({address, sort, native, total, first, last, token, phase}, query) => {
       }
       return await observe(one("button#exportButton", dialog()));
     }
+    await ready(()=>all("button#export-trigger-btn").length);
     click(one("button#export-trigger-btn"));
     await ready(()=>all("button#exportToFieldTaggedButton").length);
     click(one("button#exportToFieldTaggedButton"));
@@ -192,6 +158,7 @@ async ({address, sort, native, total, first, last, token, phase}, query) => {
       await ready(()=>!custom().length && all('app-export-out-details input[name="markTo"]').length);
     }
     if (!range().checked) toggle(range());
+    require(range().checked,"range");
     set(one('input[name="markFrom"]',dialog()),first);
     set(one('input[name="markTo"]',dialog()),Math.min(first+cap-1,last));
     return cap;
