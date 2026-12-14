@@ -91,11 +91,24 @@ async fn original_action() {
         }),
     };
     tokio::task::spawn_blocking(move || {
-        use std::io::Read;
         let mut seen = None;
         let result = lib.download_body(Uuid::new_v4(), popup, |response| {
             let mut body = String::new();
             response.file.read_to_string(&mut body).unwrap();
+            assert_eq!(
+                response
+                    .redirects
+                    .iter()
+                    .map(|r| r.status)
+                    .collect::<Vec<_>>(),
+                [303]
+            );
+            assert!(
+                response
+                    .response
+                    .url
+                    .ends_with("/docserver/fulltext/micro/issue/body.pdf")
+            );
             seen = Some((response.response.status, body));
         });
         assert!(result.is_err());
@@ -183,12 +196,16 @@ async fn in_progress() {
     }
     assert!(client.finish_task(task).await.is_err());
     assert!(client.close_task_page(page).await.is_err());
-    println!("in_progress {id}");
+    println!("in_progress {id} {}", service.id());
     let result = tokio::task::spawn_blocking(move || run::wait_material(id).unwrap())
         .await
         .unwrap();
-    assert!(service.wait().unwrap().success());
+    assert_eq!(service.wait().unwrap().success(), case != "lost");
     assert!(result.settled && result.material.is_none());
+    if matches!(case.as_str(), "lost" | "crash") {
+        assert_eq!(result.transfer, Transfer::Unconfirmed);
+        return;
+    }
     assert_eq!(result.state, State::Cancelled, "{result:?}");
     assert_eq!(result.transfer, Transfer::Cancelled);
     assert!(result.writer_closed);

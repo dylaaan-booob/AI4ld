@@ -207,6 +207,21 @@ pub(in crate::browser) fn handler(
     Some(Original::new(pending))
 }
 
+fn metadata(url: &str, response: &Response) -> Metadata {
+    let mut map = CefStringMultimap::new();
+    response.header_map(Some(&mut map));
+    let headers = map
+        .into_iter()
+        .flat_map(|(k, vs)| vs.into_iter().map(move |v| (k.clone(), v)))
+        .collect();
+    Metadata {
+        status: response.status(),
+        url: url.to_owned(),
+        headers,
+        cached: false,
+    }
+}
+
 wrap_resource_request_handler! {
     struct Original { pending: Shared }
     impl ResourceRequestHandler {
@@ -221,8 +236,12 @@ wrap_resource_request_handler! {
                 && d.request==Some(request.identifier())
                 && matches!(response.status(),301|302|303|307|308)
                 && tauri::Url::parse(&to.to_string()).is_ok_and(|u|matches!(u.scheme(),"http"|"https")) {
+                let from=metadata(&d.url,response);
+                let receiver=d.receiver.clone();
                 d.url=to.to_string();
                 if matches!(response.status(),301|302|303) { d.method="GET".into(); }
+                drop(d);
+                receiver.redirect(from);
             } else { d.failed=true; }
         }
         fn on_resource_response(&self,_browser:Option<&mut Browser>,_frame:Option<&mut Frame>,request:Option<&mut Request>,response:Option<&mut Response>)->i32{
@@ -230,10 +249,7 @@ wrap_resource_request_handler! {
             if let (Some(request),Some(response))=(request,response)
                 && d.request==Some(request.identifier()) && d.response.is_none()
                 && d.url==CefString::from(&request.url()).to_string() {
-                let mut map=CefStringMultimap::new();
-                response.header_map(Some(&mut map));
-                let headers=map.into_iter().flat_map(|(k,vs)|vs.into_iter().map(move |v|(k.clone(),v))).collect();
-                d.response=Some(Metadata{ status:response.status(),url:d.url.clone(),headers,cached:false });
+                d.response=Some(metadata(&d.url,response));
             } else { d.failed=true; }
             0
         }

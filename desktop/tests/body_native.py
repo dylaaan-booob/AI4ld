@@ -1,5 +1,7 @@
 """An original form in the literature profile, a real CEF host and an isolated Library."""
 import json
+import os
+import signal
 import subprocess
 import tempfile
 import threading
@@ -7,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from browser import CALLER, EVIDENCE, TEMP_ROOT, desktop, access_cli
+from browser import CALLER, EVIDENCE, TEMP_ROOT, desktop, access_cli, wait_for
 
 # Structural form and redirect from Allfold body-native.fixture.cjs, R059.
 FORM = b"""<article><div class="download-pdf"><form class="ft-download-content__form--pdf"
@@ -82,6 +84,35 @@ class Publisher(BaseHTTPRequestHandler):
         self.end_headers()
 
 
+def stop(home, env, ui, case, cli):
+    count = server.requests.count(("POST", "/slow"))
+    server.closed.clear()
+    with subprocess.Popen([CALLER, "--ignored", "--exact", "body_native::in_progress", "--nocapture"],
+                          cwd=home, env={**env, "NATIVE_STOP": case}, stdout=subprocess.PIPE, text=True) as sample:
+        _, task, pid = next(line.split() for line in sample.stdout if line.startswith("in_progress "))
+        print(case, task)
+        if case == "cancel":
+            assert cli("material", "cancel", task)["accepted"]
+        elif case == "lost":
+            os.kill(int(pid), signal.SIGKILL)
+        elif case == "crash":
+            ui.app.kill()
+            ui.app.wait(timeout=5)
+        else:
+            ui.step(case)
+            wait_for(lambda: "1 项正文下载" in ui.view()["prompt"])
+            ui.step("confirm")
+        assert server.closed.wait(7)
+        assert sample.wait(timeout=10)==0
+        print(sample.stdout.read())
+        status = cli("material", "status", task)
+        print(case,status["state"], status["bytes"], status["warnings"])
+        assert status["bytes"] == 262149 and not status["material"]
+        assert server.requests.count(("POST", "/slow")) == count+1
+        if case not in ("crash", "lost"):
+            assert not status["warnings"]
+
+
 with ThreadingHTTPServer(("127.0.0.1", 0), Publisher) as server, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as folder:
     home = Path(folder)
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
@@ -110,19 +141,11 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Publisher) as server, tempfile.Tempor
             assert [r for r in server.requests if r[1] != "/favicon.ico"] == [
                 ("GET", "/article"), ("POST", POST), ("GET", PDF), ("POST", POST), ("GET", PDF),
                 ("GET", "/duplicate"), ("GET", "/duplicate"), ("GET", "/inline")]
-            with subprocess.Popen([CALLER, "--ignored", "--exact", "body_native::in_progress", "--nocapture"],
-                                  cwd=home,env={**env,"NATIVE_STOP":"cancel"},stdout=subprocess.PIPE,text=True) as sample:
-                task = next(line.split()[1] for line in sample.stdout if line.startswith("in_progress "))
-                print("cancelling", task)
-                cli("material","cancel",task)
-                assert server.closed.wait(5)
-                assert sample.wait(timeout=10)==0
-                print(sample.stdout.read())
-                status = cli("material","status",task)
-                print(status)
-                assert status["bytes"] == 262149 and not status["warnings"]
-            ui.step("exit")
+            for case in ("cancel", "clear", "lost", "quit"):
+                stop(home, env, ui, case, cli)
             assert ui.app.wait(timeout=10) == 0
+        with desktop(home,env) as ui:
+            stop(home, env, ui, "crash", cli)
     finally:
         server.shutdown()
 print("PASS", EVIDENCE)
