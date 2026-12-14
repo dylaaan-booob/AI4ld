@@ -57,6 +57,7 @@ scripts/review-desktop HEAD --all
 
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
+| downloads | 普通页与弹窗下载、重名、取消、中断、清理与退出 | 切页、隐藏、重开及进度、预览与实际路径 |
 | wos | 正式 Keyword 调用、连续导出、在途筛选、介入、取消、失联与自动补全 | 呈现失败反馈、原页与验证弹窗 |
 | web | 正式 CLI 查证文章、隐藏验证、服务恢复、共享与取消 | 原页验证、弹窗与自动复核 |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
@@ -219,6 +220,15 @@ scripts/review-desktop HEAD --all
 - 分别关闭后台页、当前页（`closed.png`），再带着两页退出。用 CEF 的浏览器标识将每页和实际 OnBeforeClose 配对。等待进程返回 0，并核实已观察到的子进程全部结束。重启时检查旧页没有自动加载。核对 `reopened.png` 和 `failure.png` 中的受控访问结果与错误原因。
 - 用本地同源站点检查两页间的 Cookie 和 localStorage 共享、sessionStorage 隔离。核对同一可缓存资源在两页与重启后都能读到，服务器只收到一次请求。重启后检查持久 Cookie 与 localStorage 保留、会话 Cookie 和显式过期的 Cookie 不再发送。
 - 测试范围不含真实机构、外网认证、系统钥匙串或正式签名发布。默认离线测试与普通构建另按[工作区离线检查](../cli-review.md#工作区离线检查)执行。可用 `cargo tree --locked --offline -p ai4ld-cli` 和 `otool -L target/debug/ai4ld` 核对普通 CLI 依赖和链接。
+
+## 普通用户页与弹窗下载
+
+`scripts/review-desktop --worktree --case downloads` 在临时 HOME 的 Downloads 中核对普通下载。正常桌面包用系统下载目录，平台验收包改用 `~/.ai4ld-review/Downloads`。样本不访问真实机构。普通下载无 Paper 目标，需另行核对后显式导入。
+
+- 通过 CEF 鼠标事件点击站点按钮，核对用户页和弹窗的请求都带有合成的 HttpOnly Cookie。在已存在同名文件时并发下载两份不同内容，检查进度、文件名、字节和最终路径。尝试关闭来源标签，再让弹窗执行 `window.close()`。保留页面到原生下载结束，撤回会话清理后放行两个响应。
+- 在同一页并发下载两项未知长度的响应。取消其中一项，检查正在取消、已取消、服务器连接断开和另一项继续。清理预览后再启动同名下载，要求重新确认。确认后核对两项连接断开、页面释放、下载目录仅保留三个已完成文件。
+- 清理后重新打开页面。让站点提前中断响应，核对错误提示且无截断文件。浏览器可能自行重试 GET，以站点记录为准。另在仅收到响应头时保持下载，设置该站点禁止自动下载，核对下一项被拒绝。退出时只列出仍在传输的一项，确认后核对连接、宿主和 Helper 退出及已完成文件。
+- 集中前台验收加 `--foreground`。对照 `download-progress.png` 和 `download-preview.png`，隐藏窗口后放行响应，重新打开核对 `download-saved.png` 及后续的 `download-interrupted.png`。改动下载或关闭逻辑后，按影响回归 `wos`、`popup` 和 `reset`。
 
 ## 桌面宿主连接与重开
 

@@ -21,6 +21,7 @@ from pathlib import Path
 BACKGROUND = {
     "web": ["web_completion_article", "article_pdf_only"],
     "wos": [],
+    "downloads": [],
     "mixed": ["concurrent_record_recovery"],
     "portal": [],
     "managed": ["concurrent_record_recovery"],
@@ -39,6 +40,7 @@ BACKGROUND = {
 }
 FOREGROUND = {
     "wos": [],
+    "downloads": [],
     "web": ["web_completion_article", "article_pdf_only"],
     "mixed": ["concurrent_record_recovery"],
     "managed": ["concurrent_record_recovery"],
