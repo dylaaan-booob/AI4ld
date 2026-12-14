@@ -54,17 +54,41 @@ async fn observe(
     client: &BrowserClient,
     page: TaskPage,
     document: &str,
+    route: Option<&Route>,
 ) -> std::io::Result<PageResult> {
-    let op = client
-        .start_page_action(
-            page,
-            TaskAction::Evaluate {
-                document: document.into(),
-                expression: include_str!("../landing.js").into(),
-            },
-        )
-        .await?;
-    client.wait_managed_page_action(op).await
+    let wos = route.is_some_and(|r| r.wos && r.portal.is_none());
+    let landing = include_str!("../landing.js");
+    let expression = if wos {
+        include_str!("wos-landing.js").replace("LANDING", landing)
+    } else {
+        landing.to_owned()
+    };
+    let until = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let op = client
+            .start_page_action(
+                page,
+                TaskAction::Evaluate {
+                    document: document.into(),
+                    expression: expression.clone(),
+                },
+            )
+            .await?;
+        let observed = client.wait_managed_page_action(op).await?;
+        // A WoS document can load before its application renders. Give redirects,
+        // explicit errors and challenges time to appear without reloading the page.
+        if !wos
+            || observed.main_document.status != Some(200)
+            || !matches!(
+                observed.value.as_str(),
+                Some("loading" | "empty" | "wos_shell")
+            )
+            || tokio::time::Instant::now() >= until
+        {
+            return Ok(observed);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 fn blocked(
@@ -100,12 +124,22 @@ fn blocked(
             .iter()
             .any(|path| super::portal::official(route, &observed.address, path)));
     }
-    if observed.value != "target" {
+    if observed.value != "target" && observed.value != "wos_shell" {
         return Err("无法确认目标页面内容".into());
     }
     let authentication = authentication_page(&observed.address);
     if let Some(route) = route {
         let url = Url::parse(&observed.address).map_err(|_| "未确认目标地址")?;
+        if route.wos
+            && url.query_pairs().any(|(key, _)| {
+                matches!(
+                    key.to_ascii_lowercase().as_str(),
+                    "code" | "ticket" | "samlrequest" | "samlresponse" | "relaystate" | "execution"
+                )
+            })
+        {
+            return Err("未离开 Web of Science 认证回调页".into());
+        }
         if route.initiator(&url) {
             return Err(if initial {
                 VisitError::Portal(PortalReason::Initiator)
@@ -185,7 +219,7 @@ async fn landing(
                 .advance(client, page, result, service, &route.idp)
                 .await?;
         }
-        match observe(client, page, &result.document).await {
+        match observe(client, page, &result.document, route).await {
             Ok(observed) => return Ok(observed),
             Err(_) if route.is_some() => {
                 result = replacement(client, page, Some(&result.document)).await?;
@@ -243,7 +277,7 @@ pub(super) async fn verify(
                 continue;
             };
             // A navigation can invalidate the observation while it is in flight.
-            let Ok(latest) = observe(client, page, &document).await else {
+            let Ok(latest) = observe(client, page, &document, route).await else {
                 continue;
             };
             // The page may have begun loading a new main frame between the
@@ -316,7 +350,7 @@ pub(super) async fn verify(
                     else {
                         continue;
                     };
-                    let Ok(candidate) = observe(client, child.page, doc).await else {
+                    let Ok(candidate) = observe(client, child.page, doc, route).await else {
                         continue;
                     };
                     if matches!(blocked(&candidate, route, false), Ok(false))

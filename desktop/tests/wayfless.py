@@ -70,14 +70,14 @@ class Site(BaseHTTPRequestHandler):
 
 def visit(home, server):
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
-               AI4LD_TEST_CARSI_TARGETS="webofscience.com,nature.com,read.example,"
+               AI4LD_TEST_CARSI_TARGETS="incites.clarivate.com,nature.com,read.example,"
                                         "link.gale.com,pcip.zhitongda.cn,statista.com",
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/wayfless")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
     _, access = access_cli(home, env)
 
     school = access("institution", SCHOOL)
-    service, = access("add", "--carsi", "Web of Science")["services"]
+    service, = access("add", "--carsi", "INCITES 数据库")["services"]
     sid = service["id"]
     with desktop(home, env) as ui:
         opened = access("prepare", sid)
@@ -85,9 +85,8 @@ def visit(home, server):
         assert opened["latest"]["target_page_id"] == opened["page"]["id"]
         assert opened["page"]["original_document"]
         assert server.paths[:3] == [
-            "/?auth=ShibbolethIdPForm&entityID=https%3A%2F%2Fidp.xmu.edu.cn%2Fidp%2Fshibboleth"
-            "&target=https%253A%252F%252Fwww.webofknowledge.com%252F%253FDestApp%253DUA"
-            "&ShibFederation=ChineseFederation&DestApp=UA", "/federation", "/results"]
+            "/?auth=ShibbolethIdPForm2_IC2&entityID=https%3A%2F%2Fidp.xmu.edu.cn%2Fidp%2Fshibboleth"
+            "&ShibFederation=ChineseFederation", "/federation", "/results"]
         wait_for(lambda: ui.view()["tabs"] == ["Citation index"])
         server.mode = "institution-error"
         before = len(server.paths)

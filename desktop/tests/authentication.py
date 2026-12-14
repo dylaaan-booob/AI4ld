@@ -112,7 +112,7 @@ class Site(BaseHTTPRequestHandler):
 def visit(home, server):
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                AI4LD_TEST_AUTH_RECEIPT="lost",
-               AI4LD_TEST_CARSI_TARGETS="webofscience.com",
+               AI4LD_TEST_CARSI_TARGETS="incites.clarivate.com",
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/wayfless")
     keychain = server.keychain
     if keychain:
@@ -148,7 +148,7 @@ def visit(home, server):
         access("cancel", attempt)
         assert access("wait", attempt)["latest"]["outcome"] == "Cancelled"
         assert not server.posts
-    sid = access("add", "--carsi", "Web of Science")["services"][0]["id"]
+    sid = access("add", "--carsi", "INCITES 数据库")["services"][0]["id"]
     if not keychain:
         with desktop(home, dict(env, AI4LD_TEST_VAULT_UNAVAILABLE="1")) as ui:
             ui.step("access")

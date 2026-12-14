@@ -17,6 +17,7 @@ fn encode(value: &str) -> String {
 
 #[derive(Clone, Copy)]
 pub(super) enum PortalReason {
+    Wos,
     NoTemplate,
     MissingParameter,
     Initiator,
@@ -50,6 +51,7 @@ impl VisitError {
             Self::Stopped(reason) => reason.code().into(),
             Self::Portal(reason) => {
                 let reason = match reason {
+                    Wos => return "Web of Science 使用 CARSI 门户".into(),
                     NoTemplate => "产品无 WAYFless 模板".into(),
                     MissingParameter => "缺少 WAYFless 参数".into(),
                     Initiator => "未离开 WAYFless 发起页".into(),
@@ -72,6 +74,7 @@ pub(super) struct Route {
     pub idp: String,
     pub portal: Option<PortalReason>,
     pub directory_origin: Option<String>,
+    pub wos: bool,
     hosts: Vec<String>,
 }
 
@@ -94,7 +97,15 @@ impl Route {
         else {
             unreachable!()
         };
-        let template = product.wayfless_url_template.as_deref().unwrap_or_default();
+        // WoS enters through the purchased resource. Its catalog template is
+        // retained as source data, not an alternative login or landing host.
+        let wos = product.production == "Web of Science";
+        let portal = if wos { Some(Wos) } else { portal };
+        let template = if wos {
+            ""
+        } else {
+            product.wayfless_url_template.as_deref().unwrap_or_default()
+        };
         if portal.is_none() && template.is_empty() {
             return Err(VisitError::Portal(NoTemplate));
         }
@@ -161,6 +172,7 @@ impl Route {
         Ok(Self {
             address,
             directory_origin,
+            wos,
             hosts,
             idp,
             portal,
@@ -186,6 +198,9 @@ impl Route {
     }
 
     pub fn landing(&self, url: &Url) -> Result<(), VisitError> {
+        if self.wos && !crate::provider::wos::query::is_service_origin(url) {
+            return Err("未到达 Web of Science 服务站点".into());
+        }
         let actual = host(url).ok_or("无法确认目标主机")?;
         if !self.hosts.iter().any(|name| name == actual) {
             return Err(VisitError::Portal(PortalReason::WrongHost));

@@ -143,7 +143,7 @@ pub fn drive(app: &AppHandle) {
                 "expand-evidence" => "document.querySelector('#discovery-result details summary')?.click()".into(),
                 "choose-mixed" => r#"{
                     const choices=[...document.querySelectorAll('.choose-service')];
-                    for(const tail of ["Web of Science","NATURE","/direct"]) choices.find(b=>b.title.endsWith(tail))?.click();
+                    for(const tail of ["INCITES 数据库","NATURE","/direct"]) choices.find(b=>b.title.endsWith(tail))?.click();
                 }"#.into(),
                 "choose-batch" => r#"{
                     const choices=[...document.querySelectorAll('.choose-service')];

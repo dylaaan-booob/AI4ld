@@ -221,7 +221,7 @@ function editService(current?: Service) {
     p => p.production, entry?.kind === "carsi" ? entry.production : null, () => {
       const product = products.find(p => p.production === select("products").value);
       const field = (Object.keys(fields) as Field[]).find(f => product?.wayfless_url_template?.includes("{" + f + "}"));
-      const route = product?.unavailable_reason ?? (product?.wayfless_url_template ? "WAYFless" : "Portal");
+      const route = product?.unavailable_reason ?? (product?.wayfless_url_template && product.production !== "Web of Science" ? "WAYFless" : "Portal");
       element("product-details").textContent = product ? product.production + " · " + route + " · " + product.url : "未找到产品";
       element("parameter-field").hidden = !field;
       parameter.name = field ?? "";

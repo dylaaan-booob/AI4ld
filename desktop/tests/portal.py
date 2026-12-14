@@ -71,6 +71,8 @@ setTimeout(()=>document.querySelector(".shade").remove(), 350);
 
 
 class Site(BaseHTTPRequestHandler):
+    product = PRODUCT
+
     def log_message(self, *args):
         pass
 
@@ -165,8 +167,8 @@ class Site(BaseHTTPRequestHandler):
                 self.send_header("Location", url)
                 self.end_headers()
                 return
-            record = dict(id="17", name=PRODUCT, wayfless=DETAIL)
-            records = [dict(record, name=PRODUCT + " Plus", id="1"), record, record]
+            record = dict(id="17", name=self.product, wayfless=DETAIL)
+            records = [dict(record, name=self.product + " Plus", id="1"), record, record]
             if mode == "multiple":
                 records.append(dict(record, id="2"))
             if mode == "missing":

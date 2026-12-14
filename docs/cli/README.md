@@ -73,7 +73,7 @@ ai4ld access wait "$ATTEMPT"
 
 `prepare` 在共享的文献浏览数据中重新访问入口，同步等待并将进度逐行写入 stderr。检查最新主文档的实际响应、加载和认证障碍后，成功才替换旧页。准备本身不会激活窗口。`open` 请求呈现服务页，成功呈现时返回 `presented: true`。已有页面时保留当前浏览位置，任务占用期间仅可查看。没有保留页才发起准备。`status` 只读取状态。
 
-CARSI 服务按当前机构使用 WAYFless 入口。仅当目标主机能由目录、模板或适用的机构资源网址核实，且主文档已加载、HTTP 为 2xx 并已离开认证页面，才返回 `Opened`。同名页面和仍停留在 IdP 的页面不足以证明成功。缺模板或缺少必需参数时直接进入 CARSI Portal。明确落错平台，或尚未派发认证动作且同源入口返回 404 或 410 时，先关闭原入口，再从新页面进入 Portal。断连、认证失败或回执不明时不会自动重放入口。
+Web of Science 默认通过 CARSI Portal 进入，目录中保留的 WAYFless 模板仅作来源记录。其他 CARSI 服务按当前机构优先使用 WAYFless 入口。仅当目标主机能由目录、模板或适用的机构资源网址核实，且主文档已加载、HTTP 为 2xx 并已离开认证页面，才返回 `Opened`。同名页面和仍停留在 IdP 的页面不足以证明成功。缺模板或缺少必需参数时直接进入 CARSI Portal。明确落错平台，或尚未派发认证动作且同源入口返回 404 或 410 时，先关闭原入口，再从新页面进入 Portal。断连、认证失败或回执不明时不会自动重放入口。
 
 进入 Portal 时，AI4ld 通过 Shibboleth 预选当前机构。若门户仍显示选校页，应用尝试按机构名称和 IdP 匹配。完成认证后返回资源目录。进入资源阶段后，程序按完整的 `production` 核对筛选和搜索结果。请区分门户尚未初始化、请求未完成、响应损坏、未找到产品和多个资源 ID 匹配。出现 `carsi_session_expired` 表示本次门户页、详情页或对应资源请求回到了官方登录入口，本次准备停止。点击“访问资源”前，应用检查门户和已知目标站点的限流等待期。目标以本次浏览器会话中该详情页已核实的落点为准，首次访问时参考目录中的完整网址。等待计入执行期限，可以取消。访问资源时可能沿用详情页或打开新窗口。无法确认唯一目标时不会再次点击。成功后仅保留实际到达的服务页。
 
@@ -537,6 +537,8 @@ arXiv 只检索预印本，使用[公开 Atom API](https://info.arxiv.org/help/a
 ## Web of Science Core Collection 期刊检索
 
 先用 `access show` 核对所选机构和服务。缺少服务时执行 `ai4ld access add --carsi "Web of Science"`。无须预先准备或逐刊建立来源映射。非空范围会按需启动后台桌面宿主并访问机构服务。
+
+准备服务只核实机构入口和实际落点，可能停在 Smart Search。发起检索时，AI4ld 直接进入 [Core Collection 高级检索](https://www.webofscience.com/wos/woscc/advanced-search)，核实原生检索控件后再提交。手动点击站点顶栏的 Advanced Search 可能打开 All Databases。
 
 ```sh
 ai4ld search keyword "$SESSION" --provider wos --search 'TS=(deep NEAR/3 learn*) OR TI=(model?)' --issn 0028-0836 1476-4687 --from 2024-02-29 --to 2024-03-01 --background

@@ -52,9 +52,18 @@ Wiley 和 Europe PMC 的最小结构见 [web.py](../../desktop/tests/web.py)。�
 
 ### 12 月 14 日的迁移复核与环回验证
 
-- Portal 入口现在用当前机构的 IdP 直达 CARSI Shibboleth，返回 wxds 后进入资源目录。若仍显示选校页，继续按名称和 IdP 匹配。AI4ld 进入 Portal 时默认预选，不另设 Allfold 的开关。产品 WAYFless 的优先顺序保持不变。
+- Portal 入口现在用当前机构的 IdP 直达 CARSI Shibboleth，返回 wxds 后进入资源目录。若仍显示选校页，继续按名称和 IdP 匹配。AI4ld 进入 Portal 时默认预选，不另设 Allfold 的开关。截至 `0217794`，产品 WAYFless 的优先顺序保持不变。
 - 在厦大 CAS 等待延迟呈现的账号入口和密码表单。切换账号页不读钥匙串，核实密码表单后才为登录读取。切换后观察当前文档。密码、已支持的必需条款和属性释放分别限制为一次，回到同一表单时交给研究者。声明沿用原文档的表单字段与提交控件，通过浏览器原生同源 POST 导航。额外验证和无法核实的表单仍需人工介入。
 - 原隔离应用的本地对照页收到了三次点击，只有当前页导航到达目标。对照 [Allfold 的新页处理](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/browser/browser-runtime.cjs#L178-L199)，旧版 AI4ld 只允许有任务归属的弹窗。现在选中的普通页和空闲服务页可以在用户点击后打开独立文献页，仍受容量限制。后台脚本不能自行开窗。任务操作和人工介入继续单独核对归属。
 - 另查了目录与模板参数、选校、门户筛选、资源匹配与详情、访问落点、会话失效、页面保留和按需恢复。在 `9ae2525` 发现一处限流处理差异。[Allfold 的 Visit](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/browser-operations.cjs#L441-L453) 在点击前检查门户及已知目标站点的等待期，成功后按详情页记录落点来源。AI4ld 已在详情页点击前补上这项检查。只为已核实并成功保留的服务页记录站点来源，清理会话时丢弃。环回站点分别让目标返回 429、门户返回 503，按等待期限核对实际点击次数。
 - 厦大凭据变更沿用原任务的取消、原生页面关闭和结果回读机制。写入成功后结束依赖原版本的准备，未派发的队列项与已发起的请求分别报告。已进入保留阶段的操作完成结算，新调用不能加入旧版本任务。保留此前成功的服务页和不依赖该凭据的任务。
-- 上述调整使用隔离 CEF 环回和合成身份验证。未重新发起学校登录，未确认实站声明卡住的唯一原因，也未确认 Portal 能进入 WoS。真实原生检索、排序、导出和 F24 仍待验收。
+- 上述调整先使用隔离 CEF 环回和合成身份验证。前一轮声明没有自动接续的具体原因未确定。
+
+### 12 月 14 日 11:34 起，WoS 经 Portal 登录
+
+使用 `0217794` 的独立调试副本，沿用同一验收数据目录和文献 Profile。副本为 WoS 指定 Portal，记录主文档类别、状态码、表单动作类别，并临时保留失败现场。未改日常访问配置。
+
+- 11:34，CLI 发起一次 Web of Science 准备。预选厦大后，应用切到账号登录并派发登录动作，观察到学校登录 POST 一次。身份提供方返回门户，资源目录和产品详情主文档均返回 200。没有记录到应用单独派发声明或属性释放操作，不能据此判定这次经过了相同的声明页。
+- 11:35，经过 Clarivate 跳转到 WoS，主文档返回 200。研究者与 Agent 在原页看到 Smart Search 已选中 Web of Science Core Collection，页脚有 Xiamen University 标识。未见 hCaptcha。应用却报告“无法确认目标页面内容”，原准备以 Failed 结束。未记录当时页面分类的具体分支。延迟渲染可以在环回复现同类误判。
+- 在同一 Profile 的普通文献页直接打开 Smart Search，复用已有访问，未重新登录。手动点击顶栏 Advanced Search 后显示 All Databases 的 Fielded Search。直接打开两边查询实现使用的 `/wos/woscc/advanced-search`，显示 Web of Science Core Collection、Query Builder 和 Query Preview。两次直接操作都没有提交检索。
+- 对照 [Allfold 的服务落点判断](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/browser-operations.cjs#L235-L273) 与 [查询导航](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/wos-operations.cjs#L129-L161)，WoS 默认走 Portal，准备阶段不要求检索编辑器出现。查询负责进入并核实 Core Collection。调整后的自动 Prepare、实站提交、排序、多批导出及 F24 仍待实站验证。

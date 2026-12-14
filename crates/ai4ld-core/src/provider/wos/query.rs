@@ -193,13 +193,19 @@ async fn current(client: &BrowserClient, page: TaskPage) -> QueryResult<TaskPage
     }
 }
 
-fn origin(url: &Url) -> QueryResult<String> {
+pub(crate) fn is_service_origin(url: &Url) -> bool {
     #[cfg(feature = "test-support")]
-    let verified =
-        url.scheme() == "http" && url.host_str() == Some("localhost") && url.port().is_some();
+    {
+        url.scheme() == "http" && url.host_str() == Some("localhost") && url.port().is_some()
+    }
     #[cfg(not(feature = "test-support"))]
-    let verified = url.origin().ascii_serialization() == "https://www.webofscience.com";
-    if !verified {
+    {
+        url.origin().ascii_serialization() == "https://www.webofscience.com"
+    }
+}
+
+fn origin(url: &Url) -> QueryResult<String> {
+    if !is_service_origin(url) {
         return Err(WosResultUnconfirmed);
     }
     Ok(url.origin().ascii_serialization())
