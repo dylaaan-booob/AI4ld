@@ -951,3 +951,60 @@ fn blocked_replacement_delivery_reports_the_observed_original_without_claiming_i
     );
     s.json(".", &["material", "remove", id, material, current]);
 }
+
+#[test]
+fn download_rejects_non_public_targets_and_body_without_disclosing_urls() {
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    let syntax = s.expect_exit(
+        ".",
+        &[
+            "material",
+            "-C",
+            ".",
+            "download",
+            "https://papers.example/?sig=ephemeral",
+        ],
+        2,
+    );
+    assert!(!String::from_utf8_lossy(&syntax.stderr).contains("ephemeral"));
+    for url in [
+        "file:///tmp/private",
+        "http://localhost/data",
+        "http://127.1/data",
+        "https://[::ffff:8.8.8.8]/",
+        "https://user:private@publisher.example/",
+        "https:user:private@publisher.example/?next=https://papers.example",
+        "http://10.12.34.56/data?token=private",
+    ] {
+        let error = s.failure(
+            ".",
+            &["material", "download", &paper, url],
+            "invalid_supplement_target",
+        );
+        assert!(!error.to_string().contains("private"));
+    }
+    fs::write(s.path("body"), b"%PDF-data").unwrap();
+    let body = s.json(".", &["material", "import", &paper, "body", "body"]);
+    let [id, material, current] = original(&body);
+    s.failure(
+        ".",
+        &[
+            "material",
+            "download",
+            id,
+            "https://publisher.example/data",
+            "--replace",
+            material,
+            current,
+        ],
+        "invalid_supplement_target",
+    );
+    assert_eq!(
+        s.json(".", &["material", "list", id])["items"],
+        json!([body])
+    );
+}
+
+#[path = "material/download.rs"]
+mod download;

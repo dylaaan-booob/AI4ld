@@ -348,6 +348,17 @@ fn main() -> ExitCode {
             )
             .exit();
         }
+        if error.use_stderr()
+            && std::env::args_os()
+                .skip_while(|arg| arg != "material")
+                .any(|arg| arg == "download")
+        {
+            clap::Error::raw(
+                error.kind(),
+                "请参阅 ai4ld material download --help，核对附件网址和目标参数。\n",
+            )
+            .exit();
+        }
         error.exit();
     });
     match cli.command {
@@ -689,6 +700,8 @@ fn diagnostic(level: &str, error: &core::Error) -> serde_json::Value {
         MaterialCancelled => "material_cancelled",
         AcquisitionInterrupted => "acquisition_interrupted",
         AcquisitionNotFound => "acquisition_not_found",
+        MaterialDownloadFailed => "material_download_failed",
+        InvalidSupplementTarget => "invalid_supplement_target",
         MaterialCopyFailed => "material_copy_failed",
         InvalidBody => "invalid_body",
         BodyExists => "body_exists",

@@ -1,5 +1,9 @@
 //! Shared originals. File bytes never cross the execution service socket.
 mod acquisition;
+mod download;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use download::serve_download_sample;
 mod output;
 use super::Library;
 use crate::{Error, ErrorKind, Report, Result};

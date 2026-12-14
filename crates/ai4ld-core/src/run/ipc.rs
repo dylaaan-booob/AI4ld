@@ -3,7 +3,7 @@ use crate::{
     Error, ErrorKind, Report, Result,
     library::{
         Library, completion,
-        material::{Acquisition, Import},
+        material::{Acquisition, Import, Target},
         search::{Delivery, Query, State as SearchState, Summary},
         sources::{SourceLookup, SourceReceipt, SourceResults},
     },
@@ -40,7 +40,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 14;
+const VERSION: u8 = 16;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 
@@ -77,13 +77,27 @@ async fn connect(path: &Path, start_service: bool) -> io::Result<UnixStream> {
 #[derive(Serialize, Deserialize)]
 enum Request {
     Start(Box<Submission>),
-    Import { id: Uuid, request: Import },
-    Search { search_id: Uuid, background: bool },
+    Import {
+        id: Uuid,
+        request: Import,
+    },
+    Supplement {
+        id: Uuid,
+        target: Target,
+        url: String,
+    },
+    Search {
+        search_id: Uuid,
+        background: bool,
+    },
     CancelSearch(Uuid),
     LookupSources(SourceLookup),
     Discover(Vec<String>),
     Registry(RegistryAction),
-    Verify { session: Uuid, id: Uuid },
+    Verify {
+        session: Uuid,
+        id: Uuid,
+    },
     Completion(Uuid),
     CancelCompletion(Uuid),
     Wait(RunId),
@@ -131,6 +145,7 @@ async fn request_socket(request: Request) -> io::Result<UnixStream> {
         request,
         Request::Start(_)
             | Request::Import { .. }
+            | Request::Supplement { .. }
             | Request::LookupSources(_)
             | Request::Discover(_)
             | Request::Registry(_)
@@ -174,19 +189,24 @@ async fn handle(
     .await??;
     let request = match request {
         Request::Start(request) => request,
-        Request::Import { id, request } => {
+        request @ (Request::Import { .. } | Request::Supplement { .. }) => {
             let (accepted, receipt) = tokio::sync::oneshot::channel();
             let task = tokio::task::spawn_blocking(move || {
-                Library::local()?.execute_import(
-                    id,
-                    request,
-                    || {
-                        let _ = accepted.send(());
-                    },
-                    |_, _| {},
-                )
+                let library = Library::local()?;
+                let accepted = || {
+                    let _ = accepted.send(());
+                };
+                match request {
+                    Request::Import { id, request } => {
+                        library.execute_import(id, request, accepted, |_, _| {})
+                    }
+                    Request::Supplement { id, target, url } => {
+                        library.execute_download(id, target, url, accepted)
+                    }
+                    _ => unreachable!(),
+                }
             });
-            // The service owns the copy through cleanup, even if the caller leaves.
+            // The service owns the acquisition through cleanup, even if the caller leaves.
             if receipt.await.is_ok() {
                 let sent = timeout(HANDSHAKE, send(&mut socket, &Result::Ok(()))).await;
                 let _ = task.await?;
@@ -474,9 +494,24 @@ pub(crate) async fn serve_inner() -> io::Result<()> {
 pub async fn submit_material(id: Uuid, request: Import) -> Result<()> {
     let path = request.file.clone();
     let target = request.target;
+    deliver_material(id, target, &path, Request::Import { id, request }).await
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn submit_supplement(id: Uuid, target: Target, url: String) -> Result<()> {
+    deliver_material(
+        id,
+        target,
+        Path::new(""),
+        Request::Supplement { id, target, url },
+    )
+    .await
+}
+
+async fn deliver_material(id: Uuid, target: Target, path: &Path, request: Request) -> Result<()> {
     let mut sent = false;
     let response = async {
-        let mut socket = request_socket(Request::Import { id, request }).await?;
+        let mut socket = request_socket(request).await?;
         sent = true;
         timeout(HANDSHAKE, receive::<Result<()>>(&mut socket)).await?
     }
@@ -490,13 +525,13 @@ pub async fn submit_material(id: Uuid, request: Import) -> Result<()> {
                     "未收到材料获取回执，请按任务 ID 核对",
                 )
             } else {
-                (completion::Delivery::Blocked, "无法交付材料导入")
+                (completion::Delivery::Blocked, "无法交付材料获取")
             };
             Library::local()?.reconcile_material_delivery(
                 id,
                 target,
                 delivery,
-                Error::new(ErrorKind::Runtime, message, &path).because(cause),
+                Error::new(ErrorKind::Runtime, message, path).because(cause),
             )
         }
     }
