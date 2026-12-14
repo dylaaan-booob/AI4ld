@@ -1,4 +1,5 @@
 use ai4ld_core::{
+    ErrorKind,
     browser::{BrowserCommand, BrowserReply, DesktopHost, transfer::*},
     library::{completion::web::Article, material::*, *},
 };
@@ -16,6 +17,8 @@ fn strict_subranges_are_not_complete_bodies() {
         download_response(b"%PDF-data", 206, Some("bytes 0-8/100"), false);
         download_response(b"%PDF-data", 206, Some("bytes 2-10/11"), false);
         download_response(b"%PDF-data", 206, Some("bytes 0-8/9"), true);
+        download_response(b"%PDF-data", 206, Some("bytes 0-8/*"), true);
+        download_response(b"%PDF-data", 206, Some("bytes 2-10/*"), false);
     });
 }
 
@@ -31,11 +34,70 @@ fn expired_signed_request_returns_the_response_to_discovery_without_preparation(
     });
 }
 
+#[test]
+fn only_blocking_login_requires_a_body_access_service() {
+    super::isolated(|| {
+        use ErrorKind::{AccessConflict, InvalidBody};
+        let check = |status, data, error| {
+            download_from("https://paper.example/doc", data, status, None, Some(error))
+        };
+        check(
+            200,
+            br#"{"status":401,"error":{"message":"Authentication required","code":401}}"#,
+            AccessConflict,
+        );
+        check(
+            403,
+            br#"{"status":403,"error":{"message":"Forbidden"}}"#,
+            InvalidBody,
+        );
+        check(
+            200,
+            br#"<title>Sign in to access this file</title><div><form action="/login">
+                <input type=password><button>Sign in</button></form></div>"#,
+            AccessConflict,
+        );
+        check(
+            403,
+            b"<title>Sign in</title><main><form><input type=password></form></main>",
+            AccessConflict,
+        );
+        check(
+            403,
+            b"<title>Sign in</title><main><form><input type=password>
+                <button>Sign in</button></form></main>",
+            AccessConflict,
+        );
+        check(
+            403,
+            b"<title>Sign in</title><main>Article text<form><input type=password>
+                <button>Sign in</button></form></main>",
+            InvalidBody,
+        );
+    });
+}
+
 fn download_response(
     data: &'static [u8],
     status: i32,
     range: Option<&'static str>,
     accepted: bool,
+) {
+    download_from(
+        "https://paper.example/doc?signature=secret",
+        data,
+        status,
+        range,
+        (!accepted).then_some(ErrorKind::InvalidBody),
+    )
+}
+
+fn download_from(
+    url: &'static str,
+    data: &'static [u8],
+    status: i32,
+    range: Option<&'static str>,
+    expected_error: Option<ErrorKind>,
 ) {
     let host = DesktopHost::claim().unwrap();
     let lib = Library::local().unwrap();
@@ -71,7 +133,7 @@ fn download_response(
                             file: Some((metadata.dev(), metadata.ino())),
                             writer_closed: true,
                             response: Some(Response {
-                                url: "https://paper.example/doc?signature=secret".into(),
+                                url: url.into(),
                                 status,
                                 headers: range
                                     .into_iter()
@@ -94,7 +156,7 @@ fn download_response(
                         paper_id,
                         article: Article::current(&paper),
                         source: Source::Get(Get {
-                            url: "https://paper.example/doc?signature=secret".into(),
+                            url: url.into(),
                             ..Default::default()
                         }),
                         version: Some("published".into()),
@@ -104,7 +166,7 @@ fn download_response(
                         current.file.read_to_end(&mut seen).unwrap();
                     },
                 );
-                if status == 403 {
+                if !data.starts_with(b"%PDF-") {
                     assert_eq!(seen, data);
                 }
                 result
@@ -112,8 +174,8 @@ fn download_response(
             .await
             .unwrap();
             let lib = Library::local().unwrap();
-            if !accepted {
-                assert_eq!(result.unwrap_err().kind, ai4ld_core::ErrorKind::InvalidBody);
+            if let Some(error) = expected_error {
+                assert_eq!(result.unwrap_err().kind, error);
                 let task = lib.acquisition_status(id).unwrap();
                 assert!(
                     task.writer_closed
@@ -126,7 +188,7 @@ fn download_response(
             }
             result.unwrap();
             let item = lib.materials(paper_id).unwrap().items.pop().unwrap();
-            assert_eq!(item.acquisition, "download");
+            assert_eq!(item.acquisition, AcquisitionMethod::Download);
             assert_eq!(item.source.as_deref(), Some("https://paper.example"));
             assert_eq!(item.version.as_deref(), Some("published"));
             assert_eq!(fs::read(item.path.unwrap()).unwrap(), b"%PDF-data");

@@ -256,20 +256,14 @@ impl Library {
                         ));
                     }
                 };
-                let item = Material {
-                    paper_id: task.paper_id,
-                    material_id: task.material_id,
-                    original_id: output.id,
-                    kind: Kind::Body,
+                let metadata = OriginalMetadata {
                     filename: "body.pdf".into(),
                     version: request.version,
                     is_pdf: true,
-                    acquisition: "download".into(),
+                    acquisition: AcquisitionMethod::Download,
                     source,
-                    availability: Availability::Missing,
-                    path: None,
                 };
-                return self.publish_original(db, task, output, identity, item);
+                return self.publish_original(db, task, output, identity, metadata);
             }
         })
     }
@@ -516,38 +510,22 @@ fn strict_subrange(value: &str) -> Option<bool> {
             .then(|| s.parse::<u64>().ok())
             .flatten()
     };
-    let (start, end, total) = (number(start)?, number(end)?, number(total)?);
-    Some(start <= end && end < total && (start > 0 || end + 1 < total))
+    let (start, end) = (number(start)?, number(end)?);
+    if start > end {
+        return None;
+    }
+    if total == "*" {
+        return Some(start > 0);
+    }
+    let total = number(total)?;
+    Some(end < total && (start > 0 || end + 1 < total))
 }
 
 fn blocking_login(file: &File) -> bool {
-    use scraper::{Html, Selector};
     use std::os::unix::fs::FileExt;
     let mut prefix = vec![0; 64 * 1024];
     let Ok(len) = file.read_at(&mut prefix, 0) else {
         return false;
     };
-    let data = prefix[..len].trim_ascii_start();
-    if !data.starts_with(b"<") {
-        return false;
-    }
-    let html = Html::parse_document(&String::from_utf8_lossy(data));
-    let is_login = |text: String| {
-        matches!(
-            text.trim().to_lowercase().as_str(),
-            "sign in" | "log in" | "login" | "authentication required" | "登录" | "统一身份认证"
-        )
-    };
-    let heading = Selector::parse("title, body > h1, main > h1").unwrap();
-    let content = Selector::parse("article, main, [role=main]").unwrap();
-    let h1 = Selector::parse("h1, h2").unwrap();
-    let password =
-        Selector::parse("body > form input[type=password], main > form input[type=password]")
-            .unwrap();
-    html.select(&heading).any(|e| is_login(e.text().collect()))
-        && html.select(&password).next().is_some()
-        && !html.select(&content).any(|area| {
-            area.text().any(|t| !t.trim().is_empty())
-                && !area.select(&h1).any(|e| is_login(e.text().collect()))
-        })
+    page::blocked(&prefix[..len], Kind::Body)
 }

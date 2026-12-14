@@ -246,6 +246,25 @@ fn change(s: &RunSandbox, item: &Value, action: &str) -> Process {
 }
 
 #[test]
+fn appendix_with_an_optional_login_keeps_its_table() {
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    let mut endpoint = Endpoint::start(&s);
+    let id = submit(&s, &paper, "http://papers.example/appendix.html");
+    let appendix =
+        b"<title>Appendix</title><form><input type=password><button>Sign in</button></form>
+        <main><h1>Appendix A</h1><table><tr><td>42</td></tr></table></main>";
+    reply(endpoint.get("papers.example", "/appendix.html"), appendix);
+    let result = wait(&s, &id);
+    endpoint.finish();
+    assert_eq!(result["state"], "succeeded", "{result}");
+    assert_eq!(
+        fs::read(result["material"]["path"].as_str().unwrap()).unwrap(),
+        appendix
+    );
+}
+
+#[test]
 fn replace_only_after_complete_attachment_then_repair_by_identity() {
     let s = RunSandbox::new();
     let paper = select(&s);
@@ -256,9 +275,11 @@ fn replace_only_after_complete_attachment_then_repair_by_identity() {
     for wrong in [
         "<html><title>Sign in</title><form><input type=password></form></html>",
         "<form><input type=password><button>Log in</button></form>",
+        r#"<html><title>Sign in to access this file</title><body><div><form action="/login"><input type=password><button>Sign in</button></form></div></body></html>"#,
         "<html><title>Verify you are human</title></html>",
         "<html><h1>404 Not Found</h1></html>",
         r#"{"status":403,"error":"Forbidden"}"#,
+        r#"{"status":401,"error":{"message":"Authentication required","code":401}}"#,
         r#"{"error":"Access denied"}"#,
     ] {
         let cli = change(&s, &old, "--replace");

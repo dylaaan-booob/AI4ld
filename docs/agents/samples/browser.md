@@ -309,6 +309,8 @@ scripts/review-desktop --worktree --case body_get --case get
 
 ## 正文访问恢复
 
+`scripts/test-offline -p ai4ld-core --test browser -- body::` 通过受控传输核对原响应。`body::only_blocking_login_requires_a_body_access_service` 使用没有默认服务的文献，对照明确要求认证的 JSON、只含登录表单的页面、可选登录和普通 403，核实是否进入服务恢复。`body::strict_subranges_are_not_complete_bodies` 对照总长已知和未知的字节区间，验证起点非零的响应不能成为原件。
+
 `scripts/review-desktop --worktree --case body_access` 在同一隔离宿主上运行 `body_native::body_access`。沿用 [Allfold 的登录与可选表单样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_pdf_discovery.py#L1753-L1775)和 `portal` 环回目录。通过服务端实收顺序、CLI 任务状态、原件列表及文件字节，检查已登录的直接访问、普通 403、签名过期、无默认服务、多服务冲突、一次恢复预算和共享会话失效。确认准备期间取消单项需求不影响另一调用方，旧介入请求不能再操作原页。
 
 在同一文档中解除验证或登录障碍后，原表单只派发一次。验证期间取消、换文档或准备后仍受阻时，服务器不得收到 POST。已派发的表单遇到登录页也不得重发。传输期间取消和正常完成后的迟到取消另见 `body_native` 和 `body_get`。

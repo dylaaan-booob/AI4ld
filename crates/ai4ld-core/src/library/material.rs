@@ -7,11 +7,13 @@ mod download;
 #[doc(hidden)]
 pub use download::serve_download_sample;
 mod output;
+mod page;
 use super::Library;
 use crate::{Error, ErrorKind, Report, Result};
 pub use acquisition::{Acquisition, State, Transfer};
 pub(crate) use output::PrivateOutput;
 pub use output::create_transfer_output;
+use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -55,6 +57,41 @@ pub enum Kind {
     Supplement,
 }
 
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AcquisitionMethod {
+    Import,
+    Download,
+}
+
+impl ToSql for AcquisitionMethod {
+    fn to_sql(&self, dest: Assign<'_>) -> rusqlite::Result<()> {
+        match self {
+            Self::Import => "import",
+            Self::Download => "download",
+        }
+        .to_sql(dest)
+    }
+}
+
+impl FromSql for AcquisitionMethod {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "import" => Ok(Self::Import),
+            "download" => Ok(Self::Download),
+            _ => Err(FromSqlError::Other("未知原件获取方式".into())),
+        }
+    }
+}
+
+struct OriginalMetadata {
+    filename: String,
+    version: Option<String>,
+    is_pdf: bool,
+    acquisition: AcquisitionMethod,
+    source: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Import {
     pub target: Target,
@@ -78,7 +115,7 @@ pub struct Material {
     pub filename: String,
     pub version: Option<String>,
     pub is_pdf: bool,
-    pub acquisition: String,
+    pub acquisition: AcquisitionMethod,
     pub source: Option<String>,
     pub availability: Availability,
     pub path: Option<PathBuf>,
@@ -465,33 +502,40 @@ impl Library {
                 output.clean(identity),
             ));
         }
-        let item = Material {
-            paper_id,
-            material_id: task.material_id,
-            original_id: output.id,
-            kind,
+        let metadata = OriginalMetadata {
             filename,
             version,
             is_pdf: &prefix == b"%PDF-",
-            acquisition: "import".into(),
+            acquisition: AcquisitionMethod::Import,
             source: None,
-            availability: Availability::Missing,
-            path: None,
         };
-        self.publish_original(db, task, output, identity, item)
+        self.publish_original(db, task, output, identity, metadata)
     }
 
-    pub(crate) fn publish_original(
+    fn publish_original(
         &self,
         db: &mut Connection,
         task: &mut Acquisition,
         output: PrivateOutput,
         identity: Identity,
-        mut item: Material,
+        metadata: OriginalMetadata,
     ) -> Result<Report<Material>> {
         if let Err(error) = self.save_acquisition(db, task) {
             return Err(cleanup_error(error, output.clean(identity)));
         }
+        let mut item = Material {
+            paper_id: task.paper_id,
+            material_id: task.material_id,
+            original_id: output.id,
+            kind: task.kind,
+            filename: metadata.filename,
+            version: metadata.version,
+            is_pdf: metadata.is_pdf,
+            acquisition: metadata.acquisition,
+            source: metadata.source,
+            availability: Availability::Missing,
+            path: None,
+        };
         let dir = output.path.parent().unwrap().parent().unwrap();
         let path = dir.join(output.id.to_string()).join(&item.filename);
         if let Err(e) = identity.publish(&output, &path) {

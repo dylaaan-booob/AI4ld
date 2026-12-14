@@ -105,7 +105,7 @@ impl Library {
         let (url, prefix) = closed
             .and(received)
             .map_err(|error| cleanup_error(error, output.clean(identity)))?;
-        if blocked_page(&prefix) {
+        if page::blocked(&prefix, Kind::Supplement) {
             let problem = failure(
                 ErrorKind::MaterialDownloadFailed,
                 "收到登录、验证或错误页面，未关联附件",
@@ -113,20 +113,14 @@ impl Library {
             return Err(cleanup_error(problem, output.clean(identity)));
         }
         let is_pdf = prefix.starts_with(b"%PDF-");
-        let item = Material {
-            paper_id: task.paper_id,
-            material_id: task.material_id,
-            original_id: output.id,
-            kind: Kind::Supplement,
+        let metadata = OriginalMetadata {
             filename: filename(&url, is_pdf),
             version: None,
             is_pdf,
-            acquisition: "download".into(),
+            acquisition: AcquisitionMethod::Download,
             source: Some(format!("{}/", url.origin().ascii_serialization())),
-            availability: Availability::Missing,
-            path: None,
         };
-        self.publish_original(db, task, output, identity, item)
+        self.publish_original(db, task, output, identity, metadata)
     }
 }
 
@@ -295,54 +289,4 @@ pub fn serve_download_sample(
     let certificate = certificate.map(|pem| reqwest::Certificate::from_pem(&pem).unwrap());
     assert!(SAMPLE.set((path, certificate, resolve)).is_ok());
     crate::run::serve()
-}
-
-// As in access/landing.js, require an explicit obstacle. An optional account
-// form, an article mentioning login, or a JSON measurement named error is fine.
-fn blocked_page(prefix: &[u8]) -> bool {
-    use scraper::{Html, Selector};
-    use std::sync::LazyLock;
-    let prefix = prefix
-        .strip_prefix(b"\xef\xbb\xbf")
-        .unwrap_or(prefix)
-        .trim_ascii_start();
-    static OBSTACLE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"^(?:(?:error )?[45][0-9]{2}[ :-]*)?(?:sign in|log in|login|authentication required|",
-            r"verify (?:your identity|you are human|that you are human)|are you a robot|just a moment|",
-            r"access denied|forbidden|unauthorized|(?:page )?not found|internal server error|service unavailable|",
-            r"安全验证|登录|统一身份认证|访问被拒绝|人机验证)[.!?？… ]*(?:[|-] .+)?$"
-        )).unwrap()
-    });
-    let obstacle = |text: &str| OBSTACLE.is_match(&text.trim().to_lowercase());
-    if prefix.starts_with(b"{") {
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(prefix) else {
-            return false;
-        };
-        return value["error"].as_str().is_some_and(|message| {
-            matches!(value["status"].as_u64(), Some(400..=599))
-                || (value.as_object().is_some_and(|fields| fields.len() == 1) && obstacle(message))
-        });
-    }
-    if !prefix.starts_with(b"<") {
-        return false;
-    }
-    let html = Html::parse_document(&String::from_utf8_lossy(prefix));
-    let headings = Selector::parse("title, h1").unwrap();
-    if html
-        .select(&headings)
-        .any(|e| obstacle(&e.text().collect::<String>()))
-    {
-        return true;
-    }
-    let forms = Selector::parse("body > form, main > form").unwrap();
-    let password = Selector::parse("input[type=password]").unwrap();
-    let submit = Selector::parse("button, input[type=submit]").unwrap();
-    html.select(&forms).any(|form| {
-        form.select(&password).next().is_some()
-            && form.select(&submit).any(|button| {
-                button.attr("value").is_some_and(obstacle)
-                    || obstacle(&button.text().collect::<String>())
-            })
-    })
 }

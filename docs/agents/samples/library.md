@@ -39,6 +39,8 @@ scripts/test-offline -p ai4ld-cli --test material download
 
 `cancel_stalled_replacement_without_blocking_parallel_download_or_promotion` 在传输停顿时并行下载、晋升、写笔记并取消替换。`write_and_association_failures_retire_no_existing_original` 只对测试执行服务限制文件大小，并在隔离库内注入 SQLite 更新故障。另核对跨分块 PDF、正常 HTML 和 JSON、明确错误页、截断响应、修复与替换及临时文件清理。
 
+`replace_only_after_complete_attachment_then_repair_by_identity` 对照 HTTP 200 下的嵌套认证错误、登录表单和正常附录，检查失败时旧原件的身份和字节。`appendix_with_an_optional_login_keeps_its_table` 核实页面在账户表单之外提供数据表时，仍可取得完整 HTML。
+
 ### 单件操作和 macOS 验收
 
 `replace_a_body_at_a_fresh_path_and_reject_old_requests` 使用[可打开的单页 PDF](../../../crates/ai4ld-cli/tests/material/manuscript.pdf)核实新旧字节、过期请求及旧删除授权。`while_replacing_one_supplement_keep_it_readable_and_block_only_its_writers_until_settled` 在 Core 复制期间从另一个 CLI 进程尝试替换、移除及取消，确认仅阻止同一目标的写入。Core 的 `replacement_preserves_the_previous_original_on_copy_publication_or_association_failure` 分别在复制、发布和 SQLite 关联时注入故障，并检查同路径换件。
