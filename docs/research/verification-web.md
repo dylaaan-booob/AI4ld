@@ -67,3 +67,14 @@ Wiley 和 Europe PMC 的最小结构见 [web.py](../../desktop/tests/web.py)。�
 - 11:35，经过 Clarivate 跳转到 WoS，主文档返回 200。研究者与 Agent 在原页看到 Smart Search 已选中 Web of Science Core Collection，页脚有 Xiamen University 标识。未见 hCaptcha。应用却报告“无法确认目标页面内容”，原准备以 Failed 结束。未记录当时页面分类的具体分支。延迟渲染可以在环回复现同类误判。
 - 在同一 Profile 的普通文献页直接打开 Smart Search，复用已有访问，未重新登录。手动点击顶栏 Advanced Search 后显示 All Databases 的 Fielded Search。直接打开两边查询实现使用的 `/wos/woscc/advanced-search`，显示 Web of Science Core Collection、Query Builder 和 Query Preview。两次直接操作都没有提交检索。
 - 对照 [Allfold 的服务落点判断](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/browser-operations.cjs#L235-L273) 与 [查询导航](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/wos-operations.cjs#L129-L161)，WoS 默认走 Portal，准备阶段不要求检索编辑器出现。查询负责进入并核实 Core Collection。调整后的自动 Prepare、实站提交、排序、多批导出及 F24 仍待实站验证。
+
+### 12 月 14 日 11:52 起，自动准备、原生检索和导出入口
+
+研究者关闭上一实例后授权再测一次。基于 `829aa3c`，沿用独立验收目录与文献 Profile。验收副本只调整数据根目录，增加分类观察和临时现场保留。使用提交内的默认 Portal 入口。未记录认证参数、登录内容或结果集标识。
+
+- 11:52，发起一次准备，学校登录 POST 一次。经目录和详情页到达 WoS。连续三次观察到应用框架，之后读到页面内容。Prepare 返回 `Opened`，服务页可复用，未触发临时现场保留。Smart Search 当时显示 All Databases。
+- 11:53，CLI 在原服务页发起一次 Core Collection 高级检索，原生条件为 `(TI=("Deep learning") AND PY=2015) AND IS=(0028-0836 OR 1476-4687)`，限取两条。WoS 提示机构有异常活动，要求人机验证。原任务呈现原页，由研究者处理一次。11:55 确认页面显示一条结果 Deep learning，排序 Relevance。原任务结束于 `wos_result_unconfirmed`，没有进入下载，调查中没有保存结果。未重发查询。
+- 只读核对同一结果页。旧程序读到命中数 1，但没有读到排序。完整表达式在同一个结果页头内独立的 `button[data-ta="search-terms"]` 中，与计数节点分开。排序为 `button[data-ta="selectSortOption"]`，可见文字 Relevance，地址中的排序段为 `relevance`。相应的最小结构和受控反例见 [WoS 环回样本](../../desktop/tests/wos-export.html)。
+- 直接打开 Export → Plain text file，页面显示每批上限 1000，默认内容为 Author, Title, Source。未更改设置或点击最终导出。在浮层打开和关闭后均能读到原查询和排序。
+- 对照 [Allfold 结果页判断](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/wos-operations.cjs#L22-L39)，去掉导出前的检索式回显和排序文案比对。保留原生提交、Core Collection 结果地址、文档和计数检查。排序标识按可识别的地址格式记录，导出上限由当次控件提供。
+- 尚未在实站验证修复后整次查询的自动结算、八个导出字段的设置与回读、F24、原生下载归属及连续多批导出。不为复测重复登录或触发验证。

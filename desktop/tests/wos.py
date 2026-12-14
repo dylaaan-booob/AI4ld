@@ -115,14 +115,14 @@ class Site(portal.Site):
                     const mode = await reply.text();
                     if(mode==='zero')document.body.insertAdjacentHTML("beforeend", '__ZERO__');
                     if(mode==='auth')document.body.innerHTML='<div role="alert">Verification required</div>';
-                    if(mode==='auth-foreign'){
+                    if(mode==='auth-other-db'){
                       document.body.innerHTML='<div role="alert">Verification required</div>';
                       await fetch('/approval');
-                      location.href='/wos/woscc/summary/set-17/relevance/1';
+                      location.href='/wos/alldb/summary/set-17/relevance/1';
                     }
                     if(mode==='server')document.body.innerHTML='<div>Server.unexpectedError</div>';
                     if(mode==='no-sort')location.href='/wos/woscc/summary/set-17';
-                    if(mode==='hits'||mode==='foreign')location.href='/wos/woscc/summary/set-17/relevance/1';
+                    if(mode==='hits')location.href='/wos/woscc/summary/set-17/relevance/1';
                   }</script>""".replace("__ZERO__", ZERO)
                 if site.query_mode == "failed-click":
                     page += """<script>document.querySelector("button").click = () => {
@@ -134,10 +134,9 @@ class Site(portal.Site):
             if url.path == "/submit":
                 site.queries.append(parse_qs(url.query)["q"][0])
                 page = "hits" if site.query_mode == "stale" else site.query_mode
-            if url.path.startswith("/wos/woscc/summary/"):
+            if url.path.startswith(("/wos/woscc/summary/", "/wos/alldb/summary/")):
                 page = Path(__file__).with_name("wos-export.html").read_text().replace("__CASE__", site.case)
-                query = "TS=(other)" if site.query_mode.endswith("foreign") else site.queries[-1]
-                page = page.replace("Results</div>", html.escape(query)+"</div>")
+                page = page.replace("__NATIVE__", html.escape(site.queries[-1]))
                 if not BACKGROUND:
                     page += paint_signal(button=True).decode()
         self.send_header("Cache-Control", "no-store")
@@ -305,7 +304,7 @@ def visit(home, site):
             shell = access("prepare", sid, "--timeout", "8")
             assert shell["latest"]["outcome"] == "Opened", shell
             site.case = ""
-            site.query_mode, site.action = "auth-foreign", "continue"
+            site.query_mode, site.action = "auth-other-db", "continue"
             site.release, site.blocked = threading.Event(), threading.Event()
             active = search(*args, "--background")["search_id"]
             try:
@@ -314,12 +313,11 @@ def visit(home, site):
             finally:
                 site.release.set()
             assert search("wait", active)["first_problem"] == "wos_result_unconfirmed"
-            for site.query_mode in ["foreign", "failed-click", "no-sort"]:
-                submitted = len(site.queries)
-                failed = search(*args, failure=True)["search_id"]
-                assert search("show", failed)["first_problem"] == "wos_result_unconfirmed"
-                assert len(site.queries) == submitted + (site.query_mode != "failed-click")
-                assert len(site.files) == 1
+            site.query_mode = "failed-click"
+            submitted = len(site.queries)
+            failed = search(*args, failure=True)["search_id"]
+            assert search("show", failed)["first_problem"] == "wos_result_unconfirmed"
+            assert len(site.queries) == submitted and len(site.files) == 1
             site.query_mode = "hits"
             site.case = "blob"
             limited = search(*args, "--limit", "1")
@@ -330,18 +328,22 @@ def visit(home, site):
             for name, problem in [("missing", "wos_export_controls"), ("duplicate", "wos_export_controls"),
                                   ("disabled", "wos_export_controls"), ("wrong-fields", "wos_export_controls"),
                                   ("no-cap", "wos_export_range"), ("sort", "wos_result_unconfirmed"),
-                                  ("same-url-sort", "wos_result_unconfirmed"),
+                                  ("other-set", "wos_result_unconfirmed"),
                                   ("replacement", "wos_result_unconfirmed"), ("wrong-site", "wos_download_unconfirmed"),
                                   ("unrelated", "wos_download_unconfirmed"), ("double", "wos_download_unconfirmed")]:
                 print("refusal", name)
                 site.case = name
                 failed = search(*args, failure=True)["search_id"]
                 detail = search("show", failed)
-                assert detail["first_problem"] == problem and detail["wos"]["total"] == 2
+                assert detail["first_problem"] == problem and detail["wos"]["total"] == 2, detail
                 assert search("results", failed) == []
                 assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
                 if name != "double":
                     assert len(site.files) == 2
+            site.query_mode, site.case = "no-sort", "no-display"
+            plain = search(*args)
+            assert plain["confirmed"] == 2 and "sort" not in plain["wos"], plain
+            site.query_mode = "hits"
             site.case = "reverted"
             reverted = search(*args, failure=True)["search_id"]
             assert search("results", reverted) == []

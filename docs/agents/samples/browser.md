@@ -110,7 +110,7 @@ scripts/review-desktop HEAD --all
 [合成结果页](../../../desktop/tests/wos-export.html)按 [Allfold 自定义控件样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/wos-custom.test.cjs)建立 28 个叶子。首批在同文档导出浮层上配置，核对站点收到的八个字段、两次保存、区间和文件请求。核对 CEF 下载请求、主 Frame、原生编号、文件长度和实际终态。以多个 CLI 进程回读原始位置、排除、选入。CLI 和执行服务禁止 IP 外连，独立后台 CEF 访问环回站点。
 
 - 完整命中使用同步下载链接。限量样本从本次按钮触发的请求异步取得 Blob，核对链接来源及导出位置。WoS 真实导出的链接类型在 [Allfold 历史观察](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/wos-export.md)中没有披露。仅接受同源原始链接和有本次请求依据的异步 Blob，无法归属的链接、非锚点下载和重定向不交付。
-- 核对查询回执、可见检索式、排序控件与路径。对照提交异常后换页、返回其他查询、介入期间切换查询、缺少排序路径、同址改排序。合成页面使用 `search-info` 中的完整表达式和 `Sort by` 组合框。真实站点的表达式回显、排序文案及路径格式仍待核实。
+- 使用[实站结果页头样本](../../desktop/tests/wos-export.html)核对提交回执、Core Collection 结果地址和命中数。移除检索式回显、排序按钮及地址中的排序段，让计数从占位值更新后再显示导出按钮，仍能导出且省略 `wos.sort`。对照提交异常后换页、验证后进入其他数据库和导出时切换结果集。
 - 分别撤掉未选字段、重复或禁用字段、重开后调换等量字段、仅留 max、换排序、同址换文档、换来源、延迟无关点击和重复下载。查看 `first_problem`、站点实收请求和空结果。另测缺失 EF 的文件及容量小于命中数的区间。
 - 慢下载在独占目录已有文件时取消，核对实际取消、服务端连接断开、临时目录清理及空结果。每次操作的 URL 片段仅供浏览器识别，服务端不接收。下载不予重放。
 

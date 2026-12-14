@@ -1,5 +1,22 @@
-<div data-ta="search-info" data-ta-search-info-count="2">Results</div>
-<button role="combobox" aria-label="Sort by">Relevance</button>
+<!-- WoS Core Collection, 2026-12-14. The query and count are siblings in
+     the same results header. The selected sort lives in the page controls. -->
+<app-base-summary-component>
+  <app-search-friendly-display>
+    <div data-ta="search-info" data-ta-search-info-count="2">Results</div>
+    <app-general-search-friendly-display>
+      <app-query-modifier>
+        <div role="group" aria-label="Current search">
+          <button data-ta="search-terms"><span><strong>__NATIVE__</strong></span></button>
+        </div>
+      </app-query-modifier>
+    </app-general-search-friendly-display>
+  </app-search-friendly-display>
+  <app-page-controls>
+    <app-sort-option>
+      <button id="selectSortOption" data-ta="selectSortOption" aria-label="Sort by"><span>Relevance</span></button>
+    </app-sort-option>
+  </app-page-controls>
+</app-base-summary-component>
 <button id="export-trigger-btn" onclick="exportToFieldTaggedButton.hidden=false">Export</button>
 <button hidden id="exportToFieldTaggedButton" onclick="openDialog()">Plain Text</button>
 <app-export-out-details hidden>
@@ -13,6 +30,17 @@
 </app-export-out-details>
 <script>
 const mode = "__CASE__";
+if (mode === "no-display") {
+  const controls = document.querySelectorAll('button[data-ta="search-terms"],button[data-ta="selectSortOption"]');
+  for (const control of controls) control.remove();
+  // The count can settle before the action becomes available.
+  const count = document.querySelector('[data-ta="search-info"]');
+  const trigger = document.getElementById("export-trigger-btn");
+  count.dataset.taSearchInfoCount = "0";
+  trigger.hidden = true;
+  setTimeout(() => { count.dataset.taSearchInfoCount = "2"; }, 250);
+  setTimeout(() => { trigger.hidden = false; }, 650);
+}
 const dialog = document.querySelector("app-export-out-details");
 const fields = ["authorTitleSource_AUTHORS","authorTitleSource_TITLE","authorTitleSource_SOURCE",
   "authorTitleSource_ISSN","authorTitleSource_PMID","abstractKeywordAddress_ABSTRACT",
@@ -55,7 +83,7 @@ function editor() {
     saves++;
     preset.innerText = 'Custom selection ('+selected.length+')';
     root.remove();
-    if (mode === "same-url-sort") document.querySelector('[aria-label="Sort by"]').innerText = "Date";
+    if (mode === "other-set") history.replaceState({}, "", location.pathname.replace("set-17","set-18"));
     if (mode === "sort") history.replaceState({}, "", location.pathname.replace("relevance","date"));
     if (mode === "replacement") location.reload();
   };

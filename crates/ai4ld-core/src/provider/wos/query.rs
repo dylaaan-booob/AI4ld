@@ -277,12 +277,7 @@ async fn submit(
                     let route = if total == 0 {
                         url.path() == ADVANCED && state.document == submitted_document
                     } else {
-                        report.sort = Some(
-                            reply.value["sort"]
-                                .as_str()
-                                .ok_or(WosResultUnconfirmed)?
-                                .to_owned(),
-                        );
+                        report.sort = reply.value["sort"].as_str().map(str::to_owned);
                         !url.path().contains('(')
                     };
                     let live = current(client, page).await?;
@@ -313,7 +308,7 @@ async fn export(
     let target = report.limit.unwrap_or(total).min(total);
     let step = async |phase: &str, last: u64, report: &mut Report, commit: &mut Commit<'_>| {
         loop {
-            let args = serde_json::json!({"phase":phase,"address":state.address,"sort":report.sort,"native":report.native,"total":total,
+            let args = serde_json::json!({"phase":phase,"address":state.address,"total":total,
             "first":first,"last":last,"token":token});
             let expression = format!(
                 "({})({args}, {})",
