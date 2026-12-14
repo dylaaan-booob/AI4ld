@@ -22,6 +22,23 @@ pub(super) fn navigation(route: &Route, deadline: SystemTime) -> TaskAction {
     }
 }
 
+pub(super) async fn arrival(
+    client: &BrowserClient,
+    op: PageOperation,
+    failure: &str,
+) -> Result<PageResult, VisitError> {
+    match client.wait_managed_page_action(op).await {
+        Ok(result) => Ok(result),
+        Err(e)
+            if e.get_ref()
+                .is_some_and(|cause| cause.is::<NavigationReplaced>()) =>
+        {
+            intervention::replacement(client, op.page, None).await
+        }
+        Err(_) => Err(failure.into()),
+    }
+}
+
 pub(super) async fn visit(
     client: &BrowserClient,
     mut page: TaskPage,
@@ -73,10 +90,7 @@ pub(super) async fn visit(
             .start_page_action(page, navigation(&route, deadline))
             .await
             .map_err(|_| "无法访问 Portal")?;
-        result = client
-            .wait_managed_page_action(op)
-            .await
-            .map_err(|_| "Portal 导航失败")?;
+        result = arrival(client, op, "Portal 导航失败").await?;
         reason
     };
     let (page, result) = login(client, page, result, service, &route, deadline, flow)

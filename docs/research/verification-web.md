@@ -11,7 +11,7 @@
 | [arXiv 1706.03762v1](https://arxiv.org/abs/1706.03762v1) | 200，目标版本地址一致，citation_abstract 1136 字节，citation_date 和 citation_online_date 均为 2017/06/12，保留一个 PDF 地址，覆盖为部分。 |
 | [PMLR v70 guo17a](https://proceedings.mlr.press/v70/guo17a.html) | 200，article 内 div#abstract.abstract，893 字节，citation_publication_date 为 2017/07/17，两处 PDF 线索。 |
 | [bioRxiv](https://www.biorxiv.org/content/10.1101/2020.01.23.917526v1) | 403，未确认版本或阻断原因。 |
-| [medRxiv](https://www.medrxiv.org/content/10.1101/2020.09.09.20191205v1) | 200，版本地址一致，摘要 2385 字节。dc.date 和 citation_date 为 2020-09-10，citation_publication_date 为 2020/01/01。基线离线重放把 1 月 1 日选为首次公开日。修复后日期区间冲突时保留各原值并报告歧义，不以其中最早者推断首发。未保留 PDF 地址。 |
+| [medRxiv](https://www.medrxiv.org/content/10.1101/2020.09.09.20191205v1) | 200，版本地址一致，摘要 2385 字节。dc.date 和 citation_date 为 2020-09-10，citation_publication_date 为 2020/01/01。[原生版本记录](https://api.biorxiv.org/details/medrxiv/10.1101/2020.09.09.20191205)明确列出 version 1 的 date 为 2020-09-10。基线离线重放把 1 月 1 日选为首次公开日。修复后日期区间冲突时保留各原值并报告歧义，不以其中最早者推断首发。未保留 PDF 地址。 |
 | [PubMed 31452104](https://pubmed.ncbi.nlm.nih.gov/31452104/)、[PMC3531190](https://pmc.ncbi.nlm.nih.gov/articles/PMC3531190/) | 两者均为 203，页面判空，未取得文章内容。 |
 | [Europe PMC MED:31452104](https://europepmc.org/article/MED/31452104) | 200。初次可见摘要区域但没有 article 或 main，另一次读取时结构尚未出现。补查同一入口，在加载后等待 5 秒，div#abstract 中依次为 h2、hr 和 div.abstract，末项 1098 字节，导航另有 a.abstract。基线漏采。citation_publication_date 为 2019/01/01，未核实实际精度。 |
 | [Nature](https://doi.org/10.1038/nsmb.1371) | 200，DOI 一致，三个 article，未取得摘要。在线日期 2008/01/20，出版月 2008/02，一条 PDF 线索。 |

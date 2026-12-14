@@ -2679,27 +2679,73 @@ mod web_completion {
     fn conflicting_posting_dates_do_not_backdate_first_publication() {
         isolated(|| {
             let lib = Library::local().unwrap();
-            let Admission::Created(paper) = lib
-                .admit(Publication {
-                    doi: Some("10.1101/2020.09.09.20191205"),
-                    title: Some("Sample"),
-                    preprint: Some(NativePreprint::Medrxiv { version: Some("1") }),
-                    ..Default::default()
-                })
-                .unwrap()
-            else {
-                panic!()
+            let published = EventDate::Day(2020, 9, 10);
+            let confirmed = PublicationEvent {
+                kind: EventKind::Posted,
+                date: published,
+                raw: "2020-09-10".into(),
+                label: "date".into(),
+                native: true,
+                revision: Some(1),
+                first_version: true,
             };
-            let web = during_visit(&paper, MEDRXIV, |_, _| {}).web.unwrap();
-            assert!(web.problem.is_none());
-            assert_eq!(web.dates.len(), 3);
-            let current = lib.get(&paper.paper_id.to_string()).unwrap();
-            assert!(current.bibliography.abstract_text.is_some());
-            assert_eq!(current.timeline().first_public, None);
-            assert!(matches!(
-                web.dates_result,
-                Some(completion::web::Field::Ambiguous)
-            ));
+            let source = Observation {
+                provider: "medrxiv".into(),
+                record_id: "10.1101/2020.09.09.20191205".into(),
+                observed_at: 1,
+            };
+            for known in [false, true] {
+                let Admission::Created(paper) = lib
+                    .admit(Publication {
+                        doi: Some("10.1101/2020.09.09.20191205"),
+                        title: Some("Sample"),
+                        source: known.then_some(&source),
+                        metadata: Metadata {
+                            dates: if known {
+                                std::slice::from_ref(&confirmed)
+                            } else {
+                                &[]
+                            },
+                            ..Default::default()
+                        },
+                        preprint: Some(NativePreprint::Medrxiv { version: Some("1") }),
+                        ..Default::default()
+                    })
+                    .unwrap()
+                else {
+                    panic!()
+                };
+                let web = during_visit(&paper, MEDRXIV, |_, _| {}).web.unwrap();
+                assert!(web.problem.is_none());
+                assert_eq!(web.dates.len(), 3);
+                let current = lib.get(&paper.paper_id.to_string()).unwrap();
+                assert!(current.bibliography.abstract_text.is_some());
+                let raw: Vec<_> = current
+                    .bibliography
+                    .dates
+                    .iter()
+                    .filter(|d| d.source.provider == "web")
+                    .map(|d| (d.event.label.as_str(), d.event.raw.as_str()))
+                    .collect();
+                assert_eq!(
+                    raw,
+                    [
+                        ("dc.date", "2020-09-10"),
+                        ("citation_publication_date", "2020/01/01"),
+                        ("citation_date", "2020-09-10")
+                    ]
+                );
+                assert_eq!(current.timeline().first_public, known.then_some(published));
+                assert!(matches!(
+                    web.dates_result,
+                    Some(completion::web::Field::Ambiguous)
+                ));
+                lib.delete(
+                    paper.paper_id,
+                    lib.delete_preview(paper.paper_id).unwrap().revision,
+                )
+                .unwrap();
+            }
         });
     }
 

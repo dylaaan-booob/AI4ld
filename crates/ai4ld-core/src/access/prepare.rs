@@ -428,6 +428,7 @@ impl State {
             return Ok(());
         }
         if work.calls.len() > 1 {
+            attempt.automatic_login_authorized = work.submitted;
             work.calls.retain(|&call| call != id);
             attempt.result = if timeout {
                 Outcome::TimedOut
@@ -973,22 +974,16 @@ async fn prepare(
             .unwrap_or_default();
         let run = async {
             let mut flow = auth::Flow::new(session);
-            let result = match client.wait_managed_page_action(op).await {
-                Ok(result) => result,
-                Err(e)
-                    if route.is_some()
-                        && e.get_ref()
-                            .is_some_and(|cause| cause.is::<NavigationReplaced>()) =>
-                {
-                    intervention::replacement(client, page, None).await?
-                }
-                Err(_) => return Err(carsi::VisitError::from("主文档导航失败")),
-            };
             let (page, document) = match route {
                 Some(route) => {
+                    let result = portal::arrival(client, op, "主文档导航失败").await?;
                     portal::visit(client, page, result, service, route, deadline, &mut flow).await?
                 }
                 None => {
+                    let result = client
+                        .wait_managed_page_action(op)
+                        .await
+                        .map_err(|_| "主文档导航失败")?;
                     intervention::verify(client, page, result, service, None, &mut flow).await?
                 }
             };

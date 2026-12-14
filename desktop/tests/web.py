@@ -48,7 +48,8 @@ class Journal(BaseHTTPRequestHandler):
                 <form id="challenge-form"><button type="button" style="position:absolute;left:0;top:0;width:180px;height:70px"
                 onclick="window.open('/confirm')">Verify</button></form></main>""" + paint_signal(button=True).decode()
         elif mode=="archive":
-            body = EUROPE
+            intro, content = EUROPE.split('<div id="abstract">')
+            body = intro + "<script>setTimeout(() => document.body.insertAdjacentHTML('beforeend', " + json.dumps('<div id="abstract">' + content) + "), 250)</script>"
         elif mode=="archive-related":
             body = EUROPE.replace("<ul>", "<aside><ul>") + "</aside>"
         elif mode=="archive-duplicate":

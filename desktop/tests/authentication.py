@@ -82,6 +82,8 @@ class Site(BaseHTTPRequestHandler):
             self.server.posts.append(values == dict(choice, execution=["private-form"], _eventId_proceed=["yes"]))
             return self.redirect("/idp/profile/release" if terms else f"http://localhost:{self.server.server_port}/landing")
         self.server.posts.append(values == {"username": ["sample-user"], "password": ["sample-pass"]})
+        if self.server.mode == "shared":
+            assert self.server.finish_login.wait(15)
         if self.server.mode == "reject":
             return self.redirect("/authserver/login?again")
         self.redirect(f"http://localhost:{self.server.server_port}/landing")
@@ -178,6 +180,19 @@ def visit(home, server):
         result = access("prepare", sid, "--timeout", "5")
         assert server.posts == [True] and result["latest"]["outcome"] == "Opened"
         assert result["latest"]["automatic_login_authorized"]
+        server.mode = "shared"
+        server.posts.clear()
+        first = access("prepare", sid, "--background")["latest"]["id"]
+        wait_for(lambda: server.posts == [True])
+        other = access("prepare", sid, "--background")["latest"]["id"]
+        try:
+            access("cancel", first)
+            cancelled = access("wait", first)["latest"]
+            assert cancelled["outcome"] == "Cancelled" and cancelled["automatic_login_authorized"]
+        finally:
+            server.finish_login.set()
+        assert access("wait", other)["latest"]["outcome"] == "Opened"
+        assert server.posts == [True]
         server.mode = "legacy"
         server.unsafe = False
         server.posts.clear()
@@ -243,6 +258,7 @@ def visit(home, server):
 with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
     site.temporary = None
     site.keychain = uuid.uuid4().hex if os.environ.get("AI4LD_REVIEW_KEYCHAIN") else None
+    site.finish_login = threading.Event()
     site.started = threading.Event()
     site.proceed = threading.Event()
     site.release = threading.Event()

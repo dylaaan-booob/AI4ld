@@ -3,8 +3,10 @@
   const classify = () => LANDING;
   // Europe PMC renders article metadata and the abstract after the shell loads.
   // Wait inside this document only. Navigation invalidates the pending result.
-  if (!pdfOnly && location.hostname === "europepmc.org" &&
-      location.pathname.startsWith("/article/") && classify() !== "authentication") {
+  const archive = (location.hostname === "europepmc.org" && location.pathname.startsWith("/article/")) ||
+    (!document.querySelector("main,article") &&
+      [...document.querySelectorAll("li > a.abstract")].some(a => a.innerText.trim() === "Abstract"));
+  if (!pdfOnly && archive && classify() !== "authentication") {
     const deadline = performance.now() + 5000;
     while (!document.querySelector("div#abstract > div.abstract")?.innerText.trim() && performance.now() < deadline)
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -35,7 +37,7 @@
       if (roots.length === 1) {
         candidates = roots[0].querySelectorAll(
           ".abstract-group > section.article-section__abstract,#abstract,.abstract,[role=doc-abstract],[itemprop=abstract]");
-      } else if (!roots.length) {
+      } else if (!roots.length && archive) {
         // Europe PMC has no article/main and also uses .abstract on a tab.
         const sections = document.querySelectorAll("div#abstract");
         if (sections.length === 1 &&
@@ -46,7 +48,8 @@
       }
       for (const el of candidates) {
         if (!visible(el) || el.closest(related) || el.querySelector("article,aside,nav,form")) continue;
-        const text = el.innerText.replace(/^\s*(abstract|摘要)\s*[:：]?\s*/i, "").trim();
+        const text = roots.length ? el.innerText.replace(/^\s*(abstract\b|摘要)\s*[:：]?\s*/i, "").trim()
+                                  : el.innerText.trim();
         if (text && !/(?:\.\.\.|…|show more|read more)$/i.test(text)) abstracts.push(text);
       }
     } catch { abstracts = null; }

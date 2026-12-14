@@ -181,7 +181,18 @@ impl<'a> Flow<'a> {
         idp: &str,
     ) -> Result<PageResult, VisitError> {
         loop {
-            let step = inspect(client, page, &current, idp).await?;
+            let step = match inspect(client, page, &current, idp).await {
+                Ok(step) => step,
+                Err(error @ VisitError::Failed(_)) => {
+                    // Only the read-only inspection may restart on a new document.
+                    current =
+                        super::intervention::replacement(client, page, Some(&current.document))
+                            .await
+                            .map_err(|_| error)?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let step = step.as_str();
             if !matches!(current.main_document.status, Some(200..=299))
                 || !(matches!(step, "login" | "account") && idp == XMU
