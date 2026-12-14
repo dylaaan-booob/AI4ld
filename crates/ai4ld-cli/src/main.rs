@@ -47,7 +47,7 @@ enum Commands {
     /// 访问本机跨项目共享的文献库
     #[command(subcommand)]
     Library(Library),
-    /// 导入与查看共享文献库中的正文和独立补充材料
+    /// 管理正文、补充材料和后台获取任务
     #[command(subcommand)]
     Material(material::Material),
     /// 查找出版来源与核实原生标识
@@ -199,7 +199,7 @@ enum Library {
     /// 读取或保存全局共享的文献笔记
     #[command(subcommand)]
     Note(note::Note),
-    /// 预览永久删除的目标、材料原件、影响和当前版本，供研究者核对
+    /// 预览永久删除的目标、材料原件、在途任务、影响和当前版本，供研究者核对
     DeletePreview { paper_id: uuid::Uuid },
     /// 仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据、共享笔记和可核实的材料原件
     Delete {
@@ -687,6 +687,7 @@ fn diagnostic(level: &str, error: &core::Error) -> serde_json::Value {
         InvalidQuery => "invalid_query",
         SearchSessionNotFound => "search_session_not_found",
         MaterialCancelled => "material_cancelled",
+        AcquisitionInterrupted => "acquisition_interrupted",
         AcquisitionNotFound => "acquisition_not_found",
         MaterialCopyFailed => "material_copy_failed",
         InvalidBody => "invalid_body",

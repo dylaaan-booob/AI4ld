@@ -381,3 +381,197 @@ fn cancellation_before_and_after_the_last_bytes_waits_for_the_writer() {
         }
     }
 }
+
+#[allow(dead_code)]
+#[path = "common/network.rs"]
+mod network;
+#[allow(dead_code)]
+#[path = "common/providers.rs"]
+mod providers;
+
+#[test]
+fn missing_import_receipt_does_not_repeat_the_copy() {
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    s.wait_for_exit();
+    fs::write(s.path("data"), "supplement").unwrap();
+    let mut runtime = network::service(&s);
+    let (client, incoming) = network::intercept(
+        &s,
+        &[
+            "material",
+            "import",
+            &paper,
+            "supplement",
+            "data",
+            "--background",
+        ],
+        || {},
+    );
+    drop(incoming);
+    let output = client.wait_with_output().unwrap();
+    assert!(runtime.wait().unwrap().success());
+    assert!(output.status.success(), "{output:?}");
+    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let task = s.json(
+        ".",
+        &[
+            "material",
+            "wait",
+            receipt["acquisition_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(task["delivery"], "accepted");
+    assert_eq!(
+        s.json(".", &["material", "list", &paper])["items"],
+        json!([task["material"]])
+    );
+}
+
+#[test]
+fn blocked_delivery_records_the_failure_without_reserving_the_body() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    s.wait_for_exit();
+    fs::write(s.path("source"), b"%PDF-").unwrap();
+    let runtime = s.path(".ai4ld");
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
+    let failure = s.failure(
+        ".",
+        &[
+            "material",
+            "import",
+            &paper,
+            "body",
+            "source",
+            "--background",
+        ],
+        "runtime_error",
+    );
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    let id = failure["acquisition_id"].as_str().unwrap();
+    let blocked = s.json(".", &["material", "status", id]);
+    assert_eq!(blocked["delivery"], "blocked");
+    assert_eq!(blocked["state"], "failed");
+    assert_eq!(blocked["transfer"], "not_started");
+    assert!(blocked["material"].is_null());
+    assert_eq!(
+        s.json(".", &["library", "delete-preview", &paper])["acquisitions"],
+        json!([])
+    );
+    assert_eq!(
+        s.json(".", &["material", "import", &paper, "body", "source"])["kind"],
+        "body"
+    );
+}
+
+#[test]
+fn executor_lost_after_acceptance_releases_the_target_without_replaying() {
+    use std::io::Write;
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    s.wait_for_exit();
+    let mut source = fs::File::create(s.path("source")).unwrap();
+    source.write_all(b"%PDF-").unwrap();
+    source.set_len(512 << 20).unwrap();
+    let mut runtime = network::service(&s);
+    let receipt = s.json(
+        ".",
+        &[
+            "material",
+            "import",
+            &paper,
+            "body",
+            "source",
+            "--background",
+        ],
+    );
+    let id = receipt["acquisition_id"].as_str().unwrap();
+    let running = s.json(".", &["material", "status", id]);
+    runtime.kill().unwrap();
+    runtime.wait().unwrap();
+    let mut successor = network::service(&s);
+    let observed = s.json(".", &["material", "status", id]);
+    assert!(successor.wait().unwrap().success());
+    assert_eq!(running["state"], "running");
+    assert_eq!(observed["state"], "unconfirmed");
+    assert_eq!(observed["transfer"], "unconfirmed");
+    assert_eq!(observed["delivery"], "accepted");
+    assert_eq!(observed["settled"], true);
+    assert!(observed["material"].is_null());
+    assert_eq!(s.json(".", &["material", "wait", id]), observed);
+    assert_eq!(
+        s.json(".", &["material", "list", &paper])["items"],
+        json!([])
+    );
+    source.set_len(5).unwrap();
+    assert_eq!(
+        s.json(".", &["material", "import", &paper, "body", "source"])["kind"],
+        "body"
+    );
+}
+
+#[test]
+fn interrupted_wait_shows_progress_and_leaves_the_acquisition_running() {
+    use ai4ld_core::library::{
+        Library,
+        material::{Import, Kind},
+    };
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    let lib = Library::in_app_dir(&s.path(APP));
+    let file = s.path("source");
+    fs::write(&file, b"%PDF-def").unwrap();
+    let mut id = String::new();
+    let result = lib
+        .import_material(
+            Import {
+                paper_id: paper.parse().unwrap(),
+                kind: Kind::Body,
+                file,
+                version: None,
+            },
+            |n, total| {
+                if n == total {
+                    return;
+                }
+                id = lib
+                    .delete_preview(paper.parse().unwrap())
+                    .unwrap()
+                    .acquisitions[0]
+                    .acquisition_id
+                    .to_string();
+                let mut waiter = network::child(&s, &["material", "wait", &id, "--progress"]);
+                run::until(|| waiter.has_diagnostic() || waiter.try_wait().unwrap().is_some());
+                if waiter.try_wait().unwrap().is_none() {
+                    s.command("/bin/kill", ".")
+                        .args(["-INT", &waiter.id().to_string()])
+                        .status()
+                        .unwrap();
+                }
+                let output = waiter.wait_with_output().unwrap();
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                let rows: Vec<serde_json::Value> =
+                    serde_json::Deserializer::from_slice(&output.stderr)
+                        .into_iter()
+                        .collect::<Result<_, _>>()
+                        .unwrap();
+                assert!(output.stdout.is_empty());
+                assert_eq!(rows[0]["acquisition_id"], id);
+                assert_eq!(rows[0]["bytes"], n);
+                assert_eq!(rows[0]["total"], total);
+                assert_eq!(rows[1]["code"], "acquisition_interrupted");
+                assert_eq!(rows[1]["acquisition_id"], id);
+                assert_eq!(
+                    s.json(".", &["material", "status", &id])["cancel_requested"],
+                    false
+                );
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        s.json(".", &["material", "wait", &id])["material"],
+        json!(result.value)
+    );
+}

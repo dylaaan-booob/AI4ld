@@ -25,7 +25,9 @@ scripts/review-cli "$sha" --case local_body_survives_source_move_and_restart_acr
 
 [CLI 样本](../../../crates/ai4ld-cli/tests/material.rs)复用隔离 Crossref 检索结果，正式选入缺摘要的文献。检查移走源文件、跨项目与执行服务重启后的原件身份和字节，正文与附件的五字节前缀对照、多进程并发、同一文件导入不同文献、笔记独立性和删除授权。隔离 HOME 阻止启动日常桌面应用。
 
-[Core 样本](../../../crates/ai4ld-core/tests/material.rs)在真实复制进度回调中截短源文件、换入其他输出或删除后重收录同一 DOI。用隔离目录的 macOS ACL 单独阻止临时文件清理，核对关联成功、可读路径及警告。`promotion_and_note_save_during_local_import_preserve_each_original` 在已有正文和附件时，于另一附件复制期间完成晋升和笔记编辑。
+在同一 CLI 目标中，`background_receipt_wait_and_restart_identify_the_same_import` 查验接管、等待、重启和实际关联。`blocked_delivery`、`missing_import_receipt` 和 `executor_lost_after_acceptance` 分别阻止交付、截断真实执行服务的回执、在大文件复制时终止隔离执行器。后两例检查单次导入和未确认状态。`interrupted_wait` 和 `cancellation_before_and_after` 在 Core 真实复制回调中通过独立 CLI 观察进度、中断等待、取消并确认写入关闭与最终结果。
+
+[Core 样本](../../../crates/ai4ld-core/tests/material.rs)在真实复制进度回调中截短源文件、换入其他输出或删除后重收录同一 DOI。用隔离目录的 macOS ACL 单独阻止临时文件清理，核对关联成功、可读路径、跨进程可查的警告及另一传输不受影响。预览后新增任务、传输中授权删除、最后一块写完才删除分别检查旧授权失效、停止及关联失败。`promotion_and_note_save_during_local_import_preserve_each_original` 在已有正文和附件时，于另一附件复制期间完成晋升和笔记编辑。
 
 ## 执行责任与访问失败
 

@@ -1,8 +1,10 @@
 //! Shared originals. File bytes never cross the execution service socket.
 mod acquisition;
+mod output;
 use super::Library;
 use crate::{Error, ErrorKind, Report, Result};
 pub use acquisition::{Acquisition, State, Transfer};
+pub(crate) use output::PrivateOutput;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -84,7 +86,7 @@ pub enum Availability {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Identity {
+pub(crate) struct Identity {
     device: i64,
     inode: i64,
 }
@@ -238,10 +240,6 @@ impl Library {
             version,
         } = request;
 
-        let dir = self.documents(paper_id)?;
-        self.check_target(db, paper_id, kind)?;
-        ensure_directory(dir.parent().unwrap())?;
-        let owner = ensure_directory(&dir)?;
         let failure =
             |e| Error::new(ErrorKind::MaterialCopyFailed, "无法复制本地普通文件", &file).because(e);
         let mut input = File::options()
@@ -271,16 +269,8 @@ impl Library {
             .and_then(|s| s.to_str())
             .ok_or_else(|| Error::new(ErrorKind::Io, "缺少文件名", &file))?
             .to_owned();
-        let original_id = Uuid::new_v4();
-        let part = dir.join(format!(".{original_id}.part"));
-        let mut writer = File::options()
-            .create_new(true)
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW_ANY)
-            .mode(0o600)
-            .open(&part)
-            .map_err(failure)?;
-        let identity = Identity::of(&writer.metadata().map_err(failure)?);
+        let output = self.private_output(paper_id)?;
+        let (mut writer, identity) = output.create().map_err(failure)?;
         let mut last = None;
         let copied = copy_file(
             input,
@@ -290,18 +280,19 @@ impl Library {
             |written, total| {
                 task.bytes = written;
                 task.total = Some(total);
-                if written == total
-                    || last.is_none_or(|t: std::time::Instant| t.elapsed().as_millis() >= 50)
-                {
+                let checkpoint = written == total
+                    || last.is_none_or(|t: std::time::Instant| t.elapsed().as_millis() >= 50);
+                if checkpoint {
                     self.save_acquisition(db, task)
                         .map_err(|e| io::Error::other(e.message))?;
                     last = Some(std::time::Instant::now());
-                    progress(written, total);
-                    if written<total && db.query_row("SELECT cancel_requested FROM material_acquisitions WHERE acquisition_id=?1",[task.acquisition_id],|r|r.get::<_,bool>(0)).map_err(io::Error::other)? {
-                        return Ok(false);
-                    }
-                } else {
-                    progress(written, total);
+                }
+                progress(written, total);
+                if checkpoint && written < total {
+                    return self
+                        .cancel_requested(db, task.acquisition_id)
+                        .map(|cancel| !cancel)
+                        .map_err(|e| io::Error::other(e.message));
                 }
                 Ok(true)
             },
@@ -314,21 +305,18 @@ impl Library {
         let closed = close_writer(writer);
         task.writer_closed = closed.is_ok();
         if let Err(error) = closed.and(copied) {
-            return Err(cleanup_error(failure(error), identity.remove(&part)));
+            return Err(cleanup_error(failure(error), output.clean(identity)));
         }
         if task.transfer == Transfer::Cancelled {
             return Err(cleanup_error(
                 Error::new(ErrorKind::MaterialCancelled, "材料获取已取消", &file),
-                identity.remove(&part),
+                output.clean(identity),
             ));
         }
-        if let Err(error) = self.save_acquisition(db, task) {
-            return Err(cleanup_error(error, identity.remove(&part)));
-        }
-        let mut item = Material {
+        let item = Material {
             paper_id,
             material_id: task.material_id,
-            original_id,
+            original_id: output.id,
             kind,
             filename,
             version,
@@ -338,15 +326,29 @@ impl Library {
             availability: Availability::Missing,
             path: None,
         };
-        let output = dir.join(original_id.to_string());
-        let path = output.join(&item.filename);
-        if let Err(e) = identity.publish(&owner, &part, &path) {
+        self.publish_original(db, task, output, identity, item)
+    }
+
+    pub(crate) fn publish_original(
+        &self,
+        db: &mut Connection,
+        task: &mut Acquisition,
+        output: PrivateOutput,
+        identity: Identity,
+        mut item: Material,
+    ) -> Result<Report<Material>> {
+        if let Err(error) = self.save_acquisition(db, task) {
+            return Err(cleanup_error(error, output.clean(identity)));
+        }
+        let dir = output.path.parent().unwrap().parent().unwrap();
+        let path = dir.join(output.id.to_string()).join(&item.filename);
+        if let Err(e) = identity.publish(&output, &path) {
             let error =
                 Error::new(ErrorKind::MaterialPublicationFailed, "无法发布原件", &path).because(e);
-            return Err(cleanup_error(error, identity.remove(&part)));
+            return Err(cleanup_error(error, output.clean(identity)));
         }
-        let result = self.associate(db, task, &owner, &mut item, identity);
-        let cleanup = identity.remove(&part);
+        let result = self.associate(db, task, &output.paper, &mut item, identity);
+        let cleanup = output.clean(identity);
         if let Err(error) = result {
             return Err(cleanup_error(
                 cleanup_error(error, cleanup),
@@ -448,10 +450,15 @@ fn open_directory(path: &Path) -> io::Result<File> {
 }
 
 impl Identity {
-    fn publish(self, owner: &File, part: &Path, path: &Path) -> io::Result<()> {
+    fn publish(self, output: &PrivateOutput, path: &Path) -> io::Result<()> {
         use std::{ffi::CString, os::fd::AsRawFd};
+        let part = &output.path;
         let parent = part.parent().unwrap();
-        if Identity::of(&open_directory(parent)?.metadata()?) != Identity::of(&owner.metadata()?)
+        let paper = parent.parent().unwrap();
+        if Identity::of(&open_directory(paper)?.metadata()?)
+            != Identity::of(&output.paper.metadata()?)
+            || Identity::of(&open_directory(parent)?.metadata()?)
+                != Identity::of(&output.staging.metadata()?)
             || self.check(part) != Availability::Available
         {
             return Err(io::Error::other("临时文件或原件目录发生变化"));
@@ -465,7 +472,7 @@ impl Identity {
         // are relative to those pinned directories. No overwrite.
         if unsafe {
             libc::linkat(
-                owner.as_raw_fd(),
+                output.staging.as_raw_fd(),
                 from.as_ptr(),
                 target.as_raw_fd(),
                 to.as_ptr(),

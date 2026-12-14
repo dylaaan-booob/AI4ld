@@ -473,22 +473,53 @@ pub(crate) async fn serve_inner() -> io::Result<()> {
 #[tokio::main(flavor = "current_thread")]
 pub async fn submit_material(id: Uuid, request: Import) -> Result<()> {
     let path = request.file.clone();
-    let mut socket = request_socket(Request::Import { id, request })
-        .await
-        .map_err(|e| Error::new(ErrorKind::Runtime, "无法交付材料导入", &path).because(e))?;
-    timeout(HANDSHAKE, receive(&mut socket))
-        .await
-        .map_err(io::Error::from)
-        .and_then(|r| r)
-        .map_err(|e| Error::new(ErrorKind::Runtime, "未收到材料获取回执", &path).because(e))?
+    let paper = request.paper_id;
+    let kind = request.kind;
+    let mut sent = false;
+    let response = async {
+        let mut socket = request_socket(Request::Import { id, request }).await?;
+        sent = true;
+        timeout(HANDSHAKE, receive::<Result<()>>(&mut socket)).await?
+    }
+    .await;
+    match response {
+        Ok(reply) => reply,
+        Err(cause) => {
+            let (delivery, message) = if sent {
+                (
+                    completion::Delivery::Unconfirmed,
+                    "未收到材料获取回执，请按任务 ID 核对",
+                )
+            } else {
+                (completion::Delivery::Blocked, "无法交付材料导入")
+            };
+            Library::local()?.reconcile_material_delivery(
+                id,
+                paper,
+                kind,
+                delivery,
+                Error::new(ErrorKind::Runtime, message, &path).because(cause),
+            )
+        }
+    }
+}
+
+pub fn wait_material(id: Uuid) -> Result<Acquisition> {
+    wait_material_with_progress(id, |_| {})
 }
 
 #[tokio::main(flavor = "current_thread")]
-pub async fn wait_material(id: Uuid) -> Result<Acquisition> {
+pub async fn wait_material_with_progress(
+    id: Uuid,
+    mut progress: impl FnMut(&Acquisition),
+) -> Result<Acquisition> {
     let lib = Library::local()?;
     wait_until_settled(
         || {
             let task = lib.acquisition_status(id)?;
+            if !task.settled {
+                progress(&task);
+            }
             Ok((
                 if task.settled {
                     SearchState::Completed
@@ -498,12 +529,15 @@ pub async fn wait_material(id: Uuid) -> Result<Acquisition> {
                 task,
             ))
         },
-        Error::new(
-            ErrorKind::Runtime,
-            "已中断本次等待，未请求取消材料获取",
-            Path::new(""),
-        )
-        .because(id),
+        Error {
+            kind: ErrorKind::AcquisitionInterrupted,
+            message: "已中断本次等待，未请求取消材料获取".into(),
+            path: None,
+            cause: None,
+            run_id: None,
+            search_id: None,
+            completion_id: None,
+        },
     )
     .await
 }

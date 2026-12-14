@@ -23,8 +23,8 @@ pub(crate) use ipc::verify;
 pub use ipc::{
     RegistryAction, SERVICE_MODE, cancel_completion, cancel_search, complete, deliver_completion,
     discover, discover_until, lookup_sources, search, search_with_progress, serve, source_registry,
-    submit_material, wait_completion, wait_completion_with_progress, wait_material, wait_search,
-    wait_search_with_progress,
+    submit_material, wait_completion, wait_completion_with_progress, wait_material,
+    wait_material_with_progress, wait_search, wait_search_with_progress,
 };
 pub use logs::{LogStatus, LogStream, Logs, read_log};
 pub use snapshot::{Snapshot, snapshot};

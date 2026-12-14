@@ -138,6 +138,9 @@ fn staging_cleanup_failure_is_reported_after_successful_association() {
     let id = request.paper_id;
     let before = files(app.path());
     let mut blocked = None;
+    let mut acquisition = None;
+    let mut other = None;
+    let source = request.file.clone();
     let result = lib.import_material(request, |written, total| {
         if written == total {
             let output = files(app.path())
@@ -155,6 +158,18 @@ fn staging_cleanup_failure_is_reported_after_successful_association() {
                     .success()
             );
             blocked = Some(dir.to_owned());
+            acquisition = Some(lib.delete_preview(id).unwrap().acquisitions[0].acquisition_id);
+            other = Some(lib.import_material(
+                Import {
+                    paper_id: id,
+                    kind: Kind::Supplement,
+                    file: source.clone(),
+                    version: None,
+                },
+                |_, _| {
+                    assert_eq!(lib.delete_preview(id).unwrap().acquisitions.len(), 2);
+                },
+            ));
         }
     });
     assert!(
@@ -165,7 +180,14 @@ fn staging_cleanup_failure_is_reported_after_successful_association() {
             .unwrap()
             .success()
     );
+    assert!(other.unwrap().unwrap().warnings.is_empty());
     let report = result.unwrap();
+    let status = lib.acquisition_status(acquisition.unwrap()).unwrap();
+    assert_eq!(status.warnings, report.warnings);
+    assert_eq!(
+        status.material.unwrap().original_id,
+        report.value.original_id
+    );
     assert_eq!(report.warnings.len(), 1);
     assert_eq!(report.warnings[0].kind, ErrorKind::MaterialCleanupFailed);
     let current = &lib.materials(id).unwrap().items[0];

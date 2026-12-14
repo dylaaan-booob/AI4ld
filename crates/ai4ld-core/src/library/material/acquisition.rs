@@ -1,4 +1,5 @@
 use super::*;
+use crate::library::completion::Delivery;
 use crate::library::search::{decode, encode};
 
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -8,15 +9,18 @@ pub enum State {
     Succeeded,
     Failed,
     Cancelled,
+    Unconfirmed,
 }
 
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Transfer {
+    NotStarted,
     Running,
     Completed,
     Failed,
     Cancelled,
+    Unconfirmed,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -26,6 +30,7 @@ pub struct Acquisition {
     pub material_id: Uuid,
     pub kind: Kind,
     pub state: State,
+    pub delivery: Delivery,
     pub transfer: Transfer,
     pub bytes: u64,
     pub total: Option<u64>,
@@ -44,6 +49,26 @@ fn read_acquisition(row: &rusqlite::Row<'_>) -> rusqlite::Result<Acquisition> {
 }
 
 impl Acquisition {
+    fn new(id: Uuid, paper_id: Uuid, kind: Kind) -> Self {
+        Self {
+            acquisition_id: id,
+            paper_id,
+            material_id: Uuid::new_v4(),
+            kind,
+            state: State::Running,
+            delivery: Delivery::Accepted,
+            transfer: Transfer::Running,
+            bytes: 0,
+            total: None,
+            writer_closed: false,
+            material: None,
+            error: None,
+            warnings: vec![],
+            cancel_requested: false,
+            settled: false,
+        }
+    }
+
     pub fn result(self) -> Result<Report<Material>> {
         if let Some(error) = self.error {
             return Err(error);
@@ -63,8 +88,48 @@ impl Library {
             .ok_or_else(|| self.problem("文献库不存在"))
     }
 
+    fn acquisition_owner(&self, id: Uuid) -> PathBuf {
+        self.path
+            .with_file_name(format!("material-{id}-execute.lock"))
+    }
+
     pub fn acquisition_status(&self, id: Uuid) -> Result<Acquisition> {
-        let db = self.acquisition_db()?;
+        let mut db = self.acquisition_db()?;
+        let task = self.read_task(&db, id)?;
+        if task.settled || !self.owner_lost(&self.acquisition_owner(id))? {
+            return Ok(task);
+        }
+        // Re-read under the writer lock. The association or cleanup can have
+        // committed between reading the snapshot and testing ownership.
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        let mut task = self.read_task(&tx, id)?;
+        if !task.settled {
+            if task.state != State::Succeeded {
+                task.state = State::Unconfirmed;
+                if task.transfer == Transfer::Running {
+                    task.transfer = Transfer::Unconfirmed;
+                }
+                task.error = Some(Error::new(
+                    ErrorKind::Runtime,
+                    "材料执行器失联，未确认原件关联，不会重新执行",
+                    &self.path,
+                ));
+            }
+            task.warnings.push(Error::new(
+                ErrorKind::MaterialCleanupFailed,
+                "执行器失联，无法确认清理结果，保留现场",
+                &self.path,
+            ));
+            task.settled = true;
+            self.save_acquisition(&tx, &task)?;
+            tx.commit().map_err(|e| self.problem(e))?;
+        }
+        Ok(task)
+    }
+
+    fn read_task(&self, db: &Connection, id: Uuid) -> Result<Acquisition> {
         db.query_row(
             "SELECT summary,cancel_requested FROM material_acquisitions WHERE acquisition_id=?1",
             [id],
@@ -87,11 +152,20 @@ impl Library {
         db: &Connection,
         paper: Uuid,
     ) -> Result<Vec<Acquisition>> {
-        db.prepare(
-            "SELECT summary,cancel_requested FROM material_acquisitions WHERE paper_id=?1 AND active ORDER BY rowid",
-        )
-        .and_then(|mut stmt| stmt.query_map([paper], read_acquisition)?.collect())
-        .map_err(|e| self.problem(e))
+        let tasks: Vec<Acquisition> = db
+            .prepare(
+                "SELECT summary,cancel_requested FROM material_acquisitions
+             WHERE paper_id=?1 AND active ORDER BY rowid",
+            )
+            .and_then(|mut stmt| stmt.query_map([paper], read_acquisition)?.collect())
+            .map_err(|e| self.problem(e))?;
+        let mut live = vec![];
+        for task in tasks {
+            if !self.owner_lost(&self.acquisition_owner(task.acquisition_id))? {
+                live.push(task);
+            }
+        }
+        Ok(live)
     }
 
     pub fn cancel_acquisition(&self, id: Uuid) -> Result<bool> {
@@ -99,18 +173,72 @@ impl Library {
             return Ok(false);
         }
         let db = self.acquisition_db()?;
-        db.execute("UPDATE material_acquisitions SET cancel_requested=1 WHERE acquisition_id=?1 AND active",[id]).map(|n|n==1).map_err(|e|self.problem(e))
+        db.execute(
+            "UPDATE material_acquisitions SET cancel_requested=1
+             WHERE acquisition_id=?1 AND active",
+            [id],
+        )
+        .map(|n| n == 1)
+        .map_err(|e| self.problem(e))
     }
 
-    pub(super) fn save_acquisition(&self, db: &Connection, task: &Acquisition) -> Result<()> {
-        let changed = db.execute(
-            "UPDATE material_acquisitions SET summary=?1, active=?2 WHERE acquisition_id=?3 AND active",
-            params![encode(task).map_err(|e|self.problem(e))?,!task.settled,task.acquisition_id],
-        ).map_err(|e| self.problem(e))?;
+    pub(crate) fn cancel_requested(&self, db: &Connection, id: Uuid) -> Result<bool> {
+        db.query_row(
+            "SELECT cancel_requested FROM material_acquisitions WHERE acquisition_id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(|e| self.problem(e))
+    }
+
+    pub(crate) fn save_acquisition(&self, db: &Connection, task: &Acquisition) -> Result<()> {
+        let changed = db
+            .execute(
+                "UPDATE material_acquisitions SET summary=?1, active=?2
+             WHERE acquisition_id=?3 AND paper_id=?4 AND active",
+                params![
+                    encode(task).map_err(|e| self.problem(e))?,
+                    !task.settled,
+                    task.acquisition_id,
+                    task.paper_id,
+                ],
+            )
+            .map_err(|e| self.problem(e))?;
         if changed != 1 {
             return Err(self.problem("材料任务已不再执行"));
         }
         Ok(())
+    }
+
+    // The same primary key arbitrates a lost receipt and a delayed acceptance.
+    // A terminal delivery record prevents a late worker from starting a copy.
+    pub(crate) fn reconcile_material_delivery(
+        &self,
+        id: Uuid,
+        paper: Uuid,
+        kind: Kind,
+        delivery: Delivery,
+        error: Error,
+    ) -> Result<()> {
+        let db = self.acquisition_db()?;
+        let mut task = Acquisition::new(id, paper, kind);
+        task.delivery = delivery;
+        task.state = State::Failed;
+        task.transfer = Transfer::NotStarted;
+        task.settled = true;
+        task.error = Some(error.clone());
+        let inserted = db
+            .execute(
+                "INSERT INTO material_acquisitions(acquisition_id,paper_id,summary,active)
+             VALUES(?1,?2,?3,0) ON CONFLICT(acquisition_id) DO NOTHING",
+                params![id, paper, encode(&task).map_err(|e| self.problem(e))?],
+            )
+            .map_err(|e| self.problem(e))?;
+        if inserted == 0 && self.acquisition_status(id)?.delivery == Delivery::Accepted {
+            Ok(())
+        } else {
+            Err(error)
+        }
     }
 
     pub fn import_material(
@@ -128,27 +256,26 @@ impl Library {
         accepted: impl FnOnce(),
         mut progress: impl FnMut(u64, u64),
     ) -> Result<Report<Material>> {
+        self.execute_acquisition(id, request.paper_id, request.kind, accepted, |db, task| {
+            self.copy_import(db, task, request, &mut progress)
+        })
+    }
+
+    pub(crate) fn execute_acquisition(
+        &self,
+        id: Uuid,
+        paper_id: Uuid,
+        kind: Kind,
+        accepted: impl FnOnce(),
+        acquire: impl FnOnce(&mut Connection, &mut Acquisition) -> Result<Report<Material>>,
+    ) -> Result<Report<Material>> {
         let mut db = self.acquisition_db()?;
-        let mut task = Acquisition {
-            acquisition_id: id,
-            paper_id: request.paper_id,
-            material_id: Uuid::new_v4(),
-            kind: request.kind,
-            state: State::Running,
-            transfer: Transfer::Running,
-            bytes: 0,
-            total: None,
-            writer_closed: false,
-            material: None,
-            error: None,
-            warnings: vec![],
-            cancel_requested: false,
-            settled: false,
-        };
+        let _owner = self.claim_owner(self.acquisition_owner(id))?;
+        let mut task = Acquisition::new(id, paper_id, kind);
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| self.problem(e))?;
-        self.check_target(&tx, request.paper_id, request.kind)?;
+        self.check_target(&tx, paper_id, kind)?;
         if task.kind == Kind::Body
             && self
                 .acquiring(&tx, task.paper_id)?
@@ -165,11 +292,19 @@ impl Library {
             params![Uuid::new_v4(), task.paper_id],
         )
         .map_err(|e| self.problem(e))?;
-        tx.execute("INSERT INTO material_acquisitions(acquisition_id,paper_id,summary,active) VALUES(?1,?2,?3,1)",
-        params![id,task.paper_id,encode(&task).map_err(|e|self.problem(e))?]).map_err(|e|self.problem(e))?;
+        tx.execute(
+            "INSERT INTO material_acquisitions(acquisition_id,paper_id,summary,active)
+             VALUES(?1,?2,?3,1)",
+            params![
+                id,
+                task.paper_id,
+                encode(&task).map_err(|e| self.problem(e))?
+            ],
+        )
+        .map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;
         accepted();
-        let result = self.copy_import(&mut db, &mut task, request, &mut progress);
+        let result = acquire(&mut db, &mut task);
         match &result {
             Ok(report) => task.warnings = report.warnings.clone(),
             Err(error) => {
@@ -186,7 +321,12 @@ impl Library {
             }
         }
         task.settled = true;
-        self.save_acquisition(&db, &task)?;
+        if let Err(problem) = self.save_acquisition(&db, &task) {
+            // An auxiliary cleanup write cannot revoke the committed original.
+            let mut report = result?;
+            report.warnings.push(problem);
+            return Ok(report);
+        }
         result
     }
 }

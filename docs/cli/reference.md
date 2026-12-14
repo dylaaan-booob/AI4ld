@@ -15,7 +15,7 @@ Commands:
   project     管理科研项目
   worktree    管理当前科研项目的工作树
   library     访问本机跨项目共享的文献库
-  material    导入与查看共享文献库中的正文和独立补充材料
+  material    管理正文、补充材料和后台获取任务
   source      查找出版来源与核实原生标识
   search      检索文献与管理调查
   completion  查询和控制独立执行的文献补全
@@ -805,7 +805,7 @@ Commands:
   list            列出文献 UUID、题名和主要身份
   show            按 UUID、正式版或预印本的直接标识查看当前书目、各出版记录的来源、关注与默认号码、版本证据及出版时间线
   note            读取或保存全局共享的文献笔记
-  delete-preview  预览永久删除的目标、材料原件、影响和当前版本，供研究者核对
+  delete-preview  预览永久删除的目标、材料原件、在途任务、影响和当前版本，供研究者核对
   delete          仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据、共享笔记和可核实的材料原件
   help            Print this message or the help of the given subcommand(s)
 
@@ -1070,7 +1070,7 @@ Options:
 ## `ai4ld library delete-preview`
 
 ```text
-预览永久删除的目标、材料原件、影响和当前版本，供研究者核对
+预览永久删除的目标、材料原件、在途任务、影响和当前版本，供研究者核对
 
 Usage: ai4ld library delete-preview [OPTIONS] <PAPER_ID>
 
@@ -1115,12 +1115,15 @@ Options:
 ## `ai4ld material`
 
 ```text
-导入与查看共享文献库中的正文和独立补充材料
+管理正文、补充材料和后台获取任务
 
 Usage: ai4ld material [OPTIONS] <COMMAND>
 
 Commands:
   import  复制本地普通文件，保留源文件，默认等待执行服务关联原件。无需摘要或浏览器
+  status  查看材料获取进度、传输终态、原件关联及清理结果
+  wait    等待材料获取结算，中断等待不取消任务
+  cancel  请求停止尚未完成的传输。受理后请用 wait 核对实际结果
   list    查看笔记是否有内容、各份材料与原件身份、版本、可用性和可读路径
   help    Print this message or the help of the given subcommand(s)
 
@@ -1161,6 +1164,75 @@ Options:
 
       --version <VERSION>
           原件的版本说明，省略表示未知
+
+      --background
+          执行服务接管后即返回 acquisition_id
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material status`
+
+```text
+查看材料获取进度、传输终态、原件关联及清理结果
+
+Usage: ai4ld material status [OPTIONS] <ACQUISITION_ID>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material wait`
+
+```text
+等待材料获取结算，中断等待不取消任务
+
+Usage: ai4ld material wait [OPTIONS] <ACQUISITION_ID>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --progress
+          在 stderr 逐行报告任务 ID、已收字节和已知总量
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material cancel`
+
+```text
+请求停止尚未完成的传输。受理后请用 wait 核对实际结果
+
+Usage: ai4ld material cancel [OPTIONS] <ACQUISITION_ID>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
 
   -h, --help
           Print help
