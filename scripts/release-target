@@ -28,6 +28,10 @@ def checkout(root, args):
     require(tree.is_absolute() and tree.resolve(strict=True) == tree and tree != root,
             'Supply the physical path of a separate worktree')
     require((tree / '.git').is_file() and not (tree / '.git').is_symlink(), 'Not a linked checkout')
+    part = tree
+    for name in Path(args.target).parts:
+        part = part / name
+        require(not part.is_symlink(), 'Linked target path')
     for directory in (root, tree):
         require(git(directory, 'rev-parse', '--show-toplevel') == str(directory), 'Not a worktree root')
     common = ('rev-parse', '--path-format=absolute', '--git-common-dir')
@@ -35,7 +39,9 @@ def checkout(root, args):
     metadata = Path(git(tree, 'rev-parse', '--absolute-git-dir'))
     require(Path((metadata / 'gitdir').read_text().strip()) == tree / '.git', 'Unregistered worktree')
     ref = 'refs/heads/' + args.branch
-    require(git(root, 'symbolic-ref', 'HEAD') != ref and git(tree, 'symbolic-ref', 'HEAD') == ref,
+    require(git(root, 'symbolic-ref', 'HEAD') == 'refs/heads/' + args.integration,
+            'Unexpected integration branch')
+    require(args.integration != args.branch and git(tree, 'symbolic-ref', 'HEAD') == ref,
             'Unexpected branch')
     require(git(tree, 'rev-parse', 'HEAD') == args.commit, 'Acceptance commit changed')
     git(root, 'merge-base', '--is-ancestor', args.commit, 'HEAD')
@@ -47,7 +53,7 @@ def checkout(root, args):
 def inventory(args):
     tree = args.worktree
     device = tree.stat().st_dev
-    digest = hashlib.sha256(str((tree, args.branch, args.commit, args.target)).encode())
+    digest = hashlib.sha256(str((tree, args.integration, args.branch, args.commit, args.target)).encode())
     total = 0
 
     def inspect(path, descend):
@@ -88,6 +94,7 @@ def idle(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('integration')
     parser.add_argument('worktree', type=Path)
     parser.add_argument('branch')
     parser.add_argument('commit')
@@ -112,6 +119,7 @@ def main():
     checkout(root, args)
     require(inventory(args)[0] == digest, 'Directory changed during checks')
     idle(tree / args.target)
+    print('Starting cleanup, check directory and evidence if interrupted', flush=True)
     result = git(tree, 'clean', '-fdX', '--', path)
     require(result == 'Removing ' + path and not os.path.lexists(tree / args.target),
             'Check cleanup result: ' + result)

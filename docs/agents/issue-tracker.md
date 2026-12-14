@@ -29,14 +29,14 @@ git merge --no-edit "$integration" && scripts/test-offline --workspace
 
 实施者在新工单工作树中使用独占构建目录，将验收日志、诊断和截图保存在工作树外。交接时列明工作树、分支、验收通过的提交、证据位置、本票新建的构建目录、相关进程退出情况及后续复用需求。
 
-合并代理在当前集成分支根目录运行 [release-target](../../scripts/release-target)，逐个处理本次交接的独占目录。参数依次为工作树物理绝对路径、工单分支、验收提交完整 SHA 和目录（`target` 或 `desktop/src-tauri/target`）。
+合并代理在当前集成分支根目录运行 [release-target](../../scripts/release-target)，逐个处理本次交接的独占目录。参数依次为集成分支、工作树物理绝对路径、工单分支、验收提交完整 SHA 和目录（`target` 或 `desktop/src-tauri/target`）。
 
 ```sh
-scripts/release-target "$tree" "$branch" "$sha" target
-scripts/release-target "$tree" "$branch" "$sha" target --release "$digest"
+scripts/release-target "$integration" "$tree" "$branch" "$sha" target
+scripts/release-target "$integration" "$tree" "$branch" "$sha" target --release "$digest"
 ```
 
-第一条命令只预览。核对清单确实只有本票可重建的产物，外部证据可读，实施、验收及相关进程都已结束，无需复用，期间不会再启动。确认后将预览末行摘要作为第二条命令的 `digest`。检查失败或有疑问就保留。记录结果，工作树和分支留到最终清理。
+第一条命令只预览。核对清单确实只有本票可重建的产物，外部证据可读，实施、验收及相关进程都已结束，无需复用，期间不会再启动。确认后将预览末行摘要作为第二条命令的 `digest`。清理前检查失败或有疑问就保留。清理后复核外部证据。删除或事后核对失败时查验实际剩余内容，不推定全部保留。记录结果，工作树和分支留到最终清理。
 
 ## Pull requests as a triage surface
 
