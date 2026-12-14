@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS materials (
     original_id BLOB UNIQUE NOT NULL,
     body INTEGER NOT NULL,
     filename TEXT NOT NULL,
+    acquisition TEXT NOT NULL,
+    source TEXT,
     version TEXT,
     is_pdf INTEGER NOT NULL,
     device INTEGER NOT NULL,
@@ -205,7 +207,7 @@ impl Library {
         let dir = self.documents(paper_id)?;
         let mut query = db
             .prepare(
-                "SELECT material_id, original_id, body, filename, version, is_pdf, device, inode
+                "SELECT material_id, original_id, body, filename, version, is_pdf, device, inode, acquisition, source
              FROM materials WHERE paper_id=?1 AND (?2 IS NULL OR material_id=?2) ORDER BY body DESC, rowid",
             )
             .map_err(|e| self.problem(e))?;
@@ -227,8 +229,8 @@ impl Library {
                     filename: row.get(3)?,
                     version: row.get(4)?,
                     is_pdf: row.get(5)?,
-                    acquisition: "import".into(),
-                    source: None,
+                    acquisition: row.get(8)?,
+                    source: row.get(9)?,
                     availability: Availability::Missing,
                     path: None,
                 };
@@ -562,11 +564,11 @@ impl Library {
             .execute(
                 if previous.is_some() {
                     "UPDATE materials SET original_id=?3, filename=?5, version=?6, is_pdf=?7,
-                 device=?8, inode=?9 WHERE paper_id=?1 AND material_id=?2 AND body=?4"
+                 device=?8, inode=?9, acquisition=?10, source=?11 WHERE paper_id=?1 AND material_id=?2 AND body=?4"
                 } else {
                     "INSERT INTO materials (paper_id, material_id, original_id, body, filename,
-                                        version, is_pdf, device, inode)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"
+                                        version, is_pdf, device, inode, acquisition, source)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
                 },
                 params![
                     task.paper_id,
@@ -577,7 +579,9 @@ impl Library {
                     item.version,
                     item.is_pdf,
                     identity.device,
-                    identity.inode
+                    identity.inode,
+                    item.acquisition,
+                    item.source
                 ],
             )
             .map_err(failure)?;
