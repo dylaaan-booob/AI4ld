@@ -15,25 +15,31 @@ fn is_login(text: &str) -> bool {
 
 // Follow access/landing.js for static HTML. Controls and navigation can
 // contain text even when the entire page is a sign-in prompt.
+fn has_text(area: ElementRef<'_>, matches: impl Fn(&str) -> bool) -> bool {
+    static CONTROLS: LazyLock<Selector> = LazyLock::new(|| {
+        Selector::parse(
+            "form, aside, nav, dialog, [aria-modal=true], button, label, h1, h2, header, footer, script, style",
+        ).unwrap()
+    });
+    area.descendants().any(|node| {
+        node.value()
+            .as_text()
+            .is_some_and(|text| matches(text.trim()))
+            && !node
+                .ancestors()
+                .filter_map(ElementRef::wrap)
+                .any(|e| CONTROLS.matches(&e))
+    })
+}
+
 fn has_content(html: &Html, obstacle: impl Fn(&str) -> bool) -> bool {
     let content = Selector::parse("article, main, [role=main]").unwrap();
     let heading = Selector::parse("h1, h2, [role=heading]").unwrap();
-    let controls = Selector::parse(
-        "form, aside, nav, dialog, [aria-modal=true], button, label, h1, h2, header, footer, script, style",
-    ).unwrap();
     html.select(&content).any(|area| {
         !area
             .select(&heading)
             .any(|e| obstacle(&e.text().collect::<String>()))
-            && area.descendants().any(|node| {
-                node.value()
-                    .as_text()
-                    .is_some_and(|text| !text.trim().is_empty())
-                    && !node
-                        .ancestors()
-                        .filter_map(ElementRef::wrap)
-                        .any(|e| controls.matches(&e))
-            })
+            && has_text(area, |text| !text.is_empty() && !is_login(text))
     })
 }
 
@@ -73,33 +79,38 @@ pub(super) fn blocked(prefix: &[u8], kind: Kind) -> bool {
     }
     let html = Html::parse_document(&String::from_utf8_lossy(prefix));
     let headings = Selector::parse("title, h1").unwrap();
-    if kind == Kind::Body {
-        return html
+    if kind == Kind::Supplement
+        && html
             .select(&headings)
-            .any(|e| is_login(&e.text().collect::<String>()))
-            && html
-                .select(&Selector::parse("form input[type=password]").unwrap())
-                .next()
-                .is_some()
-            && !has_content(&html, is_login);
-    }
-    if html
-        .select(&headings)
-        .any(|e| obstacle(&e.text().collect::<String>()))
+            .any(|e| obstacle(&e.text().collect::<String>()))
     {
         return true;
     }
-    if has_content(&html, obstacle) {
+    let forms =
+        Selector::parse("form:not(nav form, aside form, header form, footer form)").unwrap();
+    let password = Selector::parse("input[type=password]").unwrap();
+    let mut sign_ins = html
+        .select(&forms)
+        .filter(|form| form.select(&password).next().is_some())
+        .peekable();
+    if sign_ins.peek().is_none() || has_content(&html, obstacle) {
         return false;
     }
-    let forms = Selector::parse("body > form, main > form").unwrap();
-    let password = Selector::parse("input[type=password]").unwrap();
+    if html
+        .select(&headings)
+        .any(|e| is_login(&e.text().collect::<String>()))
+        || has_text(html.root_element(), is_login)
+    {
+        return true;
+    }
+    if kind == Kind::Body {
+        return false;
+    }
     let submit = Selector::parse("button, input[type=submit]").unwrap();
-    html.select(&forms).any(|form| {
-        form.select(&password).next().is_some()
-            && form.select(&submit).any(|button| {
-                button.attr("value").is_some_and(obstacle)
-                    || obstacle(&button.text().collect::<String>())
-            })
+    sign_ins.any(|form| {
+        form.select(&submit).any(|button| {
+            button.attr("value").is_some_and(obstacle)
+                || obstacle(&button.text().collect::<String>())
+        })
     })
 }

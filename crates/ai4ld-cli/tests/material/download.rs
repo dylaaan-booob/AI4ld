@@ -275,6 +275,9 @@ fn replace_only_after_complete_attachment_then_repair_by_identity() {
     for wrong in [
         "<html><title>Sign in</title><form><input type=password></form></html>",
         "<form><input type=password><button>Log in</button></form>",
+        "<main><div><form><input type=password><button>Sign in</button></form></div></main>",
+        r#"<main><p>Sign in to access this file</p><form action="/login"><input type=password><button>Sign in</button></form></main>"#,
+        r#"<main><div>Sign in to access this file<form action="/login"><input type=password><button>Sign in</button></form></div></main>"#,
         r#"<html><title>Sign in to access this file</title><body><div><form action="/login"><input type=password><button>Sign in</button></form></div></body></html>"#,
         "<html><title>Verify you are human</title></html>",
         "<html><h1>404 Not Found</h1></html>",

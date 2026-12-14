@@ -58,6 +58,12 @@ fn only_blocking_login_requires_a_body_access_service() {
             AccessConflict,
         );
         check(
+            200,
+            b"<main><div><p>Sign in to access this file</p><form><input type=password>
+                <button>Sign in</button></form></div></main>",
+            AccessConflict,
+        );
+        check(
             403,
             b"<title>Sign in</title><main><form><input type=password></form></main>",
             AccessConflict,
