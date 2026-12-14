@@ -29,12 +29,14 @@ git merge --no-edit "$integration" && scripts/test-offline --workspace
 
 实施者在新工单工作树中使用独占构建目录，将验收日志、诊断和截图保存在工作树外。交接时列明工作树、分支、验收通过的提交、证据位置、本票新建的构建目录、相关进程退出情况及后续复用需求。
 
-每票合入集成分支后，合并代理及时核对并释放闲置产物。任一条件不满足或无法确认就保留。仅处理本轮交接的工单，不扫描历史工作树。工作树和分支留到原流程最终清理。
+合并代理在当前集成分支根目录运行 [release-target](../../scripts/release-target)，逐个处理本次交接的独占目录。参数依次为集成分支、工作树物理绝对路径、工单分支、验收提交完整 SHA 和目录（`target` 或 `desktop/src-tauri/target`）。
 
-1. 用 `git worktree list --porcelain` 核对工单路径、分支和 HEAD。在该工单根目录确认 HEAD 仍是已验收的提交，且 `git merge-base --is-ancestor HEAD "$integration"` 成功。确认实施者和验收者均不再使用产物，构建、测试、执行服务、桌面宿主和 Helper 等相关进程均已退出，清理期间不会再启动。
-2. 逐个核对本票新建的 `target/`（含桌面增量验证产物）或 `desktop/src-tauri/target/`。只有整个目录都用于本票独占且可重建的编译产物时才可释放。跳过路径含符号链接、挂载或重定向的目录，以及外部目录、共享缓存和其他工作树。不要依据当前 Cargo 配置推断清理范围。
-3. 以根目录的 `target/` 为例，用 `find -P target -ls` 展开核对内容，用 `git ls-files -- target/` 排除跟踪文件，查看 `lsof -nP +D target` 的输出和诊断。发现占用、检查异常、混有无关文件、未提交工作或尚需保留的证据时跳过。macOS 上有占用时也可能返回 1，空输出不能代替进程退出确认。
-4. 记录 `git status --short` 和 `du -sk target` 的结果，用 `git clean -ndX -- target/` 预览。预览可能折叠整个忽略目录，不能证明内容归属。确认只列出已核实的目录且交接条件未变，才执行 `git clean -fdX -- target/`。桌面独立构建时把上述路径完整替换为 `desktop/src-tauri/target/`。复核目录占用、工作树状态和证据可读性，记录结果或跳过原因。
+```sh
+scripts/release-target "$integration" "$tree" "$branch" "$sha" target
+scripts/release-target "$integration" "$tree" "$branch" "$sha" target --release "$digest"
+```
+
+第一条命令只预览。核对清单确实只有本票可重建的产物，外部证据可读，实施、验收及相关进程都已结束，无需复用，期间不会再启动。确认后将预览末行摘要作为第二条命令的 `digest`。清理前检查失败或有疑问就保留。清理后复核外部证据。删除或事后核对失败时查验实际剩余内容，不推定全部保留。记录结果，工作树和分支留到最终清理。
 
 ## Pull requests as a triage surface
 

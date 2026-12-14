@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Preview one handed-off build directory from the integration checkout."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def git(root, *args):
+    result = subprocess.run(['git', *args], cwd=root, text=True, capture_output=True,
+                            env=dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                                     LC_ALL="C", GIT_OPTIONAL_LOCKS="0"))
+    require(not result.returncode and not result.stderr,
+            f"git {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout.rstrip('\n')
+
+
+def checkout(root, args):
+    tree = args.worktree
+    require(tree.is_absolute() and tree.resolve(strict=True) == tree and tree != root,
+            'Supply the physical path of a separate worktree')
+    require((tree / '.git').is_file() and not (tree / '.git').is_symlink(), 'Not a linked checkout')
+    part = tree
+    for name in Path(args.target).parts:
+        part = part / name
+        require(not part.is_symlink(), 'Linked target path')
+    for directory in (root, tree):
+        require(git(directory, 'rev-parse', '--show-toplevel') == str(directory), 'Not a worktree root')
+    common = ('rev-parse', '--path-format=absolute', '--git-common-dir')
+    require(git(root, *common) == git(tree, *common), 'Foreign repository')
+    metadata = Path(git(tree, 'rev-parse', '--absolute-git-dir'))
+    require(Path((metadata / 'gitdir').read_text().strip()) == tree / '.git', 'Unregistered worktree')
+    ref = 'refs/heads/' + args.branch
+    require(git(root, 'symbolic-ref', 'HEAD') == 'refs/heads/' + args.integration,
+            'Unexpected integration branch')
+    require(args.integration != args.branch and git(tree, 'symbolic-ref', 'HEAD') == ref,
+            'Unexpected branch')
+    require(git(tree, 'rev-parse', 'HEAD') == args.commit, 'Acceptance commit changed')
+    git(root, 'merge-base', '--is-ancestor', args.commit, 'HEAD')
+    require(not git(tree, 'status', '--porcelain=v1', '-z', '--untracked-files=all',
+                    '--ignore-submodules=none'), 'Dirty worktree')
+    require(not git(tree, 'ls-files', '-z', '--', args.target), 'Tracked files in target')
+
+
+def inventory(args):
+    tree = args.worktree
+    device = tree.stat().st_dev
+    digest = hashlib.sha256(str((tree, args.integration, args.branch, args.commit, args.target)).encode())
+    total = 0
+
+    def inspect(path, descend):
+        nonlocal total
+        info = path.lstat()
+        mode = info.st_mode
+        require(info.st_dev == device and path.name != '.git', f'Unexpected boundary: {path}')
+        if stat.S_ISDIR(mode):
+            require(not path.is_mount(), f'Mounted directory: {path}')
+        else:
+            require(descend and stat.S_ISREG(mode), f'Link or special file: {path}')
+        relative = str(path.relative_to(tree))
+        digest.update(repr((relative, info.st_ino, mode, info.st_size,
+                            info.st_mtime_ns, info.st_ctime_ns)).encode())
+        if descend:
+            total += info.st_blocks * 512
+            if not args.release:
+                print(info.st_size, repr(relative))
+            if stat.S_ISDIR(mode):
+                for entry in sorted(path.iterdir()):
+                    inspect(entry, True)
+
+    target = tree / args.target
+    for parent in reversed(list(Path(args.target).parents)):
+        if parent != Path('.'):
+            inspect(tree / parent, False)
+    inspect(target, True)
+    return digest.hexdigest(), total
+
+
+def idle(path):
+    result = subprocess.run(['lsof', '-nP', '-Fp', '+D', str(path)],
+                            capture_output=True, timeout=120)
+    # lsof may return 1 even with matching processes on macOS.
+    require(result.returncode == 1 and not result.stdout and not result.stderr,
+            'Open files or inconclusive lsof inspection')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('integration')
+    parser.add_argument('worktree', type=Path)
+    parser.add_argument('branch')
+    parser.add_argument('commit')
+    parser.add_argument('target')
+    parser.add_argument('--release', help='Confirm the digest of the inspected preview')
+    args = parser.parse_args()
+    require(args.target in ('target', 'desktop/src-tauri/target'), 'Unsupported target')
+    require(not {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'} & os.environ.keys(), 'Run without Git environment overrides')
+    root = Path.cwd()
+    tree = args.worktree
+    checkout(root, args)
+    digest, size = inventory(args)
+    idle(tree / args.target)
+    path = args.target + '/'
+    preview = git(tree, 'clean', '-ndX', '--', path)
+    require(preview == 'Would remove ' + path, 'Unexpected preview: ' + preview)
+    print(tree, args.branch, args.commit, size, 'allocated bytes', preview)
+    if args.release is None:
+        print('Review inventory before using --release', digest)
+        return
+    require(args.release == digest, 'Preview or handoff changed')
+    checkout(root, args)
+    require(inventory(args)[0] == digest, 'Directory changed during checks')
+    idle(tree / args.target)
+    print('Starting cleanup, check directory and evidence if interrupted', flush=True)
+    result = git(tree, 'clean', '-fdX', '--', path)
+    require(result == 'Removing ' + path and not os.path.lexists(tree / args.target),
+            'Check cleanup result: ' + result)
+    checkout(root, args)
+    print(result, 'verified')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))
