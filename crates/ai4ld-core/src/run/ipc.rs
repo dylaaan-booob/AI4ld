@@ -3,7 +3,7 @@ use crate::{
     Error, ErrorKind, Report, Result,
     library::{
         Library, completion,
-        material::{Import, Material},
+        material::{Acquisition, Import},
         search::{Delivery, Query, State as SearchState, Summary},
         sources::{SourceLookup, SourceReceipt, SourceResults},
     },
@@ -40,7 +40,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 13;
+const VERSION: u8 = 14;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 
@@ -77,7 +77,7 @@ async fn connect(path: &Path, start_service: bool) -> io::Result<UnixStream> {
 #[derive(Serialize, Deserialize)]
 enum Request {
     Start(Box<Submission>),
-    Import(Import),
+    Import { id: Uuid, request: Import },
     Search { search_id: Uuid, background: bool },
     CancelSearch(Uuid),
     LookupSources(SourceLookup),
@@ -130,7 +130,7 @@ async fn request_socket(request: Request) -> io::Result<UnixStream> {
     let start_service = matches!(
         request,
         Request::Start(_)
-            | Request::Import(_)
+            | Request::Import { .. }
             | Request::LookupSources(_)
             | Request::Discover(_)
             | Request::Registry(_)
@@ -174,12 +174,25 @@ async fn handle(
     .await??;
     let request = match request {
         Request::Start(request) => request,
-        Request::Import(request) => {
-            // Disconnecting the observer does not stop a managed copy.
-            let reply = tokio::task::spawn_blocking(move || {
-                Library::local()?.import_material(request, |_, _| {})
-            })
-            .await?;
+        Request::Import { id, request } => {
+            let (accepted, receipt) = tokio::sync::oneshot::channel();
+            let task = tokio::task::spawn_blocking(move || {
+                Library::local()?.execute_import(
+                    id,
+                    request,
+                    || {
+                        let _ = accepted.send(());
+                    },
+                    |_, _| {},
+                )
+            });
+            // The service owns the copy through cleanup, even if the caller leaves.
+            if receipt.await.is_ok() {
+                let sent = timeout(HANDSHAKE, send(&mut socket, &Result::Ok(()))).await;
+                let _ = task.await?;
+                return sent?;
+            }
+            let reply = task.await?.map(|_| ());
             return timeout(HANDSHAKE, send(&mut socket, &reply)).await?;
         }
         Request::Search {
@@ -458,19 +471,41 @@ pub(crate) async fn serve_inner() -> io::Result<()> {
 }
 
 #[tokio::main(flavor = "current_thread")]
-pub async fn import_material(request: Import) -> Result<Report<Material>> {
+pub async fn submit_material(id: Uuid, request: Import) -> Result<()> {
     let path = request.file.clone();
-    let mut socket = request_socket(Request::Import(request))
+    let mut socket = request_socket(Request::Import { id, request })
         .await
         .map_err(|e| Error::new(ErrorKind::Runtime, "无法交付材料导入", &path).because(e))?;
-    receive(&mut socket).await.map_err(|e| {
+    timeout(HANDSHAKE, receive(&mut socket))
+        .await
+        .map_err(io::Error::from)
+        .and_then(|r| r)
+        .map_err(|e| Error::new(ErrorKind::Runtime, "未收到材料获取回执", &path).because(e))?
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn wait_material(id: Uuid) -> Result<Acquisition> {
+    let lib = Library::local()?;
+    wait_until_settled(
+        || {
+            let task = lib.acquisition_status(id)?;
+            Ok((
+                if task.settled {
+                    SearchState::Completed
+                } else {
+                    SearchState::Running
+                },
+                task,
+            ))
+        },
         Error::new(
             ErrorKind::Runtime,
-            "未收到导入结果，请先查看该文献的材料",
-            &path,
+            "已中断本次等待，未请求取消材料获取",
+            Path::new(""),
         )
-        .because(e)
-    })?
+        .because(id),
+    )
+    .await
 }
 
 fn source_error(kind: ErrorKind, message: &str) -> Error {

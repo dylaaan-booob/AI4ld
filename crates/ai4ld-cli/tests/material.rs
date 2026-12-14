@@ -291,6 +291,99 @@ fn separate_papers_keep_independent_originals_and_notes_when_one_copy_is_missing
     );
 }
 
+#[test]
+fn background_receipt_wait_and_restart_identify_the_same_import() {
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    fs::write(s.path("source"), b"%PDF-01").unwrap();
+    let receipt = s.json(
+        ".",
+        &[
+            "material",
+            "import",
+            &paper,
+            "body",
+            "source",
+            "--background",
+        ],
+    );
+    let id = receipt["acquisition_id"].as_str().unwrap();
+    let result = s.json(PROJECT, &["material", "wait", id]);
+    assert_eq!(result["state"], "succeeded");
+    assert_eq!(result["transfer"], "completed");
+    assert_eq!(result["writer_closed"], true);
+    assert_eq!(result["bytes"], 7);
+    assert_eq!(result["total"], 7);
+    assert_eq!(
+        result["material"],
+        s.json(".", &["material", "list", &paper])["items"][0]
+    );
+    s.wait_for_exit();
+    assert_eq!(s.json(".", &["material", "status", id]), result);
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+fn cancellation_before_and_after_the_last_bytes_waits_for_the_writer() {
+    use ai4ld_core::library::{
+        Library,
+        material::{Import, Kind, Target},
+    };
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    let lib = Library::in_app_dir(&s.path(APP));
+    let file = s.path("source");
+    fs::write(&file, b"%PDF-12").unwrap();
+    for late in [false, true] {
+        let mut id = String::new();
+        let result = lib.import_material(
+            Import {
+                target: Target::New {
+                    paper_id: paper.parse().unwrap(),
+                    kind: Kind::Body,
+                },
+                file: file.clone(),
+                version: None,
+            },
+            |n, total| {
+                if late != (n == total) {
+                    return;
+                }
+                let preview = s.json(".", &["library", "delete-preview", &paper]);
+                id = preview["acquisitions"][0]["acquisition_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                assert_eq!(s.json(".", &["material", "cancel", &id])["accepted"], true);
+                let pending = s.json(PROJECT, &["material", "status", &id]);
+                assert_eq!(pending["cancel_requested"], true);
+                assert_eq!(pending["settled"], false);
+                assert_eq!(pending["writer_closed"], false);
+                assert_eq!(pending["bytes"], n);
+                assert!(pending["material"].is_null());
+            },
+        );
+        let done = s.json(".", &["material", "wait", &id]);
+        assert_eq!(done["writer_closed"], true);
+        assert_eq!(done["settled"], true);
+        assert_eq!(done["cancel_requested"], true);
+        assert_eq!(s.json(".", &["material", "cancel", &id])["accepted"], false);
+        if late {
+            assert_eq!(done["state"], "succeeded");
+            assert_eq!(done["material"], json!(result.unwrap().value));
+        } else {
+            assert!(result.is_err());
+            assert_eq!(done["state"], "cancelled");
+            assert_eq!(done["transfer"], "cancelled");
+            assert_eq!(done["bytes"], 5);
+            assert_eq!(
+                s.json(".", &["material", "list", &paper])["items"],
+                json!([])
+            );
+        }
+    }
+}
+
 fn original(item: &serde_json::Value) -> [&str; 3] {
     ["paper_id", "material_id", "original_id"].map(|field| item[field].as_str().unwrap())
 }

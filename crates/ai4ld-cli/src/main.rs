@@ -686,6 +686,8 @@ fn diagnostic(level: &str, error: &core::Error) -> serde_json::Value {
         SearchNotFound => "search_not_found",
         InvalidQuery => "invalid_query",
         SearchSessionNotFound => "search_session_not_found",
+        MaterialCancelled => "material_cancelled",
+        AcquisitionNotFound => "acquisition_not_found",
         MaterialCopyFailed => "material_copy_failed",
         InvalidBody => "invalid_body",
         BodyExists => "body_exists",
