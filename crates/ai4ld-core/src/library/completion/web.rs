@@ -287,7 +287,30 @@ impl Report {
                 })
             })
             .collect();
-        self.dates_result = Some(if dates_failed {
+        // A preprint page can give different publication and posting days for
+        // one revision. Preserve both fields without inventing a first release.
+        let mut postings = self.dates.iter().filter(|e| e.kind == EventKind::Posted);
+        let conflict = postings
+            .clone()
+            .max_by_key(|e| match e.date {
+                EventDate::Day(..) => 3,
+                EventDate::Month(..) => 2,
+                EventDate::Year(_) => 1,
+            })
+            .is_some_and(|specific| {
+                postings.any(|e| e.date.precedes(specific.date) || specific.date.precedes(e.date))
+            });
+        if conflict {
+            for event in &mut self.dates {
+                if event.kind == EventKind::Posted {
+                    event.kind = EventKind::SourceDate;
+                    event.first_version = false;
+                }
+            }
+        }
+        self.dates_result = Some(if conflict {
+            Field::Ambiguous
+        } else if dates_failed {
             Field::Invalid
         } else if count == 0 {
             Field::Missing

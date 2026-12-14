@@ -189,7 +189,8 @@ impl Session {
                             "未选择服务或浏览器会话正在结束",
                         ));
                     }
-                    let current = settings()?.services;
+                    let config = settings()?;
+                    let current = config.services;
                     let mut selection = Vec::new();
                     let mut seen = std::collections::HashSet::new();
                     for (id, revision) in services {
@@ -211,7 +212,13 @@ impl Session {
                         .map(|current| {
                             let revision = current.revision;
                             (
-                                self.enqueue(&mut state, client.clone(), current, deadline),
+                                self.enqueue(
+                                    &mut state,
+                                    client.clone(),
+                                    current,
+                                    config.idp_entity_id.as_deref(),
+                                    deadline,
+                                ),
                                 revision,
                             )
                         })

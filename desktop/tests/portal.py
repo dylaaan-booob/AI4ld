@@ -5,16 +5,31 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import time
 from urllib.parse import urlsplit, parse_qs
 
 from browser import BACKGROUND, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, wait_for
 
+PRESELECT = ("/Shibboleth.sso/Login?entityID=https%3A%2F%2Fidp.xmu.edu.cn%2Fidp%2Fshibboleth"
+             "&target=https%3A%2F%2Fds.carsi.edu.cn%2Fwxds")
 PORTAL = "/resource/resource.php"
 LOOKUP = "/resource/getResource.php"
 DETAIL = "/resource/resourceDetail.php?id=17"
 LOGIN = "/login/index.html"
 PRODUCT = "化学化工新闻"
 SCHOOL = "https://idp.xmu.edu.cn/idp/shibboleth"
+
+# CARSI, 2026-12-14. Hidden CEF held the body fade-in at time zero.
+# A long delay keeps the same observable state even on a rendering host.
+FADE = """<body style="opacity:0;transition:opacity 1s 60s"><script>
+  getComputedStyle(document.body).opacity;
+  document.body.style.opacity = "1";
+  document.addEventListener("click", () => {
+    if (document.hidden && getComputedStyle(document.body).opacity === "0" &&
+        document.body.getAnimations().some(a => a.transitionProperty === "opacity" && a.playState === "running"))
+      navigator.sendBeacon("/fade" + location.pathname);
+  }, {capture:true, once:true});
+</script>"""
 
 # Model the page's jQuery event contract. Network activity and redirects use native XHR.
 DIRECTORY = """
@@ -68,6 +83,8 @@ setTimeout(()=>document.querySelector(".shade").remove(), 350);
 
 
 class Site(BaseHTTPRequestHandler):
+    product = PRODUCT
+
     def log_message(self, *args):
         pass
 
@@ -76,6 +93,11 @@ class Site(BaseHTTPRequestHandler):
         self.server.paths.append(self.path)
         mode = self.server.mode
         body = "<title>Publication</title><main>Articles</main>"
+        if self.path == PRESELECT:
+            self.send_response(302)
+            self.send_header("Location", "/authserver/login" if mode in ("cas", "denied") else "/wxds")
+            self.end_headers()
+            return
         if url.path == "/authserver/login":
             body = """<title>CAS</title><form method=post action="/authserver/login">
                 <input name=username><input name=password type=password>
@@ -110,8 +132,17 @@ class Site(BaseHTTPRequestHandler):
         elif url.path == "/articles/verification":
             body = """<title>Verify you are human</title><h1>Verify you are human</h1>
                 <script>fetch('/release').then(()=>setTimeout(()=>location.href='/articles',600))</script>"""
+        elif url.path == "/busy" or (url.path == "/articles" and mode == "limited"):
+            delay = 2 if url.path == "/busy" else 6
+            self.server.until = time.monotonic() + delay
+            self.send_response(503 if url.path == "/busy" else 429)
+            self.send_header("Retry-After", str(delay))
+            self.send_header("Content-Type","text/html")
+            self.end_headers()
+            self.wfile.write(b"<title>Limited</title><main>Try later</main>")
+            return
         elif url.path == PORTAL:
-            if mode in ("first", "cas", "denied") and not self.server.release.is_set():
+            if mode == "first" and not self.server.release.is_set():
                 self.send_response(302)
                 self.send_header("Location", LOGIN)
                 self.end_headers()
@@ -120,9 +151,12 @@ class Site(BaseHTTPRequestHandler):
             if mode != "same":
                 body = body.replace("hidden id=\"panel\"", "id=\"panel\"").replace('<div class="x-container shade">Loading</div>', "")
                 body = body.replace("setTimeout(()=>document.querySelector", "//setTimeout(()=>document.querySelector")
-            if mode == "blank":
+            if mode in ("blank", "transparent"):
                 body = '<body style="opacity:0">' + body
-            if mode == "broken-script":
+            if mode == "same":
+                body = FADE + '<div style="opacity:0"><button class="Btn1 searBtn">Hidden</button></div>' + body
+            if mode in ("blank", "broken-script"):
+                # The failed historical page had controls but no working jQuery.
                 body = body.split("<script>")[0] + '<script src="/vendor.js"></script>'
             if mode == "late":
                 body = body.replace('fire("ajaxComplete");', 'fire("ajaxComplete");if(query==="化学化工新闻" && flag==="y")setTimeout(()=>location.href="/login/index.html?late",350)')
@@ -148,8 +182,8 @@ class Site(BaseHTTPRequestHandler):
                 self.send_header("Location", url)
                 self.end_headers()
                 return
-            record = dict(id="17", name=PRODUCT, wayfless=DETAIL)
-            records = [dict(record, name=PRODUCT + " Plus", id="1"), record, record]
+            record = dict(id="17", name=self.product, wayfless=DETAIL)
+            records = [dict(record, name=self.product + " Plus", id="1"), record, record]
             if mode == "multiple":
                 records.append(dict(record, id="2"))
             if mode == "missing":
@@ -191,9 +225,19 @@ class Site(BaseHTTPRequestHandler):
                   "late-race": "open(target + '/verification');fetch('/release').then(()=>location.href=target)",
                   "unknown": "return",
               }.get(mode, "location.href=target"))
+            if mode == "same":
+                body = FADE + body
+            if mode == "transparent":
+                body = '<body style="opacity:0">' + body
             if mode == "detail-disappeared":
                 body = """<title>Loading</title><script>
                   setTimeout(()=>location.href="/login/index.html?duringVisit",100)
+                  </script>"""
+            if mode == "expire-wait":
+                body += '<script>setTimeout(()=>location.href="/login/index.html?duringVisit",300)</script>'
+            if mode == "portal-limit":
+                body += """<div class="loading-unit">Loading</div><script>
+                  fetch('/release').then(()=>document.querySelector('.loading-unit').remove())
                   </script>"""
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
@@ -209,6 +253,8 @@ class Site(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.server.paths.append(self.path)
+        if self.path == "/click/17":
+            self.server.clicked = time.monotonic()
         if self.path == "/authserver/login":
             self.server.valid = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()) == {
                 "username": ["sample-user"], "password": ["sample-pass"]}
@@ -246,6 +292,7 @@ def visit(home, server):
     with desktop(home, env) as ui:
         server.mode = "detail-disappeared"
         expired = access("prepare",sid)
+        assert [p for p in server.paths if p != "/favicon.ico"][:3] == [PRESELECT, "/wxds", PORTAL], server.paths
         assert expired["latest"]["error"] == "carsi_session_expired", expired
         assert server.paths.count(DETAIL) == 1 and "/click/17" not in server.paths
         ui.step("access")
@@ -255,6 +302,43 @@ def visit(home, server):
         resumed = access("prepare",sid)
         assert resumed["prepared"] and server.paths.count(PORTAL) == 2, resumed
         assert server.paths.count("/click/17") == 1
+        paths = server.paths
+        # A previous visit established the actual destination. The portal is
+        # still healthy when the publisher asks us to wait.
+        server.mode = "limited"
+        limited = access("prepare", sid)
+        assert "429" in limited["latest"]["error"] and limited["page"] == resumed["page"], limited
+        paths.clear()
+        server.mode = "popup"
+        expired = access("prepare", sid, "--timeout", "1")
+        assert DETAIL in paths and "/click/17" not in paths, paths
+        assert expired["latest"]["outcome"] == "TimedOut" and expired["page"] == resumed["page"], expired
+        cancelled = access("prepare", sid, "--background")["latest"]["id"]
+        wait_for(lambda: paths.count(DETAIL) == 2)
+        access("cancel", cancelled)
+        assert access("wait", cancelled)["latest"]["outcome"] == "Cancelled"
+        assert "/click/17" not in paths
+        server.mode = "expire-wait"
+        changed = access("prepare", sid)
+        assert changed["latest"]["reason"] == "carsi_session_expired", changed
+        assert "/click/17" not in paths
+        server.mode = "popup"
+        opened = access("prepare", sid)
+        assert opened["latest"]["outcome"] == "Opened" and paths.count("/click/17") == 1
+        assert server.clicked >= server.until
+        # Another page observes a portal cooldown after the detail is loaded.
+        paths.clear()
+        server.mode = "portal-limit"
+        busy = access("add", "--direct", f"http://entry.test:{server.server_port}/busy")["services"][-1]["id"]
+        attempt = access("prepare", sid, "--background")["latest"]["id"]
+        wait_for(lambda: "/release" in paths)
+        try:
+            assert "503" in access("prepare", busy)["latest"]["error"]
+        finally:
+            server.release.set()
+        assert access("wait", attempt)["latest"]["outcome"] == "Opened"
+        assert paths.count("/click/17") == 1 and server.clicked >= server.until
+        server.release.clear()
         server.paths.clear()
         server.mode = "first"
         ui.step("refresh-access")
@@ -270,6 +354,7 @@ def visit(home, server):
         assert completed["prepared"] and completed["latest"]["outcome"] == "Opened", completed
         assert completed["latest"]["id"] == pending["id"]
         assert server.paths.count("/Shibboleth.sso/Login") == server.paths.count("/click/17") == 1
+        assert server.paths.count(PRESELECT) == server.paths.count(LOGIN) == 1
         wait_for(lambda: "目标已打开" in ui.view()["access"] and not ui.view()["requests"])
         server.paths.clear()
         server.mode = "late-race"
@@ -293,10 +378,12 @@ def visit(home, server):
             server.mode = mode
             status = access("prepare", sid)
             assert code in status["latest"].get("error", ""), (mode, status)
+            if mode in ("blank", "broken-script"):
+                assert "/vendor.js" in server.paths and not any(p.startswith(LOOKUP) for p in server.paths)
             assert (DETAIL in server.paths) == (mode in ("detail", "redirect-detail")) and "/click/17" not in server.paths
             if mode == "mismatch":
                 assert DETAIL.replace("17", "88") not in server.paths
-            assert all(not p.startswith("/Shibboleth.sso/") for p in server.paths)
+            assert [p for p in server.paths if p.startswith("/Shibboleth.sso/")] == [PRESELECT]
             assert server.paths.count(PORTAL) == 1
         server.mode = "same"
         server.paths.clear()
@@ -308,6 +395,7 @@ def visit(home, server):
         paths = server.paths
         assert paths.count(PORTAL) == paths.count(DETAIL) == paths.count("/articles") == 1, paths
         assert paths.count("/click/17") == 1 and "/premature" not in paths
+        assert "/fade" + PORTAL in paths and "/fade" + urlsplit(DETAIL).path in paths, paths
         assert [parse_qs(urlsplit(path).query, keep_blank_values=True)["searchKey"][0]
                 for path in paths if path.startswith(LOOKUP+"?isShowAll=y")] == ["other","", "other", PRODUCT]
         for mode in ("popup", "race", "unknown"):
@@ -349,7 +437,8 @@ def visit(home, server):
             else:
                 result = access("prepare", sid, "--timeout", "10")["latest"]
             assert server.valid and server.paths.count("/authserver/login") == 2
-            assert server.paths.count("/Shibboleth.sso/Login") == 1
+            assert server.paths.count(PRESELECT) == 1 and LOGIN not in server.paths
+            assert "/Shibboleth.sso/Login" not in server.paths
             if mode == "cas":
                 assert result["outcome"] == "Opened" and server.paths.count("/click/17") == 1
             else:

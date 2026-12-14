@@ -39,6 +39,9 @@ class Service(BaseHTTPRequestHandler):
                 onclick="window.open('/confirm')">Verify</button></form></main>""")
             self.wfile.write(paint_signal(button=True))
             return
+        if path == "/record":
+            self.wfile.write(b"<title>Article record</title><main>Record</main>")
+            return
         if path == "/confirm":
             self.wfile.write(b"""<title>Archive verification</title><h1>Access check</h1>
                 <script>if (opener) fetch('/approval').then(() => {
@@ -52,6 +55,9 @@ class Service(BaseHTTPRequestHandler):
         if self.server.mode == "login":
             self.wfile.write(b"<title>Sign in</title><form><input type=password><button>Log in</button></form>")
             return
+        if BACKGROUND:
+            self.wfile.write(b"""<button style="position:absolute;left:0;top:0;width:180px;height:70px"
+               onclick="window.open('/record')">Record</button>""")
         self.wfile.write(b"""<title>Ocean research</title>
             <article><h1>Marine archives</h1>Observed tidal cycles in coastal wetlands.</article>
             <aside><a href='/login'>Sign in</a><form><input type=password><button>Log in</button></form></aside>""")
@@ -122,7 +128,25 @@ def visit(home, server):
         if BACKGROUND:
             ui.step("first")
         wait_for(lambda: ui.view().get("selected") == "Ocean research")
-        if not BACKGROUND:
+        if BACKGROUND:
+            for size in range(2,7):
+                ui.step("new")
+                wait_for(lambda: len(ui.view()["tabs"]) == size)
+            ui.step("first")
+            wait_for(lambda: ui.view().get("selected") == "Ocean research")
+            ui.step(f"article {state['page']['id']}")
+            wait_for(lambda: "容量不足" in ui.view()["reason"])
+            assert "/record" not in server.paths and access("status",sid)["page"] == state["page"]
+            for size in range(5,0,-1):
+                ui.step("close_second")
+                wait_for(lambda: len(ui.view()["tabs"]) == size)
+            assert not ui.view()["reason"]
+            ui.step(f"article {state['page']['id']}")
+            wait_for(lambda: ui.view().get("selected") == "Article record")
+            assert server.paths.count("/record") == 1 and access("status",sid)["page"] == state["page"]
+            ui.step("close")
+            wait_for(lambda: ui.view().get("selected") == "Ocean research")
+        else:
             ui.screenshot("direct-opened")
         assert "hidden-sample" not in json.dumps(ui.view())
         server.mode = "login"

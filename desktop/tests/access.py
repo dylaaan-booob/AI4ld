@@ -1,4 +1,5 @@
 """Exercise desktop settings, with a single synthetic loopback service."""
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 import json
@@ -45,16 +46,18 @@ def visit(home, site):
         wait_for(lambda: "正在查询" in ui.view()["access"])
 
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
-    with desktop(home, env) as ui:
-        assert ui.view().get("setting") == "机构访问"
-        def sees(text):
-            try:
-                wait_for(lambda: text in ui.view()["access"])
-            except AssertionError:
-                print("Expected", text, "in", ui.view()["access"])
-                raise
-
+    # Research setup excludes browser startup until its offline selection settles.
+    with ExitStack() as app:
         with research(home, env, CALLER) as check:
+            ui = app.enter_context(desktop(home, env))
+            assert ui.view().get("setting") == "机构访问"
+            def sees(text):
+                try:
+                    wait_for(lambda: text in ui.view()["access"])
+                except AssertionError:
+                    print("Expected", text, "in", ui.view()["access"])
+                    raise
+
             ui.step("access")
             sees("选择机构")
             ui.step("choose-school")
@@ -63,6 +66,8 @@ def visit(home, site):
             ui.step("save-school")
             wait_for(lambda: access("show").get("idp_entity_id") == "https://idp.xmu.edu.cn/idp/shibboleth")
             ui.step("new-service")
+            ui.step("find-wos")
+            sees("Web of Science · Portal")
             ui.step("find-product")
             sees("维普中文期刊服务平台")
             if not BACKGROUND:

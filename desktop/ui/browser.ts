@@ -1,7 +1,7 @@
 import "./access";
 import { invoke } from "@tauri-apps/api/core";
 
-type Page = { occupied: boolean, id: number, address: string, title: string, back: boolean, forward: boolean, error: string, closing: boolean };
+type Page = { popup_blocked: boolean, occupied: boolean, id: number, address: string, title: string, back: boolean, forward: boolean, error: string, closing: boolean };
 type Intervention = { id: string, revision: string, step: string, reason: string, page: { id: number }, presented: boolean, review_requested: boolean, feedback: string };
 const requests = document.querySelector<HTMLElement>("#requests")!;
 const form = document.querySelector("form")!;
@@ -136,7 +136,7 @@ window.addEventListener("pages", event => {
     row.append(cancel);
     return row;
   }));
-  status.title = status.value = manual ? "" : occupied ? "任务占用中，仅可查看" : selected?.error ? "加载失败 " + selected.error : "";
+  status.title = status.value = manual ? "" : occupied ? "任务占用中，仅可查看" : selected?.popup_blocked ? "页面容量不足，请先关闭不用的页面" : selected?.error ? "加载失败 " + selected.error : "";
   const open = new Set(state.pages.map(page => page.id));
   for (const [id, item] of controls) {
     if (!open.has(id)) {

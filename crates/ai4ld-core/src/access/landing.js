@@ -6,6 +6,10 @@
   const title = document.title.trim();
   // A challenge can itself be the main content, including explanatory paragraphs.
   const accessHeading = /^(?:sign in|log in|login|authentication required|verify (?:your identity|you are human)|are you a robot|安全验证|登录|统一身份认证)[.!?？…\s]*$/i;
+  // Clarivate also serves its institutional sign-in error as a normal HTTP 200.
+  if (any("h1", el => visible(el) &&
+      /^An error has occurred with this Institutional Sign In request\.?$/i.test(el.innerText.trim())))
+    return "institutional_sign_in_error";
   const content = any('article,main,[role=main]', el => {
     if (!visible(el) || accessHeading.test(el.querySelector('h1,h2,[role=heading]')?.innerText.trim() ?? "")) return false;
     const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -18,10 +22,15 @@
   });
   const blocking = el => visible(el) && (!content || !!el.closest('[aria-modal=true],dialog[open]'));
   if (document.readyState !== "complete") return "loading";
+  // A visible challenge in the main content can include explanatory text.
+  // Keep it distinct from an optional account form on the same page.
+  if (any('.h-captcha,iframe[src*="hcaptcha.com/"]', el =>
+      blocking(el) || (visible(el) && !el.closest("aside,nav,header,footer"))))
+    return "challenge";
   if (any('input[type=password],input[autocomplete=one-time-code]', blocking) ||
-      any('iframe[src*="challenges.cloudflare.com/"],iframe[src*="hcaptcha.com/"],iframe[src*="/recaptcha/"]', blocking) ||
+      any('iframe[src*="challenges.cloudflare.com/"],iframe[src*="/recaptcha/"]', blocking) ||
       (!content && (/^(sign in|log in|login|authentication required|verify you are human|just a moment|安全验证|登录|统一身份认证)/i.test(title) ||
-        any('#challenge-form,.g-recaptcha,.h-captcha', blocking)))) return "authentication";
+        any('#challenge-form,.g-recaptcha', blocking)))) return "authentication";
   if (!content && /^(access denied|forbidden|unusual traffic detected|internal server error|访问被拒绝)/i.test(title))
     return "error";
   if (!document.body || !(document.body.innerText.trim() || any('iframe,img,embed,video,canvas')))

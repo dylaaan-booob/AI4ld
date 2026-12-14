@@ -6,12 +6,12 @@ use tempfile::TempDir;
 pub(super) struct Download {
     dir: TempDir,
     document: String,
-    token: String,
     frame: Value,
     origin: tauri::Url,
     return_address: String,
     request: Option<String>,
     started: Option<String>,
+    endpoints: Option<(String, String)>,
     id: Option<u32>,
     callback: Option<DownloadItemCallback>,
     destination: Option<BeforeDownloadCallback>,
@@ -23,7 +23,6 @@ pub(super) struct Download {
 impl Download {
     pub(super) fn new(
         document: String,
-        token: String,
         return_address: String,
         frame: &Value,
     ) -> Result<Self, String> {
@@ -36,12 +35,12 @@ impl Download {
         Ok(Self {
             dir,
             document,
-            token,
             origin,
             return_address,
             frame: frame["id"].clone(),
             request: None,
             started: None,
+            endpoints: None,
             id: None,
             callback: None,
             destination: None,
@@ -52,12 +51,13 @@ impl Download {
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.id.is_some() && !self.terminal
+        self.endpoints.is_some() && !self.terminal
     }
 
     fn accepts(&self, url: &str) -> bool {
         tauri::Url::parse(url).is_ok_and(|url| {
-            url.origin() == self.origin.origin() && url.fragment() == Some(&self.token)
+            matches!(url.scheme(), "http" | "https" | "blob")
+                && url.origin() == self.origin.origin()
         })
     }
 
@@ -87,46 +87,54 @@ impl Download {
         }
     }
 
-    // Hold the native destination until both the JS receipt and the real
-    // main-frame request agree. In particular an ambiguous click must never
-    // race a late Chromium path creation against directory disposal.
-    pub(super) fn destination(
-        &mut self,
-        reply: &PageResult,
-    ) -> Option<(BeforeDownloadCallback, String)> {
-        let url = reply.value.as_str()?;
-        if self.failed
-            || self.document != reply.document
-            || self.request.as_deref() != Some(url)
-            || self.started.as_deref() != Some(url)
-            || !self.accepts(url)
-        {
-            return None;
-        }
-        let path = self.dir.path().join("export.txt");
-        Some((self.destination.take()?, path.to_str()?.into()))
+    // CEF exposes the original and final URL of one DownloadItem, not
+    // Electron's URL chain. Chromium may omit fragments on the wire.
+    fn matches_item(&self, url: &str) -> bool {
+        self.endpoints.as_ref().is_some_and(|(original, target)| {
+            [original, target]
+                .iter()
+                .any(|end| end.split('#').next() == url.split('#').next())
+        })
     }
 
-    pub(super) fn result(&self, reply: &mut PageResult) -> Result<bool, String> {
+    pub(super) fn result(&mut self, reply: &mut PageResult) -> Result<Progress, String> {
         if self.failed || self.document != reply.document {
             return Err("下载来源或终态未确认".into());
         }
         let url = reply.value.as_str().ok_or("下载链接未确认")?;
         if matches!(url, "controls" | "results" | "range" | "authentication")
             && self.request.is_none()
+            && self.started.is_none()
             && self.id.is_none()
         {
-            return Ok(true);
+            return Ok(Progress::Ready);
         }
         if !self.accepts(url) {
             return Err("下载链接不属于本次操作".into());
         }
-        let Some(bytes) = self.complete else {
-            return Ok(false);
+        let (Some(request), Some(started), Some(_)) =
+            (&self.request, &self.started, &self.endpoints)
+        else {
+            return Ok(Progress::Waiting);
         };
-        if self.request.as_deref() != Some(url) || self.started.as_deref() != Some(url) {
+        if ![url, request, started]
+            .into_iter()
+            .all(|link| self.matches_item(link))
+        {
             return Err("下载请求与导出操作不符".into());
         }
+        // No file is created until the observed anchor, main frame and CEF
+        // request agree on the same native item.
+        if let Some(callback) = self.destination.take() {
+            let path = self.dir.path().join("export.txt");
+            return Ok(Progress::Save(
+                callback,
+                path.to_str().ok_or("下载路径无效")?.into(),
+            ));
+        }
+        let Some(bytes) = self.complete else {
+            return Ok(Progress::Waiting);
+        };
         let path = self.dir.path().join("export.txt");
         if !path
             .symlink_metadata()
@@ -135,8 +143,14 @@ impl Download {
             return Err("下载文件未写完".into());
         }
         reply.value = json!({"path":path,"bytes":bytes});
-        Ok(true)
+        Ok(Progress::Ready)
     }
+}
+
+pub(super) enum Progress {
+    Waiting,
+    Save(BeforeDownloadCallback, String),
+    Ready,
 }
 
 fn page<'a>(
@@ -180,7 +194,7 @@ impl Control {
 wrap_download_handler! {
     pub(crate) struct Receiver {app:AppHandle}
     impl DownloadHandler {
-        fn can_download(&self,browser:Option<&mut Browser>,url:Option<&CefString>,method:Option<&CefString>)->i32{
+        fn can_download(&self,browser:Option<&mut Browser>,url:Option<&CefString>,_method:Option<&CefString>)->i32{
             let (Some(browser),Some(url))=(browser,url) else {return 0};
             let state=self.app.state::<Mutex<BrowserSession>>();
             let mut s=state.lock().unwrap();
@@ -188,8 +202,8 @@ wrap_download_handler! {
                 .and_then(|p|p.control.as_mut()) .and_then(Control::active_download) else {return 0};
             let url=url.to_string();
             #[cfg(feature="desktop-test")]
-            println!("download request {} {:?}",d.accepts(&url),method.map(ToString::to_string));
-            if !d.accepts(&url) || !method.is_some_and(|m|m.to_string()=="GET") || d.request.replace(url).is_some() {
+            println!("download request {} {:?}",d.accepts(&url),_method.map(ToString::to_string));
+            if !d.accepts(&url) || d.request.replace(url).is_some() {
                 d.failed=true;
             }
             if d.failed {return 0;}
@@ -217,10 +231,12 @@ wrap_download_handler! {
             let url=CefString::from(&item.url()).to_string();
             #[cfg(feature="desktop-test")]
             println!("download before {} {} {}",item.id(),d.accepts(&original),d.accepts(&url));
-            if d.failed || item.is_valid()==0 || d.request.as_ref()!=Some(&original) || url!=original || d.id.is_some() {
+            if d.failed || item.is_valid()==0 || !d.accepts(&original) || !d.accepts(&url)
+                || d.endpoints.is_some() || d.id.is_some_and(|id| id!=item.id()) {
                 d.failed=true;
                 return 1;
             }
+            d.endpoints=Some((original,url));
             d.id=Some(item.id());
             d.destination=Some(callback.clone());
             1
@@ -233,13 +249,13 @@ wrap_download_handler! {
             let Some(d)=p.control.as_mut().and_then(|c|c.download.as_mut()) else {return};
             #[cfg(feature="desktop-test")]
             println!("download update {} {} {} {} {}",item.id(),item.is_in_progress(),item.is_complete(),item.is_canceled(),item.received_bytes());
-            if d.id!=Some(item.id()){
-                // CEF can send the initial update before OnBeforeDownload.
-                if d.id.is_none() && item.is_in_progress()!=0 && d.accepts(&CefString::from(&item.original_url()).to_string()) {
-                    d.callback=callback.as_deref().cloned();
-                }
-                return
+            // The first in-progress callback can precede OnBeforeDownload.
+            // Never retain a cancellation callback for another native item.
+            if d.id.is_some_and(|id|id!=item.id()) {
+                d.failed=true;
+                return;
             }
+            d.id=Some(item.id());
             let closing=p.closing;
             if item.is_in_progress()!=0 {
                 d.callback=callback.as_deref().cloned();
@@ -254,7 +270,7 @@ wrap_download_handler! {
                 && d.dir.path().join("export.txt")==std::path::Path::new(&path)
                 && item.received_bytes()>=0
                 && (item.total_bytes()<=0 || item.total_bytes()==item.received_bytes())
-                && d.request.as_deref()==Some(&CefString::from(&item.url()).to_string()) {
+                && d.endpoints.as_ref().is_some_and(|(_,target)| *target==CefString::from(&item.url()).to_string()) {
                 d.complete=Some(item.received_bytes());
             } else {d.failed=true;}
             drop(s);

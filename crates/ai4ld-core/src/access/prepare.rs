@@ -104,6 +104,9 @@ impl From<Intervention> for Pending {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
+    /// A login action was authorized, not necessarily received by the school.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_login_authorized: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interventions: Vec<Pending>,
     pub settled: bool,
@@ -139,12 +142,14 @@ pub enum Outcome {
 pub enum SchoolStop {
     CarsiSessionExpired,
     InstitutionCredentialsRejected,
+    InstitutionCredentialsChanged,
 }
 
 impl SchoolStop {
     fn code(self) -> &'static str {
         match self {
             Self::CarsiSessionExpired => "carsi_session_expired",
+            Self::InstitutionCredentialsChanged => "institution_credentials_changed",
             Self::InstitutionCredentialsRejected => "institution_credentials_rejected",
         }
     }
@@ -371,12 +376,12 @@ struct History {
 struct Work {
     upgraded: bool,
     submitted: bool,
-    credentials: u64,
+    credentials: Option<u64>,
     task: Option<TaskId>,
     executing: bool,
     calls: Vec<Uuid>,
     deadlines: Vec<(Uuid, SystemTime)>,
-    skipped: Option<SchoolStop>,
+    stopped: Option<SchoolStop>,
     stop: CancellationToken,
     committing: bool,
 }
@@ -391,7 +396,11 @@ impl State {
         if self.unconfirmed(id) {
             return Err(unknown());
         }
-        if self.active.get(&id).is_some_and(|w| w.stop.is_cancelled()) {
+        if self.active.get(&id).is_some_and(|w| {
+            w.stop.is_cancelled()
+                || w.credentials
+                    .is_some_and(|version| version != self.credentials)
+        }) {
             return Err(error(
                 ErrorKind::AccessConflict,
                 "原准备正在结算，请稍后再试",
@@ -425,6 +434,7 @@ impl State {
             return Ok(());
         }
         if work.calls.len() > 1 {
+            attempt.automatic_login_authorized = work.submitted;
             work.calls.retain(|&call| call != id);
             attempt.result = if timeout {
                 Outcome::TimedOut
@@ -449,7 +459,7 @@ impl State {
         for id in &self.school.active {
             let work = self.active.get_mut(id).unwrap();
             if !work.executing && !work.stop.is_cancelled() {
-                work.skipped = Some(reason);
+                work.stopped = Some(reason);
                 work.stop.cancel();
             }
         }
@@ -484,6 +494,7 @@ impl State {
         let history = self.histories.get_mut(&id).unwrap();
         for call in work.calls {
             let (_, item) = self.calls.get_mut(&call).unwrap();
+            item.automatic_login_authorized = work.submitted;
             item.settled = !matches!(result, Err(Failure::Unconfirmed));
             item.result = match &result {
                 Err(Failure::Unconfirmed) => Outcome::Unconfirmed,
@@ -493,10 +504,14 @@ impl State {
                     target_page_id: *target,
                 },
                 Err(_) if matches!(item.result, Outcome::TimingOut) => Outcome::TimedOut,
-                Err(_) if let Some(reason) = work.skipped => Outcome::Failed {
+                Err(_) if let Some(reason) = work.stopped => Outcome::Failed {
                     reason: Some(reason),
-                    dispatched: false,
-                    error: format!("未发起 CARSI 访问（{}）", reason.code()),
+                    dispatched: work.executing,
+                    error: if work.executing {
+                        reason.code().into()
+                    } else {
+                        format!("未发起 CARSI 访问（{}）", reason.code())
+                    },
                 },
                 Err(_) if work.stop.is_cancelled() => Outcome::Cancelled,
                 Err(Failure::Stopped(reason)) => Outcome::Failed {
@@ -529,6 +544,7 @@ impl Session {
         &self,
         task: TaskId,
         deadline: SystemTime,
+        visit: bool,
         send: impl FnOnce() -> bool,
     ) -> bool {
         let mut state = self.0.lock().unwrap();
@@ -550,9 +566,16 @@ impl Session {
             }
         }
         let work = &state.active[&id];
-        if now >= deadline || state.ending || work.executing || work.stop.is_cancelled() || !send()
+        if now >= deadline
+            || state.ending
+            || work.executing != visit
+            || work.stop.is_cancelled()
+            || !send()
         {
             return false;
+        }
+        if visit {
+            return true;
         }
         #[cfg(feature = "test-support")]
         println!(
@@ -689,12 +712,23 @@ impl Session {
             return Err(error(ErrorKind::Runtime, "调用期限已到，未发起服务准备"));
         }
         let id = request.id;
-        let current = service(id)?;
+        let config = settings()?;
+        let current = config
+            .services
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(conflict)?;
         if current.revision != request.revision {
             return Err(conflict());
         }
         state.check_work(id)?;
-        Ok(self.enqueue(&mut state, client, current, request.deadline))
+        Ok(self.enqueue(
+            &mut state,
+            client,
+            current,
+            config.idp_entity_id.as_deref(),
+            request.deadline,
+        ))
     }
 
     fn enqueue(
@@ -702,14 +736,18 @@ impl Session {
         state: &mut State,
         client: BrowserClient,
         current: AccessService,
+        idp: Option<&str>,
         deadline: Option<SystemTime>,
     ) -> Uuid {
         let id = current.id;
         let call = Uuid::new_v4();
         let start = !state.active.contains_key(&id);
         let work = state.active.entry(id).or_default();
-        if start {
-            work.credentials = state.credentials;
+        if start
+            && matches!(current.entry, Entry::Carsi { .. })
+            && idp == Some(super::credentials::XMU)
+        {
+            work.credentials = Some(state.credentials);
         }
         work.calls.push(call);
         if let Some(deadline) = deadline {
@@ -726,6 +764,7 @@ impl Session {
             (
                 id,
                 Attempt {
+                    automatic_login_authorized: false,
                     id: call,
                     settled: false,
                     result: phase,
@@ -926,11 +965,8 @@ async fn prepare(
             .await
             .map_err(|e| e.to_string())?;
         let (op, deadline) = if let Some(route) = &route {
-            let action = if route.portal.is_some() {
-                portal::navigation(route, SystemTime::now() + limit)
-            } else {
-                TaskAction::Navigate(route.address.to_string())
-            };
+            // Both WAYFless and the preselected Portal entry start authentication.
+            let action = TaskAction::Navigate(route.address.to_string());
             client
                 .start_carsi_entry(page, action, limit)
                 .await
@@ -968,15 +1004,16 @@ async fn prepare(
             .unwrap_or_default();
         let run = async {
             let mut flow = auth::Flow::new(session);
-            let result = client
-                .wait_managed_page_action(op)
-                .await
-                .map_err(|_| "主文档导航失败")?;
             let (page, document) = match route {
                 Some(route) => {
+                    let result = portal::arrival(client, op, "主文档导航失败").await?;
                     portal::visit(client, page, result, service, route, deadline, &mut flow).await?
                 }
                 None => {
+                    let result = client
+                        .wait_managed_page_action(op)
+                        .await
+                        .map_err(|_| "主文档导航失败")?;
                     intervention::verify(client, page, result, service, None, &mut flow).await?
                 }
             };

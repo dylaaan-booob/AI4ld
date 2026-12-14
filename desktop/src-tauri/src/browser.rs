@@ -22,6 +22,9 @@ struct Page {
     back: bool,
     forward: bool,
     closing: bool,
+    // CEF scopes pending popup IDs to their opener.
+    user_popups: Vec<i32>,
+    popup_blocked: bool,
 }
 
 impl Page {
@@ -41,7 +44,7 @@ impl Page {
             };
         serde_json::json!({
             "id":self.id, "address":address, "title":title, "occupied":self.owner.is_some(),
-            "error":self.error, "back":self.back, "forward":self.forward, "closing":self.closing
+            "popup_blocked":self.popup_blocked, "error":self.error, "back":self.back, "forward":self.forward, "closing":self.closing
         })
     }
 }
@@ -119,8 +122,90 @@ wrap_task! {
     }
 }
 
+#[derive(Clone)]
+enum NewWindow {
+    User { opener: i32, popup_id: i32 },
+    Task(PopupOrigin),
+}
+
+impl BrowserSession {
+    fn reserve_window(
+        &mut self,
+        browser: &Browser,
+        frame: &Frame,
+        popup_id: i32,
+        gesture: bool,
+        target: &str,
+    ) -> Option<NewWindow> {
+        let id = browser.identifier();
+        if self.ending.is_some() || frame.is_valid() == 0 {
+            return None;
+        }
+        let index = self.pages.iter().position(|p| p.id == id && !p.closing)?;
+        if self.pages[index].owner.is_some() {
+            return self
+                .reserve_popup(browser, frame, popup_id, gesture)
+                .map(NewWindow::Task);
+        }
+        if !gesture || self.selected != Some(id) {
+            return None;
+        }
+        if !matches!(target, "" | "about:blank")
+            && !tauri::Url::parse(target).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+        {
+            return None;
+        }
+        if self.check_retention().is_err() || !self.can_add_page() {
+            self.pages[index].popup_blocked = true;
+            return None;
+        }
+        self.pages[index].popup_blocked = false;
+        self.pages[index].user_popups.push(popup_id);
+        Some(NewWindow::User {
+            opener: id,
+            popup_id,
+        })
+    }
+
+    fn window_created(app: &AppHandle, browser: &Browser, origin: &NewWindow) {
+        let (opener, popup_id) = match origin {
+            NewWindow::Task(task) => return Self::popup_created(app, browser, task),
+            NewWindow::User { opener, popup_id } => (opener, popup_id),
+        };
+        let state = app.state::<Mutex<Self>>();
+        let mut session = state.lock().unwrap();
+        if session.pages.iter().any(|p| p.id == browser.identifier()) {
+            return;
+        }
+        let valid = session
+            .pages
+            .iter_mut()
+            .find(|p| p.id == *opener)
+            .is_some_and(|p| {
+                let Some(index) = p.user_popups.iter().position(|id| id == popup_id) else {
+                    return false;
+                };
+                p.user_popups.swap_remove(index);
+                !p.closing && p.owner.is_none()
+            })
+            && session.ending.is_none();
+        let select = session.selected == Some(*opener);
+        drop(session);
+        if valid {
+            Self::register(app, browser, String::new(), None, select);
+            publish(app);
+        } else if let Some(host) = browser.host() {
+            host.close_browser(1);
+        }
+    }
+}
+
 wrap_life_span_handler! {
-    struct Lifetime { app: AppHandle, origin: Option<PopupOrigin> }
+    struct Lifetime { app: AppHandle, origin: Option<NewWindow> }
     impl LifeSpanHandler {
         fn on_before_popup(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
             popup_id: i32, _target_url: Option<&CefString>, _name: Option<&CefString>,
@@ -137,21 +222,23 @@ wrap_life_span_handler! {
                 host.window_handle().cast::<NSView>().as_ref().and_then(|v| v.superview())
             }) else { return 1 };
             let state = self.app.state::<Mutex<BrowserSession>>();
-            let origin = state.lock().unwrap().reserve_popup(browser, frame, popup_id, _gesture!=0);
+            let target = _target_url.map(|url| url.to_string()).unwrap_or_default();
+            let origin = state.lock().unwrap().reserve_window(browser, frame, popup_id, _gesture!=0, &target);
             let Some(origin) = origin else {
-                if state.lock().unwrap().manual_request(browser.identifier()).is_some() {
+                if _gesture != 0 {
                     publish(&self.app);
                 }
                 return 1;
             };
             #[cfg(feature="desktop-test")]
             if std::env::var_os("AI4LD_TEST_DELAY_CLOSE").is_some()
-                && _name.is_some_and(|n| n.to_string() == "cancelDuringCreation") {
+                && _name.is_some_and(|n| n.to_string() == "cancelDuringCreation")
+                && let NewWindow::Task(origin) = &origin {
                 use ai4ld_core::browser::task::TaskCommand;
                 BrowserSession::task(&self.app, TaskCommand::Cancel(origin.opener.task)).unwrap();
             }
             *info = state.lock().unwrap().child_window(&parent);
-            *client = Some(LiteratureClient::new(self.app.clone(), true, Some(origin)));
+            *client = Some(LiteratureClient::new(self.app.clone(), matches!(origin, NewWindow::Task(_)), Some(origin)));
             0
         }
 
@@ -171,10 +258,10 @@ wrap_life_span_handler! {
 
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             if let (Some(origin), Some(browser)) = (&self.origin, browser) {
-                BrowserSession::popup_created(&self.app, browser, origin);
+                BrowserSession::window_created(&self.app, browser, origin);
                 #[cfg(feature="desktop-test")]
                 if std::env::var_os("AI4LD_TEST_CAPACITY").is_some() {
-                    BrowserSession::popup_created(&self.app, browser, origin);
+                    BrowserSession::window_created(&self.app, browser, origin);
                 }
             }
         }
@@ -311,7 +398,16 @@ fn layout(session: std::sync::MutexGuard<'_, BrowserSession>) {
 
 fn publish(app: &AppHandle) {
     let state = app.state::<Mutex<BrowserSession>>();
-    let session = state.lock().unwrap();
+    let mut session = state.lock().unwrap();
+    // A task can also free a retained slot without closing a user page.
+    if session.pages.iter().any(|p| p.popup_blocked)
+        && session.can_add_page()
+        && session.check_retention().is_ok()
+    {
+        for page in &mut session.pages {
+            page.popup_blocked = false;
+        }
+    }
     let detail = serde_json::json!({"pages": session.pages.iter().map(Page::view).collect::<Vec<_>>(), "selected": session.selected,
         "requests": session.interventions, "ending": session.ending,
         "manual": session.selected.is_some_and(|id| session.manual_request(id).is_some())
@@ -428,7 +524,7 @@ wrap_resource_request_handler! {
 
 // Not a Tauri webview. No custom protocol factories, preload or command dispatcher.
 wrap_client! {
-    struct LiteratureClient { app: AppHandle, occupied: bool, origin: Option<PopupOrigin> }
+    struct LiteratureClient { app: AppHandle, occupied: bool, origin: Option<NewWindow> }
     impl Client {
         fn download_handler(&self)->Option<DownloadHandler>{ self.occupied.then(||task::download::Receiver::new(self.app.clone())) }
         fn request_handler(&self)->Option<RequestHandler> { self.occupied.then(||InstitutionNavigation::new(self.app.clone())) }
@@ -632,7 +728,7 @@ impl BrowserSession {
             Some(&mut context),
         )
         .ok_or("无法创建文献页面")?;
-        let id = Self::register(window.app_handle(), &browser, url, owner);
+        let id = Self::register(window.app_handle(), &browser, url, owner, owner.is_none());
         publish(window.app_handle());
         #[cfg(feature = "desktop-test")]
         if owner.is_none() {
@@ -660,7 +756,13 @@ impl BrowserSession {
         .set_as_child(std::ptr::from_ref(view).cast_mut().cast(), &bounds)
     }
 
-    fn register(app: &AppHandle, browser: &Browser, url: String, owner: Option<TaskId>) -> i32 {
+    fn register(
+        app: &AppHandle,
+        browser: &Browser,
+        url: String,
+        owner: Option<TaskId>,
+        select: bool,
+    ) -> i32 {
         // CEF owns the native child view while this browser is live.
         if let Some(host) = browser.host()
             && let Some(child) = unsafe { host.window_handle().cast::<NSView>().as_ref() }
@@ -673,11 +775,7 @@ impl BrowserSession {
         let id = browser.identifier();
         let state = app.state::<Mutex<Self>>();
         let mut session = state.lock().unwrap();
-        let previous = if owner.is_none() {
-            session.select(id)
-        } else {
-            None
-        };
+        let previous = if select { session.select(id) } else { None };
         session.pages.push(Page {
             owner,
             service: None,
@@ -690,12 +788,14 @@ impl BrowserSession {
             back: false,
             forward: false,
             closing: false,
+            user_popups: Vec::new(),
+            popup_blocked: false,
         });
         drop(session);
         if let Some(previous) = previous {
             show(&previous, false);
         }
-        if owner.is_some() {
+        if !select {
             show(browser, false);
         }
         id

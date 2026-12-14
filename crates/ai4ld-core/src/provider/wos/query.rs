@@ -193,13 +193,19 @@ async fn current(client: &BrowserClient, page: TaskPage) -> QueryResult<TaskPage
     }
 }
 
-fn origin(url: &Url) -> QueryResult<String> {
+pub(crate) fn is_service_origin(url: &Url) -> bool {
     #[cfg(feature = "test-support")]
-    let verified =
-        url.scheme() == "http" && url.host_str() == Some("localhost") && url.port().is_some();
+    {
+        url.scheme() == "http" && url.host_str() == Some("localhost") && url.port().is_some()
+    }
     #[cfg(not(feature = "test-support"))]
-    let verified = url.origin().ascii_serialization() == "https://www.webofscience.com";
-    if !verified {
+    {
+        url.origin().ascii_serialization() == "https://www.webofscience.com"
+    }
+}
+
+fn origin(url: &Url) -> QueryResult<String> {
+    if !is_service_origin(url) {
         return Err(WosResultUnconfirmed);
     }
     Ok(url.origin().ascii_serialization())
@@ -271,12 +277,7 @@ async fn submit(
                     let route = if total == 0 {
                         url.path() == ADVANCED && state.document == submitted_document
                     } else {
-                        report.sort = Some(
-                            reply.value["sort"]
-                                .as_str()
-                                .ok_or(WosResultUnconfirmed)?
-                                .to_owned(),
-                        );
+                        report.sort = reply.value["sort"].as_str().map(str::to_owned);
                         !url.path().contains('(')
                     };
                     let live = current(client, page).await?;
@@ -302,13 +303,12 @@ async fn export(
     report: &mut Report,
     commit: &mut Commit<'_>,
 ) -> QueryResult<Export> {
-    let token = uuid::Uuid::new_v4();
     let document = state.document.clone().ok_or(WosResultUnconfirmed)?;
     let target = report.limit.unwrap_or(total).min(total);
     let step = async |phase: &str, last: u64, report: &mut Report, commit: &mut Commit<'_>| {
         loop {
-            let args = serde_json::json!({"phase":phase,"address":state.address,"sort":report.sort,"native":report.native,"total":total,
-            "first":first,"last":last,"token":token});
+            let args = serde_json::json!({"phase":phase,"address":state.address,"total":total,
+            "first":first,"last":last});
             let expression = format!(
                 "({})({args}, {})",
                 include_str!("export.js"),
@@ -318,7 +318,6 @@ async fn export(
                 TaskAction::Download {
                     document: document.clone(),
                     expression,
-                    token,
                     return_address: state.address.clone(),
                 }
             } else {

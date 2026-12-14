@@ -9,12 +9,20 @@ import threading
 
 from browser import BACKGROUND, CALLER, EVIDENCE, TEMP_ROOT, desktop, wait_for, access_cli, paint_signal, wait_for_button
 
+# Structural excerpts from the public pages in docs/research/verification-web.md.
+# All article text and identifiers are local substitutes.
 ARTICLE = """<title>Journal article</title><meta name="citation_doi" content="10.1234/recovery">
+<meta name="dc.identifier" content="doi:10.1234/recovery">
 <meta name="citation_pdf_url" content="https://journal.example/body.pdf">
-<meta name="citation_abstract" content="Evidence from the current publication.">
 <meta name="citation_online_date" content="2024/02/29">
 <meta name="citation_publication_date" content="2024-04">
-<article>Journal article</article>"""
+<article>Journal article<div class="abstract-group">
+<section class="article-section__abstract"><h3>Abstract</h3>
+<div><p>Evidence from the current publication.</p></div></section></div></article>"""
+
+EUROPE = """<title>Archive</title><meta name="citation_doi" content="10.1234/recovery">
+<ul><li><a class="abstract">Abstract</a></li></ul>
+<div id="abstract"><h2>Abstract</h2><hr><div class="abstract">Archive abstract.</div></div>"""
 
 
 class Journal(BaseHTTPRequestHandler):
@@ -35,10 +43,19 @@ class Journal(BaseHTTPRequestHandler):
                 self.server.mode="open"
             body = "<title>Journal</title><main>Research archive</main>"
         elif mode=="challenge":
-            body = """<title>Verify you are human</title>
+            body = """<title>Journal</title><meta name="citation_doi" content="10.1234/recovery">
+                <aside><form><input type="password"></form></aside>
+                <div class="h-captcha">Complete verification</div>
                 <main style="padding-top:70px"><h1>Verify you are human</h1><p>Confirm access to this article.</p>
                 <form id="challenge-form"><button type="button" style="position:absolute;left:0;top:0;width:180px;height:70px"
                 onclick="window.open('/confirm')">Verify</button></form></main>""" + paint_signal(button=True).decode()
+        elif mode=="archive":
+            intro, content = EUROPE.split('<div id="abstract">')
+            body = intro + "<script>setTimeout(() => document.body.insertAdjacentHTML('beforeend', " + json.dumps('<div id="abstract">' + content) + "), 250)</script>"
+        elif mode=="archive-related":
+            body = EUROPE.replace("<ul>", "<aside><ul>") + "</aside>"
+        elif mode=="archive-duplicate":
+            body = EUROPE + EUROPE.replace("Archive abstract.", "Another paper.")
         elif mode=="visible":
             body = """<title>Journal article</title>
               <meta name="citation_doi" content="10.1234/recovery">
@@ -53,11 +70,11 @@ class Journal(BaseHTTPRequestHandler):
               <form action="/once?token=temporary"><button>PDF</button></form>
               <a href="/supplement.pdf">PDF</a></article>""")
         elif mode=="optional":
-            body = ARTICLE.replace("<article>Journal article</article>", "<div>Journal article</div>") + "<aside><form><input type=password></form></aside>"
+            body = ARTICLE.split("<article>")[0] + "<div>Journal article</div>" + "<aside><form><input type=password></form></aside>"
         elif mode=="wrong":
             body = ARTICLE.replace("10.1234/recovery", "10.1234/different")
         elif mode=="dates":
-            body = ARTICLE.replace("citation_abstract", "unrelated").replace("2024/02/29", "2023/02/29").replace("2024-04", "2023")
+            body = ARTICLE.replace("article-section__abstract", "unrelated").replace("2024/02/29", "2023/02/29").replace("2024-04", "2023")
         elif mode in ("login", "persistent"):
             body = "<title>Sign in</title><form><input type=password><button>Log in</button></form>"
         self.send_response(403 if mode=="forbidden" else 200)
@@ -177,6 +194,11 @@ def visit(home, site):
         site.mode="login"
         assert set(complete()["problem"]["choose_service"])=={sid,other}
         assert site.paths.count("/entry")==3 and "/second" not in site.paths
+        for mode, expected in [("archive", "already_present"), ("archive-related", "missing"),
+                               ("archive-duplicate", "missing")]:
+            site.mode = mode
+            evidence = complete()
+            assert evidence["problem"] is None and evidence["abstract_result"] == expected, evidence
         site.mode="visible"
         visible=complete()
         assert visible["pdf"]["coverage"] == "missing"

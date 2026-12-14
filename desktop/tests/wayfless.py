@@ -5,6 +5,7 @@ import tempfile
 import threading
 from urllib.parse import urlsplit
 
+from portal import PRESELECT
 from browser import BACKGROUND, wait_for_button, access_cli, EVIDENCE, TEMP_ROOT, desktop, wait_for, paint_signal
 
 SCHOOL = "https://idp.xmu.edu.cn/idp/shibboleth"
@@ -17,7 +18,10 @@ class Site(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         self.server.paths.append(self.path)
-        if path == "/resource/resource.php":
+        if self.path == PRESELECT:
+            self.send_response(302)
+            self.send_header("Location", "/resource/resource.php")
+        elif path == "/resource/resource.php":
             self.send_response(400)
         elif path in ("/", "/saml/login") and self.server.mode in ("initiator", "404", "410", "403"):
             self.send_response(200 if self.server.mode == "initiator" else int(self.server.mode))
@@ -37,6 +41,21 @@ class Site(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html")
         self.end_headers()
+        if path == "/results" and self.server.mode == "institution-error":
+            # Real Clarivate response was HTTP 200 with an error in the h1.
+            self.wfile.write(b"<title>Web of Science</title><div><h1>An error has occurred with this Institutional Sign In request.</h1></div>")
+            return
+        if path == "/results" and self.server.mode == "redirect":
+            self.wfile.write(b"""<script>addEventListener('load', () => setTimeout(
+                () => location.replace('/verification'), 0))</script>""")
+            return
+        if path == "/verification" or path == "/results" and self.server.mode == "captcha":
+            self.wfile.write(b"""<title>Web of Science</title>
+              <main><p>Complete the verification below.</p><div class="h-captcha">Verification required</div></main>
+              <script>fetch('/release').then(() => location.replace('/verified'))</script>""")
+            return
+        if path == "/verified":
+            self.wfile.write(b"<title>Citation index</title><main>Publications</main>")
         if path == "/idp/profile/continue":
             self.wfile.write(b"""<title>Institution</title><main style="padding-top:70px">Complete verification</main>
               <button style="position:absolute;left:0;top:0;width:180px;height:70px"
@@ -51,14 +70,14 @@ class Site(BaseHTTPRequestHandler):
 
 def visit(home, server):
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
-               AI4LD_TEST_CARSI_TARGETS="webofscience.com,nature.com,read.example,"
+               AI4LD_TEST_CARSI_TARGETS="incites.clarivate.com,nature.com,read.example,"
                                         "link.gale.com,pcip.zhitongda.cn,statista.com",
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/wayfless")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
     _, access = access_cli(home, env)
 
     school = access("institution", SCHOOL)
-    service, = access("add", "--carsi", "Web of Science")["services"]
+    service, = access("add", "--carsi", "INCITES 数据库")["services"]
     sid = service["id"]
     with desktop(home, env) as ui:
         opened = access("prepare", sid)
@@ -66,10 +85,17 @@ def visit(home, server):
         assert opened["latest"]["target_page_id"] == opened["page"]["id"]
         assert opened["page"]["original_document"]
         assert server.paths[:3] == [
-            "/?auth=ShibbolethIdPForm&entityID=https%3A%2F%2Fidp.xmu.edu.cn%2Fidp%2Fshibboleth"
-            "&target=https%253A%252F%252Fwww.webofknowledge.com%252F%253FDestApp%253DUA"
-            "&ShibFederation=ChineseFederation&DestApp=UA", "/federation", "/results"]
+            "/?auth=ShibbolethIdPForm2_IC2&entityID=https%3A%2F%2Fidp.xmu.edu.cn%2Fidp%2Fshibboleth"
+            "&ShibFederation=ChineseFederation", "/federation", "/results"]
         wait_for(lambda: ui.view()["tabs"] == ["Citation index"])
+        server.mode = "institution-error"
+        before = len(server.paths)
+        failure = access("prepare", sid)
+        assert "/results" in server.paths[before:]
+        assert failure["latest"]["outcome"] == "Failed", failure
+        assert "机构登录请求出错" in failure["latest"]["error"]
+        assert failure["page"] == opened["page"]
+        assert "/resource/resource.php" not in server.paths[before:]
         nature = access("add", "--carsi", "NATURE")["services"][-1]["id"]
         server.mode = "initiator"
         stuck = access("prepare", nature)["latest"]
@@ -123,6 +149,25 @@ def visit(home, server):
             wait_for(lambda: "目标已打开" in ui.view()["access"])
             ui.screenshot("wayfless-opened")
         server.mode = "normal"
+        for challenge in (["captcha", "redirect"] if BACKGROUND else []):
+            server.mode = challenge
+            server.release.clear()
+            start = len(server.paths)
+            attempt = access("prepare", sid, "--background")["latest"]["id"]
+            def waiting():
+                status = access("progress", attempt)["latest"]
+                assert not status["settled"], (challenge, status, server.paths[start:])
+                return status.get("interventions")
+            wait_for(waiting)
+            current = access("progress", attempt)["latest"]
+            assert not current["interventions"][0]["presented"]
+            server.mode = "normal"
+            server.release.set()
+            finished = access("wait", attempt)["latest"]
+            assert finished["id"] == attempt and finished["outcome"] == "Opened", finished
+            assert sum(path.startswith("/?") for path in server.paths[start:]) == 1
+            assert server.paths[start:].count("/verified") == 1
+            assert server.paths[start:].count("/verification") == int(challenge == "redirect")
         for product, reason in [("化学化工新闻", "无 WAYFless 模板"),
                                 ("GALE数据库", "缺少 WAYFless 参数"),
                                 ("中国科学院文献情报中心期刊分区表", "停止运行")]:
@@ -133,7 +178,7 @@ def visit(home, server):
             failure = access("prepare", other["id"])["latest"]
             assert failure["outcome"] == "Failed" and reason in failure["error"], failure
             paths = [p for p in server.paths[before:] if p != "/favicon.ico"]
-            assert paths == ([] if "停止运行" in reason else ["/resource/resource.php"]), paths
+            assert paths == ([] if "停止运行" in reason else [PRESELECT, "/resource/resource.php"]), paths
         for product, params, expected in [
             ("GALE数据库", ["--gale-location-id", "A/B +中"], "/apps/menu?u=A%2FB%20%2B%E4%B8%AD"),
             ("智通达纸电全链一体化平台", ["--product-tenant-id", "A/B +"],

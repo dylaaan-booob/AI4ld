@@ -1,11 +1,30 @@
-<div data-ta="search-info" data-ta-search-info-count="2">Results</div>
-<button role="combobox" aria-label="Sort by">Relevance</button>
+<!-- WoS Core Collection, 2026-12-14. The query and count are siblings in
+     the same results header. The selected sort lives in the page controls. -->
+<app-base-summary-component>
+  <app-search-friendly-display>
+    <div data-ta="search-info" data-ta-search-info-count="2">Results</div>
+    <app-general-search-friendly-display>
+      <app-query-modifier>
+        <div role="group" aria-label="Current search">
+          <button data-ta="search-terms"><span><strong>__NATIVE__</strong></span></button>
+        </div>
+      </app-query-modifier>
+    </app-general-search-friendly-display>
+  </app-search-friendly-display>
+  <app-page-controls>
+    <app-sort-option>
+      <button id="selectSortOption" data-ta="selectSortOption" aria-label="Sort by"><span>Relevance</span></button>
+    </app-sort-option>
+  </app-page-controls>
+</app-base-summary-component>
 <button id="export-trigger-btn" onclick="exportToFieldTaggedButton.hidden=false">Export</button>
 <button hidden id="exportToFieldTaggedButton" onclick="openDialog()">Plain Text</button>
 <app-export-out-details hidden>
+  <input type="radio" name="outputMethodType" value="fromWholePage" checked>
   <input type="radio" name="outputMethodType" value="fromRange">
-  <input name="markFrom"><input name="markTo" aria-label="maximum of 3 records">
-  <wos-select><button role="combobox" id="preset" onclick="options.hidden=false">Full Record</button></wos-select>
+  <input name="markFrom" disabled aria-label="Input starting record range">
+  <input name="markTo" disabled aria-label="Input ending record range. A maximum of 3 records can be exported at one time.">
+  <wos-select><button role="combobox" id="preset" onclick="options.hidden=false">Author, Title, Source</button></wos-select>
   <div id="options" hidden>
     <div id="option-customFieldSelection"><button class="custom-field-selection" onclick="editor()">Edit</button></div>
   </div>
@@ -13,16 +32,41 @@
 </app-export-out-details>
 <script>
 const mode = "__CASE__";
+if (mode === "no-display") {
+  const controls = document.querySelectorAll('button[data-ta="search-terms"],button[data-ta="selectSortOption"]');
+  for (const control of controls) control.remove();
+  // The count can settle before the action becomes available.
+  const count = document.querySelector('[data-ta="search-info"]');
+  const trigger = document.getElementById("export-trigger-btn");
+  count.dataset.taSearchInfoCount = "0";
+  trigger.hidden = true;
+  setTimeout(() => { count.dataset.taSearchInfoCount = "2"; }, 250);
+  setTimeout(() => { trigger.hidden = false; }, 650);
+}
 const dialog = document.querySelector("app-export-out-details");
-const fields = ["authorTitleSource_AUTHORS","authorTitleSource_TITLE","authorTitleSource_SOURCE",
-  "authorTitleSource_ISSN","authorTitleSource_PMID","abstractKeywordAddress_ABSTRACT",
-  "abstractKeywordAddress_DOCTYPE","abstractKeywordAddress_KEYWORDS","fundingOther_LANG",
+// A previously queued download on the same page, independent of Export.
+const earlier = document.createElement("a");
+earlier.download = "savedrecs.txt";
+const earlierClick = earlier.click.bind(earlier);
+if (mode === "old-blob") earlier.href = URL.createObjectURL(new Blob([
+  "FN Clarivate Analytics Web of Science\nVR 1.0\nPT J\nTI Other\nUT WOS:17\nSN 0028-0836\nER\nEF\n"
+],{type:"text/plain"}));
+const fromRange = dialog.querySelector('[value="fromRange"]');
+fromRange.onchange = () => {
+  if (mode === "locked-range") return;
+  for (const input of dialog.querySelectorAll('[name="markFrom"],[name="markTo"]')) input.disabled = false;
+};
+// Plain Text editor observed on 2026-12-14. Group boxes can be indeterminate.
+const fields = [
+  "authorTitleSource_AUTHORS","authorTitleSource_TITLE","authorTitleSource_SOURCE",
   "authorTitleSource_CONFERENCE_INFO","authorTitleSource_CITTIMES","authorTitleSource_AUTHORSIDENTIFIERS",
-  "abstractKeywordAddress_ADDRS","abstractKeywordAddress_AFFILIATIONS","abstractKeywordAddress_JCR_CATEGORY",
+  "authorTitleSource_ISSN","authorTitleSource_PMID",
+  "abstractKeywordAddress_ABSTRACT","abstractKeywordAddress_ADDRS","abstractKeywordAddress_AFFILIATIONS",
+  "abstractKeywordAddress_DOCTYPE","abstractKeywordAddress_KEYWORDS","abstractKeywordAddress_JCR_CATEGORY",
   "abstractKeywordAddress_SUBJECT_CATEGORY","abstractKeywordAddress_WOS_EDITIONS",
   "citedRefUse_CITREF","citedRefUse_CITREFC","citedRefUse_USAGEIND","citedRefUse_HOT_PAPER","citedRefUse_HIGHLY_CITED",
   "fundingOther_FUNDING","fundingOther_PUBINFO","fundingOther_OPEN_ACCESS","fundingOther_PAGEC",
-  "fundingOther_SABBR","fundingOther_IDS"];
+  "fundingOther_SABBR","fundingOther_IDS","fundingOther_LANG"];
 if (mode === "missing") fields.pop();
 if (mode === "duplicate") fields.push(fields[1]);
 if (mode === "no-cap") {
@@ -32,8 +76,13 @@ if (mode === "no-cap") {
 }
 if (["capacity", "challenge", "corrupt", "lost", "pmids"].includes(mode)) dialog.querySelector('[name="markTo"]').ariaLabel = "maximum of 1 records";
 if (mode === "groups") document.querySelector("[data-ta]").setAttribute("data-ta-search-info-count", "8");
-let selected = ["fundingOther_LANG"], saves = 0;
+let selected = ["authorTitleSource_AUTHORS","authorTitleSource_TITLE","authorTitleSource_SOURCE",
+  "authorTitleSource_CONFERENCE_INFO","authorTitleSource_CITTIMES","abstractKeywordAddress_ABSTRACT",
+  "abstractKeywordAddress_ADDRS","abstractKeywordAddress_DOCTYPE","citedRefUse_HOT_PAPER","citedRefUse_HIGHLY_CITED"];
+let saves = 0;
 function openDialog() {
+  dialog.querySelector('[value="fromWholePage"]').checked = true;
+  for (const input of dialog.querySelectorAll('[name="markFrom"],[name="markTo"]')) input.disabled = true;
   history.pushState({}, "", location.pathname + "(overlay:export/exp)");
   if (mode === "groups") dialog.querySelector('[name="markTo"]').ariaLabel =
     saves ? "maximum of 4 records" : "maximum of 3 records";
@@ -44,7 +93,19 @@ function editor() {
   const root = document.createElement('app-custom-field-selection-dialog');
   root.innerHTML = fields.map(name => '<input type="checkbox" aria-label="'+name+'" '+
     (selected.includes(name) ? 'checked' : '')+'>').join('') + '<button>Save selections</button>';
-  document.body.append(root);
+  root.style.display = "contents";
+  const container = document.createElement("mat-dialog-container");
+  container.setAttribute("role","dialog");
+  container.setAttribute("aria-modal","true");
+  container.append(root);
+  document.body.append(container);
+  for (const group of ["authorTitleSource","abstractKeywordAddress","citedRefUse","fundingOther"]) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.setAttribute("aria-label",group);
+    box.indeterminate = selected.some(name => name.startsWith(group+"_"));
+    root.append(box);
+  }
   if (mode === "disabled") root.querySelector("input").disabled = true;
   if (mode === "wrong-fields" && saves) {
     root.querySelector("input").checked = false;
@@ -54,8 +115,8 @@ function editor() {
     selected = [...root.querySelectorAll(':checked')].map(el=>el.getAttribute('aria-label'));
     saves++;
     preset.innerText = 'Custom selection ('+selected.length+')';
-    root.remove();
-    if (mode === "same-url-sort") document.querySelector('[aria-label="Sort by"]').innerText = "Date";
+    container.remove();
+    if (mode === "other-set") history.replaceState({}, "", location.pathname.replace("set-17","set-18"));
     if (mode === "sort") history.replaceState({}, "", location.pathname.replace("relevance","date"));
     if (mode === "replacement") location.reload();
   };
@@ -64,22 +125,48 @@ async function send() {
   const a = document.createElement('a');
   const value = name => dialog.querySelector('[name="'+name+'"]').value;
   const query = new URLSearchParams({first:value('markFrom'),last:value('markTo'),
-    range:dialog.querySelector('input').checked, fields:selected, saves});
+    range:fromRange.checked, fields:selected, saves});
   a.href = '/file?' + query;
   a.download = 'savedrecs.txt';
+  if (mode === "old-blob") {
+    setTimeout(earlierClick,20);
+    return;
+  }
   if (mode === "unrelated") {
-    // An unrelated deferred same-site download. No result was issued by Export.
+    // The observed URL differs from the actual native request.
+    const other = a.href;
+    a.href = "/expected";
+    a.onclick = () => { a.href = other; };
+  }
+  if (mode === "canceled-link") {
+    // A canceled anchor cannot authorize a queued download of the same URL.
+    earlier.href = a.href;
+    a.onclick = event => { event.preventDefault(); earlierClick(); };
+  }
+  if (mode === "async-url") {
+    // A deferred link may be a real export even with the dialog still open.
     setTimeout(()=>a.click(),20);
     return;
   }
   if (mode === "wrong-site") a.href = a.href.replace("localhost", "127.0.0.1");
   if (mode === "double") a.click();
-  if (mode === "blob") {
+  if (mode === "redirect") {
+    a.href = '/redirect?' + query + '#original';
+    a.onclick = event => { if (a.hash !== "#original") event.preventDefault(); };
+  }
+  if (mode === "blob" || mode === "rebuilt") {
+    if (mode === "rebuilt") await new Promise(resolve=>setTimeout(resolve,20));
     const response = await fetch(a.href);
-    a.href = URL.createObjectURL(await response.blob());
-    document.body.append(a);
-    a.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true}));
-    a.remove();
+    const payload = await response.blob();
+    if (mode === "rebuilt") {
+      a.href = URL.createObjectURL(new Blob([payload],{type:"text/plain"}));
+      a.click();
+    } else {
+      a.href = URL.createObjectURL(payload);
+      document.body.append(a);
+      a.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true}));
+      a.remove();
+    }
   } else a.click();
   if (mode === "reverted") {
     const original = location.href;
