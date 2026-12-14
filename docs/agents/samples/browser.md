@@ -57,6 +57,7 @@ scripts/review-desktop HEAD --all
 
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
+| downloads | 普通页与弹窗下载、CLI 显式导入、重名、取消、中断、清理与退出 | 切页、隐藏、重开及进度、预览与实际路径 |
 | wos | 正式 Keyword 调用、连续导出、在途筛选、介入、取消、失联与自动补全 | 呈现失败反馈、原页与验证弹窗 |
 | web | 正式 CLI 查证文章、隐藏验证、服务恢复、共享与取消 | 原页验证、弹窗与自动复核 |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
@@ -69,6 +70,9 @@ scripts/review-desktop HEAD --all
 | managed | CLI 托管、共享、取消、超时、配置保护、会话清理与重置、宿主失联 | 准备进度与影响预览 |
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
+| body_access | 正文 GET 和原生表单受阻、介入与共享恢复 | 呈现原页、复核与弹窗验证 |
+| body_get | 正文流式传输、原响应、取消、失联和正式 CLI 回读 | 仅后台 |
+| body_native | 原始文档表单、子 Frame、弹窗原响应、真实原生下载与执行服务结算 | 仅后台 |
 | task | 连续建页、等待中断和取消 | 用户页焦点、任务占用、隐藏后继续 |
 | popup | 取消后迟到创建和实际关闭 | opener、表单、子 Frame、原生中止、焦点 |
 | service | 保留、替换、取消、重启 | 用户操作和使用权切换 |
@@ -220,6 +224,17 @@ scripts/review-desktop HEAD --all
 - 用本地同源站点检查两页间的 Cookie 和 localStorage 共享、sessionStorage 隔离。核对同一可缓存资源在两页与重启后都能读到，服务器只收到一次请求。重启后检查持久 Cookie 与 localStorage 保留、会话 Cookie 和显式过期的 Cookie 不再发送。
 - 测试范围不含真实机构、外网认证、系统钥匙串或正式签名发布。默认离线测试与普通构建另按[工作区离线检查](../cli-review.md#工作区离线检查)执行。可用 `cargo tree --locked --offline -p ai4ld-cli` 和 `otool -L target/debug/ai4ld` 核对普通 CLI 依赖和链接。
 
+## 普通用户页与弹窗下载
+
+`scripts/review-desktop --worktree --case downloads` 在临时 HOME 的 Downloads 中核对普通下载。正常桌面包用系统下载目录，平台验收包改用 `~/.ai4ld-review/Downloads`。样本不访问真实机构。
+
+后台样本复用 `session_research` 的受控 Crossref 记录，在启动宿主前通过正式 CLI 选入一篇 Paper。普通用户页保存首份 `tides.csv` 后，先用 `material list` 核对这篇 Paper 的材料列表仍为空，再用 `material import <paper-id> supplement <path>` 显式导入下载文件。新 CLI 进程读回的唯一材料应与导入结果一致。核对下载源与库内原件是两个独立文件，内容均与站点返回的 CSV 字节一致。
+
+- 通过 CEF 鼠标事件点击站点按钮，核对用户页和弹窗的请求都带有合成的 HttpOnly Cookie。在已存在同名文件时并发下载两份不同内容，检查进度、文件名、字节和最终路径。尝试关闭来源标签，再让弹窗执行 `window.close()`。保留页面到原生下载结束，撤回会话清理后放行两个响应。
+- 在同一页并发下载两项未知长度的响应。取消其中一项，检查正在取消、已取消、服务器连接断开和另一项继续。清理预览后再启动同名下载，要求重新确认。确认后核对两项连接断开、页面释放、下载目录仅保留三个已完成文件。
+- 清理后重新打开页面。让站点提前中断响应，核对错误提示且无截断文件。浏览器可能自行重试 GET，以站点记录为准。另在仅收到响应头时保持下载，设置该站点禁止自动下载，核对下一项被拒绝。退出时只列出仍在传输的一项，确认后核对连接、宿主和 Helper 退出及已完成文件。
+- 集中前台验收加 `--foreground`。对照 `download-progress.png` 和 `download-preview.png`，隐藏窗口后放行响应，重新打开核对 `download-saved.png` 及后续的 `download-interrupted.png`。改动下载或关闭逻辑后，按影响回归 `wos`、`popup` 和 `reset`。
+
 ## 桌面宿主连接与重开
 
 Rust 调用方使用 `ai4ld_core::browser::BrowserClient::connect().await`。它在私有的 `~/.ai4ld/browser.sock` 上连接已有实例。仅冷启动时按顺序从 `~/Applications`、调用程序旁、`/Applications` 定位 `AI4ld.app`。现有客户端的操作只发往原实例。若回执丢失，只向原实例查询相同操作 ID，宿主在内存中保留最近 16 项完成结果。找不到结果时明确报告无法确认。执行服务继续独立使用 `~/.ai4ld/exec.sock`。
@@ -261,6 +276,22 @@ scripts/test-offline -p ai4ld-cli --test runtime
 - `BrowserGet::wait()` 可以撤回等待后继续调用。慢响应超过 5 秒，仍只收到一次请求。`cancel()` 返回取消是否已受理，最终结局以 OnRequestComplete 为准。用服务端连接关闭和再次取消核实。宿主另存最近 16 项 GET 完成结果，超出保留范围或失去原实例时报告无法确认。
 - 在无可见窗口时冷启动，丢弃发起回执后向原实例查询。再让宿主在另一请求到达后异常退出，核对每项均只到达一次。另起前台样本，在独立 Profile 中先用 GET 写入合成 Cookie，核对标签页仍为空。打开文献页，核对双向 Cookie、缓存资源实际请求次数、受信任 UI 与业务 Context 隔离，以及 GET 前后的当前选页。截图为 `native-get.png`。
 
+## 通过文献 Profile 获取正文
+
+```sh
+scripts/test-offline -p ai4ld-core --test browser -- body::
+scripts/review-desktop --worktree --case body_get --case get
+```
+
+[Core 样本](../../../crates/ai4ld-core/tests/browser/body.rs)通过真实桌面 IPC 提供受控响应。检查缺摘要时下载、来源与版本、完整和部分 206，下载期间改变预印本修订、同版补全和笔记。受控宿主只用于稳定安排提交顺序。
+
+[body_get](../../../desktop/tests/body_get.py) 使用隔离的后台 CEF 包和环回站点。内部入口 `run::submit_body` 接收已确认的 Paper、`Article::current`、请求和有依据的版本，实际执行服务接管任务。保留未知版本时传入 `None`。正文没有手填网址命令。
+
+- `body::profile_get` 发起无页面请求，服务器逐跳记录方法、请求头和合成 Cookie。跨站后仅保留适用的 Accept 和 Accept-Language，Referer 裁到来源站点，跳回时不恢复原路径。用[单页 PDF](../../../crates/ai4ld-cli/tests/material/manuscript.pdf)追加二进制字节，将前两个字节先单独送出，不提供总长。检查无额外请求、无新标签页、执行服务退出后的 `material status`、`material list` 和整个文件的字节。
+- 在 `localhost` 设置合成 Partitioned Cookie，比较无页面 GET 与 `127.0.0.1` 文档中的真实 `localhost` 子 Frame。本版 CEF 中，子 Frame 未收到无页面请求的值，子 Frame 设置同名 Cookie 后可在原 Frame 读回。无页面请求改变首方网址后仍收到原值。依赖原文档分区的动作须在原上下文中执行，不能凭 `set_first_party_for_cookies` 推断能复用该分区。
+- `body::response_reuse` 通过 `Library::download_body` 的回调在私有文件关闭写入后就地读取当前 HTML 与 403 JSON。核实重定向、响应头、命中缓存时服务器未收到第二次请求、签名过期、错误 MIME、截断、部分 206 和 gzip 解码后字节。运行期解析由文献业务提供，任务和原件只保留可公开的来源站点。
+- 分别在慢写、网络完成后等待关闭、传输中和成功关联后通过 CLI 取消。测试包在写入或关闭时阻塞对应 CEF 工作线程，等到取消已投递再释放。检查期间 UI 仍可查询、关闭前无关联、迟到取消不撤销已完成传输。分别清理会话和退出，核对实际连接关闭、原生终态、任务结果及退出。强制结束执行器或宿主时核对未确认状态和请求次数。环回样本不验证真实平台权限或发现规则。
+
 ## 主文档与任务导航恢复
 
 通过 `BrowserClient` 读取 `task_pages`、`service_page` 的当前快照，或 `page_result` 的操作完成快照。`main_document` 记录顶层文档的提交、原始 HTTP 状态、加载与网络失败。核实目标时同时核对页面、`document`、`committed`、`loaded` 和 `error`。`status` 缺失表示无法确认原始响应。HTTP 错误页也可加载完成，是否存在阻断性认证由业务核对。单独保留页面不会补齐原始证据。
@@ -275,6 +306,24 @@ scripts/test-offline -p ai4ld-cli --test runtime
 - HTTP 429 与 503 的原文档交还业务检查。按浏览器会话和响应来源（协议、主机、端口）记录冷却，支持 `Retry-After` 秒数或 HTTP 日期，无有效值时等待 1 秒。可重复导航在原期限内等待并在实际重试前再次检查，普通 `Navigate` 在冷却中直接报告未派发。样本核对跨页冷却、其他站点先行、等待中取消、期限不足，以及退避中其他页面延长冷却且原失败回执迟到。
 - 比较一次性 GET、已收到正文的 POST 和来源不明的导航。此构建在响应头中给出两个冲突的 Content-Length 时，GET 和 POST 各到达一次。服务器在收到请求后未返回任何字节就重置 TCP 连接时，单个 loader 的一次 Document 请求在服务器端也可能出现 2–3 次，实测包括 POST。宿主没有另发导航。业务不能根据宿主的尝试次数推断服务器只处理了一次。
 - 在等待恢复时用调试包触发原生重载。即使相同网址的新 Document 也失败，旧计时器也不能再发导航。再检查同址新页面成功、取消并实际关闭两种情况。调试包会在 700 毫秒后再次投递原始失败回执，核对新文档操作结果、关闭事件与服务器记录。
+
+## 正文访问恢复
+
+`scripts/test-offline -p ai4ld-core --test browser -- body::` 通过受控传输核对原响应。`body::only_blocking_login_requires_a_body_access_service` 使用没有默认服务的文献，对照明确要求认证的 JSON、只含登录表单的页面、可选登录和普通 403，核实是否进入服务恢复。`body::strict_subranges_are_not_complete_bodies` 对照总长已知和未知的字节区间，验证起点非零的响应不能成为原件。
+
+`scripts/review-desktop --worktree --case body_access` 在同一隔离宿主上运行 `body_native::body_access`。沿用 [Allfold 的登录与可选表单样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_pdf_discovery.py#L1753-L1775)和 `portal` 环回目录。通过服务端实收顺序、CLI 任务状态、原件列表及文件字节，检查已登录的直接访问、普通 403、签名过期、无默认服务、多服务冲突、一次恢复预算和共享会话失效。确认准备期间取消单项需求不影响另一调用方，旧介入请求不能再操作原页。
+
+在同一文档中解除验证或登录障碍后，原表单只派发一次。验证期间取消、换文档或准备后仍受阻时，服务器不得收到 POST。已派发的表单遇到登录页也不得重发。传输期间取消和正常完成后的迟到取消另见 `body_native` 和 `body_get`。
+
+集中前台验收时选 `--foreground --case body_access`。对照 `body-intervention.png` 的原页及未通过反馈、`body-popup.png` 的验证弹窗。确认通知、原文档与最终文件属于同一次请求。环回样本不访问真实机构或出版平台。
+
+## 当前文档的正文传输
+
+`scripts/review-desktop --worktree --case body_native` 在隐藏宿主运行。涉及下载回调、页面占用或弹窗分派时，另选 `--case wos --case popup`。通过现有任务页使用权和当前文档确定已选中的控件、方法、实际请求地址和 HTML 目标。将 `Source::Native` 和目标出版记录交给 `run::submit_body`。调用方保留页面，完成后可继续使用。测试使用隔离的本机文献库和环回 HTTP，没有接入正文自动发现或实站登录。
+
+- `body_native::original_action` 采用 [Allfold 的 R059 表单结构和重定向样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/body-native.fixture.cjs#L60-L128)。核对原始 POST 的成功控件和 Cookie、303 后的实际 GET、子 Frame 的附件及弹窗返回的 JSON。对照服务端请求次数和 CLI 回读的正文、版本与文件字节。另由 `Library::download_body` 读取同一次传输的当前响应和重定向，检查同 URL 新文档、重复输出和新建具名子 Frame 内的内联 PDF。调试包扣留页面脚本回执，按实际导航和下载证据结算。网络请求到达后，在交接位置放入第三方文件，检查原件关联失败且原文件不变。
+- `body_native::in_progress` 在已收到部分字节时尝试结束任务和关闭页面，再分别经 CLI 取消、确认清理会话、终止执行服务、确认退出和强制结束宿主。核对服务器侧断开、一次性 POST 次数、文献库终态、已收进度和清理结果。实测取消时 CEF 可先将原生项的字节数归零，后报告网络失败。完成时也可能先收到网络成功，再创建原生项。按两个终态和实际文件核对。
+- 对照完整传输、单个严格子范围 206、声明长度大于实收长度的 POST。实测截断后，若等待下一轮检查才取消，CEF 可能在同一下载项上另发 GET。收到网络失败就取消原生项，核实该环回样本只收到一次 POST，正常 303 的 GET 仍可完成。用调试包在原生项正常完成后暂缓交接，再由 CLI 取消，检查原件仍成功关联。这里只能证明所测故障条件下的实收次数。
 
 ## 原生弹窗
 

@@ -15,6 +15,7 @@ Commands:
   project     管理科研项目
   worktree    管理当前科研项目的工作树
   library     访问本机跨项目共享的文献库
+  material    管理正文、补充材料和后台获取任务
   source      查找出版来源与核实原生标识
   search      检索文献与管理调查
   completion  查询和控制独立执行的文献补全
@@ -804,8 +805,8 @@ Commands:
   list            列出文献 UUID、题名和主要身份
   show            按 UUID、正式版或预印本的直接标识查看当前书目、各出版记录的来源、关注与默认号码、版本证据及出版时间线
   note            读取或保存全局共享的文献笔记
-  delete-preview  预览永久删除的目标、影响和当前版本，供研究者核对
-  delete          仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
+  delete-preview  预览永久删除的目标、材料原件、在途任务、影响和当前版本，供研究者核对
+  delete          仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据、共享笔记和可核实的材料原件
   help            Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1069,7 +1070,7 @@ Options:
 ## `ai4ld library delete-preview`
 
 ```text
-预览永久删除的目标、影响和当前版本，供研究者核对
+预览永久删除的目标、材料原件、在途任务、影响和当前版本，供研究者核对
 
 Usage: ai4ld library delete-preview [OPTIONS] <PAPER_ID>
 
@@ -1090,7 +1091,7 @@ Options:
 ## `ai4ld library delete`
 
 ```text
-仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
+仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据、共享笔记和可核实的材料原件
 
 Usage: ai4ld library delete [OPTIONS] --authorized-revision <REVISION> <PAPER_ID>
 
@@ -1102,6 +1103,401 @@ Options:
       --authorized-revision <REVISION>
           研究者授权所依据的 delete-preview 结果中的 revision
 
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material`
+
+```text
+管理正文、补充材料和后台获取任务
+
+Usage: ai4ld material [OPTIONS] <COMMAND>
+
+Commands:
+  import    复制本地普通文件，保留源文件，默认等待执行服务关联原件。无需摘要或浏览器
+  download  匿名下载公网 HTTP(S) 附件，默认返回 acquisition_id。需要登录时在普通用户页下载后显式导入
+  repair    用本地文件修复已确认缺失的原件，保留材料标识，默认等待关联
+  replace   用本地文件明确替换当前原件，默认等待关联，关联成功后才退役旧件
+  present   研究者选择处理后，呈现这次正文获取等待验证的原页或弹窗
+  review    请求复核当前页面，验证未通过时继续等待
+  status    查看材料获取进度、待介入请求、传输终态、原件关联及清理结果
+  wait      等待材料获取结算，待介入时在 stderr 提示，中断等待不取消任务
+  cancel    请求停止尚未完成的传输。受理后请用 wait 核对实际结果
+  list      查看笔记是否有内容、各份材料与原件身份、版本、可用性和可读路径
+  open      重新核实原件后，请求 macOS 用默认应用打开
+  locate    重新核实原件后，请求 Finder 在文件夹中选中它
+  remove    移除指定材料，保留 Paper、笔记和其他材料。写入期间须等待或取消并等待结算
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material import`
+
+```text
+复制本地普通文件，保留源文件，默认等待执行服务关联原件。无需摘要或浏览器
+
+Usage: ai4ld material import [OPTIONS] <PAPER_ID> <KIND> <FILE>
+
+Arguments:
+  <PAPER_ID>
+          选入后取得的 Paper UUID
+
+  <KIND>
+          body 仅接受以 %PDF- 开头的正文，已有正文时拒绝覆盖。每次 supplement 新增独立附件
+
+          [possible values: body, supplement]
+
+  <FILE>
+          导入源，相对路径以本次工作目录为准
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --version <VERSION>
+          原件的版本说明，省略表示未知
+
+      --background
+          执行服务接管后即返回 acquisition_id
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material download`
+
+```text
+匿名下载公网 HTTP(S) 附件，默认返回 acquisition_id。需要登录时在普通用户页下载后显式导入
+
+Usage: ai4ld material download [OPTIONS] <PAPER_ID> <URL>
+
+Arguments:
+  <PAPER_ID>
+          选入后取得的 Paper UUID
+
+  <URL>
+          明确指定的公开附件网址。禁止登录信息、非公网目标和 HTTPS 降级
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --repair <MATERIAL_ID> <ORIGINAL_ID>
+          修复已确认缺失的附件
+
+      --replace <MATERIAL_ID> <ORIGINAL_ID>
+          明确替换当前附件，关联成功后才退役旧件
+
+      --wait
+          等到原件关联完成并返回材料详情
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material repair`
+
+```text
+用本地文件修复已确认缺失的原件，保留材料标识，默认等待关联
+
+Usage: ai4ld material repair [OPTIONS] <PAPER_ID> <MATERIAL_ID> <ORIGINAL_ID> <FILE>
+
+Arguments:
+  <PAPER_ID>
+          材料所属的 Paper UUID
+
+  <MATERIAL_ID>
+          material list 中的材料标识
+
+  <ORIGINAL_ID>
+          同一项的当前原件标识。原件已变化时须重新核对
+
+  <FILE>
+          本地普通文件，正文须以 %PDF- 开头，保留导入源
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --version <VERSION>
+          新原件的版本说明，省略表示未知
+
+      --background
+          执行服务接管后即返回 acquisition_id
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material replace`
+
+```text
+用本地文件明确替换当前原件，默认等待关联，关联成功后才退役旧件
+
+Usage: ai4ld material replace [OPTIONS] <PAPER_ID> <MATERIAL_ID> <ORIGINAL_ID> <FILE>
+
+Arguments:
+  <PAPER_ID>
+          材料所属的 Paper UUID
+
+  <MATERIAL_ID>
+          material list 中的材料标识
+
+  <ORIGINAL_ID>
+          同一项的当前原件标识。原件已变化时须重新核对
+
+  <FILE>
+          本地普通文件，正文须以 %PDF- 开头，保留导入源
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --version <VERSION>
+          新原件的版本说明，省略表示未知
+
+      --background
+          执行服务接管后即返回 acquisition_id
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material present`
+
+```text
+研究者选择处理后，呈现这次正文获取等待验证的原页或弹窗
+
+Usage: ai4ld material present [OPTIONS] <ACQUISITION_ID> <REQUEST_ID> <REVISION>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+  <REQUEST_ID>
+          status 的 intervention.id
+
+  <REVISION>
+          status 的 intervention.revision
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material review`
+
+```text
+请求复核当前页面，验证未通过时继续等待
+
+Usage: ai4ld material review [OPTIONS] <ACQUISITION_ID> <REQUEST_ID> <REVISION>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+  <REQUEST_ID>
+          status 的 intervention.id
+
+  <REVISION>
+          status 的 intervention.revision
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material status`
+
+```text
+查看材料获取进度、待介入请求、传输终态、原件关联及清理结果
+
+Usage: ai4ld material status [OPTIONS] <ACQUISITION_ID>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material wait`
+
+```text
+等待材料获取结算，待介入时在 stderr 提示，中断等待不取消任务
+
+Usage: ai4ld material wait [OPTIONS] <ACQUISITION_ID>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --progress
+          在 stderr 逐行报告任务 ID、已收字节和已知总量
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material cancel`
+
+```text
+请求停止尚未完成的传输。受理后请用 wait 核对实际结果
+
+Usage: ai4ld material cancel [OPTIONS] <ACQUISITION_ID>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material list`
+
+```text
+查看笔记是否有内容、各份材料与原件身份、版本、可用性和可读路径
+
+Usage: ai4ld material list [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material open`
+
+```text
+重新核实原件后，请求 macOS 用默认应用打开
+
+Usage: ai4ld material open [OPTIONS] <PAPER_ID> <MATERIAL_ID> <ORIGINAL_ID>
+
+Arguments:
+  <PAPER_ID>
+          材料所属的 Paper UUID
+
+  <MATERIAL_ID>
+          material list 中的材料标识
+
+  <ORIGINAL_ID>
+          同一项的当前原件标识。原件已变化时须重新核对
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material locate`
+
+```text
+重新核实原件后，请求 Finder 在文件夹中选中它
+
+Usage: ai4ld material locate [OPTIONS] <PAPER_ID> <MATERIAL_ID> <ORIGINAL_ID>
+
+Arguments:
+  <PAPER_ID>
+          材料所属的 Paper UUID
+
+  <MATERIAL_ID>
+          material list 中的材料标识
+
+  <ORIGINAL_ID>
+          同一项的当前原件标识。原件已变化时须重新核对
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material remove`
+
+```text
+移除指定材料，保留 Paper、笔记和其他材料。写入期间须等待或取消并等待结算
+
+Usage: ai4ld material remove [OPTIONS] <PAPER_ID> <MATERIAL_ID> <ORIGINAL_ID>
+
+Arguments:
+  <PAPER_ID>
+          材料所属的 Paper UUID
+
+  <MATERIAL_ID>
+          material list 中的材料标识
+
+  <ORIGINAL_ID>
+          同一项的当前原件标识。原件已变化时须重新核对
+
+Options:
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录
 

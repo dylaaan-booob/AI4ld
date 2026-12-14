@@ -57,7 +57,7 @@ impl Process {
         while service.stdout.read_at(&mut version, 0).unwrap() == 0 {
             service.check_pending(deadline, "execution runtime readiness");
         }
-        assert_eq!(version, [12]);
+        assert_eq!(version, [17]);
         service
     }
 
@@ -97,6 +97,10 @@ impl Process {
     pub fn id(&self) -> u32 {
         self.child.id()
     }
+    pub fn has_diagnostic(&self) -> bool {
+        self.stderr.metadata().unwrap().len() > 0
+    }
+
     pub fn kill(&mut self) -> io::Result<()> {
         self.child.kill()
     }

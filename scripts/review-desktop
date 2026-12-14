@@ -19,8 +19,11 @@ from pathlib import Path
 
 # Exact libtest invocations per Python scenario, including separate callers.
 BACKGROUND = {
+    "body_access": ["body_native::body_access"] * 17,
+    "body_native": ["body_native::original_action"] + ["body_native::in_progress"] * 8,
     "web": ["web_completion_article", "article_pdf_only"],
     "wos": [],
+    "downloads": ["session_research"],
     "mixed": ["concurrent_record_recovery"],
     "portal": [],
     "managed": ["concurrent_record_recovery"],
@@ -31,6 +34,7 @@ BACKGROUND = {
     "access": ["session_research"],
     "host": ["desktop_caller"] * 8,
     "get": ["native_get"],
+    "body_get": ["body::profile_get"] * 8 + ["body::response_reuse"],
     "task": ["immediate_task_navigation", "task_interrupt", "task_interrupt"],
     "popup": ["cancel_during_popup_creation"],
     "service": ["service_page", "service_popup", "service_cancel", "service_restart"],
@@ -38,7 +42,9 @@ BACKGROUND = {
     "reset": ["session_research", "capacity::reset_profile"],
 }
 FOREGROUND = {
+    "body_access": ["body_native::body_access"],
     "wos": [],
+    "downloads": [],
     "web": ["web_completion_article", "article_pdf_only"],
     "mixed": ["concurrent_record_recovery"],
     "managed": ["concurrent_record_recovery"],
@@ -244,7 +250,7 @@ def sample_process(source, env, case, stream):
 def scenario(source, env, artifacts, dest, mode, case):
     dest.mkdir(parents=True)
     caller = dest / "caller"
-    binary = artifacts / ("research" if case in ("session", "reset", "access") else "browser")
+    binary = artifacts / ("research" if "session_research" in MODES[mode][case] else "browser")
     # Use exec so SIGINT in the interruption samples reaches the actual Rust
     # process. Like review-cli, count only libtest's own completion records.
     caller.write_text(f"""#!{sys.executable}

@@ -1,4 +1,5 @@
 pub(super) mod download;
+pub(super) mod native;
 use super::BrowserSession;
 use ai4ld_core::{browser::task::*, review};
 use cef::*;
@@ -720,7 +721,7 @@ impl BrowserSession {
                 let host = browser.host().ok_or("页面不可用")?;
                 let download =
                     matches!(action, TaskAction::Download { .. }).then(|| browser.clone());
-                let (sequence, message) = control.start(action)?;
+                let (sequence, message) = control.start(action, false)?;
                 let operation = PageOperation { page, sequence };
                 if let Some(recovery) = &control.recovery {
                     let remaining = recovery
@@ -930,6 +931,8 @@ impl BrowserSession {
         frame: &Frame,
         popup_id: i32,
         gesture: bool,
+        target: &str,
+        name: &str,
     ) -> Option<PopupOrigin> {
         let id = browser.identifier();
         let manual = self
@@ -949,7 +952,14 @@ impl BrowserSession {
         let control = opener.control.as_mut()?;
         let source = if let Some(request) = manual {
             PopupSource::Intervention(request)
-        } else if matches!(control.opening, Some(Opening::Requested)) && control.result.is_none() {
+        } else if matches!(control.opening, Some(Opening::Requested))
+            && (control.result.is_none() || control.native.is_some())
+        {
+            if let Some(d) = &control.native
+                && !d.lock().unwrap().allows_popup(frame, target, name)
+            {
+                return None;
+            }
             PopupSource::Action(control.sequence)
         } else {
             return None;
@@ -1033,6 +1043,12 @@ impl BrowserSession {
             } else {
                 if !manual && let Ok((_, control)) = session.held(opener) {
                     control.opening = Some(Opening::Created(page));
+                    if let Some(d) = control.native.clone()
+                        && let Ok((_, popup)) = session.held(page)
+                    {
+                        d.lock().unwrap().destination = Some(page.id);
+                        popup.native = Some(d);
+                    }
                 }
                 drop(session);
             }
@@ -1089,6 +1105,7 @@ impl BrowserSession {
             evaluating: false,
             submitting: false,
             download: None,
+            native: None,
             recovery: None,
             prior_failure: None,
             result: None,
@@ -1164,6 +1181,7 @@ pub(super) struct Control {
     evaluating: bool,
     submitting: bool,
     download: Option<download::Download>,
+    native: Option<native::Shared>,
     recovery: Option<Recovery>,
     prior_failure: Option<String>,
     result: Option<Result<PageResult, String>>,
@@ -1286,13 +1304,14 @@ impl Control {
     }
 
     fn busy(&self) -> bool {
-        self.download.is_some()
+        self.native.is_some()
+            || self.download.is_some()
             || !self.manual_popups.is_empty()
             || self.sequence != 10
                 && (self.result.is_none() || matches!(self.opening, Some(Opening::Creating(_))))
     }
 
-    fn start(&mut self, action: TaskAction) -> Result<(i32, Vec<u8>), String> {
+    fn start(&mut self, action: TaskAction, native: bool) -> Result<(i32, Vec<u8>), String> {
         if !self.ready()? {
             return Err("任务页尚未就绪".into());
         }
@@ -1395,7 +1414,7 @@ impl Control {
                 };
                 json!({"id":id,"method":"Runtime.evaluate","params":{
                     "expression":expression, "uniqueContextId":document,
-                    "awaitPromise":true,"returnByValue":true,"userGesture":popup
+                    "awaitPromise":true,"returnByValue":true,"userGesture":popup || native
                 }})
             }
             TaskAction::Navigate(address) | TaskAction::RepeatableNavigation { address, .. } => {
@@ -1441,6 +1460,14 @@ impl Control {
             } else if let Ok(count) = &mut self.subscriptions {
                 *count += 1;
             }
+            return;
+        }
+        #[cfg(feature = "desktop-test")]
+        if self.native.is_some()
+            && message["id"] == self.sequence
+            && std::env::var_os("AI4LD_TEST_DROP_NATIVE_RECEIPT").is_some()
+        {
+            println!("dropped native receipt");
             return;
         }
         if let Some(d) = &mut self.download {

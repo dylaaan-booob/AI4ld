@@ -1,6 +1,9 @@
+mod downloads;
 mod get;
 pub mod session;
+mod stream;
 mod task;
+mod transfer;
 use ai4ld_core::browser::task::{
     InterventionAction, InterventionId, InterventionRevision, PopupOrigin, ServicePage,
     TaskCommand, TaskId,
@@ -52,6 +55,12 @@ impl Page {
 #[derive(serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PageAction {
+    CancelDownload {
+        id: u32,
+    },
+    DismissDownload {
+        id: u32,
+    },
     Respond {
         request: InterventionId,
         revision: InterventionRevision,
@@ -84,6 +93,8 @@ pub struct BrowserSession {
     context: Option<RequestContext>,
     pages: Vec<Page>,
     gets: get::Requests,
+    transfers: transfer::Transfers,
+    downloads: std::collections::BTreeMap<u32, downloads::Download>,
     selected: Option<i32>,
     toolbar_height: i32,
     tasks: task::Tasks,
@@ -136,6 +147,7 @@ impl BrowserSession {
         popup_id: i32,
         gesture: bool,
         target: &str,
+        name: &str,
     ) -> Option<NewWindow> {
         let id = browser.identifier();
         if self.ending.is_some() || frame.is_valid() == 0 {
@@ -144,7 +156,7 @@ impl BrowserSession {
         let index = self.pages.iter().position(|p| p.id == id && !p.closing)?;
         if self.pages[index].owner.is_some() {
             return self
-                .reserve_popup(browser, frame, popup_id, gesture)
+                .reserve_popup(browser, frame, popup_id, gesture, target, name)
                 .map(NewWindow::Task);
         }
         if !gesture || self.selected != Some(id) {
@@ -223,7 +235,7 @@ wrap_life_span_handler! {
             }) else { return 1 };
             let state = self.app.state::<Mutex<BrowserSession>>();
             let target = _target_url.map(|url| url.to_string()).unwrap_or_default();
-            let origin = state.lock().unwrap().reserve_window(browser, frame, popup_id, _gesture!=0, &target);
+            let origin = state.lock().unwrap().reserve_window(browser, frame, popup_id, _gesture!=0, &target, &_name.map(ToString::to_string).unwrap_or_default());
             let Some(origin) = origin else {
                 if _gesture != 0 {
                     publish(&self.app);
@@ -268,7 +280,19 @@ wrap_life_span_handler! {
 
         fn do_close(&self, browser: Option<&mut Browser>) -> i32 {
             if let Some(browser) = browser {
-                post_task(ThreadId::UI, Some(&mut RemoveChild::new(browser.clone())));
+                // A popup can call window.close() during a transfer. Detaching
+                // the NSView now would lose its final DownloadItem updates.
+                let state = self.app.state::<Mutex<BrowserSession>>();
+                let mut session = state.lock().unwrap();
+                if session.downloading(browser.identifier())
+                    && let Some(page) = session.pages.iter_mut().find(|p| p.id == browser.identifier())
+                {
+                    page.closing = true;
+                    drop(session);
+                    publish(&self.app);
+                } else {
+                    post_task(ThreadId::UI, Some(&mut RemoveChild::new(browser.clone())));
+                }
             }
             1
         }
@@ -358,7 +382,10 @@ pub async fn sync_pages(window: WebviewWindow) -> Result<(), String> {
     window
         .app_handle()
         .clone()
-        .run_on_main_thread_blocking(move || publish(window.app_handle()))
+        .run_on_main_thread_blocking(move || {
+            publish(window.app_handle());
+            downloads::publish(window.app_handle());
+        })
         .map_err(|e| e.to_string())
 }
 
@@ -498,6 +525,10 @@ wrap_request_handler! {
         fn resource_request_handler(&self, _browser:Option<&mut Browser>, frame: Option<&mut Frame>,
             _request:Option<&mut Request>, navigation:i32, download:i32, _initiator:Option<&CefString>,
             _disable:Option<&mut i32>) -> Option<ResourceRequestHandler> {
+            if navigation!=0 && download==0 && let (Some(browser),Some(f),Some(request))=(_browser,frame.as_deref(),_request)
+                && let Some(handler)=task::native::handler(&self.app,browser,f,request) {
+                return Some(handler);
+            }
             (navigation!=0 && download==0 && frame.is_some_and(|f|f.is_main()!=0))
                 .then(|| UpgradeLogin::new(self.app.clone()))
         }
@@ -527,7 +558,13 @@ wrap_resource_request_handler! {
 wrap_client! {
     struct LiteratureClient { app: AppHandle, occupied: bool, origin: Option<NewWindow> }
     impl Client {
-        fn download_handler(&self)->Option<DownloadHandler>{ self.occupied.then(||task::download::Receiver::new(self.app.clone())) }
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(if self.occupied {
+                task::download::Receiver::new(self.app.clone())
+            } else {
+                downloads::Receiver::new(self.app.clone())
+            })
+        }
         fn request_handler(&self)->Option<RequestHandler> { self.occupied.then(||InstitutionNavigation::new(self.app.clone())) }
         fn dialog_handler(&self) -> Option<DialogHandler> {
             self.occupied.then(BackgroundDialogs::new)
@@ -574,6 +611,12 @@ impl BrowserSession {
         self.context.is_some()
     }
 
+    fn downloading(&self, id: i32) -> bool {
+        self.downloads
+            .values()
+            .any(|d| d.page == id && d.result.is_none())
+    }
+
     fn select(&mut self, id: i32) -> Option<Browser> {
         let previous = self.selected.replace(id)?;
         self.pages
@@ -589,6 +632,31 @@ impl BrowserSession {
             return Err("浏览器尚未就绪或正在结束会话".into());
         }
         let target = match &action {
+            PageAction::CancelDownload { id } => {
+                let callback = session
+                    .downloads
+                    .get_mut(id)
+                    .filter(|d| d.result.is_none())
+                    .and_then(downloads::Download::cancel);
+                drop(session);
+                downloads::publish(window.app_handle());
+                if let Some(cb) = callback {
+                    cb.cancel();
+                }
+                return Ok(());
+            }
+            PageAction::DismissDownload { id } => {
+                if session
+                    .downloads
+                    .get(id)
+                    .is_some_and(|d| d.result.is_some())
+                {
+                    session.downloads.remove(id);
+                }
+                drop(session);
+                downloads::publish(window.app_handle());
+                return Ok(());
+            }
             PageAction::Respond {
                 request,
                 revision,
@@ -616,7 +684,9 @@ impl BrowserSession {
             return Err("任务占用中，仅可查看".into());
         }
         let url = match action {
-            PageAction::Respond { .. } => unreachable!(),
+            PageAction::CancelDownload { .. }
+            | PageAction::DismissDownload { .. }
+            | PageAction::Respond { .. } => unreachable!(),
             PageAction::New => "about:blank".to_string(),
             PageAction::Select { id } => {
                 let page = session
@@ -657,6 +727,9 @@ impl BrowserSession {
                 return Ok(());
             }
             PageAction::Close { id } => {
+                if session.downloading(id) {
+                    return Err("此页仍在下载，请等待或取消下载".into());
+                }
                 let page = session
                     .pages
                     .iter_mut()

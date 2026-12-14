@@ -1,13 +1,15 @@
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
 
 // Public entry points only. Validate the same IDNA / numeric-host normalization
 // that navigation uses, without resolving names or contacting the site.
 pub(super) fn public(raw: &str) -> bool {
-    let Some((_, rest)) = raw.split_once("://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap();
+    public_http(raw, true).is_some() && !raw.contains('#') && !sensitive(raw)
+}
+
+pub(crate) fn public_http(raw: &str, allow_mapped_ipv4: bool) -> Option<reqwest::Url> {
+    let (scheme, rest) = raw.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
     if authority.is_empty()
         || authority.contains('@')
         || authority.ends_with(':')
@@ -15,48 +17,51 @@ pub(super) fn public(raw: &str) -> bool {
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
     {
-        return false;
+        return None;
     }
-    let Ok(url) = reqwest::Url::parse(raw) else {
-        return false;
-    };
+    let url = reqwest::Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
-        || url.fragment().is_some()
+        || !scheme.eq_ignore_ascii_case(url.scheme())
+        || !url.username().is_empty()
+        || url.password().is_some()
         || url.port() == Some(0)
-        || sensitive(raw)
     {
-        return false;
+        return None;
     }
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        return global_v4(ip);
-    }
-    if let Some(host) = host.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
-        let Ok(ip) = host.parse::<Ipv6Addr>() else {
-            return false;
-        };
-        if let Some(v4) = ip.to_ipv4_mapped() {
-            return global_v4(v4);
-        }
-        return matches!(ip.segments()[0], 0x2000..=0x3fff)
-            && !matches!(
-                ip.segments(),
-                [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002 | 0x3fff, ..]
-            );
-    }
-    let host = host.strip_suffix('.').unwrap_or(host);
-    host.len() <= 253
-        && host.contains('.')
-        && !host.ends_with(".localhost")
-        && !host.ends_with(".local")
-        && host.split('.').all(|part| {
-            (1..=63).contains(&part.len())
-                && !part.starts_with('-')
-                && !part.ends_with('-')
-                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    let host = url.host_str()?;
+    let valid = if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        public_ip(if allow_mapped_ipv4 {
+            ip.to_canonical()
+        } else {
+            ip
         })
+    } else {
+        let host = host.strip_suffix('.').unwrap_or(host);
+        host.len() <= 253
+            && host.contains('.')
+            && !host.ends_with(".localhost")
+            && !host.ends_with(".local")
+            && host.split('.').all(|part| {
+                (1..=63).contains(&part.len())
+                    && !part.starts_with('-')
+                    && !part.ends_with('-')
+                    && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    };
+    valid.then_some(url)
+}
+
+pub(crate) fn public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => global_v4(ip),
+        IpAddr::V6(ip) => {
+            matches!(ip.segments()[0], 0x2000..=0x3fff)
+                && !matches!(
+                    ip.segments(),
+                    [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002 | 0x3fff, ..]
+                )
+        }
+    }
 }
 
 fn global_v4(ip: Ipv4Addr) -> bool {
@@ -74,7 +79,7 @@ fn global_v4(ip: Ipv4Addr) -> bool {
         )
 }
 
-fn sensitive(raw: &str) -> bool {
+pub(crate) fn sensitive(raw: &str) -> bool {
     static SECRET: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
         concat!(

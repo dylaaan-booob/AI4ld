@@ -13,6 +13,40 @@ scripts/review-cli "$sha" --case concurrent_promotion_and_note_save_preserve_bot
 
 第一条在当前工作区核对并发收录。归档检查晋升与笔记并发写入、独立 UUID 之间迟到的声明，以及并发 Select 共用 UUID 和补全、删除后重选不继承旧笔记。删除调查与删除 Paper 分开验证。用 `scripts/test-offline -p ai4ld-core --lib deleting_a_session_withdraws` 在删除后放行迟到页，检查是否拒收。
 
+## 本地材料导入与删除
+
+```sh
+scripts/test-offline -p ai4ld-cli --test material
+scripts/test-offline -p ai4ld-core --test material --test promotion --test deletion
+scripts/review-cli "$sha" --case local_body_survives_source_move_and_restart_across_projects \
+  --case concurrent_imports_choose_one_body_and_retain_each_supplement \
+  --case deletion_requires_new_authorization_and_preserves_foreign_files
+```
+
+[CLI 样本](../../../crates/ai4ld-cli/tests/material.rs)复用隔离 Crossref 检索结果，正式选入缺摘要的文献。检查移走源文件、跨项目与执行服务重启后的原件身份和字节，正文与附件的五字节前缀对照、多进程并发、同一文件导入不同文献、笔记独立性和删除授权。隔离 HOME 阻止启动日常桌面应用。
+
+在同一 CLI 目标中，`background_receipt_wait_and_restart_identify_the_same_import` 查验接管、等待、重启和实际关联。`blocked_delivery`、`missing_import_receipt` 和 `executor_lost_after_acceptance` 分别阻止交付、截断真实执行服务的回执、在大文件复制时终止隔离执行器。后两例检查单次导入和未确认状态。`interrupted_wait` 和 `cancellation_before_and_after` 在 Core 真实复制回调中通过独立 CLI 观察进度、中断等待、取消并确认写入关闭与最终结果。
+
+[Core 样本](../../../crates/ai4ld-core/tests/material.rs)在真实复制进度回调中截短源文件、换入其他输出或删除后重收录同一 DOI。用隔离目录的 macOS ACL 单独阻止临时文件清理，核对关联成功、可读路径、跨进程可查的警告及另一传输不受影响。预览后新增任务、传输中授权删除、最后一块写完才删除分别检查旧授权失效、停止及关联失败。`promotion_and_note_save_during_local_import_preserve_each_original` 在已有正文和附件时，于另一附件复制期间完成晋升和笔记编辑。
+
+### 公开附件下载
+
+```sh
+scripts/test-offline -p ai4ld-cli --test material download
+```
+
+[下载样本](../../../crates/ai4ld-cli/tests/material/download.rs)由正式 CLI 提交请求并跨进程核对任务、笔记和重启后实际原件。父测试单独启动 `download::download_worker`，仅为该执行服务提供受控 DNS 答案和 Unix socket 端点。每一跳仍需通过公网检查。检查端点实收 GET、Cookie 和 Referer 缺席、混合公网与私网解析遭拒以及无额外连接。`https_redirect_cannot_continue_over_http` 使用系统 OpenSSL 临时生成证书，仅该样本客户端信任它，Python TLS 端点核对降级遭拒。未访问公网，也未验证实际站点的 DNS 与网络可达性。
+
+`cancel_stalled_replacement_without_blocking_parallel_download_or_promotion` 在传输停顿时并行下载、晋升、写笔记并取消替换。`write_and_association_failures_retire_no_existing_original` 只对测试执行服务限制文件大小，并在隔离库内注入 SQLite 更新故障。另核对跨分块 PDF、正常 HTML 和 JSON、明确错误页、截断响应、修复与替换及临时文件清理。
+
+`replace_only_after_complete_attachment_then_repair_by_identity` 对照 HTTP 200 下的嵌套认证错误、登录表单和正常附录，检查失败时旧原件的身份和字节。`appendix_with_an_optional_login_keeps_its_table` 核实页面在账户表单之外提供数据表时，仍可取得完整 HTML。
+
+### 单件操作和 macOS 验收
+
+`replace_a_body_at_a_fresh_path_and_reject_old_requests` 使用[可打开的单页 PDF](../../../crates/ai4ld-cli/tests/material/manuscript.pdf)核实新旧字节、过期请求及旧删除授权。`while_replacing_one_supplement_keep_it_readable_and_block_only_its_writers_until_settled` 在 Core 复制期间从另一个 CLI 进程尝试替换、移除及取消，确认仅阻止同一目标的写入。Core 的 `replacement_preserves_the_previous_original_on_copy_publication_or_association_failure` 分别在复制、发布和 SQLite 关联时注入故障，并检查同路径换件。
+
+离线样本只对缺失、无法访问、换件及过期原件调用打开和定位。集中前台验收时，使用隔离 HOME 和该提交的 CLI，选入测试文献，导入上述 PDF。在同一条 `material list` 记录中取得三个标识，执行 [open 和 locate](../../cli/README.md#操作一份原件)。核对返回路径和字节、默认应用中实际显示的页文、Finder 所选文件与目录，留存截图。关闭本次打开的文档与 Finder 窗口，确认执行服务已退出。
+
 ## 执行责任与访问失败
 
 ```sh

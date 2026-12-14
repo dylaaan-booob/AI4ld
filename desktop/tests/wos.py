@@ -177,6 +177,16 @@ def visit(home, site):
         assert set(expected) <= stages, (expected, stages)
         assert any(row[3:] == [terminal, task] for row in lines), lines
 
+    def entries_after_cancel(queries, expected):
+        # Cancellation closes a busy service page but can retain an idle one.
+        # Verify this search before predicting whether the next needs the portal.
+        wait_for(lambda: not (access("status", sid)["page"] or {}).get("occupied"))
+        page = access("status", sid)["page"]
+        entries = site.paths.count(portal.PRESELECT)
+        print("portal after cancel", len(site.queries), entries, "retained", page is not None)
+        assert (len(site.queries), entries) == (queries, expected)
+        return expected + int(page is None)
+
     def search(*args, failure=False):
         return invoke("search", *args, failure=failure)
 
@@ -225,8 +235,10 @@ def visit(home, site):
             wait_for(lambda: not (home / ".ai4ld/exec.sock").exists())
         return
     with desktop(home, env) as ui, subprocess.Popen([probe("focus")], stdout=subprocess.PIPE, text=True) as monitor:
+        initial_front = ""
         try:
-            assert monitor.stdout.readline().startswith("front ")
+            initial_front = monitor.stdout.readline().strip()
+            assert initial_front.startswith("front ")
             for site.case, message in [("landing-empty", "无法确认目标页面内容"),
                                        ("landing-error", "机构登录请求出错")]:
                 failure = access("prepare", sid, "--timeout", "8")["latest"]
@@ -280,9 +292,7 @@ def visit(home, site):
             assert access("prepare", sid)["latest"]["outcome"] == "Failed"
             assert search("cancel", ongoing)["accepted"]
             assert search("wait", ongoing)["state"] == "cancelled"
-            wait_for(lambda: not (access("status", sid)["page"] or {}).get("occupied"))
-            expected_entries = 1 if access("status", sid)["page"] else 2
-            assert len(site.queries) == 3
+            expected_entries = entries_after_cancel(3, 1)
             site.query_mode = "auth"
             with subprocess.Popen([*cli, "search", *args], cwd=home, env=env, text=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as sync:
@@ -311,6 +321,7 @@ def visit(home, site):
                 finally:
                     if sync.poll() is None:
                         sync.kill()
+            expected_entries = entries_after_cancel(4, expected_entries)
             for mode, issue in [("server", "wos_service_error")]:
                 site.query_mode = mode
                 sid_query = search(*args, "--background")["search_id"]
@@ -318,7 +329,9 @@ def visit(home, site):
                 settled = search("wait", sid_query)
                 assert settled["first_problem"] == issue and settled["wos"]["total"] is None
             assert len(search("history", session)) == 7
-            assert len(site.queries) == 5 and site.paths.count(portal.PRESELECT) == expected_entries
+            entries = site.paths.count(portal.PRESELECT)
+            print("portal total", len(site.queries), entries, "expected", expected_entries)
+            assert (len(site.queries), entries) == (5, expected_entries)
             site.case = "landing-shell"
             shell = access("prepare", sid, "--timeout", "8")
             assert shell["latest"]["outcome"] == "Opened", shell
@@ -512,12 +525,17 @@ def visit(home, site):
             new,=search("results",active)
             assert search("select",session,new["candidate_id"])[0]["paper_id"]==selected["paper_id"]
             assert invoke("library","show","pmid:1510001")["paper_id"]==selected["paper_id"]
-            assert window_id(ui.app.pid) is None
+            window = window_id(ui.app.pid, diagnose=True)
+            assert window is None, (ui.app.pid, window)
         finally:
             monitor.terminate()
-            observations = monitor.communicate()[0].splitlines()
-            assert monitor.returncode == -signal.SIGTERM
-            assert f"visible {ui.app.pid}" not in observations and f"front {ui.app.pid}" not in observations
+            observations = [initial_front, *monitor.communicate()[0].splitlines()]
+            visible = f"visible {ui.app.pid}" in observations
+            front = f"front {ui.app.pid}" in observations
+            print("background host", ui.app.pid, "visible", visible, "front", front)
+        assert monitor.returncode == -signal.SIGTERM
+        assert not visible
+        assert not front
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
         events = ui.remaining_events()

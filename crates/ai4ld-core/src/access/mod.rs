@@ -4,7 +4,7 @@ pub use gokb::Discovery;
 mod mapping;
 pub mod prepare;
 pub use mapping::*;
-mod url;
+pub(crate) mod url;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 pub use url::display_address;

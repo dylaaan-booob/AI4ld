@@ -3,6 +3,51 @@ import { invoke } from "@tauri-apps/api/core";
 
 type Page = { popup_blocked: boolean, occupied: boolean, id: number, address: string, title: string, back: boolean, forward: boolean, error: string, closing: boolean };
 type Intervention = { id: string, revision: string, step: string, reason: string, page: { id: number }, presented: boolean, review_requested: boolean, feedback: string };
+type Download = { id: number, page: number, cancelling: boolean, name: string, received: number, total: number, result: string | null };
+const downloads = document.querySelector<HTMLElement>("#downloads")!;
+let closingSource: number | undefined;
+const transfers = new Map<number, HTMLDivElement>();
+function bytes(n: number) {
+  if (n < 1024) return n + " B";
+  const power = Math.min(3, Math.floor(Math.log2(n) / 10));
+  return Number((n / (1024 ** power)).toFixed(1)) + " " + ["B","KiB","MiB","GiB"][power];
+}
+
+window.addEventListener("downloads", event => {
+  const items = (event as CustomEvent<Download[]>).detail;
+  if (closingSource !== undefined && !items.some(item => item.page === closingSource && !item.result)) {
+    closingSource = undefined;
+    status.value = status.title = "";
+  }
+  for (const [id,row] of transfers) {
+    if (items.every(item => item.id !== id)) {
+      transfers.delete(id);
+      row.remove();
+    }
+  }
+  for (const item of items) {
+    let row = transfers.get(item.id);
+    if (!row) {
+      row = document.createElement("div");
+      row.append(document.createElement("strong"), document.createElement("span"), document.createElement("button"));
+      transfers.set(item.id, row);
+      downloads.prepend(row);
+    }
+    const name = row.querySelector("strong")!;
+    name.title = name.textContent = item.name;
+    const status = row.querySelector("span")!;
+    const total = item.total > 0 ? " / " + bytes(item.total) : "";
+    status.title = status.textContent = item.result ?? (item.cancelling ? "正在取消…" : "正在下载 · " + bytes(item.received) + total);
+    const action = row.querySelector("button")!;
+    action.textContent = item.result ? "×" : "取消";
+    action.title = (item.result ? "关闭提示 · " : "取消下载 · ") + item.name;
+    action.setAttribute("aria-label", action.title);
+    action.className = item.result ? "dismiss" : "cancel";
+    action.disabled = !item.result && item.cancelling;
+    action.onclick = () => act(item.result ? "dismiss_download" : "cancel_download", item.id);
+  }
+});
+
 const requests = document.querySelector<HTMLElement>("#requests")!;
 const form = document.querySelector("form")!;
 const address = document.querySelector("input")!;
@@ -14,7 +59,7 @@ const tabs = document.querySelector("#tabs")!;
 const labels = { Clear: "清理会话", Quit: "退出浏览器", Reset: "完整重置" };
 type End = keyof typeof labels;
 type TaskUse = { status: string, pages: number, sites: string[], steps: string[], capacity_denied: boolean };
-type Impact = { preparations: Record<string,string>, pages: number[], tasks: Record<string, TaskUse>, requests: string[], gets: Record<string, string | null>, services: unknown[] };
+type Impact = { transfers: Record<string, string | null>, downloads: Record<string, string>, preparations: Record<string,string>, pages: number[], tasks: Record<string, TaskUse>, requests: string[], gets: Record<string, string | null>, services: unknown[] };
 const work = document.querySelector("#work")!;
 let preview: Impact | undefined;
 const header = document.querySelector("header")!;
@@ -25,11 +70,13 @@ let selected: Page | undefined;
 let ending = false;
 
 async function act(type: string, id = selected?.id, url?: string) {
+  closingSource = undefined;
   status.value = "";
   try {
     await invoke("page", { action: { type, id, address: url } });
   } catch (error) {
-    if (id === selected?.id) status.title = status.value = String(error);
+    if (type === "close") closingSource = id;
+    if (type === "close" || id === selected?.id) status.title = status.value = String(error);
   }
 }
 
@@ -189,6 +236,7 @@ window.addEventListener("session", event => {
   const { pages, services, requests: pending } = impact;
   const tasks = Object.keys(impact.tasks).sort();
   const gets = Object.keys(impact.gets).sort();
+  const transfers = Object.keys(impact.transfers).sort();
   function row(kind: string, id: string, description: string, added: boolean) {
     const item = document.createElement("li");
     const label = document.createElement("b");
@@ -214,21 +262,30 @@ window.addEventListener("session", event => {
   for (const [id, service] of preparations) {
     rows.push(row("准备", id, "服务 " + service.slice(0, 8), !preview?.preparations[id]));
   }
+  for (const id of transfers) {
+    rows.push(row("正文", id, impact.transfers[id] ?? "正在下载", !(id in (preview?.transfers ?? {}))));
+  }
   for (const id of gets) {
     rows.push(row("GET", id, impact.gets[id] ?? "正在请求", !(id in (preview?.gets ?? {}))));
+  }
+  const pendingDownloads = Object.entries(impact.downloads);
+  for (const [id, name] of pendingDownloads) {
+    rows.push(row("下载", id, name, !(id in (preview?.downloads ?? {}))));
   }
   work.replaceChildren(...rows);
   preview = impact;
   const summary = [`将关闭 ${pages.length} 个页面` + (services.length ? `（含 ${services.length} 个服务页）` : "")];
   if (tasks.length) summary.push(`${tasks.length} 项任务` + (pending.length ? `（${pending.length} 项待介入）` : ""));
   if (preparations.length) summary.push(`${preparations.length} 项服务准备`);
+  if (pendingDownloads.length) summary.push(`${pendingDownloads.length} 项下载`);
+  if (transfers.length) summary.push(`${transfers.length} 项正文下载`);
   if (gets.length) summary.push(`${gets.length} 项 GET`);
   prompt.querySelector("strong")!.textContent = changed ? "占用已变化" : label + "？";
   prompt.querySelector("span")!.textContent = summary.join(" · ");
   header.hidden = requests.inert = true;
   keep.disabled = confirmSession.disabled = false;
   prompt.hidden = keep.hidden = confirmSession.hidden = false;
-  confirmSession.textContent = tasks.length || gets.length || preparations.length ? "一并取消，" + label : label;
+  confirmSession.textContent = pendingDownloads.length || tasks.length || gets.length || transfers.length || preparations.length ? "一并取消，" + label : label;
   confirmSession.onclick = () => endSession(action, impact);
   keep.focus();
   work.querySelector("em")?.scrollIntoView({ block: "nearest" });

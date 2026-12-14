@@ -3,6 +3,7 @@ use crate::{
     Error, ErrorKind, Report, Result,
     library::{
         Library, completion,
+        material::{Acquisition, BodyDownload, Import, Target},
         search::{Delivery, Query, State as SearchState, Summary},
         sources::{SourceLookup, SourceReceipt, SourceResults},
     },
@@ -39,7 +40,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 12;
+const VERSION: u8 = 17;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 
@@ -76,12 +77,31 @@ async fn connect(path: &Path, start_service: bool) -> io::Result<UnixStream> {
 #[derive(Serialize, Deserialize)]
 enum Request {
     Start(Box<Submission>),
-    Search { search_id: Uuid, background: bool },
+    Import {
+        id: Uuid,
+        request: Import,
+    },
+    Body {
+        id: Uuid,
+        request: Box<BodyDownload>,
+    },
+    Supplement {
+        id: Uuid,
+        target: Target,
+        url: String,
+    },
+    Search {
+        search_id: Uuid,
+        background: bool,
+    },
     CancelSearch(Uuid),
     LookupSources(SourceLookup),
     Discover(Vec<String>),
     Registry(RegistryAction),
-    Verify { session: Uuid, id: Uuid },
+    Verify {
+        session: Uuid,
+        id: Uuid,
+    },
     Completion(Uuid),
     CancelCompletion(Uuid),
     Wait(RunId),
@@ -128,6 +148,9 @@ async fn request_socket(request: Request) -> io::Result<UnixStream> {
     let start_service = matches!(
         request,
         Request::Start(_)
+            | Request::Import { .. }
+            | Request::Body { .. }
+            | Request::Supplement { .. }
             | Request::LookupSources(_)
             | Request::Discover(_)
             | Request::Registry(_)
@@ -171,6 +194,35 @@ async fn handle(
     .await??;
     let request = match request {
         Request::Start(request) => request,
+        request @ (Request::Import { .. } | Request::Body { .. } | Request::Supplement { .. }) => {
+            let (accepted, receipt) = tokio::sync::oneshot::channel();
+            let task = tokio::task::spawn_blocking(move || {
+                let library = Library::local()?;
+                let accepted = || {
+                    let _ = accepted.send(());
+                };
+                match request {
+                    Request::Import { id, request } => {
+                        library.execute_import(id, request, accepted, |_, _| {})
+                    }
+                    Request::Body { id, request } => {
+                        library.execute_body(id, *request, accepted, |_| {})
+                    }
+                    Request::Supplement { id, target, url } => {
+                        library.execute_download(id, target, url, accepted)
+                    }
+                    _ => unreachable!(),
+                }
+            });
+            // The service owns the acquisition through cleanup, even if the caller leaves.
+            if receipt.await.is_ok() {
+                let sent = timeout(HANDSHAKE, send(&mut socket, &Result::Ok(()))).await;
+                let _ = task.await?;
+                return sent?;
+            }
+            let reply = task.await?.map(|_| ());
+            return timeout(HANDSHAKE, send(&mut socket, &reply)).await?;
+        }
         Request::Search {
             search_id,
             background,
@@ -444,6 +496,105 @@ pub(crate) async fn serve_inner() -> io::Result<()> {
             }
         }
     }
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn submit_material(id: Uuid, request: Import) -> Result<()> {
+    let path = request.file.clone();
+    let target = request.target;
+    deliver_material(id, target, &path, Request::Import { id, request }).await
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn submit_supplement(id: Uuid, target: Target, url: String) -> Result<()> {
+    deliver_material(
+        id,
+        target,
+        Path::new(""),
+        Request::Supplement { id, target, url },
+    )
+    .await
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn submit_body(id: Uuid, request: BodyDownload) -> Result<()> {
+    deliver_material(
+        id,
+        request.target(),
+        Path::new(""),
+        Request::Body {
+            id,
+            request: Box::new(request),
+        },
+    )
+    .await
+}
+
+async fn deliver_material(id: Uuid, target: Target, path: &Path, request: Request) -> Result<()> {
+    let mut sent = false;
+    let response = async {
+        let mut socket = request_socket(request).await?;
+        sent = true;
+        timeout(HANDSHAKE, receive::<Result<()>>(&mut socket)).await?
+    }
+    .await;
+    match response {
+        Ok(reply) => reply,
+        Err(cause) => {
+            let (delivery, message) = if sent {
+                (
+                    completion::Delivery::Unconfirmed,
+                    "未收到材料获取回执，请按任务 ID 核对",
+                )
+            } else {
+                (completion::Delivery::Blocked, "无法交付材料获取")
+            };
+            Library::local()?.reconcile_material_delivery(
+                id,
+                target,
+                delivery,
+                Error::new(ErrorKind::Runtime, message, path).because(cause),
+            )
+        }
+    }
+}
+
+pub fn wait_material(id: Uuid) -> Result<Acquisition> {
+    wait_material_with_progress(id, |_| {})
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn wait_material_with_progress(
+    id: Uuid,
+    mut progress: impl FnMut(&Acquisition),
+) -> Result<Acquisition> {
+    let lib = Library::local()?;
+    wait_until_settled(
+        || {
+            let task = lib.acquisition_status(id)?;
+            if !task.settled {
+                progress(&task);
+            }
+            Ok((
+                if task.settled {
+                    SearchState::Completed
+                } else {
+                    SearchState::Running
+                },
+                task,
+            ))
+        },
+        Error {
+            kind: ErrorKind::AcquisitionInterrupted,
+            message: "已中断本次等待，未请求取消材料获取".into(),
+            path: None,
+            cause: None,
+            run_id: None,
+            search_id: None,
+            completion_id: None,
+        },
+    )
+    .await
 }
 
 fn source_error(kind: ErrorKind, message: &str) -> Error {

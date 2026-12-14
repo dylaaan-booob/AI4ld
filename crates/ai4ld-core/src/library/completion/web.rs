@@ -402,6 +402,18 @@ async fn observe(
     Ok((observed, capture))
 }
 
+/// Read the caller's document without navigating or submitting its controls.
+pub(in crate::library) async fn body_landing(
+    client: &BrowserClient,
+    action: &Native,
+) -> Visit<String> {
+    let (page, capture) = observe(client, action.page, &action.document, true).await?;
+    if page.document != action.document {
+        return Err(Failure::PageChanged);
+    }
+    Ok(capture.landing)
+}
+
 // A DOI resolver may replace its document before CEF returns the navigation
 // receipt. PubMed, PMC and IEEE can instead finish loading an empty document
 // and navigate later. Only read the original task page, never resubmit.

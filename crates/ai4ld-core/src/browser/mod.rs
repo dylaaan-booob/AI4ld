@@ -1,6 +1,7 @@
 //! Private desktop IPC shared by the GUI and local Rust callers.
 mod get;
 pub mod task;
+pub mod transfer;
 pub use get::*;
 
 use crate::{access::prepare, local_ipc as ipc, storage};
@@ -20,7 +21,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const VERSION: u8 = 12;
+const VERSION: u8 = 13;
 const STARTUP: Duration = Duration::from_secs(20);
 const ENDPOINT: &str = "browser.sock";
 
@@ -114,6 +115,7 @@ pub enum BrowserCommand {
     ChangeAccess(crate::access::Change),
     Task(task::TaskCommand),
     Get(GetCommand),
+    Transfer(transfer::Command),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -125,6 +127,7 @@ pub enum BrowserReply {
     AccessChanged(Box<crate::Result<crate::access::AccessSettings>>),
     Task(task::TaskReply),
     Get(GetReply),
+    Transfer(transfer::Snapshot),
 }
 
 type Response = Result<BrowserReply, String>;

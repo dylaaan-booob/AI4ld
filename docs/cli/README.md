@@ -1020,6 +1020,108 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 
 Ctrl-C 只结束本次等待。要取消执行，请用 `completion cancel`。`accepted: true` 表示执行器已收到请求，最终结局以 `wait` 或 `status` 为准。
 
+## 导入和读取共享原件
+
+选入文献后，用回执中的 Paper UUID 指定归属。即使还没有摘要，也可以在任意有效工作目录导入本地普通文件。
+
+```sh
+ai4ld material import "$paper_id" body ./manuscript.pdf --version '预印本 v2'
+ai4ld material import "$paper_id" supplement ./appendix.pdf
+ai4ld material import "$paper_id" supplement ./data.csv
+ai4ld material list "$paper_id"
+```
+
+`import` 默认等待执行服务完成关联，返回这次导入的材料。相对文件路径以 `-C` 指定的目录或进程当前目录为准。导入保留源文件，将独立副本放在共享应用数据目录的 `Documents` 下。移动源文件、删除原调查或更换项目不影响副本。导入和读取都无需启动浏览器。
+
+每篇文献只有一份当前正文。正文文件须以五字节 `%PDF-` 开头，否则报告 `invalid_body`。已有正文关联时，即使文件丢失，普通导入仍会报告 `body_exists`，正在写入时可能报告 `material_busy`。每次导入补充材料都会创建独立的附件，PDF 附录、数据、代码、Office 文件和压缩包均可导入。
+
+`list` 直接读取共享文献库，返回 `paper_id`、共享笔记是否有内容（`has_note`）及材料列表 `items`。各项字段与导入成功结果相同。
+
+| 字段 | 含义 |
+| --- | --- |
+| `material_id`、`original_id` | 材料的稳定标识、本次关联的具体原件标识。 |
+| `kind`、`filename`、`is_pdf` | 正文 `body` 或补充材料 `supplement`、文件名、按实际字节识别的 PDF 标记。 |
+| `acquisition`、`source`、`version` | 本地导入为 `import`，来源为 `null`，可用 `--version` 说明版本。公开下载为 `download`，来源只保留最终站点的协议、主机和端口。版本未知为 `null`。书目补全和晋升不改写已有原件的版本。 |
+| `availability`、`path` | `available` 时可从绝对路径读取文件。缺失 `missing`、无法访问 `inaccessible`、身份变化 `changed` 时路径为 `null`，保留获取记录。文件身份核对不检测原地改写。 |
+
+源文件复制、原件发布、数据库关联失败分别可见 `material_copy_failed`、`material_publication_failed`、`material_association_failed`。目标 UUID 已删除时报告 `paper_not_found`。确认关联后，临时文件清理失败会保留成功结果，同步导入在 stderr 报告 `material_cleanup_failed`，任务记录保留警告。
+
+### 下载公开附件
+
+将选定的附件网址作为单个参数传入。默认新增一份独立附件，执行服务接管后返回 `acquisition_id`。加 `--wait` 等到关联成功并直接取得材料详情。修复或替换时，从 `material list` 中同一份附件取得两个标识，分别适用下文的缺失和替换条件。
+
+```sh
+ai4ld material download "$paper_id" "$url"
+ai4ld material download "$paper_id" "$url" --repair "$material_id" "$original_id" --wait
+ai4ld material download "$paper_id" "$url" --replace "$material_id" "$original_id" --wait
+```
+
+只允许公开 HTTP(S) 附件。初始网址和每次跳转都要通过公网地址核验，网址中的用户名和密码、非公网地址、HTTPS 降级或正文目标会导致 `invalid_supplement_target`。请求不使用文献登录态，不触发服务准备。签名路径和查询参数仅供本次请求使用。命令行参数仍可能出现在终端历史中。
+
+响应须完整，PDF 按实际开头的 `%PDF-` 识别。HTML 附录和 JSON 数据无需附件下载头。未完整收到文件、遇到明确的登录、验证或错误页面时，报告 `material_download_failed`，保留旧件。文件名使用 `supplement`，PDF 加 `.pdf`，其他文件可沿用最终网址中的常见扩展名。
+
+需要机构访问时，由研究者或外部 AI 在内置浏览器的普通用户页或普通弹窗取得文件，确认下载完成及实际保存路径后，再用 `material import "$paper_id" supplement "$file"` 显式导入。普通浏览器下载不会自行关联文献。
+
+### 后台获取和取消
+
+本地导入加 `--background` 或公开下载省略 `--wait` 时，其他终端可凭 `acquisition_id` 查看或等待。导入须保留源文件直到传输结束。
+
+```sh
+ai4ld material import "$paper_id" supplement ./data.csv --background
+ai4ld material status "$acquisition_id"
+ai4ld material wait "$acquisition_id" --progress
+# 若决定放弃尚未完成的工作
+ai4ld material cancel "$acquisition_id"
+ai4ld material wait "$acquisition_id"
+```
+
+`status` 和 `wait` 成功读取任务时退出 0，任务成败见 `state`。`wait --progress` 在 stderr 逐行输出进度 JSON，stdout 仅在结算后输出结果。等待时按 Ctrl+C 只中断本次观察，退出 1，诊断 `acquisition_interrupted` 附任务 ID。默认同步导入和 `download --wait` 在任务失败或取消时退出 1。
+
+| 任务字段 | 如何判断 |
+| --- | --- |
+| `target` | 新增材料时 `new` 给出文献与材料种类。修复或替换时 `repair` 或 `replace` 记录提交时指定的文献、材料和原件标识。 |
+| `delivery` | `accepted` 表示执行服务已接管。交付受阻为 `blocked`，回执无法确认且未查到接管记录为 `unconfirmed`。交付失败时按诊断中的任务 ID 核对。 |
+| `bytes`、`total` | 已写入字节、已知总量。总量未知时为 `null`。 |
+| `cancel_requested` | `cancel` 返回 `accepted: true` 表示已登记停止请求。还要等待传输和写入实际结束。传输已完成且仍有资格关联时继续发布。 |
+| `transfer`、`writer_closed` | 区分未开始、传输中、完成、失败、取消和无法确认。只有 `writer_closed: true` 才已确认文件写入关闭。 |
+| `state`、`material` | `running` 表示尚未关联。`succeeded` 和 `material` 同时记录成功关联及当时的原件。当前可用性请重新查看 `material list`。失败、取消和失联未确认分别为 `failed`、`cancelled`、`unconfirmed`。 |
+| `settled`、`error`、`warnings` | 结算后等待结束，检查失败原因及清理警告。执行器失联后保留已提交结果，无法确认的清理会报告并保留现场。系统不自动重放。 |
+
+### 正文获取受阻时
+
+正文请求由文献业务提交，当前没有手填正文网址的命令。`material download` 只接受公开附件，不使用文献登录态，也不会准备机构服务。
+
+正文获取先检查共享文献 Profile 下的实际响应或原文档。明确需要登录时，按目标出版记录查找默认服务，最多准备一次。单独的 403、可选登录和不明响应不会触发准备。没有默认服务或存在冲突时，用 `access resolve "$paper_id"` 核对对应记录。确认 CARSI 资源访问会话失效后停止恢复。
+
+`material wait` 在等待期间通过 stderr 提示 `intervention_required`。`material status` 返回的 `intervention` 包含当前请求的 `id`、`revision`、原因及复核反馈。征得研究者同意后，使用这两个标识呈现任务原页或弹窗。切换或隐藏窗口时任务继续等待。验证完成后通常会自动继续，仍需复核时从最新状态重新取得标识。
+
+```sh
+ai4ld material present "$acquisition_id" "$request_id" "$revision"
+ai4ld material status "$acquisition_id"
+ai4ld material review "$acquisition_id" "$request_id" "$revision"
+ai4ld material wait "$acquisition_id"
+```
+
+准备成功后仍要复核目标和访问结果。可重复的 GET 会重新请求，`bytes` 和 `total` 对应当前一次传输。原文档中的动作只在派发前恢复，已派发的一次性请求或 POST 不自动重放。等待中可用 `material cancel` 撤回这项材料需求，其他任务仍需要的服务准备继续执行。
+
+### 操作一份原件
+
+从 `material list` 的同一项取出 `paper_id`、`material_id` 和 `original_id`，再按需选择一条命令。每次都重新核实当前关联和文件身份。材料已移除或原件已更新时报告 `stale_original`，请重新列举并核对目标。
+
+```sh
+ai4ld material open "$paper_id" "$material_id" "$original_id"
+ai4ld material locate "$paper_id" "$material_id" "$original_id"
+ai4ld material repair "$paper_id" "$material_id" "$original_id" ./recovered.pdf
+ai4ld material replace "$paper_id" "$material_id" "$original_id" ./revised.pdf --version '修订稿'
+ai4ld material remove "$paper_id" "$material_id" "$original_id"
+```
+
+- `open` 请求 macOS 用默认应用打开原件，`locate` 请求 Finder 选中它。系统接受请求后返回核实过的材料详情，派发失败报告 `original_open_failed`。
+- 只有确认缺失时才能 `repair`，原件仍在时报告 `original_present`。原件仍可用时，使用 `replace` 明确替换。缺失时打开、定位或替换会报告 `original_missing`。无法访问（`original_inaccessible`）或同路径换件（`original_changed`）时保留现场，先核实权限和文件归属。
+- 本地 `repair` 与 `replace` 沿用导入规则，默认等到关联成功，`--background` 返回任务 ID。此前的获取回执仍可核对。新原件有独立的标识和路径，沿用原材料标识。版本说明仅取本次输入，省略表示未知。旧关联在新件成功前仍有效，失败或取消保留旧件。成功后才清理归属可核实的旧件，清理失败报告 `material_cleanup_failed`，已提交的结果仍有效。
+- `remove` 移除指定材料，返回这三个标识。已经确认缺失也可移除。它保留文献、共享笔记、外部导入源和其他材料。移除与手动替换无需整篇删除授权，操作后原整篇删除预览失效。
+- 同一份材料正在写入时，`material_busy` 的 `cause` 给出占用任务 ID。请用 `material wait` 等待，或先 `material cancel` 再等到结算并核对当前原件。
+
 ## 读写共享文献笔记
 
 每篇文献在文献库中有一份当前 Markdown 笔记。项目里的 `WORKSPACE.md` 随 Git 历史变化，从旧提交找到的文献 UUID 仍指向当前笔记。移除引用、移除工作树或解除项目注册都不会删除笔记。
@@ -1063,13 +1165,13 @@ ai4ld library note save "$id" --base latest.json --proposed merged.md
 
 ## 永久删除全局文献
 
-先用 UUID 预览目标和影响。预览只读，返回 `paper_id`、题名、主要身份、笔记是否有内容（`has_note`）、删除影响（`impact`）及当前版本（`revision`）。
+先用 UUID 预览目标和影响。预览只读，返回 `paper_id`、题名、主要身份、笔记是否有内容（`has_note`）、材料及实际可用路径（`materials`）、在途材料获取（`acquisitions`）、删除影响（`impact`）及当前版本（`revision`）。
 
 ```sh
 ai4ld library delete-preview "$id"
 ```
 
-宿主须向研究者明确展示目标 UUID 和影响，并取得研究者的明确授权。删除会永久移除全局文献、各版本的全部身份、书目证据和共享笔记。所有项目中的原 UUID 引用都将失效，科研文件和 Git 历史保持原样。即使以后再次收录同一出版记录，也会分配新 UUID。
+宿主须向研究者明确展示目标 UUID 和影响，并取得研究者的明确授权。删除会永久移除全局文献、各版本的全部身份、书目证据、共享笔记和材料关联。提交后仅清理能确认归属的库内原件，保留外部导入源。无法核实或清理的文件会报告 `material_cleanup_failed` 警告。所有项目中的原 UUID 引用都将失效，科研文件和 Git 历史保持原样。即使以后再次收录同一出版记录，也会分配新 UUID。
 
 外部 AI 无权自行决定删除。`revision` 只用于核对文献状态，CLI 无法验证真人授权。仅在取得授权后，将研究者已核对的预览中的 `revision` 作为下列命令的 `$revision`。
 
@@ -1077,7 +1179,7 @@ ai4ld library delete-preview "$id"
 ai4ld library delete "$id" --authorized-revision "$revision"
 ```
 
-命令在同一事务中核对目标和版本并删除，成功返回 `paper_id` 和 `status: "deleted"`。若版本属于其他文献，或预览后发生晋升、身份或书目证据变更、笔记写入，命令保留当前内容，报告 `user_intervention_required` 并退出 4。此时必须重新预览并取得研究者授权。目标已不存在时报告 `paper_not_found` 并退出 1。
+命令在同一事务中核对目标和版本并删除，成功返回 `paper_id` 和 `status: "deleted"`。若版本属于其他文献，或预览后发生晋升、身份或书目证据变更、笔记写入、材料关联变化或新增受影响的材料获取，命令保留当前内容，报告 `user_intervention_required` 并退出 4。此时必须重新预览并取得研究者授权。书目和笔记变更不撤销有效的本地导入。删除先提交时，旧任务失去关联资格并收到停止请求，按预览中的任务 ID 等待结算。旧任务不能将结果交给重新收录的文献。目标已不存在时报告 `paper_not_found` 并退出 1。
 
 ## 结果和诊断
 

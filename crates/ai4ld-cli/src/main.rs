@@ -1,4 +1,5 @@
 mod access;
+mod material;
 mod note;
 mod provider;
 mod run;
@@ -46,6 +47,9 @@ enum Commands {
     /// 访问本机跨项目共享的文献库
     #[command(subcommand)]
     Library(Library),
+    /// 管理正文、补充材料和后台获取任务
+    #[command(subcommand)]
+    Material(material::Material),
     /// 查找出版来源与核实原生标识
     #[command(subcommand)]
     Source(source::Source),
@@ -195,9 +199,9 @@ enum Library {
     /// 读取或保存全局共享的文献笔记
     #[command(subcommand)]
     Note(note::Note),
-    /// 预览永久删除的目标、影响和当前版本，供研究者核对
+    /// 预览永久删除的目标、材料原件、在途任务、影响和当前版本，供研究者核对
     DeletePreview { paper_id: uuid::Uuid },
-    /// 仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
+    /// 仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据、共享笔记和可核实的材料原件
     Delete {
         paper_id: uuid::Uuid,
         /// 研究者授权所依据的 delete-preview 结果中的 revision
@@ -344,6 +348,17 @@ fn main() -> ExitCode {
             )
             .exit();
         }
+        if error.use_stderr()
+            && std::env::args_os()
+                .skip_while(|arg| arg != "material")
+                .any(|arg| arg == "download")
+        {
+            clap::Error::raw(
+                error.kind(),
+                "请参阅 ai4ld material download --help，核对附件网址和目标参数。\n",
+            )
+            .exit();
+        }
         error.exit();
     });
     match cli.command {
@@ -448,9 +463,12 @@ fn main() -> ExitCode {
                 Library::Delete {
                     paper_id,
                     authorized_revision,
-                } => print_value(library.and_then(|lib| {
-                    lib.delete(paper_id, authorized_revision)?;
-                    Ok(serde_json::json!({"paper_id":paper_id, "status":"deleted"}))
+                } => print_result(library.and_then(|lib| {
+                    let report = lib.delete(paper_id, authorized_revision)?;
+                    Ok(core::Report {
+                        value: serde_json::json!({"paper_id":paper_id, "status":"deleted"}),
+                        warnings: report.warnings,
+                    })
                 })),
             }
         }
@@ -474,6 +492,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Commands::Material(command) => command.execute(&cli.directory),
         Commands::Access(command) => command.execute(),
         Commands::Source(command) => command.execute(&cli.directory),
         Commands::Search(command) => command.execute(&cli.directory),
@@ -678,6 +697,24 @@ fn diagnostic(level: &str, error: &core::Error) -> serde_json::Value {
         SearchNotFound => "search_not_found",
         InvalidQuery => "invalid_query",
         SearchSessionNotFound => "search_session_not_found",
+        MaterialCancelled => "material_cancelled",
+        AcquisitionInterrupted => "acquisition_interrupted",
+        AcquisitionNotFound => "acquisition_not_found",
+        MaterialDownloadFailed => "material_download_failed",
+        InvalidSupplementTarget => "invalid_supplement_target",
+        MaterialCopyFailed => "material_copy_failed",
+        InvalidBody => "invalid_body",
+        BodyExists => "body_exists",
+        StaleOriginal => "stale_original",
+        OriginalChanged => "original_changed",
+        OriginalInaccessible => "original_inaccessible",
+        OriginalMissing => "original_missing",
+        OriginalOpenFailed => "original_open_failed",
+        OriginalPresent => "original_present",
+        MaterialBusy => "material_busy",
+        MaterialCleanupFailed => "material_cleanup_failed",
+        MaterialPublicationFailed => "material_publication_failed",
+        MaterialAssociationFailed => "material_association_failed",
         PaperNotFound => "paper_not_found",
         InvalidNoteBase => "invalid_note_base",
         UnresolvedNoteConflict => "unresolved_note_conflict",

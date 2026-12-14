@@ -913,3 +913,59 @@ fn confirming_a_previously_untyped_doi_as_preprint_preserves_its_existing_eviden
         original.bibliography.abstract_text
     );
 }
+
+#[test]
+fn promotion_and_note_save_during_local_import_preserve_each_original() {
+    use material::{Import, Kind};
+    let app = tempfile::tempdir().unwrap();
+    let lib = Library::in_app_dir(app.path());
+    let id = create(
+        &lib,
+        Publication {
+            published_dois: &["10.1234/published"],
+            ..draft()
+        },
+    )
+    .paper_id;
+    let file = app.path().join("local.pdf");
+    std::fs::write(&file, b"%PDF-local").unwrap();
+    let request = |kind| Import {
+        target: material::Target::New { paper_id: id, kind },
+        file: file.clone(),
+        version: Some("preprint v2".to_owned()),
+    };
+    let body = lib
+        .import_material(request(Kind::Body), |_, _| {})
+        .unwrap()
+        .value;
+    let data = lib
+        .import_material(request(Kind::Supplement), |_, _| {})
+        .unwrap()
+        .value;
+    let mut promoted = false;
+    let second = lib
+        .import_material(request(Kind::Supplement), |written, total| {
+            if written < total && !promoted {
+                lib.save_note(id, &lib.read_note(id).unwrap(), "v2 notes")
+                    .unwrap();
+                assert!(matches!(
+                    lib.complete(id, article()).unwrap(),
+                    Admission::Promoted { .. }
+                ));
+                promoted = true;
+            }
+        })
+        .unwrap()
+        .value;
+    let list = lib.materials(id).unwrap();
+    assert!(promoted && list.has_note);
+    assert_eq!(lib.read_note(id).unwrap().markdown, "v2 notes");
+    assert_eq!(lib.get("2401.10001").unwrap().title, "Journal article");
+    assert_eq!(list.items.len(), 3);
+    for (current, original) in list.items.into_iter().zip([body, data, second]) {
+        assert_eq!(current.material_id, original.material_id);
+        assert_eq!(current.original_id, original.original_id);
+        assert_eq!(current.version.as_deref(), Some("preprint v2"));
+        assert_eq!(std::fs::read(current.path.unwrap()).unwrap(), b"%PDF-local");
+    }
+}
