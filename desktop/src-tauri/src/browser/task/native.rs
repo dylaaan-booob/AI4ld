@@ -154,6 +154,19 @@ impl Attempt {
             self.url == CefString::from(&request.url()).to_string(),
             self.method == CefString::from(&request.method()).to_string()
         );
+        // A named target that did not yet exist can be created synchronously
+        // by an onsubmit handler. It must belong to the opener itself.
+        if self.destination.is_none()
+            && browser.identifier() == self.action.page.id
+            && !self.action.target.starts_with('_')
+            && frame.parent().is_some_and(|parent| parent.is_main() != 0)
+            && CefString::from(&frame.name()).to_string() == self.action.target
+            && self.url == CefString::from(&request.url()).to_string()
+            && self.method == CefString::from(&request.method()).to_string()
+        {
+            self.destination = Some(browser.identifier());
+            self.frame = Some(frame_id(frame));
+        }
         if Some(browser.identifier()) != self.destination || self.done.is_some() {
             return false;
         }

@@ -30,7 +30,8 @@ class Publisher(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", "article=active; Path=/; HttpOnly")
             data = FORM + FORM.split(b"<iframe")[0].replace(b'target="body"', b'target="_blank"')
             data += b"""<iframe name="other"></iframe>
-                <a id="inline" href="/inline" target="body">PDF</a><a id="duplicate" href="/duplicate" target="body"
+                <a id="inline" href="/inline" target="new-body"
+                 onclick="let f=document.createElement('iframe');f.name='new-body';document.querySelector('body').appendChild(f);f.src=this.href;return false">PDF</a><a id="duplicate" href="/duplicate" target="body"
                  onclick="setTimeout(() => frames.other.location='/duplicate', 0)">PDF</a>"""
         elif self.path == "/long":
             self.send_response(200)
@@ -140,7 +141,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Publisher) as server, tempfile.Tempor
             assert Path(item["path"]).read_bytes() == b"%PDF-original"
             assert [r for r in server.requests if r[1] != "/favicon.ico"] == [
                 ("GET", "/article"), ("POST", POST), ("GET", PDF), ("POST", POST), ("GET", PDF),
-                ("GET", "/duplicate"), ("GET", "/duplicate"), ("GET", "/inline")]
+                ("GET", "/duplicate"), ("GET", "/duplicate"),("GET","/article"), ("GET", "/inline")]
             for case in ("cancel", "clear", "lost", "quit"):
                 stop(home, env, ui, case, cli)
             assert ui.app.wait(timeout=10) == 0

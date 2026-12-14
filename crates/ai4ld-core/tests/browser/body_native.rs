@@ -127,7 +127,27 @@ async fn original_action() {
     })
     .await
     .unwrap();
-    let request = candidate("inline", &doc.document);
+    let op = client
+        .start_page_action(page, TaskAction::Navigate(format!("{origin}/article")))
+        .await
+        .unwrap();
+    let fresh = client.wait_page_action(op).await.unwrap();
+    assert_ne!(fresh.document, doc.document);
+    let stale = candidate("inline", &doc.document);
+    tokio::task::spawn_blocking(move || {
+        let lib = ai4ld_core::library::Library::local().unwrap();
+        assert!(
+            lib.download_body(Uuid::new_v4(), stale, |_| panic!())
+                .is_err()
+        );
+    })
+    .await
+    .unwrap();
+    let mut request = candidate("inline", &fresh.document);
+    let Source::Native(ref mut native) = request.source else {
+        unreachable!()
+    };
+    native.target = "new-body".into();
     tokio::task::spawn_blocking(move || {
         let lib = ai4ld_core::library::Library::local().unwrap();
         let item = lib
@@ -138,6 +158,7 @@ async fn original_action() {
     })
     .await
     .unwrap();
+    assert_eq!(client.task_pages(task).await.unwrap().len(), 2);
     client.finish_task(task).await.unwrap();
     client.wait_task_end(task).await.unwrap();
 }
