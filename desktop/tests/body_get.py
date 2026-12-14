@@ -27,6 +27,15 @@ class Origin(BaseHTTPRequestHandler):
             if self.path == "/frame":
                 self.wfile.write(b"<script>fetch('/partition-check')</script>")
             return
+        if self.path == "/slow-write":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(PDF[:2])
+            self.wfile.flush()
+            self.connection.settimeout(15)
+            if self.connection.recv(1) == b"":
+                self.server.closed.add(self.path)
+            return
         if self.path == "/different":
             self.send_response(200)
             self.end_headers()
@@ -150,6 +159,34 @@ def exercise(home, server):
             assert server.requests.count(("GET", path)) == 1
         print("different first party", server.received["/different"].get("Cookie"))
         assert server.received["/different"]["Cookie"] == "chip=shared"
+        for phase in ("slow-write", "slow-close"):
+            gate = home / phase
+            gate.touch()
+            service, task, paper = submit(phase)
+            with service:
+                wait_for(lambda: gate.with_suffix(".paused").exists())
+                try:
+                    assert not ui.view()["tabs"]
+                    assert query("material", "cancel", task)["accepted"]
+                    wait_for(lambda: gate.with_suffix(".cancel").exists())
+                    pending = query("material", "status", task)
+                    print(phase, "pending", pending)
+                    assert not pending["settled"] and not pending["writer_closed"]
+                    assert not query("material", "list", paper)["items"]
+                finally:
+                    gate.unlink()
+                result = query("material", "wait", task)
+                print(phase, "settled", result)
+                assert result["writer_closed"] and result["cancel_requested"]
+                assert service.wait(timeout=5) == 0
+                if phase == "slow-write":
+                    wait_for(lambda: "/slow-write" in server.closed)
+                    assert result["state"] == "cancelled" and not result["material"]
+                else:
+                    assert result["state"] == "succeeded"
+                    assert Path(result["material"]["path"]).read_bytes() == PDF
+                    assert not query("material", "cancel", task)["accepted"]
+                assert server.requests.count(("GET", "/" + phase)) == 1
         for action in ("cancel", "clear", "lost", "quit"):
             service, task, paper = submit(action)
             with service:
