@@ -33,7 +33,9 @@
         any('#challenge-form,.g-recaptcha', blocking)))) return "authentication";
   if (!content && /^(access denied|forbidden|unusual traffic detected|internal server error|访问被拒绝)/i.test(title))
     return "error";
-  if (!document.body || !(document.body.innerText.trim() || any('iframe,img,embed,video,canvas')))
+  // A download iframe named "body" can shadow document.body.
+  const body = document.querySelector('body,frameset');
+  if (!body || !(body.innerText.trim() || any('iframe,img,embed,video,canvas')))
     return "empty";
   return "target";
 })()
