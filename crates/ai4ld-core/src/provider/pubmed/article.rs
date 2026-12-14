@@ -25,14 +25,7 @@ fn event(node: Node, label: &str, kind: EventKind) -> Option<PublicationEvent> {
     let year = y.parse().ok()?;
     let date = if let Some(m) = field(node, "Month") {
         raw.push_str(&format!(" {m}"));
-        let month = m.parse().ok().or_else(|| {
-            [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-            ]
-            .iter()
-            .position(|v| m.eq_ignore_ascii_case(v))
-            .map(|i| i as u8 + 1)
-        })?;
+        let month = EventDate::parse_month(&m)?;
         if let Some(d) = field(node, "Day") {
             raw.push_str(&format!(" {d}"));
             EventDate::Day(year, month, d.parse().ok()?)

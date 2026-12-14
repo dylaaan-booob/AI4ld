@@ -22,7 +22,28 @@ ARTICLE = """<title>Journal article</title><meta name="citation_doi" content="10
 
 EUROPE = """<title>Archive</title><meta name="citation_doi" content="10.1234/recovery">
 <ul><li><a class="abstract">Abstract</a></li></ul>
-<div id="abstract"><h2>Abstract</h2><hr><div class="abstract">Archive abstract.</div></div>"""
+<div id="abstract"><h2 class="section-title">Abstract</h2><hr class="thick">
+<div class="section-content"><div><div class="abstract">Archive abstract.</div></div></div></div>"""
+
+NATURE = """<title>Journal article</title><meta name="citation_doi" content="10.1234/recovery">
+<main class="c-article-main-column"><article><div class="c-article-body">
+<section aria-labelledby="Abs1"><div id="Abs1-section" class="c-article-section">
+<h2 id="Abs1">Abstract</h2><div id="Abs1-content" class="c-article-section__content">
+<p>Evidence from the current publication.</p></div></div></section>
+<section class="c-article-recommendations" aria-labelledby="inline-recommendations">
+<article class="c-article-recommendations-card"><div class="abstract">Another article</div></article>
+</section></div></article></main>"""
+
+IEEE = """<title>Journal article</title><main>
+<xpl-document-abstract><section class="document-abstract">
+<div class="abstract-mobile-div">Abstract: Preview…</div>
+<div class="abstract-desktop-div"><div class="abstract-text">
+<h2>Abstract:</h2><div>Evidence from the current publication.</div></div>
+<div class="stats-document-abstract-doi">
+<a href="https://doi.org/10.1234/recovery">10.1234/recovery</a></div></div>
+</section></xpl-document-abstract>
+<aside><a href="https://doi.org/10.1234/other">Related work</a></aside>
+<button class="xpl-btn-pdf">PDF</button></main>"""
 
 
 class Journal(BaseHTTPRequestHandler):
@@ -40,7 +61,7 @@ class Journal(BaseHTTPRequestHandler):
         elif self.path == "/entry":
             assert self.server.release.wait(20)
             if mode != "persistent":
-                self.server.mode="open"
+                self.server.mode = "resolver" if mode == "login" else "open"
             body = "<title>Journal</title><main>Research archive</main>"
         elif mode=="challenge":
             body = """<title>Journal</title><meta name="citation_doi" content="10.1234/recovery">
@@ -49,6 +70,38 @@ class Journal(BaseHTTPRequestHandler):
                 <main style="padding-top:70px"><h1>Verify you are human</h1><p>Confirm access to this article.</p>
                 <form id="challenge-form"><button type="button" style="position:absolute;left:0;top:0;width:180px;height:70px"
                 onclick="window.open('/confirm')">Verify</button></form></main>""" + paint_signal(button=True).decode()
+        elif mode=="nature":
+            body = NATURE
+        elif mode=="nature-related":
+            body = NATURE.replace(">Abstract</h2>", ">Introduction</h2>")
+        elif mode=="ieee":
+            body = IEEE
+        elif mode=="ieee-wrong":
+            body = IEEE.replace("10.1234/recovery", "10.1234/different").replace(
+                "10.1234/other", "10.1234/recovery")
+        elif mode=="pubmed":
+            body = """<meta name="citation_doi" content="10.1234/recovery">
+                <meta name="citation_date" content="2012 May">
+                <main class="article-details"><div class="abstract"><h2>Abstract</h2>
+                <div class="abstract-content">Journal abstract</div></div></main>"""
+        elif mode=="pmc":
+            body = """<meta name="citation_doi" content="10.1234/recovery">
+                <meta name="citation_publication_date" content="2012 Nov 26">
+                <main><article><section class="main-article-body"><section class="abstract">
+                <h2>Abstract</h2><p>Journal abstract</p></section></section></article></main>"""
+        elif mode=="resolver" and self.path == "/article":
+            body = """<script>location.replace('/resolved')</script>"""
+        elif mode=="resolver":
+            body = """<meta name="citation_doi" content="10.1234/recovery">
+            <article><div class="Abstracts"><div class="abstract"><h2>Abstract</h2>
+            <p>Evidence from the current publication.</p></div></div></article>
+            <div class="citing-articles"><div class="abstract">Citing article</div></div>"""
+        elif mode in ("pending", "pending-wrong") and self.path == "/article":
+            body = """<title>Archive</title><script>
+              setTimeout(() => location.replace('/resolved'), 400)
+              </script>"""
+        elif mode=="pending-wrong":
+            body = ARTICLE.replace("10.1234/recovery", "10.1234/different")
         elif mode=="archive":
             intro, content = EUROPE.split('<div id="abstract">')
             body = intro + "<script>setTimeout(() => document.body.insertAdjacentHTML('beforeend', " + json.dumps('<div id="abstract">' + content) + "), 250)</script>"
@@ -77,7 +130,10 @@ class Journal(BaseHTTPRequestHandler):
             body = ARTICLE.replace("article-section__abstract", "unrelated").replace("2024/02/29", "2023/02/29").replace("2024-04", "2023")
         elif mode in ("login", "persistent"):
             body = "<title>Sign in</title><form><input type=password><button>Log in</button></form>"
-        self.send_response(403 if mode=="forbidden" else 200)
+        status = 403 if mode=="forbidden" else 200
+        if self.path == "/article" and mode in ("pending", "pending-wrong"):
+            status = 203 if mode=="pending" else 202
+        self.send_response(status)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -100,6 +156,15 @@ def visit(home, site):
                    cwd=home, env=env, check=True)
     paper = cli("library", "show", "10.1234/recovery")["paper_id"]
     with desktop(home, env) as ui:
+        if BACKGROUND:
+            site.mode = "ieee"
+            evidence = cli("library", "web-complete", paper, "--wait")["web"]
+            assert evidence["abstract_result"] == "collected", evidence
+            assert "refresh_document" in evidence["pdf"]["limitations"]
+            book = cli("library", "show", paper, "--abstract")["bibliography"]
+            assert book["abstract_text"]["value"] == "Evidence from the current publication."
+            site.mode = "open"
+            site.paths.clear()
         report = cli("library", "web-complete", paper, "--wait")
         assert site.paths.count("/article") == 1, site.paths
         assert report["state"] == "completed"
@@ -158,7 +223,8 @@ def visit(home, site):
         site.mode="login"
         result=complete()
         assert result["problem"] is None and result["abstract_result"]=="already_present"
-        assert [p for p in site.paths if p in ("/article","/entry")] == ["/article"]*3+["/entry","/article"]
+        assert [p for p in site.paths if p in ("/article","/entry","/resolved")] == [
+            "/article", "/article", "/article", "/entry", "/article", "/resolved"]
         assert access("status",sid)["page"]["original_document"]
         assert len(ui.view()["tabs"]) == 1
         site.mode="wrong"
@@ -194,11 +260,28 @@ def visit(home, site):
         site.mode="login"
         assert set(complete()["problem"]["choose_service"])=={sid,other}
         assert site.paths.count("/entry")==3 and "/second" not in site.paths
-        for mode, expected in [("archive", "already_present"), ("archive-related", "missing"),
+        for mode, expected in [("nature", "already_present"), ("nature-related", "missing"),
+                               ("archive", "already_present"), ("archive-related", "missing"),
                                ("archive-duplicate", "missing")]:
             site.mode = mode
             evidence = complete()
             assert evidence["problem"] is None and evidence["abstract_result"] == expected, evidence
+        for mode, expected in [("resolver", None), ("pending", None), ("pending-wrong", "identity_unconfirmed")]:
+            site.mode = mode
+            start = len(site.paths)
+            evidence = cli("library", "web-complete", paper, "--wait")["web"]
+            assert evidence["problem"] == expected, evidence
+            if expected is None:
+                assert evidence["abstract_result"] == "already_present"
+            assert [p for p in site.paths[start:] if p in ("/article", "/resolved")] == ["/article", "/resolved"]
+        site.mode = "ieee-wrong"
+        assert complete()["problem"] == "identity_unconfirmed"
+        for mode, kind, date in [("pubmed", "source_date", {"month":[2012,5]}),
+                                 ("pmc", "published", {"day":[2012,11,26]})]:
+            site.mode = mode
+            evidence = complete()
+            assert evidence["abstract_result"] == "already_present"
+            assert [(d["kind"], d["date"]) for d in evidence["dates"]] == [(kind, date)]
         site.mode="visible"
         visible=complete()
         assert visible["pdf"]["coverage"] == "missing"

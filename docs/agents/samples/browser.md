@@ -116,7 +116,7 @@ scripts/review-desktop HEAD --all
 
 `scripts/test-offline -p ai4ld-cli --test completion web_` 核对显式提交、已有摘要的原生修订、无宿主、过期介入及执行器失联。`scripts/test-offline -p ai4ld-core --test browser web_completion::` 用受控桌面响应在文章访问期间修改文献，检查日期写入、并发摘要和笔记、晋升、换版及删除重收录。
 
-[联合实站记录](../../research/verification-web.md)列出样本依据和未验项。环回用 Wiley 的摘要层级和 Europe PMC 的独立摘要区，检查导航、侧栏及重复区块不能误收。Core 的 `web_completion::conflicting_posting_dates_do_not_backdate_first_publication` 用 medRxiv 同一次观测的日期核对原值保留、摘要独立写入和首次公开日期。
+[联合实站记录](../../research/verification-web.md)列出样本依据和未验项。环回覆盖 Wiley、Nature 和 Europe PMC 的摘要层级、IEEE 的 DOI 与桌面摘要、PubMed 与 PMC 的不同日期精度。检查推荐卡片、移动预览、导航、侧栏及重复区块不能误收。用中转页和延迟换文档检查原页只读等待、恢复后的再次跳转、错误 DOI 拒收及实际请求次数。Core 的 `web_completion::conflicting_posting_dates_do_not_backdate_first_publication` 用 medRxiv 同一次观测的日期核对原值保留、摘要独立写入和首次公开日期。
 
 ### PDF 发现证据
 
@@ -188,7 +188,7 @@ scripts/review-desktop HEAD --all
 
 环回站点用 `127.0.0.1` 表示当前机构，`localhost` 表示另一来源。对照原页、入口、表单实际到达次数及最终结果。检查旧入口在发出前被改写、扫码页延迟显示账号入口与密码表单、未保存凭据时仍能切换、凭据拒绝、额外验证、缺少凭据、跨来源表单、非可信页面、其他机构、Direct、等待中变更凭据及取消。更新凭据时核对所有共享调用和排队请求的结束原因、Direct 继续等待，以及新登录使用更新后的凭据。分别检查登录已提交、删除凭据和保存失败时的原页及实际提交次数。让主文档提交后丢失动作回执，核实表单没有再次提交。用站点放行模拟人工登录完成，核实同一页继续通过 Shibboleth 条款及属性释放，检查原表单字段、提交按钮、额外验证和返回相同条款时的提交次数。在 `portal` 样本中另查选校后进入厦大 CAS、回到资源页后访问产品，以及登录拒绝后未点击 Visit、未访问下一项 CARSI 入口且 Direct 成功。该样本不验证公网、学校 TLS、订阅权限或研究者真实登录。
 
-`wayfless` 后台样本分别在落点直接显示验证组件，以及在加载后立即跳到验证页。核对同一准备请求进入待介入状态、入口只到达一次、放行后原任务完成。受控挑战不代表实站已出现 hCaptcha。`authentication` 对照自动登录授权、服务端实际收到的表单和最终结果。
+`wayfless` 后台样本分别在落点直接显示验证组件，以及在加载后立即跳到验证页。核对同一准备请求进入待介入状态、入口只到达一次、放行后原任务完成。另用加载完成前自动提交的表单核实同一任务到达新文档，服务器只收到一次提交。`authentication` 对照自动登录授权、服务端实际收到的表单和最终结果。
 
 单独执行 `scripts/review-desktop HEAD --case authentication --system-keychain` 时，在隔离 HOME 内通过 Security.framework 创建独立的临时 macOS 钥匙串，使用本次随机生成的唯一 `org.ai4ld.review.<UUID>` 项。通过 GUI 保存并更新合成身份，完整重置后重启宿主，核对原文献 Profile 已移除、旧凭据仍可在环回页面使用，再由 GUI 删除并确认未保存。最后仅删除本次建立的临时钥匙串。测试包不能访问生产项。此模式不参与默认组、前台组或结果复用。
 
