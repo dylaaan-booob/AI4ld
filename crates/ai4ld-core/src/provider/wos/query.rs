@@ -231,8 +231,8 @@ async fn submit(
         .map_err(|_| WosServiceError)?;
     let mut query = Some(native);
     let mut submitted_document = None;
+    let mut state = current(client, page).await?;
     loop {
-        let state = current(client, page).await?;
         let url = Url::parse(&state.address).map_err(|_| WosResultUnconfirmed)?;
         if origin(&url)? != base {
             return Err(WosResultUnconfirmed);
@@ -256,11 +256,12 @@ async fn submit(
                 expression,
             }
         };
-        let op = client
-            .start_page_action(page, action)
-            .await
-            .map_err(|_| WosResultUnconfirmed)?;
-        match client.wait_managed_page_action(op).await {
+        let observed = async {
+            let op = client.start_page_action(page, action).await?;
+            client.wait_managed_page_action(op).await
+        }
+        .await;
+        match observed {
             Ok(reply) => match reply.value.as_str() {
                 Some("waiting") => (),
                 Some("submitted") => {
@@ -288,10 +289,29 @@ async fn submit(
                 }
                 _ => return Err(WosResultUnconfirmed),
             },
+            // The first results document can replace the advanced editor between
+            // taking the snapshot and reading it. Only the read may be continued.
+            Err(_)
+                if query.is_none()
+                    && state.document == submitted_document
+                    && url.path() == ADVANCED =>
+            {
+                let next = current(client, page).await?;
+                if next.document == state.document
+                    || !Url::parse(&next.address).is_ok_and(|to| {
+                        to.origin() == url.origin() && to.path().starts_with("/wos/woscc/summary/")
+                    })
+                {
+                    return Err(WosResultUnconfirmed);
+                }
+                state = next;
+                continue;
+            }
             // A changed document alone does not establish submission.
             Err(_) => return Err(WosResultUnconfirmed),
         }
         sleep(Duration::from_millis(75)).await;
+        state = current(client, page).await?;
     }
 }
 
