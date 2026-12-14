@@ -57,7 +57,7 @@ scripts/review-desktop HEAD --all
 
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
-| downloads | 普通页与弹窗下载、重名、取消、中断、清理与退出 | 切页、隐藏、重开及进度、预览与实际路径 |
+| downloads | 普通页与弹窗下载、CLI 显式导入、重名、取消、中断、清理与退出 | 切页、隐藏、重开及进度、预览与实际路径 |
 | wos | 正式 Keyword 调用、连续导出、在途筛选、介入、取消、失联与自动补全 | 呈现失败反馈、原页与验证弹窗 |
 | web | 正式 CLI 查证文章、隐藏验证、服务恢复、共享与取消 | 原页验证、弹窗与自动复核 |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
@@ -223,7 +223,9 @@ scripts/review-desktop HEAD --all
 
 ## 普通用户页与弹窗下载
 
-`scripts/review-desktop --worktree --case downloads` 在临时 HOME 的 Downloads 中核对普通下载。正常桌面包用系统下载目录，平台验收包改用 `~/.ai4ld-review/Downloads`。样本不访问真实机构。普通下载无 Paper 目标，需另行核对后显式导入。
+`scripts/review-desktop --worktree --case downloads` 在临时 HOME 的 Downloads 中核对普通下载。正常桌面包用系统下载目录，平台验收包改用 `~/.ai4ld-review/Downloads`。样本不访问真实机构。
+
+后台样本复用 `session_research` 的受控 Crossref 记录，在启动宿主前通过正式 CLI 选入一篇 Paper。普通用户页保存首份 `tides.csv` 后，先用 `material list` 核对这篇 Paper 的材料列表仍为空，再用 `material import <paper-id> supplement <path>` 显式导入下载文件。新 CLI 进程读回的唯一材料应与导入结果一致。核对下载源与库内原件是两个独立文件，内容均与站点返回的 CSV 字节一致。
 
 - 通过 CEF 鼠标事件点击站点按钮，核对用户页和弹窗的请求都带有合成的 HttpOnly Cookie。在已存在同名文件时并发下载两份不同内容，检查进度、文件名、字节和最终路径。尝试关闭来源标签，再让弹窗执行 `window.close()`。保留页面到原生下载结束，撤回会话清理后放行两个响应。
 - 在同一页并发下载两项未知长度的响应。取消其中一项，检查正在取消、已取消、服务器连接断开和另一项继续。清理预览后再启动同名下载，要求重新确认。确认后核对两项连接断开、页面释放、下载目录仅保留三个已完成文件。

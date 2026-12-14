@@ -1,5 +1,6 @@
 """Ordinary downloads from a real CEF user page in an isolated HOME."""
-from browser import EXE, BACKGROUND, helpers, alive, window_id, EVIDENCE, TEMP_ROOT, desktop, wait_for, paint_signal
+from session import offline_cli, select_paper
+from browser import EXE, CALLER, BACKGROUND, helpers, alive, window_id, EVIDENCE, TEMP_ROOT, desktop, wait_for, paint_signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
@@ -80,11 +81,31 @@ class Archive(BaseHTTPRequestHandler):
               </script>""")
 
 
+def import_supplement(query, paper, path):
+    before = query("material", "list", paper)
+    print("before import", before)
+    assert before["paper_id"] == paper and before["items"] == []
+    imported = query("material", "import", paper, "supplement", path)
+    after = query("material", "list", paper)
+    print("after import", after)
+    assert after["paper_id"] == paper and after["items"] == [imported]
+    assert imported["paper_id"] == paper and imported["kind"] == "supplement"
+    assert imported["filename"] == path.name and imported["acquisition"] == "import"
+    assert imported["availability"] == "available"
+    original = Path(imported["path"])
+    assert not original.samefile(path)
+    assert path.read_bytes() == original.read_bytes() == DATA
+
+
 def visit(home, server):
     downloads = home / "Downloads"
     downloads.mkdir()
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/paper")
+    if BACKGROUND:
+        (home / "AI4LD_DESKTOP_SAMPLE").touch()
+        _, query = offline_cli(home, env)
+        _, _, paper = select_paper(home, env, CALLER, query)
     with desktop(home, env) as ui:
         ui.step("open")
         page = ui.event()
@@ -97,6 +118,8 @@ def visit(home, server):
         wait_for(lambda: path.is_file() and path.read_bytes() == DATA)
         print("saved", path, path.read_bytes())
         wait_for(lambda: any(str(path) in row for row in ui.view()["downloads"]))
+        if BACKGROUND:
+            import_supplement(query, paper, path)
         ui.step("article " + page.split()[-1])
         wait_for(lambda: ui.view().get("selected") == "Appendix" and "/right" in server.paths)
         ui.step("first")
@@ -204,6 +227,9 @@ def visit(home, server):
         assert ui.app.wait(timeout=10) == 0
         wait_for(lambda: not any(map(alive, observed)))
         assert {p.name: p.read_bytes() for p in downloads.iterdir()} == saved
+
+    if BACKGROUND:
+        wait_for(lambda: not (home / ".ai4ld/exec.sock").exists())
 
 
 if __name__ == "__main__":
