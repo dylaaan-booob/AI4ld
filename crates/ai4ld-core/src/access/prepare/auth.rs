@@ -262,6 +262,16 @@ impl<'a> Flow<'a> {
                 break;
             };
             self.dispatched = true;
+            crate::review::event(
+                page.id,
+                match step {
+                    "account" => "auth.account_dispatched",
+                    "login" => "auth.login_dispatched",
+                    "terms" => "auth.terms_dispatched",
+                    "release" => "auth.release_dispatched",
+                    _ => "auth.other_dispatched",
+                },
+            );
 
             // A navigation can destroy the JS context before the reply.
             // Observe the same page; never repeat an uncertain form action.

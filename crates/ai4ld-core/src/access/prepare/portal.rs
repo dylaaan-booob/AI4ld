@@ -295,6 +295,33 @@ async fn search(
         let code = result
             .as_ref()
             .map_or(Some("changed"), |search| search["error"].as_str());
+        if code == Some("uninitialized")
+            && let Ok(value) = &result
+        {
+            crate::review::event(
+                page.id,
+                if value["hidden"] == true {
+                    "page.hidden"
+                } else {
+                    "page.visible"
+                },
+            );
+            if value["scripts"] == false {
+                crate::review::event(page.id, "portal.jquery_missing");
+            }
+        }
+        crate::review::event(
+            page.id,
+            match code {
+                Some("expired") => "portal.expired",
+                Some("uninitialized") => "portal.uninitialized",
+                Some("changed") => "portal.changed",
+                Some("incomplete") => "portal.incomplete",
+                Some("missing") => "portal.missing",
+                Some(_) => "portal.error",
+                None => "portal.match",
+            },
+        );
         if code == Some("expired") {
             return Err(EXPIRED);
         }

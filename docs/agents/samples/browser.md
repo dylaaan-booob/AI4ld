@@ -15,6 +15,33 @@ npm run bundle -- --debug
 
 使用完整的 `src-tauri/target/debug/bundle/macos/AI4ld.app`。原生沙箱要求 Framework 与 Helper 位于应用包内。正常构建会使用当前用户的应用数据。不要用日常环境运行验收样本。
 
+## 真实平台验收包
+
+按[真实网页平台验收](../cli-review.md#真实网页平台验收)和 [ADR 0024](../../adr/0024-service-preparation-ownership.md#真实登录的验收边界)安排真实访问。先核对[近期记录](../../research/verification-web.md)。以下命令只从可信提交构建，不启动程序。依赖准备同下节。普通环回样本继续使用下节的测试包。
+
+```sh
+scripts/review-desktop HEAD --platform-build
+```
+
+输出目录的 `run.json` 记录提交和工具链。保留同目录下配套的 `bin/ai4ld` 和 `bin/AI4ld.app`。在独立工作目录使用该 CLI 的正式命令，按需冷启动同目录宿主。沿用同一制品可减少临时签名变化带来的系统授权。更换版本前先确认验收宿主与执行服务已退出，避免接入旧进程。
+
+验收包将配置、文献库、Chromium 文献 Profile 和本地通信放在当前用户私有的 `~/.ai4ld-review/` 下，跨版本保留。无需设置 HOME 或 CFFIXED_USER_HOME。首次按需用正式入口配置机构和服务。验收宿主可用系统已保存的机构凭据自动登录，拒绝修改日常凭据。不要在日常科研项目目录执行验收或指定日常项目路径。
+
+### 按需诊断和观察
+
+默认无阶段日志。要观察一次任务，在启动前执行以下命令，已有日志时先移走旧文件。只在私有目录中操作。
+
+```sh
+(umask 077 && mkdir -p "$HOME/.ai4ld-review" && set -C && : > "$HOME/.ai4ld-review/trace.log")
+tail -f "$HOME/.ai4ld-review/trace.log"
+```
+
+停止查看后将文件移出该目录即停止记录。只留必要的脱敏片段。按毫秒时间、进程号、原生页号与业务进度核对阶段。重启后页号可能复用。
+
+- `auth.*_dispatched` 表示发起动作，`document.school_post` 表示浏览器观测到学校登录请求。结合主文档响应、替换、`landing.*` 分类及实际落点确认结果。请求不证明学校已接受登录。
+- `controls.*` 标明控件失败位置。先看失败时的隐藏状态和 `portal.*`，再按需从同一套验收包启动桌面可执行文件，呈现已有窗口并选择任务标签只读查看。前台显示可能改变渲染。本人介入仅用正式入口，任务照常结算，已关闭的页面不能恢复。
+- 对照 `export.*`、`download.*`、`file.received` 和 CLI 历史。原生回调和网页回执顺序可变，文件交付后仍需解析和回读。结合服务页保留、占用、释放、任务结束请求和 `page.closed` 核对资源去向。日志按需尽力记录，缺少事件时保留未确认结论。
+
 ## 隔离桌面验收
 
 在仓库根目录使用 [review-desktop](../../../scripts/review-desktop)。日常开发用 `--worktree`。指定提交验收传入 Git 修订（省略时为 HEAD），从该提交解包，忽略工作树改动。两种来源互斥，只运行可信源码。直接调用单个 Python 样本会在启动前退出。需要 Apple Silicon macOS 图形会话、Xcode、Swift、Node 和环回 HTTP。先按上节准备 npm、Cargo 和 CEF 依赖，已有 CEF 缓存可指定绝对路径 `CEF_PATH`。测试使用离线 npm 和 Cargo 解析，缺失的 CEF 发行包可能另行下载。日常 [工作区离线检查](../cli-review.md#工作区离线检查) 仍禁止所有 IP 外连。

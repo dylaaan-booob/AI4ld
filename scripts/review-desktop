@@ -180,7 +180,7 @@ def prepare(source, env, artifacts, report, timeout, *, platform_build=False):
         marker = b".ai4ld-review" if platform_build else b"AI4LD_TEST_URL"
         if not (os.access(host, os.X_OK) and marker in host.read_bytes()
                 and (app / "Contents/Frameworks/Chromium Embedded Framework.framework").is_dir()):
-            raise ValueError("missing or wrong desktop bundle")
+            raise ValueError(f"missing or wrong {feature} bundle")
         artifacts.mkdir()
         shutil.move(str(app), artifacts / "AI4ld.app")
         if platform_build:

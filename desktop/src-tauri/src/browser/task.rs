@@ -1,6 +1,6 @@
 pub(super) mod download;
 use super::BrowserSession;
-use ai4ld_core::browser::task::*;
+use ai4ld_core::{browser::task::*, review};
 use cef::*;
 use serde_json::{Value, json};
 use std::{
@@ -490,6 +490,7 @@ impl BrowserSession {
                         .insert(detail, url.origin().ascii_serialization());
                 }
                 session.pages[index].service = Some(retained);
+                review::event(page.id, "service.retained");
                 drop(session);
                 super::publish(app);
                 if let Some(host) = closing {
@@ -547,6 +548,7 @@ impl BrowserSession {
                 let mut session = state.lock().unwrap();
                 let page = session.idle_service(target)?;
                 page.owner = Some(task);
+                review::event(page.id, "service.acquired");
                 let id = page.id;
                 drop(session);
                 super::publish(app);
@@ -746,6 +748,14 @@ impl BrowserSession {
                         host.send_dev_tools_message(Some(key.to_string().as_bytes())) != 0
                     });
                     super::input(&browser, false)?;
+                    review::event(
+                        page.id,
+                        if sent {
+                            "export.gesture_sent"
+                        } else {
+                            "export.gesture_failed"
+                        },
+                    );
                     if !sent {
                         return Err("浏览器拒绝导出操作".into());
                     }
@@ -784,10 +794,14 @@ impl BrowserSession {
                 if let Some(completed) = &mut result
                     && let Some(d) = &mut control.download
                 {
-                    match d.result(completed)? {
+                    match d
+                        .result(completed)
+                        .inspect_err(|_| review::event(operation.page.id, "download.rejected"))?
+                    {
                         download::Progress::Waiting => return Ok(TaskReply::Result(None)),
                         download::Progress::Save(callback, path) => {
                             drop(session);
+                            review::event(operation.page.id, "download.matched");
                             callback.cont(Some(&CefString::from(path.as_str())), 0);
                             return Ok(TaskReply::Result(None));
                         }
@@ -844,6 +858,16 @@ impl BrowserSession {
                     .collect();
                 session.interventions.retain(|r| r.page.task != task);
                 session.tasks.live.insert(task, next);
+                for p in session.pages.iter().filter(|p| p.owner == Some(task)) {
+                    review::event(
+                        p.id,
+                        if next == TaskStatus::Cancelling {
+                            "task.cancelling"
+                        } else {
+                            "task.finishing"
+                        },
+                    );
+                }
                 let mut released = Vec::new();
                 for page in session
                     .pages
@@ -851,6 +875,7 @@ impl BrowserSession {
                     .filter(|p| p.owner == Some(task) && p.service.is_some() && !p.closing)
                 {
                     if !page.control.as_ref().is_some_and(Control::busy) {
+                        review::event(page.id, "service.released");
                         page.owner = None;
                         released.push(page.browser.clone());
                     }
@@ -1429,6 +1454,22 @@ impl Control {
                     return;
                 };
                 let start = message["method"] == "Network.requestWillBeSent";
+                if start && let Some(page) = page {
+                    review::event(
+                        page.id,
+                        if params["request"]["method"] == "POST" {
+                            if params["request"]["url"].as_str().is_some_and(|s| {
+                                s.starts_with("https://ids.xmu.edu.cn/authserver/login")
+                            }) {
+                                "document.school_post"
+                            } else {
+                                "document.post"
+                            }
+                        } else {
+                            "document.request"
+                        },
+                    );
+                }
                 let nav = if self.frame.is_null() {
                     self.early.entry(frame.to_owned()).or_default()
                 } else {
@@ -1453,6 +1494,9 @@ impl Control {
                         .as_u64()
                         .filter(|code| (100..600).contains(code))
                         .map(|code| code as u16);
+                    if let Some(page) = page {
+                        review::record(page.id, "document.response", nav.evidence.status);
+                    }
                 }
             }
             Some("Network.loadingFailed")
@@ -1463,6 +1507,9 @@ impl Control {
                         .as_ref()
                         .is_some_and(|id| params["requestId"] == *id) =>
             {
+                if let Some(page) = page {
+                    review::event(page.id, "document.failed");
+                }
                 self.navigation.evidence.error = params["errorText"].as_str().map(String::from);
             }
             Some("Page.frameNavigated") if params["frame"]["parentId"].is_null() => {
@@ -1474,6 +1521,16 @@ impl Control {
                         .is_some_and(|id| params["frame"]["loaderId"] != id.as_str())
                 {
                     self.result = Some(Err("导航已被替换".into()));
+                }
+                if let Some(page) = page {
+                    review::event(
+                        page.id,
+                        if self.frame.is_null() {
+                            "document.commit"
+                        } else {
+                            "document.replace"
+                        },
+                    );
                 }
                 self.commit(&params["frame"]);
                 self.context = self.navigation.pending_context.take();
@@ -1564,6 +1621,22 @@ impl Control {
                         None => error.into(),
                     }));
                 } else if self.evaluating {
+                    if self.download.is_some()
+                        && let Some(page) = page
+                    {
+                        review::event(
+                            page.id,
+                            match reply["result"]["value"].as_str() {
+                                Some("invalid") => "export.link_missing",
+                                Some("results" | "controls" | "range" | "authentication") => {
+                                    "export.not_dispatched"
+                                }
+                                Some(link) if link.starts_with("blob:") => "export.blob",
+                                Some(_) => "export.link",
+                                None => "export.receipt_error",
+                            },
+                        );
+                    }
                     #[cfg(feature = "desktop-test")]
                     if reply["result"]["value"] == "submitted"
                         && std::env::var_os("AI4LD_TEST_AUTH_RECEIPT").is_some()

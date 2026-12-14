@@ -285,6 +285,10 @@ for _ in range(300):
         out = self.command("scripts/review-desktop", "--case", "get", code=3)
         self.assertIn("wrong desktop-test bundle", out)
         self.assertNotIn("Running background", out)
+        npm.write_text(npm.read_text().replace(".ai4ld-review", "ordinary"))
+        out = self.command("scripts/review-desktop", "--platform-build", code=3)
+        self.assertIn("wrong platform-review bundle", out)
+        self.assertFalse((evidence_path(out) / "bin").exists())
 
     def test_reject_pre_split_revision(self):
         self.fixture()

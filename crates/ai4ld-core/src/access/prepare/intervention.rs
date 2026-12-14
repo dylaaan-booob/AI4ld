@@ -75,6 +75,7 @@ async fn observe(
             )
             .await?;
         let observed = client.wait_managed_page_action(op).await?;
+        crate::review::landing(page.id, observed.value.as_str().unwrap_or_default());
         // A WoS document can load before its application renders. Give redirects,
         // explicit errors and challenges time to appear without reloading the page.
         if !wos

@@ -122,6 +122,8 @@ def visit(home, server):
         server.temporary = temporary, env
         env["AI4LD_KEYCHAIN_SAMPLE"] = keychain
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
+    trace = home / "trace.log"
+    trace.touch(mode=0o600)
     cli = DESKTOP.parent / "target/debug/ai4ld"
 
     def access(*args):
@@ -328,6 +330,12 @@ def visit(home, server):
         config = (home / "Library/Application Support/AI4ld/config.toml").read_text()
         for secret in ("sample-user","sample-pass","prior-pass","private-form"):
             assert secret not in config
+        observed = trace.read_text()
+        for stage in ("auth.account_dispatched", "auth.login_dispatched", "document.post",
+                      "auth.terms_dispatched", "auth.release_dispatched", "landing.target"):
+            assert stage in observed, stage
+        for secret in ("sample-user", "sample-pass", "prior-pass", "private-form", "http", "authserver"):
+            assert secret not in observed
 
 
 # The isolated driver owns the temporary root through helper shutdown.

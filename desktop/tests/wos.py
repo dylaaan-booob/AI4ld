@@ -156,6 +156,8 @@ def visit(home, site):
                AI4LD_TEST_CARSI_TARGETS="webofscience.com",
                AI4LD_TEST_URL=f"http://127.0.0.1:{site.server_port}/wayfless")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
+    trace = home / "trace.log"
+    trace.touch(mode=0o600)
     command, access = access_cli(home, env)
     # The CLI's execution service may schedule metadata completion after selection.
     # Only the separate CEF host needs IP access to our HTTP fixture.
@@ -494,6 +496,14 @@ def visit(home, site):
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
         events = ui.remaining_events()
+        observed = trace.read_text()
+        for stage in ("document.response status=200", "portal.match", "query.submitted", "query.confirmed",
+                      "controls.fields", "controls.inputs", "page.hidden", "export.gesture_sent", "export.blob",
+                      "service.retained", "service.acquired", "service.released",
+                      "download.request", "download.matched", "download.completed", "download.cancelled",
+                      "file.received", "task.cancelling", "page.closed"):
+            assert stage in observed, stage
+        assert not any(secret in observed for secret in ("http", "set-17", "127.0.0.1", str(home), sid))
         settings=[line for line in events if line.startswith("download setting at dispatch ")]
         assert len(settings)>2 and set(settings)=={"download setting at dispatch 3"}
         assert any(line.startswith("download update ") and line.split()[3:6] == ["0", "0", "1"] for line in events)

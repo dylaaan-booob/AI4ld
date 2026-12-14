@@ -65,3 +65,19 @@ pub fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     temporary.persist(path)?;
     Ok(())
 }
+
+#[cfg(test)]
+#[test]
+fn platform_home_rejects_aliases_and_shared_directories() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let system = tempfile::tempdir().unwrap();
+    let home = system.path();
+    let root = private_root(home).unwrap();
+    assert_ne!(root, home);
+    assert_eq!(root, private_root(home).unwrap());
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(private_root(home).is_err());
+    fs::remove_dir(&root).unwrap();
+    symlink(home, &root).unwrap();
+    assert!(private_root(home).is_err());
+}
