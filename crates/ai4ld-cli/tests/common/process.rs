@@ -57,7 +57,7 @@ impl Process {
         while service.stdout.read_at(&mut version, 0).unwrap() == 0 {
             service.check_pending(deadline, "execution runtime readiness");
         }
-        assert_eq!(version, [15]);
+        assert_eq!(version, [17]);
         service
     }
 

@@ -29,6 +29,16 @@ scripts/review-cli "$sha" --case local_body_survives_source_move_and_restart_acr
 
 [Core 样本](../../../crates/ai4ld-core/tests/material.rs)在真实复制进度回调中截短源文件、换入其他输出或删除后重收录同一 DOI。用隔离目录的 macOS ACL 单独阻止临时文件清理，核对关联成功、可读路径、跨进程可查的警告及另一传输不受影响。预览后新增任务、传输中授权删除、最后一块写完才删除分别检查旧授权失效、停止及关联失败。`promotion_and_note_save_during_local_import_preserve_each_original` 在已有正文和附件时，于另一附件复制期间完成晋升和笔记编辑。
 
+### 公开附件下载
+
+```sh
+scripts/test-offline -p ai4ld-cli --test material download
+```
+
+[下载样本](../../../crates/ai4ld-cli/tests/material/download.rs)由正式 CLI 提交请求并跨进程核对任务、笔记和重启后实际原件。父测试单独启动 `download::download_worker`，仅为该执行服务提供受控 DNS 答案和 Unix socket 端点。每一跳仍需通过公网检查。检查端点实收 GET、Cookie 和 Referer 缺席、混合公网与私网解析遭拒以及无额外连接。`https_redirect_cannot_continue_over_http` 使用系统 OpenSSL 临时生成证书，仅该样本客户端信任它，Python TLS 端点核对降级遭拒。未访问公网，也未验证实际站点的 DNS 与网络可达性。
+
+`cancel_stalled_replacement_without_blocking_parallel_download_or_promotion` 在传输停顿时并行下载、晋升、写笔记并取消替换。`write_and_association_failures_retire_no_existing_original` 只对测试执行服务限制文件大小，并在隔离库内注入 SQLite 更新故障。另核对跨分块 PDF、正常 HTML 和 JSON、明确错误页、截断响应、修复与替换及临时文件清理。
+
 ### 单件操作和 macOS 验收
 
 `replace_a_body_at_a_fresh_path_and_reject_old_requests` 使用[可打开的单页 PDF](../../../crates/ai4ld-cli/tests/material/manuscript.pdf)核实新旧字节、过期请求及旧删除授权。`while_replacing_one_supplement_keep_it_readable_and_block_only_its_writers_until_settled` 在 Core 复制期间从另一个 CLI 进程尝试替换、移除及取消，确认仅阻止同一目标的写入。Core 的 `replacement_preserves_the_previous_original_on_copy_publication_or_association_failure` 分别在复制、发布和 SQLite 关联时注入故障，并检查同路径换件。

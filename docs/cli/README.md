@@ -1041,14 +1041,30 @@ ai4ld material list "$paper_id"
 | --- | --- |
 | `material_id`、`original_id` | 材料的稳定标识、本次关联的具体原件标识。 |
 | `kind`、`filename`、`is_pdf` | 正文 `body` 或补充材料 `supplement`、文件名、按实际字节识别的 PDF 标记。 |
-| `acquisition`、`source`、`version` | 本地导入为 `import`，没有网络来源，`source` 为 `null`。版本说明由 `--version` 提供，未知为 `null`。书目补全和晋升不重标已导入的文件。 |
+| `acquisition`、`source`、`version` | 本地导入为 `import`，来源为 `null`，可用 `--version` 说明版本。公开下载为 `download`，来源只保留最终站点的协议、主机和端口。版本未知为 `null`。书目补全和晋升不改写已有原件的版本。 |
 | `availability`、`path` | `available` 时可从绝对路径读取文件。缺失 `missing`、无法访问 `inaccessible`、身份变化 `changed` 时路径为 `null`，保留获取记录。文件身份核对不检测原地改写。 |
 
 源文件复制、原件发布、数据库关联失败分别可见 `material_copy_failed`、`material_publication_failed`、`material_association_failed`。目标 UUID 已删除时报告 `paper_not_found`。确认关联后，临时文件清理失败会保留成功结果，同步导入在 stderr 报告 `material_cleanup_failed`，任务记录保留警告。
 
+### 下载公开附件
+
+将选定的附件网址作为单个参数传入。默认新增一份独立附件，执行服务接管后返回 `acquisition_id`。加 `--wait` 等到关联成功并直接取得材料详情。修复或替换时，从 `material list` 中同一份附件取得两个标识，分别适用下文的缺失和替换条件。
+
+```sh
+ai4ld material download "$paper_id" "$url"
+ai4ld material download "$paper_id" "$url" --repair "$material_id" "$original_id" --wait
+ai4ld material download "$paper_id" "$url" --replace "$material_id" "$original_id" --wait
+```
+
+只允许公开 HTTP(S) 附件。初始网址和每次跳转都要通过公网地址核验，网址中的用户名和密码、非公网地址、HTTPS 降级或正文目标会导致 `invalid_supplement_target`。请求不使用文献登录态，不触发服务准备。签名路径和查询参数仅供本次请求使用。命令行参数仍可能出现在终端历史中。
+
+响应须完整，PDF 按实际开头的 `%PDF-` 识别。HTML 附录和 JSON 数据无需附件下载头。未完整收到文件、遇到明确的登录、验证或错误页面时，报告 `material_download_failed`，保留旧件。文件名使用 `supplement`，PDF 加 `.pdf`，其他文件可沿用最终网址中的常见扩展名。
+
+需要机构访问时，由研究者或外部 AI 在内置浏览器的普通用户页或普通弹窗取得文件，确认下载完成及实际保存路径后，再用 `material import "$paper_id" supplement "$file"` 显式导入。普通浏览器下载不会自行关联文献。
+
 ### 后台获取和取消
 
-`--background` 在执行服务接管后返回 `acquisition_id`。其他终端可凭这个 ID 继续查看或等待。取得任务 ID 后仍应保留源文件，直到传输结束。
+本地导入加 `--background` 或公开下载省略 `--wait` 时，其他终端可凭 `acquisition_id` 查看或等待。导入须保留源文件直到传输结束。
 
 ```sh
 ai4ld material import "$paper_id" supplement ./data.csv --background
@@ -1059,7 +1075,7 @@ ai4ld material cancel "$acquisition_id"
 ai4ld material wait "$acquisition_id"
 ```
 
-`status` 和 `wait` 成功读取任务时退出 0，任务成败见 `state`。`wait --progress` 在 stderr 逐行输出进度 JSON，stdout 仅在结算后输出结果。等待时按 Ctrl+C 只中断本次观察，退出 1，诊断 `acquisition_interrupted` 附任务 ID。默认同步导入在任务失败或取消时退出 1。
+`status` 和 `wait` 成功读取任务时退出 0，任务成败见 `state`。`wait --progress` 在 stderr 逐行输出进度 JSON，stdout 仅在结算后输出结果。等待时按 Ctrl+C 只中断本次观察，退出 1，诊断 `acquisition_interrupted` 附任务 ID。默认同步导入和 `download --wait` 在任务失败或取消时退出 1。
 
 | 任务字段 | 如何判断 |
 | --- | --- |
@@ -1085,7 +1101,7 @@ ai4ld material remove "$paper_id" "$material_id" "$original_id"
 
 - `open` 请求 macOS 用默认应用打开原件，`locate` 请求 Finder 选中它。系统接受请求后返回核实过的材料详情，派发失败报告 `original_open_failed`。
 - 只有确认缺失时才能 `repair`，原件仍在时报告 `original_present`。原件仍可用时，使用 `replace` 明确替换。缺失时打开、定位或替换会报告 `original_missing`。无法访问（`original_inaccessible`）或同路径换件（`original_changed`）时保留现场，先核实权限和文件归属。
-- 修复与替换沿用本地导入规则，默认等到关联成功，`--background` 返回任务 ID。此前的获取回执仍可核对。新原件有独立的标识和路径，沿用原材料标识。版本说明仅取本次输入，省略表示未知。旧关联在新件成功前仍有效，失败或取消保留旧件。成功后才清理归属可核实的旧件，清理失败报告 `material_cleanup_failed`，已提交的结果仍有效。
+- 本地 `repair` 与 `replace` 沿用导入规则，默认等到关联成功，`--background` 返回任务 ID。此前的获取回执仍可核对。新原件有独立的标识和路径，沿用原材料标识。版本说明仅取本次输入，省略表示未知。旧关联在新件成功前仍有效，失败或取消保留旧件。成功后才清理归属可核实的旧件，清理失败报告 `material_cleanup_failed`，已提交的结果仍有效。
 - `remove` 移除指定材料，返回这三个标识。已经确认缺失也可移除。它保留文献、共享笔记、外部导入源和其他材料。移除与手动替换无需整篇删除授权，操作后原整篇删除预览失效。
 - 同一份材料正在写入时，`material_busy` 的 `cause` 给出占用任务 ID。请用 `material wait` 等待，或先 `material cancel` 再等到结算并核对当前原件。
 
