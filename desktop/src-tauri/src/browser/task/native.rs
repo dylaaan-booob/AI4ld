@@ -280,7 +280,7 @@ wrap_resource_request_handler! {
                 let from = metadata(&d.url, response);
                 let receiver = d.receiver.clone();
                 d.url = to.to_string();
-                if matches!(response.status(), 301 | 302 | 303) {
+                if matches!(response.status(), 301..=303) {
                     d.method = "GET".into();
                 }
                 drop(d);
