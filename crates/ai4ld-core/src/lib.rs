@@ -65,6 +65,7 @@ pub enum ErrorKind {
     InvalidBody,
     BodyExists,
     MaterialBusy,
+    OriginalPresent,
     OriginalOpenFailed,
     OriginalMissing,
     OriginalInaccessible,

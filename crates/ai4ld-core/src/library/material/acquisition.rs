@@ -94,6 +94,26 @@ impl Library {
         .map_err(|e| self.problem(e))
     }
 
+    pub(super) fn check_idle(
+        &self,
+        db: &Connection,
+        paper_id: Uuid,
+        material_id: Uuid,
+        kind: Kind,
+    ) -> Result<()> {
+        let busy = self.acquiring(db, paper_id)?.into_iter().find(|other| {
+            other.material_id == material_id || (kind == Kind::Body && other.kind == Kind::Body)
+        });
+        if let Some(task) = busy {
+            return Err(Error::new(
+                ErrorKind::MaterialBusy,
+                "材料正在写入，请等待任务结算，或使用 material cancel 后再用 material wait 确认结算",
+                &self.path,
+            ).because(task.acquisition_id));
+        }
+        Ok(())
+    }
+
     pub fn cancel_acquisition(&self, id: Uuid) -> Result<bool> {
         if self.acquisition_status(id)?.settled {
             return Ok(false);
@@ -150,17 +170,7 @@ impl Library {
             settled: false,
         };
 
-        if task.kind == Kind::Body
-            && self
-                .acquiring(&tx, task.paper_id)?
-                .iter()
-                .any(|other| other.kind == Kind::Body)
-        {
-            return Err(
-                Error::new(ErrorKind::MaterialBusy, "正文正在写入", &self.path)
-                    .because(task.paper_id),
-            );
-        }
+        self.check_idle(&tx, task.paper_id, task.material_id, task.kind)?;
         tx.execute(
             "UPDATE papers SET revision=?1 WHERE paper_id=?2",
             params![Uuid::new_v4(), task.paper_id],

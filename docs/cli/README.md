@@ -1046,6 +1046,24 @@ ai4ld material list "$paper_id"
 
 源文件复制、原件发布、数据库关联失败分别可见 `material_copy_failed`、`material_publication_failed`、`material_association_failed`。目标 UUID 已删除时报告 `paper_not_found`。确认关联后，清理临时文件失败仅在 stderr 报告 `material_cleanup_failed`，保留成功结果。等待中断不会停止执行服务已接管的导入，未收到结果时先查 `material list`，避免重复添加附件。
 
+### 操作一份原件
+
+从 `material list` 的同一项取出 `paper_id`、`material_id` 和 `original_id`，再按需选择一条命令。每次都重新核实当前关联和文件身份。材料已移除或原件已更新时报告 `stale_original`，请重新列举并核对目标。
+
+```sh
+ai4ld material open "$paper_id" "$material_id" "$original_id"
+ai4ld material locate "$paper_id" "$material_id" "$original_id"
+ai4ld material repair "$paper_id" "$material_id" "$original_id" ./recovered.pdf
+ai4ld material replace "$paper_id" "$material_id" "$original_id" ./revised.pdf --version '修订稿'
+ai4ld material remove "$paper_id" "$material_id" "$original_id"
+```
+
+- `open` 请求 macOS 用默认应用打开原件，`locate` 请求 Finder 选中它。系统接受请求后返回核实过的材料详情，派发失败报告 `original_open_failed`。
+- 只有确认缺失时才能 `repair`，原件仍在时报告 `original_present`。原件仍可用时，使用 `replace` 明确替换。缺失时打开、定位或替换会报告 `original_missing`。无法访问（`original_inaccessible`）或同路径换件（`original_changed`）时保留现场，先核实权限和文件归属。
+- 修复与替换沿用本地导入规则，默认等到关联成功，`--background` 返回任务 ID。此前的获取回执仍可核对。新原件有独立的标识和路径，沿用原材料标识。版本说明仅取本次输入，省略表示未知。旧关联在新件成功前仍有效，失败或取消保留旧件。成功后才清理归属可核实的旧件，清理失败报告 `material_cleanup_failed`，已提交的结果仍有效。
+- `remove` 移除指定材料，返回这三个标识。已经确认缺失也可移除。它保留文献、共享笔记、外部导入源和其他材料。移除与手动替换无需整篇删除授权，操作后原整篇删除预览失效。
+- 同一份材料正在写入时，`material_busy` 的 `cause` 给出占用任务 ID。请用 `material wait` 等待，或先 `material cancel` 再等到结算并核对当前原件。
+
 ## 读写共享文献笔记
 
 每篇文献在文献库中有一份当前 Markdown 笔记。项目里的 `WORKSPACE.md` 随 Git 历史变化，从旧提交找到的文献 UUID 仍指向当前笔记。移除引用、移除工作树或解除项目注册都不会删除笔记。

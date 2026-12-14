@@ -15,7 +15,7 @@ Commands:
   project     管理科研项目
   worktree    管理当前科研项目的工作树
   library     访问本机跨项目共享的文献库
-  material    导入与查看共享文献库中的正文和独立补充材料
+  material    管理共享文献库中的正文和独立补充材料
   source      查找出版来源与核实原生标识
   search      检索文献与管理调查
   completion  查询和控制独立执行的文献补全
@@ -1115,14 +1115,22 @@ Options:
 ## `ai4ld material`
 
 ```text
-导入与查看共享文献库中的正文和独立补充材料
+管理共享文献库中的正文和独立补充材料
 
 Usage: ai4ld material [OPTIONS] <COMMAND>
 
 Commands:
-  import  复制本地普通文件，保留源文件，默认等待执行服务关联原件。无需摘要或浏览器
-  list    查看笔记是否有内容、各份材料与原件身份、版本、可用性和可读路径
-  help    Print this message or the help of the given subcommand(s)
+  import   复制本地普通文件，保留源文件，默认等待执行服务关联原件。无需摘要或浏览器
+  repair   用本地文件修复已确认缺失的原件，保留材料标识，默认等待关联
+  replace  用本地文件明确替换当前原件，默认等待关联，关联成功后才退役旧件
+  status   查看材料获取进度、传输终态、原件关联及清理结果
+  wait     等待材料获取结算，中断等待不取消任务
+  cancel   请求停止尚未完成的传输。受理后请用 wait 核对实际结果
+  list     查看笔记是否有内容、各份材料与原件身份、版本、可用性和可读路径
+  open     重新核实原件后，请求 macOS 用默认应用打开
+  locate   重新核实原件后，请求 Finder 在文件夹中选中它
+  remove   移除指定材料，保留 Paper、笔记和其他材料。写入期间须等待或取消并等待结算
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>
@@ -1162,6 +1170,144 @@ Options:
       --version <VERSION>
           原件的版本说明，省略表示未知
 
+      --background
+          执行服务接管后即返回 acquisition_id
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material repair`
+
+```text
+用本地文件修复已确认缺失的原件，保留材料标识，默认等待关联
+
+Usage: ai4ld material repair [OPTIONS] <PAPER_ID> <MATERIAL_ID> <ORIGINAL_ID> <FILE>
+
+Arguments:
+  <PAPER_ID>
+          材料所属的 Paper UUID
+
+  <MATERIAL_ID>
+          material list 中的材料标识
+
+  <ORIGINAL_ID>
+          同一项的当前原件标识。原件已变化时须重新核对
+
+  <FILE>
+          本地普通文件，正文须以 %PDF- 开头，保留导入源
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --version <VERSION>
+          新原件的版本说明，省略表示未知
+
+      --background
+          执行服务接管后即返回 acquisition_id
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material replace`
+
+```text
+用本地文件明确替换当前原件，默认等待关联，关联成功后才退役旧件
+
+Usage: ai4ld material replace [OPTIONS] <PAPER_ID> <MATERIAL_ID> <ORIGINAL_ID> <FILE>
+
+Arguments:
+  <PAPER_ID>
+          材料所属的 Paper UUID
+
+  <MATERIAL_ID>
+          material list 中的材料标识
+
+  <ORIGINAL_ID>
+          同一项的当前原件标识。原件已变化时须重新核对
+
+  <FILE>
+          本地普通文件，正文须以 %PDF- 开头，保留导入源
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --version <VERSION>
+          新原件的版本说明，省略表示未知
+
+      --background
+          执行服务接管后即返回 acquisition_id
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material status`
+
+```text
+查看材料获取进度、传输终态、原件关联及清理结果
+
+Usage: ai4ld material status [OPTIONS] <ACQUISITION_ID>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material wait`
+
+```text
+等待材料获取结算，中断等待不取消任务
+
+Usage: ai4ld material wait [OPTIONS] <ACQUISITION_ID>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material cancel`
+
+```text
+请求停止尚未完成的传输。受理后请用 wait 核对实际结果
+
+Usage: ai4ld material cancel [OPTIONS] <ACQUISITION_ID>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
   -h, --help
           Print help
 ```
@@ -1176,6 +1322,87 @@ Usage: ai4ld material list [OPTIONS] <PAPER_ID>
 Arguments:
   <PAPER_ID>
 
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material open`
+
+```text
+重新核实原件后，请求 macOS 用默认应用打开
+
+Usage: ai4ld material open [OPTIONS] <PAPER_ID> <MATERIAL_ID> <ORIGINAL_ID>
+
+Arguments:
+  <PAPER_ID>
+          材料所属的 Paper UUID
+
+  <MATERIAL_ID>
+          material list 中的材料标识
+
+  <ORIGINAL_ID>
+          同一项的当前原件标识。原件已变化时须重新核对
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material locate`
+
+```text
+重新核实原件后，请求 Finder 在文件夹中选中它
+
+Usage: ai4ld material locate [OPTIONS] <PAPER_ID> <MATERIAL_ID> <ORIGINAL_ID>
+
+Arguments:
+  <PAPER_ID>
+          材料所属的 Paper UUID
+
+  <MATERIAL_ID>
+          material list 中的材料标识
+
+  <ORIGINAL_ID>
+          同一项的当前原件标识。原件已变化时须重新核对
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material remove`
+
+```text
+移除指定材料，保留 Paper、笔记和其他材料。写入期间须等待或取消并等待结算
+
+Usage: ai4ld material remove [OPTIONS] <PAPER_ID> <MATERIAL_ID> <ORIGINAL_ID>
+
+Arguments:
+  <PAPER_ID>
+          材料所属的 Paper UUID
+
+  <MATERIAL_ID>
+          material list 中的材料标识
+
+  <ORIGINAL_ID>
+          同一项的当前原件标识。原件已变化时须重新核对
 
 Options:
   -C, --directory <DIR>

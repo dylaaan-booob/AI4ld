@@ -30,7 +30,9 @@ pub enum Material {
         #[arg(long)]
         background: bool,
     },
-    /// 用本地文件明确替换当前原件，关联成功后才退役旧件
+    /// 用本地文件修复已确认缺失的原件，保留材料标识，默认等待关联
+    Repair(Change),
+    /// 用本地文件明确替换当前原件，默认等待关联，关联成功后才退役旧件
     Replace(Change),
     /// 查看材料获取进度、传输终态、原件关联及清理结果
     Status { acquisition_id: Uuid },
@@ -88,6 +90,19 @@ pub enum Role {
     Supplement,
 }
 
+impl Change {
+    fn execute(self, directory: &Path, target: fn(Original) -> Destination) -> ExitCode {
+        submit(
+            self.background,
+            Import {
+                target: target(self.target.into()),
+                file: directory.join(self.file),
+                version: self.version,
+            },
+        )
+    }
+}
+
 impl Material {
     pub fn execute(self, directory: &Path) -> ExitCode {
         let dir = match resolve_directory(directory) {
@@ -107,15 +122,16 @@ impl Material {
             Self::List { paper_id } => {
                 print_value(Library::local().and_then(|lib| lib.materials(paper_id)))
             }
-            Self::Replace(change) => submit(change.background, Import {
-                target: Destination::Replace(change.target.into()),
-                file: dir.join(change.file),
-                version: change.version,
-            }),
+            Self::Replace(change) => change.execute(&dir, Destination::Replace),
+            Self::Repair(change) => change.execute(&dir, Destination::Repair),
             Self::Status { acquisition_id } => {
                 print_value(Library::local().and_then(|lib| lib.acquisition_status(acquisition_id)))
             }
-            Self::Cancel{acquisition_id}=>print_value(Library::local().and_then(|lib|lib.cancel_acquisition(acquisition_id)).map(|accepted|serde_json::json!({"acquisition_id":acquisition_id,"accepted":accepted}))),
+            Self::Cancel { acquisition_id } => {
+                let result =
+                    Library::local().and_then(|lib| lib.cancel_acquisition(acquisition_id));
+                print_value(result.map(|accepted| serde_json::json!({"acquisition_id": acquisition_id, "accepted": accepted})))
+            }
             Self::Wait { acquisition_id } => print_value(run::wait_material(acquisition_id)),
             Self::Import {
                 paper_id,
@@ -123,17 +139,20 @@ impl Material {
                 file,
                 version,
                 background,
-            } => submit(background, Import {
-                target: Destination::New {
-                    paper_id,
-                    kind: match kind {
-                        Role::Body => Kind::Body,
-                        Role::Supplement => Kind::Supplement,
+            } => submit(
+                background,
+                Import {
+                    target: Destination::New {
+                        paper_id,
+                        kind: match kind {
+                            Role::Body => Kind::Body,
+                            Role::Supplement => Kind::Supplement,
+                        },
                     },
+                    file: dir.join(file),
+                    version,
                 },
-                file: dir.join(file),
-                version,
-            }),
+            ),
         }
     }
 }

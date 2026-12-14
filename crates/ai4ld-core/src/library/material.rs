@@ -122,13 +122,14 @@ pub struct Original {
 pub enum Target {
     New { paper_id: Uuid, kind: Kind },
     Replace(Original),
+    Repair(Original),
 }
 
 impl Target {
     pub fn paper_id(self) -> Uuid {
         match self {
             Self::New { paper_id, .. } => paper_id,
-            Self::Replace(item) => item.paper_id,
+            Self::Replace(item) | Self::Repair(item) => item.paper_id,
         }
     }
 }
@@ -298,6 +299,7 @@ impl Library {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| self.problem(e))?;
         let (item, identity) = self.current_original(&tx, target)?;
+        self.check_idle(&tx, item.paper_id, item.material_id, item.kind)?;
         tx.execute(
             "DELETE FROM materials WHERE material_id=?1",
             [target.material_id],
@@ -322,9 +324,18 @@ impl Library {
     ) -> Result<(Kind, Option<(Material, Identity)>)> {
         let (paper_id, kind) = match target {
             Target::New { paper_id, kind } => (paper_id, kind),
-            Target::Replace(original) => {
+            Target::Replace(original) | Target::Repair(original) => {
                 let observed = self.current_original(db, original)?;
-                if observed.0.availability == Availability::Missing {
+                if matches!(target, Target::Repair(_)) {
+                    if observed.0.availability != Availability::Missing {
+                        return Err(Error::new(
+                            ErrorKind::OriginalPresent,
+                            "原件仍可用，修复仅适用于确认缺失的原件",
+                            &self.path,
+                        )
+                        .because(original.original_id));
+                    }
+                } else if observed.0.availability == Availability::Missing {
                     return Err(Error::new(
                         ErrorKind::OriginalMissing,
                         "原件已缺失，请使用 material repair",

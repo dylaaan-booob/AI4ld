@@ -27,6 +27,12 @@ scripts/review-cli "$sha" --case local_body_survives_source_move_and_restart_acr
 
 [Core 样本](../../../crates/ai4ld-core/tests/material.rs)在真实复制进度回调中截短源文件、换入其他输出或删除后重收录同一 DOI。用隔离目录的 macOS ACL 单独阻止临时文件清理，核对关联成功、可读路径及警告。`promotion_and_note_save_during_local_import_preserve_each_original` 在已有正文和附件时，于另一附件复制期间完成晋升和笔记编辑。
 
+### 单件操作和 macOS 验收
+
+`replace_a_body_at_a_fresh_path_and_reject_old_requests` 使用[可打开的单页 PDF](../../../crates/ai4ld-cli/tests/material/manuscript.pdf)核实新旧字节、过期请求及旧删除授权。`while_replacing_one_supplement_keep_it_readable_and_block_only_its_writers_until_settled` 在 Core 复制期间从另一个 CLI 进程尝试替换、移除及取消，确认仅阻止同一目标的写入。Core 的 `replacement_preserves_the_previous_original_on_copy_publication_or_association_failure` 分别在复制、发布和 SQLite 关联时注入故障，并检查同路径换件。
+
+离线样本只对缺失、无法访问、换件及过期原件调用打开和定位。集中前台验收时，使用隔离 HOME 和该提交的 CLI，选入测试文献，导入上述 PDF。在同一条 `material list` 记录中取得三个标识，执行 [open 和 locate](../../cli/README.md#操作一份原件)。核对返回路径和字节、默认应用中实际显示的页文、Finder 所选文件与目录，留存截图。关闭本次打开的文档与 Finder 窗口，确认执行服务已退出。
+
 ## 执行责任与访问失败
 
 ```sh

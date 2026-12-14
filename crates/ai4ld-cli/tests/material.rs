@@ -475,9 +475,16 @@ fn changed_or_inaccessible_original_keeps_its_association_and_files() {
         for action in ["open", "locate", "remove"] {
             s.failure(".", &["material", action, id, material, current], error);
         }
+        for action in ["repair", "replace"] {
+            s.failure(
+                ".",
+                &["material", action, id, material, current, "data"],
+                error,
+            );
+        }
         assert_eq!(observed(), before);
     };
-    fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
     check("inaccessible", "original_inaccessible");
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     fs::rename(path, s.path("displaced")).unwrap();
@@ -567,4 +574,138 @@ fn replace_a_body_at_a_fresh_path_and_reject_old_requests() {
         s.json(".", &["material", "list", id])["items"],
         json!([new])
     );
+}
+
+#[test]
+fn repair_only_a_missing_supplement_without_losing_the_previous_receipt() {
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    fs::write(s.path("old.csv"), b"old").unwrap();
+    fs::write(s.path("new.csv"), b"new").unwrap();
+    let ticket = s.json(
+        ".",
+        &[
+            "material",
+            "import",
+            &paper,
+            "supplement",
+            "old.csv",
+            "--version",
+            "v1",
+            "--background",
+        ],
+    );
+    let task_id = ticket["acquisition_id"].as_str().unwrap();
+    let previous = s.json(".", &["material", "wait", task_id]);
+    let old = &previous["material"];
+    let [id, material, current] = original(old);
+    let path = Path::new(old["path"].as_str().unwrap());
+    let repair = [
+        "material",
+        "repair",
+        id,
+        material,
+        current,
+        "new.csv",
+        "--background",
+    ];
+    s.failure(".", &repair, "original_present");
+    fs::remove_file(path).unwrap();
+    let missing = &s.json(".", &["material", "list", id])["items"][0];
+    assert_eq!(missing["version"], "v1");
+    assert_eq!(missing["availability"], "missing");
+    s.failure(
+        ".",
+        &["material", "replace", id, material, current, "new.csv"],
+        "original_missing",
+    );
+    let receipt = s.json(".", &repair);
+    let completed = s.json(
+        ".",
+        &[
+            "material",
+            "wait",
+            receipt["acquisition_id"].as_str().unwrap(),
+        ],
+    );
+    let new = &completed["material"];
+    assert_eq!(new["material_id"], material);
+    assert_ne!(new["original_id"], current);
+    assert_eq!(new["filename"], "new.csv");
+    assert_eq!(new["acquisition"], "import");
+    assert!(new["version"].is_null() && new["source"].is_null());
+    assert_eq!(fs::read(new["path"].as_str().unwrap()).unwrap(), b"new");
+    assert!(!path.exists());
+    assert_eq!(s.json(".", &["material", "status", task_id]), previous);
+    s.failure(".", &repair, "stale_original");
+    assert_eq!(
+        s.json(".", &["material", "list", id])["items"],
+        json!([new])
+    );
+}
+
+#[test]
+fn while_replacing_one_supplement_keep_it_readable_and_block_only_its_writers_until_settled() {
+    use ai4ld_core::{
+        ErrorKind,
+        library::{
+            Library,
+            material::{Import, Original, Target},
+        },
+    };
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    let lib = Library::in_app_dir(&s.path(APP));
+    fs::write(s.path("old"), b"old").unwrap();
+    fs::write(s.path("new"), b"new data").unwrap();
+    let supplement = || s.json(".", &["material", "import", &paper, "supplement", "old"]);
+    let item = supplement();
+    let independent = supplement();
+    let [id, material, current] = original(&item);
+    let target = Original {
+        paper_id: id.parse().unwrap(),
+        material_id: material.parse().unwrap(),
+        original_id: current.parse().unwrap(),
+    };
+    let replace = ["material", "replace", id, material, current, "new"];
+    let remove = ["material", "remove", id, material, current];
+    let mut cancelled = None;
+    let res = lib.import_material(
+        Import {
+            target: Target::Replace(target),
+            file: s.path("new"),
+            version: None,
+        },
+        |written, total| {
+            if written >= total {
+                return;
+            }
+            let preview = s.json(".", &["library", "delete-preview", id]);
+            let busy = preview["acquisitions"][0]["acquisition_id"]
+                .as_str()
+                .unwrap();
+            assert_eq!(preview["acquisitions"][0]["material_id"], material);
+            assert_eq!(preview["materials"][0], item);
+            assert_eq!(fs::read(item["path"].as_str().unwrap()).unwrap(), b"old");
+            assert_eq!(s.failure(".", &replace, "material_busy")["cause"], busy);
+            assert_eq!(s.failure(".", &remove, "material_busy")["cause"], busy);
+            let [p, m, o] = original(&independent);
+            s.json(".", &["material", "replace", p, m, o, "new"]);
+            assert_eq!(s.json(".", &["material", "cancel", busy])["accepted"], true);
+            s.failure(".", &remove, "material_busy");
+            cancelled = Some(busy.to_owned());
+        },
+    );
+    assert_eq!(res.unwrap_err().kind, ErrorKind::MaterialCancelled);
+    let done = s.json(".", &["material", "wait", &cancelled.unwrap()]);
+    assert_eq!(done["state"], "cancelled");
+    assert_eq!(done["settled"], true);
+    let list = s.json(".", &["material", "list", id]);
+    assert_eq!(list["items"][0], item);
+    assert_eq!(fs::read(item["path"].as_str().unwrap()).unwrap(), b"old");
+    assert_eq!(
+        fs::read(list["items"][1]["path"].as_str().unwrap()).unwrap(),
+        b"new data"
+    );
+    s.json(".", &remove);
 }

@@ -47,7 +47,7 @@ enum Commands {
     /// 访问本机跨项目共享的文献库
     #[command(subcommand)]
     Library(Library),
-    /// 导入与查看共享文献库中的正文和独立补充材料
+    /// 管理共享文献库中的正文和独立补充材料
     #[command(subcommand)]
     Material(material::Material),
     /// 查找出版来源与核实原生标识
@@ -696,6 +696,7 @@ fn diagnostic(level: &str, error: &core::Error) -> serde_json::Value {
         OriginalInaccessible => "original_inaccessible",
         OriginalMissing => "original_missing",
         OriginalOpenFailed => "original_open_failed",
+        OriginalPresent => "original_present",
         MaterialBusy => "material_busy",
         MaterialCleanupFailed => "material_cleanup_failed",
         MaterialPublicationFailed => "material_publication_failed",

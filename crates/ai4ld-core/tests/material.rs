@@ -199,3 +199,152 @@ fn authorized_deletion_requests_stop_during_transfer_and_settles_on_release() {
     assert_eq!(task.transfer, Transfer::Cancelled);
     assert!(task.writer_closed && task.settled && task.material.is_none());
 }
+
+fn replace_fixture() -> (tempfile::TempDir, Library, Material, Import) {
+    let (app, lib, request) = fixture();
+    let old = lib.import_material(request, |_, _| {}).unwrap().value;
+    let file = app.path().join("next.pdf");
+    fs::write(&file, b"%PDF-next").unwrap();
+    let target = Target::Replace(Original {
+        paper_id: old.paper_id,
+        material_id: old.material_id,
+        original_id: old.original_id,
+    });
+    (
+        app,
+        lib,
+        old,
+        Import {
+            target,
+            file,
+            version: None,
+        },
+    )
+}
+
+#[test]
+fn a_file_returning_during_repair_must_stay_current() {
+    let (app, lib, old, mut request) = replace_fixture();
+    let Target::Replace(original) = request.target else {
+        unreachable!()
+    };
+    request.target = Target::Repair(original);
+    let path = old.path.unwrap();
+    let before = files(app.path());
+    let moved = app.path().join("moved");
+    fs::rename(&path, &moved).unwrap();
+    let result = lib.import_material(request, |n, total| {
+        if n == total {
+            fs::rename(&moved, &path).unwrap();
+        }
+    });
+    assert_eq!(result.unwrap_err().kind, ErrorKind::OriginalPresent);
+    assert_eq!(
+        lib.materials(old.paper_id).unwrap().items[0].original_id,
+        old.original_id
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"%PDF-0123456789");
+    assert_eq!(files(app.path()), before);
+}
+
+#[test]
+fn replacement_preserves_the_previous_original_on_copy_publication_or_association_failure() {
+    use ErrorKind::{
+        MaterialAssociationFailed, MaterialCopyFailed, MaterialPublicationFailed, OriginalChanged,
+    };
+    for failure in [
+        MaterialCopyFailed,
+        MaterialPublicationFailed,
+        MaterialAssociationFailed,
+        OriginalChanged,
+    ] {
+        let (app, lib, old, request) = replace_fixture();
+        let path = old.path.unwrap();
+        let before = files(app.path());
+        let source = request.file.clone();
+        let moved = app.path().join("displaced");
+        let mut reached = false;
+        let result = lib.import_material(request, |n, total| {
+            let ready = if failure == MaterialCopyFailed {
+                n < total
+            } else {
+                n == total
+            };
+            if reached || !ready {
+                return;
+            }
+            reached = true;
+            assert_eq!(fs::read(&path).unwrap(), b"%PDF-0123456789");
+            match failure {
+                MaterialCopyFailed => fs::write(&source, b"").unwrap(),
+                MaterialPublicationFailed => {
+                    let part = files(app.path())
+                        .into_iter()
+                        .find(|p| !before.contains(p))
+                        .unwrap();
+                    assert_eq!(fs::read(&part).unwrap(), b"%PDF-next");
+                    fs::remove_file(part).unwrap();
+                }
+                MaterialAssociationFailed => {
+                    // Inject an SQLite failure after the copy, without inspecting database state.
+                    rusqlite::Connection::open(app.path().join("library.sqlite"))
+                        .unwrap()
+                        .execute_batch(
+                            "CREATE TRIGGER block_update BEFORE UPDATE ON materials
+                            BEGIN SELECT RAISE(ABORT, 'association failed'); END;",
+                        )
+                        .unwrap();
+                }
+                OriginalChanged => {
+                    fs::rename(&path, &moved).unwrap();
+                    fs::write(&path, b"foreign").unwrap();
+                }
+                _ => unreachable!(),
+            }
+        });
+        assert!(reached);
+        assert_eq!(result.unwrap_err().kind, failure);
+        if failure == OriginalChanged {
+            assert_eq!(fs::read(&path).unwrap(), b"foreign");
+            fs::remove_file(&path).unwrap();
+            fs::rename(&moved, &path).unwrap();
+        }
+        let current = &lib.materials(old.paper_id).unwrap().items[0];
+        assert_eq!(current.original_id, old.original_id);
+        assert_eq!(current.version, old.version);
+        assert_eq!(
+            fs::read(current.path.as_ref().unwrap()).unwrap(),
+            b"%PDF-0123456789"
+        );
+        assert_eq!(files(app.path()), before);
+    }
+}
+
+#[test]
+fn replacement_succeeds_with_a_persistent_warning_if_only_old_file_cleanup_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_app, lib, old, request) = replace_fixture();
+    let path = old.path.unwrap();
+    let dir = path.parent().unwrap();
+    let mut id = None;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = lib.import_material(request, |_, _| {
+        id = Some(lib.delete_preview(old.paper_id).unwrap().acquisitions[0].acquisition_id);
+    });
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let report = result.unwrap();
+    assert_eq!(report.warnings.len(), 1);
+    assert_eq!(report.warnings[0].kind, ErrorKind::MaterialCleanupFailed);
+    assert_eq!(report.warnings[0].path.as_ref(), Some(&path));
+    let task = lib.acquisition_status(id.unwrap()).unwrap();
+    assert_eq!(task.warnings, report.warnings);
+    assert!(task.settled && task.state == State::Succeeded);
+    assert_eq!(fs::read(&path).unwrap(), b"%PDF-0123456789");
+    let current = &lib.materials(old.paper_id).unwrap().items[0];
+    assert_ne!(current.original_id, old.original_id);
+    assert_eq!(current.original_id, report.value.original_id);
+    assert_eq!(
+        fs::read(current.path.as_ref().unwrap()).unwrap(),
+        b"%PDF-next"
+    );
+}
