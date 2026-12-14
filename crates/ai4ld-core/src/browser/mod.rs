@@ -20,7 +20,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const VERSION: u8 = 11;
+const VERSION: u8 = 12;
 const STARTUP: Duration = Duration::from_secs(20);
 const ENDPOINT: &str = "browser.sock";
 

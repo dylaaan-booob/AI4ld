@@ -784,13 +784,14 @@ impl BrowserSession {
                 if let Some(completed) = &mut result
                     && let Some(d) = &mut control.download
                 {
-                    if let Some((callback, path)) = d.destination(completed) {
-                        drop(session);
-                        callback.cont(Some(&CefString::from(path.as_str())), 0);
-                        return Ok(TaskReply::Result(None));
-                    }
-                    if !d.result(completed)? {
-                        return Ok(TaskReply::Result(None));
+                    match d.result(completed)? {
+                        download::Progress::Waiting => return Ok(TaskReply::Result(None)),
+                        download::Progress::Save(callback, path) => {
+                            drop(session);
+                            callback.cont(Some(&CefString::from(path.as_str())), 0);
+                            return Ok(TaskReply::Result(None));
+                        }
+                        download::Progress::Ready => {}
                     }
                 }
                 if let Some(completed) = &mut result
@@ -1283,14 +1284,12 @@ impl Control {
         };
         let download = if let TaskAction::Download {
             document,
-            token,
             return_address,
             ..
         } = &action
         {
             Some(download::Download::new(
                 document.clone(),
-                token.to_string(),
                 return_address.clone(),
                 &self.frame,
             )?)

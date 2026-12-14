@@ -303,13 +303,12 @@ async fn export(
     report: &mut Report,
     commit: &mut Commit<'_>,
 ) -> QueryResult<Export> {
-    let token = uuid::Uuid::new_v4();
     let document = state.document.clone().ok_or(WosResultUnconfirmed)?;
     let target = report.limit.unwrap_or(total).min(total);
     let step = async |phase: &str, last: u64, report: &mut Report, commit: &mut Commit<'_>| {
         loop {
             let args = serde_json::json!({"phase":phase,"address":state.address,"total":total,
-            "first":first,"last":last,"token":token});
+            "first":first,"last":last});
             let expression = format!(
                 "({})({args}, {})",
                 include_str!("export.js"),
@@ -319,7 +318,6 @@ async fn export(
                 TaskAction::Download {
                     document: document.clone(),
                     expression,
-                    token,
                     return_address: state.address.clone(),
                 }
             } else {

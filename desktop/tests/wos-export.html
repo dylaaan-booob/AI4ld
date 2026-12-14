@@ -44,6 +44,13 @@ if (mode === "no-display") {
   setTimeout(() => { trigger.hidden = false; }, 650);
 }
 const dialog = document.querySelector("app-export-out-details");
+// A previously queued download on the same page, independent of Export.
+const earlier = document.createElement("a");
+earlier.download = "savedrecs.txt";
+const earlierClick = earlier.click.bind(earlier);
+if (mode === "old-blob") earlier.href = URL.createObjectURL(new Blob([
+  "FN Clarivate Analytics Web of Science\nVR 1.0\nPT J\nTI Other\nUT WOS:17\nSN 0028-0836\nER\nEF\n"
+],{type:"text/plain"}));
 const fromRange = dialog.querySelector('[value="fromRange"]');
 fromRange.onchange = () => {
   if (mode === "locked-range") return;
@@ -121,19 +128,45 @@ async function send() {
     range:fromRange.checked, fields:selected, saves});
   a.href = '/file?' + query;
   a.download = 'savedrecs.txt';
+  if (mode === "old-blob") {
+    setTimeout(earlierClick,20);
+    return;
+  }
   if (mode === "unrelated") {
-    // An unrelated deferred same-site download. No result was issued by Export.
+    // The observed URL differs from the actual native request.
+    const other = a.href;
+    a.href = "/expected";
+    a.onclick = () => { a.href = other; };
+  }
+  if (mode === "canceled-link") {
+    // A canceled anchor cannot authorize a queued download of the same URL.
+    earlier.href = a.href;
+    a.onclick = event => { event.preventDefault(); earlierClick(); };
+  }
+  if (mode === "async-url") {
+    // A deferred link may be a real export even with the dialog still open.
     setTimeout(()=>a.click(),20);
     return;
   }
   if (mode === "wrong-site") a.href = a.href.replace("localhost", "127.0.0.1");
   if (mode === "double") a.click();
-  if (mode === "blob") {
+  if (mode === "redirect") {
+    a.href = '/redirect?' + query + '#original';
+    a.onclick = event => { if (a.hash !== "#original") event.preventDefault(); };
+  }
+  if (mode === "blob" || mode === "rebuilt") {
+    if (mode === "rebuilt") await new Promise(resolve=>setTimeout(resolve,20));
     const response = await fetch(a.href);
-    a.href = URL.createObjectURL(await response.blob());
-    document.body.append(a);
-    a.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true}));
-    a.remove();
+    const payload = await response.blob();
+    if (mode === "rebuilt") {
+      a.href = URL.createObjectURL(new Blob([payload],{type:"text/plain"}));
+      a.click();
+    } else {
+      a.href = URL.createObjectURL(payload);
+      document.body.append(a);
+      a.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true}));
+      a.remove();
+    }
   } else a.click();
   if (mode === "reverted") {
     const original = location.href;

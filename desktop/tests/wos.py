@@ -27,6 +27,11 @@ class Site(portal.Site):
         if self.path == portal.PRESELECT or url.path == "/wxds" or url.path.startswith("/resource/"):
             return super().do_GET()
         site.paths.append(self.path)
+        if url.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/file?" + url.query)
+            self.end_headers()
+            return
         if url.path == "/file":
             assert not url.fragment
             request = parse_qs(url.query)
@@ -319,28 +324,37 @@ def visit(home, site):
             assert search("show", failed)["first_problem"] == "wos_result_unconfirmed"
             assert len(site.queries) == submitted and len(site.files) == 1
             site.query_mode = "hits"
-            site.case = "blob"
-            limited = search(*args, "--limit", "1")
-            assert limited["limited"] and limited["retrieved"] == 1
-            assert site.files[-1]["last"] == ["1"]
-            assert limited["wos"]["batch"] == dict(first=1,last=1,capacity=3)
-            assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
+            for site.case in ("rebuilt", "blob", "redirect", "async-url"):
+                print("export", site.case)
+                before = len(site.files)
+                limited = search(*args, "--limit", "1")
+                assert limited["limited"] and limited["retrieved"] == 1
+                assert len(site.files) == before + 1 and site.files[-1]["last"] == ["1"]
+                assert limited["wos"]["batch"] == dict(first=1,last=1,capacity=3)
+                assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
             for name, problem in [("missing", "wos_export_controls"), ("duplicate", "wos_export_controls"),
                                   ("disabled", "wos_export_controls"), ("wrong-fields", "wos_export_controls"),
                                   ("locked-range", "wos_export_controls"),
                                   ("no-cap", "wos_export_range"), ("sort", "wos_result_unconfirmed"),
                                   ("other-set", "wos_result_unconfirmed"),
                                   ("replacement", "wos_result_unconfirmed"), ("wrong-site", "wos_download_unconfirmed"),
-                                  ("unrelated", "wos_download_unconfirmed"), ("double", "wos_download_unconfirmed")]:
+                                  ("old-blob", "wos_download_unconfirmed"), ("canceled-link", "wos_download_unconfirmed"),
+                                  ("unrelated", "wos_download_unconfirmed"),
+                                  ("double", "wos_download_unconfirmed")]:
                 print("refusal", name)
                 site.case = name
+                before = len(site.files)
                 failed = search(*args, failure=True)["search_id"]
                 detail = search("show", failed)
                 assert detail["first_problem"] == problem and detail["wos"]["total"] == 2, detail
                 assert search("results", failed) == []
                 assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
-                if name != "double":
-                    assert len(site.files) == 2
+                if name == "unrelated":
+                    assert len(site.files) == before + 1 and "/expected" not in site.paths
+                elif name in ("canceled-link", "double"):
+                    assert len(site.files) <= before + 1
+                else:
+                    assert len(site.files) == before
             site.query_mode, site.case = "no-sort", "no-display"
             plain = search(*args)
             assert plain["confirmed"] == 2 and "sort" not in plain["wos"], plain

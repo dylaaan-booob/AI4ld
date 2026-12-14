@@ -109,10 +109,11 @@ scripts/review-desktop HEAD --all
 
 [WoS 导出样本](../../../desktop/tests/wos-export.html)结合 [Allfold 自定义控件样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/wos-custom.test.cjs)与[实站观察](../../research/verification-web.md)。核对当时 28 个叶子字段的顺序、10 项默认选择及分组的混合选中状态。默认导出本页时两个区间框都禁用，但结束框仍说明上限。选择 Records from 后再写入，若仍禁用则不得下载。首批在同文档导出浮层上配置，核对站点收到的八个字段、两次保存、区间和文件请求。核对 CEF 下载请求、主 Frame、原生编号、文件长度和实际终态。以多个 CLI 进程回读原始位置、排除、选入。CLI 和执行服务禁止 IP 外连，独立后台 CEF 访问环回站点。
 
-- 完整命中使用同步下载链接。限量样本从本次按钮触发的请求异步取得 Blob，核对链接来源及导出位置。WoS 真实导出的链接类型在 [Allfold 历史观察](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/wos-export.md)中没有披露。仅接受同源原始链接和有本次请求依据的异步 Blob，无法归属的链接、非锚点下载和重定向不交付。
+- 对照 [Allfold 的链接观察](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/page-actions.cjs#L405-L444)和[原生下载核对](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/wos-operations.cjs#L303-L362)。分别验证同步链接、延后点击、原始和重新构造的 Blob、带片段的同源重定向。下载链接保持原样。把页面观察到的地址、CEF 请求和主 Frame 下载事件与同一原生下载的初始或最终地址核对，忽略片段，保留查询参数。当前支持同源 HTTP(S) 和 Blob，跨来源或无法关联的下载不交付。
+- 区分异步导出与无关下载。仅延后点击不足以判定来源。反例包括未观察到对应点击的旧 Blob、点击被取消后同址下载、观察到的地址与原生下载不符以及一次导出触发两次下载。核对空结果和临时文件清理。
 - 使用[实站结果页头样本](../../desktop/tests/wos-export.html)核对提交回执、Core Collection 结果地址和命中数。移除检索式回显、排序按钮及地址中的排序段，让计数从占位值更新后再显示导出按钮，仍能导出且省略 `wos.sort`。对照提交异常后换页、验证后进入其他数据库和导出时切换结果集。
 - 分别撤掉未选字段、重复或禁用字段、重开后调换等量字段、仅留 max、换排序、同址换文档、换来源、延迟无关点击和重复下载。查看 `first_problem`、站点实收请求和空结果。另测缺失 EF 的文件及容量小于命中数的区间。
-- 慢下载在独占目录已有文件时取消，核对实际取消、服务端连接断开、临时目录清理及空结果。每次操作的 URL 片段仅供浏览器识别，服务端不接收。下载不予重放。
+- 慢下载在独占目录已有文件时取消，核对实际取消、服务端连接断开、临时目录清理及空结果。下载不予重放。
 
 - 在同一结果页连续下载。后批重新读取容量（3 变 4），按原始行限量 6，核对两次保存、字段、首尾、缺号和重复。第二批暂缓返回，另起 CLI 核对在途排除、恢复待定、逐项选入以及原文献未提前取得摘要。分别检查竞争 DOI、竞争 PMID、后批损坏、验证后同址换文档、取消和未受影响的候选。
 - 每次派发在受控页面内通过 CDP 发送 F24 按下与松开，随即恢复输入限制，复核导出控件后由脚本点击一次。隐藏 CEF 中仅设置 `Runtime.evaluate.userGesture` 会在第二次下载时超时。宿主不再写共享 Profile 的多文件下载权限，遇到明确禁止时拒绝下载。用 `download setting at dispatch` 核对隔离 Profile 各次派发均为询问值 3，并对照站点实收的请求数与区间。
