@@ -128,7 +128,7 @@ pub(super) fn official(route: &Route, address: &str, path: &str) -> bool {
 const EXPIRED: VisitError = VisitError::Stopped(super::SchoolStop::CarsiSessionExpired);
 const LOGIN: &str = "/login/index.html";
 
-fn loaded(page: &TaskPageState) -> Option<PageResult> {
+pub(super) fn loaded(page: &TaskPageState) -> Option<PageResult> {
     let main = &page.main_document;
     if page.closing
         || !main.loaded

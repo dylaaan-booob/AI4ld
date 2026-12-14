@@ -138,6 +138,35 @@ fn applicable(expected: &AccessService) -> Result<(), String> {
     }
 }
 
+// Entry pages can redirect themselves between the load event and inspection.
+// Only read the same reserved page. Never replay navigation or a form action.
+// The surrounding Prepare deadline and cancellation still apply.
+pub(super) async fn replacement(
+    client: &BrowserClient,
+    page: TaskPage,
+    old: Option<&str>,
+) -> Result<PageResult, VisitError> {
+    loop {
+        let current = client
+            .task_pages(page.task)
+            .await
+            .map_err(|_| "无法核实入口页面")?
+            .into_iter()
+            .find(|p| p.page == page && !p.closing)
+            .ok_or("入口页面已关闭")?;
+        if current.main_document.error.is_some() {
+            return Err("入口页面加载失败".into());
+        }
+        if let Some(next) = super::portal::loaded(&current) {
+            if Some(next.document.as_str()) == old {
+                return Err("无法核实当前文档".into());
+            }
+            return Ok(next);
+        }
+        tokio::time::sleep(Duration::from_millis(75)).await;
+    }
+}
+
 pub(super) async fn verify(
     client: &BrowserClient,
     page: TaskPage,
@@ -146,16 +175,21 @@ pub(super) async fn verify(
     route: Option<&Route>,
     flow: &mut super::auth::Flow<'_>,
 ) -> Result<(TaskPage, String), VisitError> {
-    let result = match route {
-        Some(route) => {
-            flow.advance(client, page, result, service, &route.idp)
-                .await?
+    let mut result = result;
+    let mut observed = loop {
+        if let Some(route) = route {
+            result = flow
+                .advance(client, page, result, service, &route.idp)
+                .await?;
         }
-        None => result,
+        match observe(client, page, &result.document).await {
+            Ok(observed) => break observed,
+            Err(_) if route.is_some() => {
+                result = replacement(client, page, Some(&result.document)).await?;
+            }
+            Err(_) => return Err("无法核实当前文档".into()),
+        }
     };
-    let mut observed = observe(client, page, &result.document)
-        .await
-        .map_err(|_| "无法核实当前文档")?;
     if !blocked(&observed, route, !flow.dispatched)? {
         return Ok((page, observed.document));
     }

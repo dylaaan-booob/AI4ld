@@ -719,6 +719,9 @@ impl BrowserSession {
                     && control.context.as_ref() != Some(&completed.document)
                     && !(control.submitting && completed.value == "submitted")
                 {
+                    if !control.evaluating {
+                        return Ok(TaskReply::NavigationReplaced);
+                    }
                     return Err("原文档已失效".into());
                 }
                 if let Some(completed) = &mut result

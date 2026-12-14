@@ -220,10 +220,21 @@ pub enum TaskReply {
     Accepted(PageOperation),
     CoolingUntil(std::time::SystemTime),
     Result(Option<PageResult>),
+    NavigationReplaced,
     Started(TaskId),
     Created(TaskPage),
     Status(TaskStatus),
 }
+
+#[derive(Debug)]
+pub(crate) struct NavigationReplaced;
+
+impl std::fmt::Display for NavigationReplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("原文档已失效")
+    }
+}
+impl std::error::Error for NavigationReplaced {}
 
 fn unexpected() -> io::Error {
     io::Error::other("桌面宿主回执类型不符")
@@ -414,6 +425,7 @@ impl BrowserClient {
     pub async fn page_result(&self, operation: PageOperation) -> io::Result<Option<PageResult>> {
         match self.task(TaskCommand::Poll(operation)).await? {
             TaskReply::Result(result) => Ok(result),
+            TaskReply::NavigationReplaced => Err(io::Error::other(NavigationReplaced)),
             _ => Err(unexpected()),
         }
     }

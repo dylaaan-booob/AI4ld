@@ -37,6 +37,17 @@ class Site(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html")
         self.end_headers()
+        if path == "/results" and self.server.mode == "redirect":
+            self.wfile.write(b"""<script>addEventListener('load', () => setTimeout(
+                () => location.replace('/verification'), 0))</script>""")
+            return
+        if path == "/verification" or path == "/results" and self.server.mode == "captcha":
+            self.wfile.write(b"""<title>Verify you are human</title>
+              <div class="h-captcha">Verification required</div>
+              <script>fetch('/release').then(() => location.replace('/verified'))</script>""")
+            return
+        if path == "/verified":
+            self.wfile.write(b"<title>Citation index</title><main>Publications</main>")
         if path == "/idp/profile/continue":
             self.wfile.write(b"""<title>Institution</title><main style="padding-top:70px">Complete verification</main>
               <button style="position:absolute;left:0;top:0;width:180px;height:70px"
@@ -123,6 +134,25 @@ def visit(home, server):
             wait_for(lambda: "目标已打开" in ui.view()["access"])
             ui.screenshot("wayfless-opened")
         server.mode = "normal"
+        for challenge in (["captcha", "redirect"] if BACKGROUND else []):
+            server.mode = challenge
+            server.release.clear()
+            start = len(server.paths)
+            attempt = access("prepare", sid, "--background")["latest"]["id"]
+            def waiting():
+                status = access("progress", attempt)["latest"]
+                assert not status["settled"], (challenge, status, server.paths[start:])
+                return status.get("interventions")
+            wait_for(waiting)
+            current = access("progress", attempt)["latest"]
+            assert not current["interventions"][0]["presented"]
+            server.mode = "normal"
+            server.release.set()
+            finished = access("wait", attempt)["latest"]
+            assert finished["id"] == attempt and finished["outcome"] == "Opened", finished
+            assert sum(path.startswith("/?") for path in server.paths[start:]) == 1
+            assert server.paths[start:].count("/verified") == 1
+            assert server.paths[start:].count("/verification") == int(challenge == "redirect")
         for product, reason in [("化学化工新闻", "无 WAYFless 模板"),
                                 ("GALE数据库", "缺少 WAYFless 参数"),
                                 ("中国科学院文献情报中心期刊分区表", "停止运行")]:

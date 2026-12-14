@@ -116,6 +116,7 @@ def visit(home, server):
         wait_for(lambda: access("progress", attempt)["latest"].get("interventions"))
         request, = access("progress", attempt)["latest"]["interventions"]
         assert not request["presented"] and not server.posts
+        assert not access("progress", attempt)["latest"].get("automatic_login_authorized")
         return attempt, request["page"]["id"]
 
     def manual(service, mode):
@@ -176,6 +177,7 @@ def visit(home, server):
             wait_for(lambda: "已保存" in ui.view()["access"])
         result = access("prepare", sid, "--timeout", "5")
         assert server.posts == [True] and result["latest"]["outcome"] == "Opened"
+        assert result["latest"]["automatic_login_authorized"]
         server.mode = "legacy"
         server.unsafe = False
         server.posts.clear()
@@ -189,6 +191,7 @@ def visit(home, server):
         result = access("prepare", sid, "--timeout", "5")
         assert server.posts == [True, True]
         assert result["latest"].get("error") == "institution_credentials_rejected"
+        assert result["latest"]["automatic_login_authorized"]
         assert result["prepared"]
         manual(sid, "wrong-form")
         manual(sid, "challenge")

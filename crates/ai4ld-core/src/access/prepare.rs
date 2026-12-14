@@ -104,6 +104,9 @@ impl From<Intervention> for Pending {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
+    /// A login action was authorized, not necessarily received by the school.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_login_authorized: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interventions: Vec<Pending>,
     pub settled: bool,
@@ -484,6 +487,7 @@ impl State {
         let history = self.histories.get_mut(&id).unwrap();
         for call in work.calls {
             let (_, item) = self.calls.get_mut(&call).unwrap();
+            item.automatic_login_authorized = work.submitted;
             item.settled = !matches!(result, Err(Failure::Unconfirmed));
             item.result = match &result {
                 Err(Failure::Unconfirmed) => Outcome::Unconfirmed,
@@ -726,6 +730,7 @@ impl Session {
             (
                 id,
                 Attempt {
+                    automatic_login_authorized: false,
                     id: call,
                     settled: false,
                     result: phase,
@@ -968,10 +973,17 @@ async fn prepare(
             .unwrap_or_default();
         let run = async {
             let mut flow = auth::Flow::new(session);
-            let result = client
-                .wait_managed_page_action(op)
-                .await
-                .map_err(|_| "主文档导航失败")?;
+            let result = match client.wait_managed_page_action(op).await {
+                Ok(result) => result,
+                Err(e)
+                    if route.is_some()
+                        && e.get_ref()
+                            .is_some_and(|cause| cause.is::<NavigationReplaced>()) =>
+                {
+                    intervention::replacement(client, page, None).await?
+                }
+                Err(_) => return Err(carsi::VisitError::from("主文档导航失败")),
+            };
             let (page, document) = match route {
                 Some(route) => {
                     portal::visit(client, page, result, service, route, deadline, &mut flow).await?
