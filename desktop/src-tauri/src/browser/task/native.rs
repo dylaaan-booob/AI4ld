@@ -14,11 +14,12 @@ pub(in crate::browser) struct Attempt {
     frame: Option<String>,
     pub(super) destination: Option<i32>,
     download: bool,
+    ambiguous: bool,
     network: Option<bool>,
     inline: Option<Output>,
     write_error: bool,
     save: Option<BeforeDownloadCallback>,
-    saving: bool,
+    saving: Option<PathBuf>,
     request: Option<u64>,
     url: String,
     method: String,
@@ -84,11 +85,12 @@ pub(in crate::browser) fn start(
     control.opening = popup.then_some(Opening::Requested);
     let attempt = Arc::new(Mutex::new(Attempt {
         download: false,
+        ambiguous: false,
         network: None,
         inline: None,
         write_error: false,
         save: None,
-        saving: false,
+        saving: None,
         destination: frame.as_ref().map(|_| page.id),
         frame: frame.as_ref().map(frame_id),
         url: action.url.clone(),
@@ -175,6 +177,12 @@ impl Attempt {
             .as_ref()
             .map_or(frame.is_main() == 0, |id| *id != frame_id(frame))
         {
+            // DownloadItem carries no frame ID. Another frame requesting the
+            // same endpoints before item binding makes the match ambiguous.
+            let other = CefString::from(&request.url()).to_string();
+            if self.item.is_none() && (other == self.url || other == self.action.url) {
+                self.ambiguous = true;
+            }
             return false;
         }
         let url = CefString::from(&request.url()).to_string();
@@ -236,75 +244,142 @@ fn metadata(url: &str, response: &Response) -> Metadata {
 }
 
 wrap_resource_request_handler! {
-    struct Original { pending: Shared }
+    struct Original {
+        pending: Shared,
+    }
     impl ResourceRequestHandler {
-        fn on_before_resource_load(&self, _browser:Option<&mut Browser>, _frame:Option<&mut Frame>,
-            _request:Option<&mut Request>, _callback:Option<&mut Callback>) -> ReturnValue {
-            let d=self.pending.lock().unwrap();
-            if d.cancelled || d.failed {ReturnValue::CANCEL} else {ReturnValue::CONTINUE}
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            let d = self.pending.lock().unwrap();
+            if d.cancelled || d.failed {
+                ReturnValue::CANCEL
+            } else {
+                ReturnValue::CONTINUE
+            }
         }
-        fn on_resource_redirect(&self,_browser:Option<&mut Browser>,_frame:Option<&mut Frame>,request:Option<&mut Request>,response:Option<&mut Response>,to:Option<&mut CefString>){
-            let mut d=self.pending.lock().unwrap();
-            if let (Some(request),Some(response),Some(to))=(request,response,to)
-                && d.request==Some(request.identifier())
-                && matches!(response.status(),301|302|303|307|308)
-                && tauri::Url::parse(&to.to_string()).is_ok_and(|u|matches!(u.scheme(),"http"|"https")) {
-                let from=metadata(&d.url,response);
-                let receiver=d.receiver.clone();
-                d.url=to.to_string();
-                if matches!(response.status(),301|302|303) { d.method="GET".into(); }
+        fn on_resource_redirect(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            response: Option<&mut Response>,
+            to: Option<&mut CefString>,
+        ) {
+            let mut d = self.pending.lock().unwrap();
+            if let (Some(request), Some(response), Some(to)) = (request, response, to)
+                && d.request == Some(request.identifier())
+                && matches!(response.status(), 301 | 302 | 303 | 307 | 308)
+                && tauri::Url::parse(&to.to_string())
+                    .is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+            {
+                let from = metadata(&d.url, response);
+                let receiver = d.receiver.clone();
+                d.url = to.to_string();
+                if matches!(response.status(), 301 | 302 | 303) {
+                    d.method = "GET".into();
+                }
                 drop(d);
                 receiver.redirect(from);
-            } else { d.failed=true; }
+            } else {
+                d.failed = true;
+            }
         }
-        fn on_resource_response(&self,_browser:Option<&mut Browser>,_frame:Option<&mut Frame>,request:Option<&mut Request>,response:Option<&mut Response>)->i32{
-            let mut d=self.pending.lock().unwrap();
-            if let (Some(request),Some(response))=(request,response)
-                && d.request==Some(request.identifier()) && d.response.is_none()
-                && d.url==CefString::from(&request.url()).to_string() {
-                d.response=Some(metadata(&d.url,response));
-            } else { d.failed=true; }
+        fn on_resource_response(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            response: Option<&mut Response>,
+        ) -> i32 {
+            let mut d = self.pending.lock().unwrap();
+            if let (Some(request), Some(response)) = (request, response)
+                && d.request == Some(request.identifier())
+                && d.response.is_none()
+                && d.url == CefString::from(&request.url()).to_string()
+            {
+                d.response = Some(metadata(&d.url, response));
+            } else {
+                d.failed = true;
+            }
             0
         }
-        fn resource_response_filter(&self,_browser:Option<&mut Browser>,_frame:Option<&mut Frame>,_request:Option<&mut Request>,response:Option<&mut Response>)->Option<ResponseFilter>{
-            let head=response?;
-            let disposition=CefString::from(&head.header_by_name(Some(&"Content-Disposition".into()))).to_string();
-            if disposition.split(';').next()?.trim().eq_ignore_ascii_case("attachment") ||
-                CefString::from(&head.mime_type()).to_string()=="application/octet-stream" {
+        fn resource_response_filter(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            response: Option<&mut Response>,
+        ) -> Option<ResponseFilter> {
+            let head = response?;
+            let disposition =
+                CefString::from(&head.header_by_name(Some(&"Content-Disposition".into()))).to_string();
+            if disposition
+                .split(';')
+                .next()?
+                .trim()
+                .eq_ignore_ascii_case("attachment")
+                || CefString::from(&head.mime_type()).to_string() == "application/octet-stream"
+            {
                 return None;
             }
-            let mut d=self.pending.lock().unwrap();
-            if d.failed || d.cancelled || d.response.is_none(){return None}
+            let mut d = self.pending.lock().unwrap();
+            if d.failed || d.cancelled || d.response.is_none() {
+                return None;
+            }
             match Output::create(&d.path) {
-                Ok(output)=>d.inline=Some(output),
-                Err(_)=>d.write_error=true
+                Ok(output) => d.inline = Some(output),
+                Err(_) => d.write_error = true,
             }
             Some(Capture::new(self.pending.clone()))
         }
-        fn on_resource_load_complete(&self,_browser:Option<&mut Browser>,_frame:Option<&mut Frame>,request:Option<&mut Request>,_response:Option<&mut Response>,status:UrlrequestStatus,_len:i64){
-            let mut d=self.pending.lock().unwrap();
-            #[cfg(feature="desktop-test")]
-            println!("native terminal {:?} {}",status,_len);
-            let success=request.is_some_and(|r| d.request==Some(r.identifier())) && status==UrlrequestStatus::SUCCESS;
-            if let Some(output)=d.inline.take() {
-                let status=if d.write_error {Status::WriteFailed} else if success {Status::Completed} else if d.cancelled {Status::Cancelled} else {Status::Failed};
-                let head=d.response.take();
+        fn on_resource_load_complete(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _response: Option<&mut Response>,
+            status: UrlrequestStatus,
+            _len: i64,
+        ) {
+            let mut d = self.pending.lock().unwrap();
+            #[cfg(feature = "desktop-test")]
+            println!("native terminal {:?} {}", status, _len);
+            let success = request.is_some_and(|r| d.request == Some(r.identifier()))
+                && status == UrlrequestStatus::SUCCESS;
+            if let Some(output) = d.inline.take() {
+                let status = if d.write_error {
+                    Status::WriteFailed
+                } else if success {
+                    Status::Completed
+                } else if d.cancelled {
+                    Status::Cancelled
+                } else {
+                    Status::Failed
+                };
+                let head = d.response.take();
                 drop(d);
-                let outcome=output.finish(status,head);
-                d=self.pending.lock().unwrap();
-                d.done=Some(outcome);
+                let outcome = output.finish(status, head);
+                d = self.pending.lock().unwrap();
+                d.done = Some(outcome);
             } else if d.write_error {
-                d.done=Some(d.empty(Status::WriteFailed));
+                d.done = Some(d.empty(Status::WriteFailed));
             }
-            d.network=Some(success);
+            d.network = Some(success);
             // An interrupted DownloadItem can immediately retry even a POST
             // as GET outside the page request handler. Stop it on the native
             // network failure, without waiting for the next progress poll.
             if !success && !d.cancelled {
-                d.failed=true;
-                let stop=d.cancel.take();
+                d.failed = true;
+                let stop = d.cancel.take();
                 drop(d);
-                if let Some(cb)=stop {cb.cancel();}
+                if let Some(cb) = stop {
+                    cb.cancel();
+                }
             }
         }
     }
@@ -318,7 +393,7 @@ impl Attempt {
         {
             return false;
         }
-        if self.inline.is_some() || self.response.is_none() || self.download {
+        if self.ambiguous || self.inline.is_some() || self.response.is_none() || self.download {
             self.failed = true;
         }
         self.download = true;
@@ -346,9 +421,10 @@ impl Attempt {
             self.download
         );
         if !self.matches(browser, item)
+            || self.ambiguous
             || !self.download
             || self.save.is_some()
-            || self.saving
+            || self.saving.is_some()
             || self.item.is_some_and(|id| id != item.id())
         {
             self.failed = true;
@@ -394,20 +470,38 @@ impl Attempt {
             return;
         }
         self.cancel = None;
-        let mut outcome = self.empty(if item.is_canceled() != 0 && self.cancelled {
-            Status::Cancelled
-        } else {
-            Status::Failed
-        });
+        use DownloadInterruptReason as Reason;
+        let mut outcome = self.empty(
+            if item.is_interrupted() != 0
+                && matches!(
+                    item.interrupt_reason(),
+                    Reason::FILE_NO_SPACE
+                        | Reason::FILE_ACCESS_DENIED
+                        | Reason::FILE_FAILED
+                        | Reason::FILE_NAME_TOO_LONG
+                        | Reason::FILE_TOO_LARGE
+                )
+            {
+                Status::WriteFailed
+            } else if item.is_canceled() != 0 && self.cancelled {
+                Status::Cancelled
+            } else {
+                Status::Failed
+            },
+        );
         if item.is_complete() != 0
-            && self.saving
+            && let Some(ref saved) = self.saving
             && bytes >= 0
             && (total <= 0 || total == bytes)
-            && self.path == std::path::Path::new(&CefString::from(&item.full_path()).to_string())
+            && saved == std::path::Path::new(&CefString::from(&item.full_path()).to_string())
         {
-            if let Ok(meta) = self.path.symlink_metadata()
+            // The Chromium save path is private and unpredictable. Hand off
+            // only the verified, closed item and never clobber an existing leaf.
+            if let Ok(meta) = saved.symlink_metadata()
                 && meta.is_file()
                 && meta.len() == bytes as u64
+                && let Ok(temp) = tempfile::TempPath::try_from_path(saved)
+                && temp.persist_noclobber(&self.path).is_ok()
             {
                 outcome.file = Some((meta.dev(), meta.ino()));
                 outcome.status = Status::Completed;
@@ -420,9 +514,14 @@ impl Attempt {
 }
 
 wrap_task! {
-    struct Check {app:AppHandle, pending:Shared}
+    struct Check {
+        app: AppHandle,
+        pending: Shared,
+    }
     impl Task {
-        fn execute(&self) { settle(&self.app,&self.pending); }
+        fn execute(&self) {
+            settle(&self.app, &self.pending);
+        }
     }
 }
 
@@ -464,8 +563,11 @@ fn settle(app: &AppHandle, pending: &Shared) {
         })
         .flatten();
     let save = (!stop).then(|| d.save.take()).flatten().map(|cb| {
-        d.saving = true;
-        (cb, d.path.clone())
+        let private = d
+            .path
+            .with_file_name(ai4ld_core::browser::transfer::Uuid::new_v4().to_string());
+        d.saving = Some(private.clone());
+        (cb, private)
     });
     if d.done.is_none() && stop && d.item.is_none() && (d.network.is_some() || d.request.is_none())
     {
@@ -525,7 +627,7 @@ fn settle(app: &AppHandle, pending: &Shared) {
             d.failed,
             d.cancelled,
             d.download,
-            d.saving,
+            d.saving.is_some(),
             outcome.status == Status::Completed
         );
         let receiver = d.receiver.clone();
@@ -558,31 +660,50 @@ fn settle(app: &AppHandle, pending: &Shared) {
 // Preserve the browser's response. The business reader gets the same bytes
 // (including non-PDF HTML/JSON), without a second navigation or page scraping.
 wrap_response_filter! {
-    struct Capture { pending: Shared }
+    struct Capture {
+        pending: Shared,
+    }
     impl ResponseFilter {
-        fn init_filter(&self)->i32 { 1 }
-        fn filter(&self, input:Option<&mut Vec<u8>>, read:Option<&mut usize>,
-                  out:Option<&mut Vec<u8>>, written:Option<&mut usize>)->ResponseFilterStatus{
-            let (Some(read), Some(written))=(read,written) else {return ResponseFilterStatus::ERROR};
-            *read=0;
-            *written=0;
-            let Some(input)=input else {return ResponseFilterStatus::DONE};
-            let Some(out)=out else {return ResponseFilterStatus::ERROR};
-            let n=input.len().min(out.len());
-            let mut d=self.pending.lock().unwrap();
-            if d.cancelled || d.failed {return ResponseFilterStatus::ERROR}
-            let Some(output)=d.inline.as_mut() else{return ResponseFilterStatus::ERROR};
-            if output.write(&input[..n]).is_err(){
-                d.write_error=true;
-                return ResponseFilterStatus::ERROR
+        fn init_filter(&self) -> i32 {
+            1
+        }
+        fn filter(
+            &self,
+            input: Option<&mut Vec<u8>>,
+            read: Option<&mut usize>,
+            out: Option<&mut Vec<u8>>,
+            written: Option<&mut usize>,
+        ) -> ResponseFilterStatus {
+            let (Some(read), Some(written)) = (read, written) else {
+                return ResponseFilterStatus::ERROR;
+            };
+            *read = 0;
+            *written = 0;
+            let Some(input) = input else {
+                return ResponseFilterStatus::DONE;
+            };
+            let Some(out) = out else {
+                return ResponseFilterStatus::ERROR;
+            };
+            let n = input.len().min(out.len());
+            let mut d = self.pending.lock().unwrap();
+            if d.cancelled || d.failed {
+                return ResponseFilterStatus::ERROR;
             }
-            let bytes=output.bytes();
-            let receiver=d.receiver.clone();
+            let Some(output) = d.inline.as_mut() else {
+                return ResponseFilterStatus::ERROR;
+            };
+            if output.write(&input[..n]).is_err() {
+                d.write_error = true;
+                return ResponseFilterStatus::ERROR;
+            }
+            let bytes = output.bytes();
+            let receiver = d.receiver.clone();
             drop(d);
-            receiver.progress(bytes,None);
+            receiver.progress(bytes, None);
             out[..n].copy_from_slice(&input[..n]);
-            *read=n;
-            *written=n;
+            *read = n;
+            *written = n;
             ResponseFilterStatus::DONE
         }
     }

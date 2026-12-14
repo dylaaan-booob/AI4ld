@@ -143,6 +143,17 @@ async fn original_action() {
     })
     .await
     .unwrap();
+    let collision = candidate("collision", &fresh.document);
+    tokio::task::spawn_blocking(move || {
+        let lib = ai4ld_core::library::Library::local().unwrap();
+        let result = lib.download_body(Uuid::new_v4(), collision, |_| panic!());
+        assert_eq!(
+            result.unwrap_err().kind,
+            ai4ld_core::ErrorKind::MaterialCopyFailed
+        );
+    })
+    .await
+    .unwrap();
     let mut request = candidate("inline", &fresh.document);
     let Source::Native(ref mut native) = request.source else {
         unreachable!()

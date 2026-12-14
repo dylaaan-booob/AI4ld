@@ -57,7 +57,6 @@ scripts/review-desktop HEAD --all
 
 | 选择 | 隐藏宿主（默认） | 前台（显式选择） |
 | --- | --- | --- |
-| body_native | 原始文档表单、子 Frame、弹窗原响应、真实原生下载与执行服务结算 | — |
 | downloads | 普通页与弹窗下载、CLI 显式导入、重名、取消、中断、清理与退出 | 切页、隐藏、重开及进度、预览与实际路径 |
 | wos | 正式 Keyword 调用、连续导出、在途筛选、介入、取消、失联与自动补全 | 呈现失败反馈、原页与验证弹窗 |
 | web | 正式 CLI 查证文章、隐藏验证、服务恢复、共享与取消 | 原页验证、弹窗与自动复核 |
@@ -72,6 +71,7 @@ scripts/review-desktop HEAD --all
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
 | body_get | 正文流式传输、原响应、取消、失联和正式 CLI 回读 | 仅后台 |
+| body_native | 原始文档表单、子 Frame、弹窗原响应、真实原生下载与执行服务结算 | 仅后台 |
 | task | 连续建页、等待中断和取消 | 用户页焦点、任务占用、隐藏后继续 |
 | popup | 取消后迟到创建和实际关闭 | opener、表单、子 Frame、原生中止、焦点 |
 | service | 保留、替换、取消、重启 | 用户操作和使用权切换 |
@@ -310,8 +310,9 @@ scripts/review-desktop --worktree --case body_get --case get
 
 `scripts/review-desktop --worktree --case body_native` 在隐藏宿主运行。涉及下载回调、页面占用或弹窗分派时，另选 `--case wos --case popup`。通过现有任务页使用权和当前文档确定已选中的控件、方法、实际请求地址和 HTML 目标。将 `Source::Native` 和目标出版记录交给 `run::submit_body`。调用方保留页面，完成后可继续使用。测试使用隔离的本机文献库和环回 HTTP，没有接入正文自动发现或实站登录。
 
-- `body_native::original_action` 采用 [Allfold 的 R059 表单结构和重定向样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/body-native.fixture.cjs#L60-L128)。核对原始 POST 的成功控件和 Cookie、303 后的实际 GET、子 Frame 的附件及弹窗返回的 JSON。对照服务端请求次数和 CLI 回读的正文、版本与文件字节。另由 `Library::download_body` 读取同一次传输的当前响应和重定向，检查同 URL 新文档、重复输出和内联 PDF。
+- `body_native::original_action` 采用 [Allfold 的 R059 表单结构和重定向样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/body-native.fixture.cjs#L60-L128)。核对原始 POST 的成功控件和 Cookie、303 后的实际 GET、子 Frame 的附件及弹窗返回的 JSON。对照服务端请求次数和 CLI 回读的正文、版本与文件字节。另由 `Library::download_body` 读取同一次传输的当前响应和重定向，检查同 URL 新文档、重复输出和新建具名子 Frame 内的内联 PDF。调试包扣留页面脚本回执，按实际导航和下载证据结算。网络请求到达后，在交接位置放入第三方文件，检查原件关联失败且原文件不变。
 - `body_native::in_progress` 在已收到部分字节时尝试结束任务和关闭页面，再分别经 CLI 取消、确认清理会话、终止执行服务、确认退出和强制结束宿主。核对服务器侧断开、一次性 POST 次数、文献库终态、已收进度和清理结果。实测取消时 CEF 可先将原生项的字节数归零，后报告网络失败。完成时也可能先收到网络成功，再创建原生项。按两个终态和实际文件核对。
+- 对照完整传输、单个严格子范围 206、声明长度大于实收长度的 POST。实测截断后，若等待下一轮检查才取消，CEF 可能在同一下载项上另发 GET。收到网络失败就取消原生项，核实该环回样本只收到一次 POST，正常 303 的 GET 仍可完成。用调试包在原生项正常完成后暂缓交接，再由 CLI 取消，检查原件仍成功关联。这里只能证明所测故障条件下的实收次数。
 
 ## 原生弹窗
 
