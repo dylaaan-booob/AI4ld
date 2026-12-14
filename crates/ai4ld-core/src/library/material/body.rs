@@ -63,6 +63,11 @@ impl Library {
                 .block_on(BrowserClient::connect())
                 .map_err(|_| Error::new(ErrorKind::Runtime, "桌面宿主不可用", &self.path))?;
             let output = self.private_output(task.paper_id)?;
+            // The host can distinguish a slow owner from a dead one even
+            // when the owner never acknowledges the terminal result.
+            output.staging.try_lock().map_err(|e| {
+                cleanup_error(Error::io(&output.path, e.into()), output.clean_directory())
+            })?;
             let result =
                 runtime.block_on(self.receive_body(db, task, &host, &output, request.source));
             let (outcome, redirects) = match result {

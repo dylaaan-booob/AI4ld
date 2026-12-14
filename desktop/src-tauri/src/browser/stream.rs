@@ -99,7 +99,7 @@ fn address(value: &str) -> Option<tauri::Url> {
 impl Hop {
     fn request(&mut self) -> Option<Request> {
         let url = address(&self.get.url)?;
-        let mut request = request_create()?;
+        let request = request_create()?;
         request.set_url(Some(&url.as_str().into()));
         request.set_method(Some(&"GET".into()));
         request.set_flags(

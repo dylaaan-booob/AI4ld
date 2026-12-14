@@ -117,11 +117,14 @@ fn download_response(status: i32, range: Option<&'static str>, accepted: bool) {
 fn profile_get() {
     assert!(std::path::Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
     let origin = std::env::var("GET_ORIGIN").unwrap();
+    assert!(origin.starts_with("http://127.0.0.1:"));
+    let path = std::env::var("GET_PATH").unwrap();
+    let doi = format!("10.1234/{path}");
     let lib = Library::local().unwrap();
     let Admission::Created(paper) = lib
         .admit(Publication {
             title: Some("Coral reefs"),
-            doi: Some("10.1234/paper"),
+            doi: Some(&doi),
             ..Default::default()
         })
         .unwrap()
@@ -135,7 +138,7 @@ fn profile_get() {
             paper_id: paper.paper_id,
             article: Article::current(&paper),
             source: Source::Get(Get {
-                url: format!("{origin}/redirect"),
+                url: format!("{origin}/{path}"),
                 referer: Some(format!("{origin}/articles/123#abstract")),
                 headers: vec![
                     ("X-Article".into(), "sample".into()),

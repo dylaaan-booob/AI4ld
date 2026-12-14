@@ -15,6 +15,15 @@ class Origin(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.requests.append((self.command, self.path))
         self.server.received[self.path] = self.headers
+        if self.path in ("/cancel", "/clear", "/quit"):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(PDF)))
+            self.end_headers()
+            self.wfile.write(PDF[:100000])
+            self.connection.settimeout(15)
+            if self.connection.recv(1) == b"":
+                self.server.closed.add(self.path)
+            return
         if self.path in ("/redirect", "/same", "/cross"):
             self.send_response(302)
             self.send_header("Location", {
@@ -45,12 +54,17 @@ def exercise(home, server):
     _, query = offline_cli(home, env)
     with desktop(home, env) as ui:
         assert not ui.view()["tabs"]
-        with subprocess.Popen([DESKTOP.parent / "target/debug/ai4ld", "--execution-runtime"],
-                              cwd=home, env=env, stdout=subprocess.PIPE) as service:
+        def submit(path):
+            service = subprocess.Popen([DESKTOP.parent / "target/debug/ai4ld", "--execution-runtime"],
+                                       cwd=home, env=env, stdout=subprocess.PIPE)
             assert service.stdout.read(1)
             output = subprocess.check_output([CALLER, "--ignored", "--exact", "body::profile_get", "--nocapture"],
-                                             cwd=home, env=env, text=True, timeout=25)
+                                             cwd=home, env={**env, "GET_PATH": path}, text=True, timeout=25)
             _, task, paper = next(line for line in output.splitlines() if line.startswith("submitted ")).split()
+            return service, task, paper
+
+        service, task, paper = submit("redirect")
+        with service:
             result = query("material", "wait", task)
             print(result)
             assert result["state"] == "succeeded" and result["writer_closed"]
@@ -75,7 +89,26 @@ def exercise(home, server):
         for path in ("/cross", "/body"):
             assert not headers[path].get("X-Article")
             assert headers[path]["Referer"] == origin + "/"
-        ui.step("exit")
+        for action in ("cancel", "clear", "quit"):
+            service, task, paper = submit(action)
+            with service:
+                wait_for(lambda: query("material", "status", task)["bytes"] == 100000)
+                active = query("material", "status", task)
+                print(action, active)
+                assert active["total"] == len(PDF) and not active["writer_closed"]
+                if action == "cancel":
+                    assert query("material", "cancel", task)["accepted"]
+                else:
+                    ui.step(action)
+                    wait_for(lambda: "1 项正文下载" in ui.view()["prompt"])
+                    ui.step("confirm")
+                wait_for(lambda: "/" + action in server.closed)
+                result = query("material", "wait", task)
+                print(action, result)
+                assert service.wait(timeout=5) == 0
+                assert result["state"] == "cancelled" and result["writer_closed"]
+                assert not query("material", "list", paper)["items"]
+                assert server.requests.count(("GET", "/" + action)) == 1
         assert ui.app.wait(timeout=10) == 0
 
 
@@ -84,7 +117,7 @@ if __name__ == "__main__":
         home = Path(root) / "home"
         home.mkdir()
         with ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:
-            server.requests, server.received = [], {}
+            server.requests, server.received, server.closed = [], {}, set()
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
                 exercise(home, server)

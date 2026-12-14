@@ -12,6 +12,7 @@ pub(super) struct Transfer {
     cancel: Option<Cancel>,
     site: Option<String>,
     worker: Option<cef::Thread>,
+    owner_lost: bool,
 }
 
 impl Transfer {
@@ -35,6 +36,40 @@ pub(super) struct Receiver {
 }
 
 impl Receiver {
+    // The service holds an exclusive lock on this transfer's private
+    // directory. A crash releases it without requiring a heartbeat timeout.
+    fn watch_owner(&self, path: &Path) -> io::Result<()> {
+        let directory = std::fs::File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        let app = self.app.clone();
+        let id = self.id;
+        std::thread::Builder::new()
+            .name("material owner".into())
+            .spawn(move || {
+                let _ = directory.lock_shared();
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let state = handle.state::<Mutex<BrowserSession>>();
+                    let mut session = state.lock().unwrap();
+                    let Some(t) = session.transfers.get_mut(&id) else {
+                        return;
+                    };
+                    if t.active() {
+                        t.owner_lost = true;
+                        let cancel = t.cancel();
+                        drop(session);
+                        if let Some(stop) = cancel {
+                            stop();
+                        }
+                    } else {
+                        session.transfers.remove(&id);
+                        drop(session);
+                        BrowserSession::settled(&handle);
+                    }
+                });
+            })?;
+        Ok(())
+    }
+
     pub(super) fn on_cancel(&self, f: impl FnOnce() + Send + 'static) {
         self.app
             .state::<Mutex<BrowserSession>>()
@@ -74,6 +109,9 @@ impl Receiver {
             };
             t.snapshot.outcome = Some(outcome);
             let resources = (t.cancel.take(), t.worker.take());
+            if t.owner_lost {
+                session.transfers.remove(&id);
+            }
             drop(session);
             drop(resources);
             BrowserSession::settled(&app);
@@ -95,6 +133,9 @@ impl BrowserSession {
                     app: app.clone(),
                     id,
                 };
+                receiver
+                    .watch_owner(&path)
+                    .map_err(|_| "无法确认传输目录")?;
                 session.transfers.insert(id, Transfer::default());
                 drop(session);
                 let start = match source {
@@ -133,6 +174,8 @@ impl BrowserSession {
             Command::Release(id) => {
                 if session.transfers.get(&id).is_some_and(|t| !t.active()) {
                     session.transfers.remove(&id);
+                    drop(session);
+                    BrowserSession::settled(app);
                 }
                 Ok(Snapshot::default())
             }

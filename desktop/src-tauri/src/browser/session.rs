@@ -264,7 +264,7 @@ impl BrowserSession {
             || !session.pages.is_empty()
             || !session.tasks.live.is_empty()
             || !session.gets.active.is_empty()
-            || session.transfers.values().any(|t| t.active())
+            || !session.transfers.is_empty()
             || session.downloads.values().any(|d| d.result.is_none())
             || !app.state::<prepare::Session>().clear()
         {
