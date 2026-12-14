@@ -71,6 +71,7 @@ pub(super) struct Route {
     pub address: Url,
     pub idp: String,
     pub portal: Option<PortalReason>,
+    pub directory_origin: Option<String>,
     hosts: Vec<String>,
 }
 
@@ -148,8 +149,18 @@ impl Route {
             .collect();
         #[cfg(feature = "test-support")]
         let (address, hosts) = loopback(address, hosts)?;
+        // A bare directory hostname provides landing evidence, not an origin.
+        let directory_origin = Url::parse(product.url.trim())
+            .ok()
+            .filter(|u| {
+                matches!(u.scheme(), "https" | "http")
+                    && u.username().is_empty()
+                    && u.password().is_none()
+            })
+            .map(|u| u.origin().ascii_serialization());
         Ok(Self {
             address,
+            directory_origin,
             hosts,
             idp,
             portal,

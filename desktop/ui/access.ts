@@ -254,7 +254,7 @@ button("save-service").onclick = () => {
 
 type Attempt = {
   id:string, settled:boolean, outcome:string, error?:string, target_page_id?:number,
-  reason?: "carsi_session_expired" | "institution_credentials_rejected", dispatched?:boolean
+  reason?: "carsi_session_expired" | "institution_credentials_rejected" | "institution_credentials_changed", dispatched?:boolean
 };
 type ServiceStatus = {
   latest: Attempt | null,
@@ -274,6 +274,8 @@ const phases: Record<string,string> = {
 function attemptText(attempt: Attempt) {
   if (attempt.reason === "carsi_session_expired")
     return "CARSI 资源访问会话已失效" + (attempt.dispatched ? "" : "，未发起访问");
+  if (attempt.reason === "institution_credentials_changed")
+    return "厦大凭据已变更，请重新准备";
   if (attempt.reason === "institution_credentials_rejected")
     return "机构拒绝了登录凭据" + (attempt.dispatched ? "，请核对账号和密码" : "，未发起访问");
   return attempt.error ?? phases[attempt.outcome] ?? attempt.outcome;

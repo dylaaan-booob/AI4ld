@@ -98,7 +98,8 @@ class Site(BaseHTTPRequestHandler):
             if self.server.mode == "repeat-terms":
                 return self.redirect("/idp/profile/terms")
             return self.redirect("/idp/profile/release" if terms else f"http://localhost:{self.server.server_port}/landing")
-        self.server.posts.append(values == {"username": ["sample-user"], "password": ["sample-pass"]})
+        password = "prior-pass" if self.server.mode == "updated" else "sample-pass"
+        self.server.posts.append(values == {"username": ["sample-user"], "password": [password]})
         if self.server.mode == "delayed":
             return self.redirect("/idp/profile/terms")
         if self.server.mode == "shared":
@@ -155,9 +156,13 @@ def visit(home, server):
             ui.step("edit-credentials")
             assert access("credential-status") == {"configured": None, "available": False, "action": "check_keychain"}
             wait_for(lambda: "无法读取系统钥匙串" in ui.view()["access"])
+            active, page = pending(sid)
             ui.step("sample-account")
             ui.step("save-credentials")
             wait_for(lambda: "无法将凭据保存" in ui.view()["access"])
+            assert access("progress", active)["latest"]["interventions"][0]["page"]["id"] == page
+            access("cancel", active)
+            assert access("wait", active)["latest"]["outcome"] == "Cancelled"
             ui.step("exit")
             assert ui.app.wait(timeout=10) == 0
     with desktop(home, env) as ui:
@@ -217,6 +222,26 @@ def visit(home, server):
             server.finish_login.set()
         assert access("wait", other)["latest"]["outcome"] == "Opened"
         assert server.posts == [True]
+        # The server has already received the login. Changing credentials
+        # must settle the old task without replaying or forgetting that fact.
+        server.finish_login.clear()
+        server.posts.clear()
+        previous = access("status", sid)["page"]
+        sent = access("prepare", sid, "--background")["latest"]["id"]
+        wait_for(lambda: server.posts == [True])
+        try:
+            ui.step("sample-previous")
+            ui.step("save-credentials")
+            wait_for(lambda: "已保存" in ui.view()["access"])
+            changed = access("progress", sent)
+            assert changed["latest"]["settled"] and changed["latest"]["automatic_login_authorized"]
+            assert changed["latest"]["reason"] == "institution_credentials_changed"
+            assert changed["page"] == previous and server.posts == [True]
+        finally:
+            server.finish_login.set()
+        ui.step("sample-account")
+        ui.step("save-credentials")
+        wait_for(lambda: "已保存" in ui.view()["access"])
         server.mode = "legacy"
         server.unsafe = False
         server.posts.clear()
@@ -242,22 +267,39 @@ def visit(home, server):
         assert access("credential-status")["action"] == "select_xmu"
         manual(sid, "valid")
         school = access("institution", XMU, "--revision", school["institution_revision"])
+        independent, _ = pending(direct)
         server.mode = "stale"
         attempt = access("prepare", sid, "--background")["latest"]["id"]
         assert server.started.wait(5)
+        shared = access("prepare", sid, "--background")["latest"]["id"]
+        next_id = access("add", "--carsi", "NATURE")["services"][-1]["id"]
+        queued = access("prepare", next_id, "--background")["latest"]["id"]
         ui.step("sample-previous")
         ui.step("save-credentials")
         wait_for(lambda: "已保存" in ui.view()["access"])
         server.proceed.set()
-        wait_for(lambda: access("progress", attempt)["latest"].get("interventions"))
-        access("cancel", attempt)
-        assert access("wait", attempt)["latest"]["outcome"] == "Cancelled"
+        for call in (attempt, shared, queued):
+            old = access("progress", call)["latest"]
+            assert old["settled"] and old["reason"] == "institution_credentials_changed", old
+            assert old["dispatched"] == (call != queued) and not old.get("interventions")
         assert not server.posts
+        assert access("progress", independent)["latest"]["interventions"]
+        access("cancel", independent)
+        assert access("wait", independent)["latest"]["outcome"] == "Cancelled"
+        server.mode = "updated"
+        updated = access("prepare", sid, "--timeout", "5")
+        assert updated["latest"]["outcome"] == "Opened" and server.posts == [True]
+        server.posts.clear()
+        server.mode = "challenge"
+        revoked, _ = pending(sid)
         ui.step("delete-credentials")
         wait_for(lambda: "确认删除" in ui.view()["access"])
         ui.step("delete-credentials")
         wait_for(lambda: "未保存" in ui.view()["access"])
         assert not access("credential-status")["configured"]
+        deleted = access("wait", revoked)
+        assert deleted["latest"]["reason"] == "institution_credentials_changed"
+        assert deleted["page"] == updated["page"] and not server.posts
         server.keychain = None
         manual(sid, "valid")
         manual(sid, "no-account")

@@ -171,6 +171,18 @@ pub struct TaskPageState {
     pub closing: bool,
 }
 
+/// Visit has two possible destinations (current page or popup) but only
+/// one gesture. The host checks both sites before reserving that gesture.
+#[derive(Serialize, Deserialize)]
+pub struct CarsiVisit {
+    pub portal: TaskPage,
+    pub portal_document: String,
+    pub portal_url: String,
+    pub deadline: std::time::SystemTime,
+    pub detail_url: String,
+    pub directory_origin: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum TaskCommand {
     Retain {
@@ -194,6 +206,7 @@ pub enum TaskCommand {
     Close(TaskPage),
     Start(TaskPage, TaskAction),
     StartCarsi(TaskPage, TaskAction, std::time::SystemTime),
+    VisitCarsi(TaskPage, TaskAction, Box<CarsiVisit>),
     Poll(PageOperation),
     Begin,
     NewPage(TaskId),
@@ -241,7 +254,7 @@ fn unexpected() -> io::Error {
 }
 
 impl BrowserClient {
-    async fn task(&self, command: TaskCommand) -> io::Result<TaskReply> {
+    pub(crate) async fn task(&self, command: TaskCommand) -> io::Result<TaskReply> {
         match self.execute(BrowserCommand::Task(command)).await? {
             BrowserReply::Task(reply) => Ok(reply),
             _ => Err(unexpected()),

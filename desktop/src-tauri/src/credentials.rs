@@ -77,25 +77,28 @@ pub async fn xmu_credentials(
     edit: Option<Edit>,
     session: tauri::State<'_, access::prepare::Session>,
 ) -> Result<bool, &'static str> {
-    let mut store = STORE.lock().unwrap();
-    match edit {
-        None => Ok(read(&store)?.is_some()),
-        Some(Edit::Delete) => {
-            store.write(None)?;
-            session.credentials_changed();
-            Ok(false)
-        }
-        Some(Edit::Save(value)) => {
-            if !value.valid() {
-                return Err("请填写厦门大学账号和密码");
+    let (saved, drained) = {
+        let mut store = STORE.lock().unwrap();
+        let saved = match edit {
+            None => return Ok(read(&store)?.is_some()),
+            Some(Edit::Delete) => {
+                store.write(None)?;
+                false
             }
-            store.write(Some(
-                serde_json::to_vec(&value).map_err(|_| "无法保存凭据")?,
-            ))?;
-            session.credentials_changed();
-            Ok(true)
-        }
-    }
+            Some(Edit::Save(value)) => {
+                if !value.valid() {
+                    return Err("请填写厦门大学账号和密码");
+                }
+                store.write(Some(
+                    serde_json::to_vec(&value).map_err(|_| "无法保存凭据")?,
+                ))?;
+                true
+            }
+        };
+        (saved, session.credentials_changed())
+    };
+    drained.await;
+    Ok(saved)
 }
 
 pub fn dispatch(

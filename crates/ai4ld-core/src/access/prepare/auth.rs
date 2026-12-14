@@ -36,7 +36,7 @@ impl Authorization {
         let config = settings().ok()?;
         if work.task != Some(self.page.task)
             || work.stop.is_cancelled()
-            || work.credentials != state.credentials
+            || work.credentials.is_some_and(|rev| rev != state.credentials)
             || !config.services.contains(&self.service)
             || config.idp_entity_id.as_deref() != Some(&self.idp)
             || self.login() != credentials.is_some()
@@ -123,8 +123,35 @@ impl Session {
         Some(url.to_string())
     }
 
-    pub fn credentials_changed(&self) {
-        self.0.lock().unwrap().credentials += 1;
+    // Revoke under the credential store lock, then release that lock before
+    // waiting for native closure. Only drain requests from the old revision.
+    pub fn credentials_changed(&self) -> impl Future<Output = ()> + '_ {
+        let mut state = self.0.lock().unwrap();
+        let previous = state.credentials;
+        state.credentials += 1;
+        let super::State { active, calls, .. } = &mut *state;
+        for work in active.values_mut() {
+            if work.credentials != Some(previous) || work.stop.is_cancelled() || work.committing {
+                continue;
+            }
+            work.stopped = Some(super::SchoolStop::InstitutionCredentialsChanged);
+            for id in &work.calls {
+                calls.get_mut(id).unwrap().1.result = super::Outcome::Cancelling;
+            }
+            work.stop.cancel();
+        }
+        async move {
+            while self
+                .0
+                .lock()
+                .unwrap()
+                .active
+                .values()
+                .any(|w| w.credentials == Some(previous))
+            {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        }
     }
 }
 

@@ -142,12 +142,14 @@ pub enum Outcome {
 pub enum SchoolStop {
     CarsiSessionExpired,
     InstitutionCredentialsRejected,
+    InstitutionCredentialsChanged,
 }
 
 impl SchoolStop {
     fn code(self) -> &'static str {
         match self {
             Self::CarsiSessionExpired => "carsi_session_expired",
+            Self::InstitutionCredentialsChanged => "institution_credentials_changed",
             Self::InstitutionCredentialsRejected => "institution_credentials_rejected",
         }
     }
@@ -374,12 +376,12 @@ struct History {
 struct Work {
     upgraded: bool,
     submitted: bool,
-    credentials: u64,
+    credentials: Option<u64>,
     task: Option<TaskId>,
     executing: bool,
     calls: Vec<Uuid>,
     deadlines: Vec<(Uuid, SystemTime)>,
-    skipped: Option<SchoolStop>,
+    stopped: Option<SchoolStop>,
     stop: CancellationToken,
     committing: bool,
 }
@@ -394,7 +396,11 @@ impl State {
         if self.unconfirmed(id) {
             return Err(unknown());
         }
-        if self.active.get(&id).is_some_and(|w| w.stop.is_cancelled()) {
+        if self.active.get(&id).is_some_and(|w| {
+            w.stop.is_cancelled()
+                || w.credentials
+                    .is_some_and(|version| version != self.credentials)
+        }) {
             return Err(error(
                 ErrorKind::AccessConflict,
                 "原准备正在结算，请稍后再试",
@@ -453,7 +459,7 @@ impl State {
         for id in &self.school.active {
             let work = self.active.get_mut(id).unwrap();
             if !work.executing && !work.stop.is_cancelled() {
-                work.skipped = Some(reason);
+                work.stopped = Some(reason);
                 work.stop.cancel();
             }
         }
@@ -498,10 +504,14 @@ impl State {
                     target_page_id: *target,
                 },
                 Err(_) if matches!(item.result, Outcome::TimingOut) => Outcome::TimedOut,
-                Err(_) if let Some(reason) = work.skipped => Outcome::Failed {
+                Err(_) if let Some(reason) = work.stopped => Outcome::Failed {
                     reason: Some(reason),
-                    dispatched: false,
-                    error: format!("未发起 CARSI 访问（{}）", reason.code()),
+                    dispatched: work.executing,
+                    error: if work.executing {
+                        reason.code().into()
+                    } else {
+                        format!("未发起 CARSI 访问（{}）", reason.code())
+                    },
                 },
                 Err(_) if work.stop.is_cancelled() => Outcome::Cancelled,
                 Err(Failure::Stopped(reason)) => Outcome::Failed {
@@ -534,6 +544,7 @@ impl Session {
         &self,
         task: TaskId,
         deadline: SystemTime,
+        visit: bool,
         send: impl FnOnce() -> bool,
     ) -> bool {
         let mut state = self.0.lock().unwrap();
@@ -555,9 +566,16 @@ impl Session {
             }
         }
         let work = &state.active[&id];
-        if now >= deadline || state.ending || work.executing || work.stop.is_cancelled() || !send()
+        if now >= deadline
+            || state.ending
+            || work.executing != visit
+            || work.stop.is_cancelled()
+            || !send()
         {
             return false;
+        }
+        if visit {
+            return true;
         }
         #[cfg(feature = "test-support")]
         println!(
@@ -694,12 +712,23 @@ impl Session {
             return Err(error(ErrorKind::Runtime, "调用期限已到，未发起服务准备"));
         }
         let id = request.id;
-        let current = service(id)?;
+        let config = settings()?;
+        let current = config
+            .services
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(conflict)?;
         if current.revision != request.revision {
             return Err(conflict());
         }
         state.check_work(id)?;
-        Ok(self.enqueue(&mut state, client, current, request.deadline))
+        Ok(self.enqueue(
+            &mut state,
+            client,
+            current,
+            config.idp_entity_id.as_deref(),
+            request.deadline,
+        ))
     }
 
     fn enqueue(
@@ -707,14 +736,18 @@ impl Session {
         state: &mut State,
         client: BrowserClient,
         current: AccessService,
+        idp: Option<&str>,
         deadline: Option<SystemTime>,
     ) -> Uuid {
         let id = current.id;
         let call = Uuid::new_v4();
         let start = !state.active.contains_key(&id);
         let work = state.active.entry(id).or_default();
-        if start {
-            work.credentials = state.credentials;
+        if start
+            && matches!(current.entry, Entry::Carsi { .. })
+            && idp == Some(super::credentials::XMU)
+        {
+            work.credentials = Some(state.credentials);
         }
         work.calls.push(call);
         if let Some(deadline) = deadline {

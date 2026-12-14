@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import time
 from urllib.parse import urlsplit, parse_qs
 
 from browser import BACKGROUND, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, wait_for
@@ -117,6 +118,15 @@ class Site(BaseHTTPRequestHandler):
         elif url.path == "/articles/verification":
             body = """<title>Verify you are human</title><h1>Verify you are human</h1>
                 <script>fetch('/release').then(()=>setTimeout(()=>location.href='/articles',600))</script>"""
+        elif url.path == "/busy" or (url.path == "/articles" and mode == "limited"):
+            delay = 2 if url.path == "/busy" else 6
+            self.server.until = time.monotonic() + delay
+            self.send_response(503 if url.path == "/busy" else 429)
+            self.send_header("Retry-After", str(delay))
+            self.send_header("Content-Type","text/html")
+            self.end_headers()
+            self.wfile.write(b"<title>Limited</title><main>Try later</main>")
+            return
         elif url.path == PORTAL:
             if mode == "first" and not self.server.release.is_set():
                 self.send_response(302)
@@ -202,6 +212,12 @@ class Site(BaseHTTPRequestHandler):
                 body = """<title>Loading</title><script>
                   setTimeout(()=>location.href="/login/index.html?duringVisit",100)
                   </script>"""
+            if mode == "expire-wait":
+                body += '<script>setTimeout(()=>location.href="/login/index.html?duringVisit",300)</script>'
+            if mode == "portal-limit":
+                body += """<div class="loading-unit">Loading</div><script>
+                  fetch('/release').then(()=>document.querySelector('.loading-unit').remove())
+                  </script>"""
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html;charset=UTF-8")
@@ -216,6 +232,8 @@ class Site(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.server.paths.append(self.path)
+        if self.path == "/click/17":
+            self.server.clicked = time.monotonic()
         if self.path == "/authserver/login":
             self.server.valid = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()) == {
                 "username": ["sample-user"], "password": ["sample-pass"]}
@@ -263,6 +281,43 @@ def visit(home, server):
         resumed = access("prepare",sid)
         assert resumed["prepared"] and server.paths.count(PORTAL) == 2, resumed
         assert server.paths.count("/click/17") == 1
+        paths = server.paths
+        # A previous visit established the actual destination. The portal is
+        # still healthy when the publisher asks us to wait.
+        server.mode = "limited"
+        limited = access("prepare", sid)
+        assert "429" in limited["latest"]["error"] and limited["page"] == resumed["page"], limited
+        paths.clear()
+        server.mode = "popup"
+        expired = access("prepare", sid, "--timeout", "1")
+        assert DETAIL in paths and "/click/17" not in paths, paths
+        assert expired["latest"]["outcome"] == "TimedOut" and expired["page"] == resumed["page"], expired
+        cancelled = access("prepare", sid, "--background")["latest"]["id"]
+        wait_for(lambda: paths.count(DETAIL) == 2)
+        access("cancel", cancelled)
+        assert access("wait", cancelled)["latest"]["outcome"] == "Cancelled"
+        assert "/click/17" not in paths
+        server.mode = "expire-wait"
+        changed = access("prepare", sid)
+        assert changed["latest"]["reason"] == "carsi_session_expired", changed
+        assert "/click/17" not in paths
+        server.mode = "popup"
+        opened = access("prepare", sid)
+        assert opened["latest"]["outcome"] == "Opened" and paths.count("/click/17") == 1
+        assert server.clicked >= server.until
+        # Another page observes a portal cooldown after the detail is loaded.
+        paths.clear()
+        server.mode = "portal-limit"
+        busy = access("add", "--direct", f"http://entry.test:{server.server_port}/busy")["services"][-1]["id"]
+        attempt = access("prepare", sid, "--background")["latest"]["id"]
+        wait_for(lambda: "/release" in paths)
+        try:
+            assert "503" in access("prepare", busy)["latest"]["error"]
+        finally:
+            server.release.set()
+        assert access("wait", attempt)["latest"]["outcome"] == "Opened"
+        assert paths.count("/click/17") == 1 and server.clicked >= server.until
+        server.release.clear()
         server.paths.clear()
         server.mode = "first"
         ui.step("refresh-access")

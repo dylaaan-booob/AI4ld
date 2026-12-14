@@ -401,44 +401,90 @@ async fn enter(
             json!(url.as_str())
         )
     };
-    let until = Instant::now()
-        + Duration::from_secs(if cfg!(feature = "test-support") {
-            3
-        } else {
-            10
-        });
-    loop {
-        let ready = evaluate(client, detail, &source.document, control(false)).await;
+    let visit_window = Duration::from_secs(if cfg!(feature = "test-support") {
+        3
+    } else {
+        10
+    });
+    let until = Instant::now() + visit_window;
+    let mut cooling_until = SystemTime::UNIX_EPOCH;
+    let mut portal_document = None;
+    let op = loop {
         let pages = checked_pages(client, page, Some(detail), &route).await?;
-        let current = pages
+        let directory = pages
             .iter()
-            .find(|p| p.page == detail && !p.closing)
-            .ok_or("资源详情页已关闭")?;
-        if current.main_document.committed && ready? == true {
-            break;
+            .find(|p| p.page == page)
+            .and_then(loaded)
+            .filter(|p| official(&route, &p.address, "/resource/resource.php"))
+            .ok_or("门户资源页已变化")?;
+        let original = portal_document.get_or_insert(directory.document.clone());
+        if *original != directory.document
+            || !pages.iter().any(|p| {
+                p.page == detail
+                    && !p.closing
+                    && p.document.as_ref() == Some(&source.document)
+                    && p.address == source.address
+            })
+        {
+            return Err("访问资源前页面已变化".into());
         }
-        if Instant::now() >= until {
-            return Err("无法确认唯一可操作的访问资源控件".into());
+        if let Ok(remaining) = cooling_until.duration_since(SystemTime::now()) {
+            sleep(remaining.min(Duration::from_millis(200))).await;
+            continue;
         }
-        sleep(Duration::from_millis(75)).await;
-    }
-    let op = client
-        .start_page_action(
-            detail,
-            TaskAction::OpenPopup {
-                document: source.document.clone(),
-                expression: format!(
-                    "{}; await new Promise(resolve => setTimeout(resolve, 100));",
-                    control(true)
-                ),
-            },
-        )
-        .await
-        .map_err(|_| "无法发起资源访问")?;
+        let ready = evaluate(client, detail, &source.document, control(false)).await;
+        if ready.is_err() {
+            checked_pages(client, page, Some(detail), &route).await?;
+        }
+        if ready? != true {
+            if Instant::now() >= until {
+                return Err("无法确认唯一可操作的访问资源控件".into());
+            }
+            sleep(Duration::from_millis(75)).await;
+            continue;
+        }
+        // CoolingUntil guarantees that no gesture was dispatched. A lost
+        // receipt, in contrast, must never result in a second click.
+        let reply = client
+            .task(TaskCommand::VisitCarsi(
+                detail,
+                TaskAction::OpenPopup {
+                    document: source.document.clone(),
+                    expression: format!(
+                        "{}; await new Promise(resolve => setTimeout(resolve, 100));",
+                        control(true)
+                    ),
+                },
+                Box::new(CarsiVisit {
+                    portal: page,
+                    portal_document: original.clone(),
+                    portal_url: directory.address,
+                    deadline,
+                    detail_url: source.address.clone(),
+                    directory_origin: route.directory_origin.clone(),
+                }),
+            ))
+            .await;
+        let Ok(reply) = reply else {
+            checked_pages(client, page, Some(detail), &route).await?;
+            return Err("无法发起资源访问".into());
+        };
+        match reply {
+            TaskReply::Accepted(op) => break op,
+            TaskReply::CoolingUntil(end) => {
+                if end >= deadline {
+                    return Err("站点等待期超过准备期限，未点击访问资源".into());
+                }
+                cooling_until = end;
+            }
+            _ => return Err("无法确认资源访问操作".into()),
+        }
+    };
     // OpenPopup reserves one child and binds it to this operation before the
     // gesture. A same-page navigation can destroy the JS receipt immediately.
     // Only page identities, never the receipt or a URL match, can select it.
     let _ = client.wait_managed_page_action(op).await;
+    let until = Instant::now() + visit_window;
     let mut selected = None;
     let mut observe = |pages: &[TaskPageState]| -> Result<Option<TaskPage>, String> {
         for p in pages {

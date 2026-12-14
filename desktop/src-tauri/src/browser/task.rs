@@ -19,6 +19,10 @@ pub(super) struct Tasks {
     pub(super) capacity_denied: HashSet<TaskId>,
     recent: VecDeque<(TaskId, TaskStatus)>,
     pub(super) cooldowns: HashMap<String, SystemTime>,
+    // Only a verified, retained landing can teach subsequent CARSI visits
+    // which origin to wait for. Pending details die with their owning task.
+    visit_details: HashMap<TaskId, String>,
+    pub(super) visit_origins: HashMap<String, String>,
 }
 
 impl Tasks {
@@ -189,6 +193,7 @@ impl BrowserSession {
         };
         if !self.pages.iter().any(|p| p.owner == Some(id)) {
             self.tasks.live.remove(&id);
+            self.tasks.visit_details.remove(&id);
             self.tasks.reservations.remove(&id);
             self.tasks.capacity_denied.remove(&id);
             if self.tasks.recent.len() == 16 {
@@ -204,12 +209,47 @@ impl BrowserSession {
         if !session.ready() {
             return Err("浏览器尚未就绪或正在退出".into());
         }
+        if let TaskCommand::VisitCarsi(page, action, visit) = &command {
+            let TaskAction::OpenPopup { document, .. } = action else {
+                return Err("无效的资源访问操作".into());
+            };
+            if page.task != visit.portal.task
+                || session.tasks.status(page.task)? != TaskStatus::Active
+            {
+                return Err("无效的资源访问任务".into());
+            }
+            let (_, directory) = session.held(visit.portal)?;
+            if !directory.current_document(&visit.portal_document, &visit.portal_url) {
+                return Err("门户资源页已变化".into());
+            }
+            let (_, source) = session.held(*page)?;
+            if !source.current_document(document, &visit.detail_url) {
+                return Err("资源详情页已变化".into());
+            }
+            let target = session
+                .tasks
+                .visit_origins
+                .get(&visit.detail_url)
+                .or(visit.directory_origin.as_ref());
+            let until = session
+                .tasks
+                .cooldown(&visit.detail_url)
+                .max(target.and_then(|origin| session.tasks.cooldown(origin)));
+            if let Some(until) = until {
+                return Ok(TaskReply::CoolingUntil(until));
+            }
+            session
+                .tasks
+                .visit_details
+                .insert(page.task, visit.detail_url.clone());
+        }
         let entry = match &command {
+            TaskCommand::VisitCarsi(_, _, visit) => Some((visit.deadline, true)),
             TaskCommand::StartCarsi(page, _, deadline) => {
                 if session.tasks.status(page.task)? != TaskStatus::Active {
                     return Err("准备任务已结束".into());
                 }
-                Some(*deadline)
+                Some((*deadline, false))
             }
             _ => None,
         };
@@ -440,6 +480,15 @@ impl BrowserSession {
                     service,
                     generation: ServiceGeneration::new_v4(),
                 };
+                if let Some(detail) = session.tasks.visit_details.remove(&page.task)
+                    && let Ok(url) = tauri::Url::parse(&session.pages[index].address)
+                    && matches!(url.scheme(), "https" | "http")
+                {
+                    session
+                        .tasks
+                        .visit_origins
+                        .insert(detail, url.origin().ascii_serialization());
+                }
                 session.pages[index].service = Some(retained);
                 drop(session);
                 super::publish(app);
@@ -626,7 +675,9 @@ impl BrowserSession {
                 host.close_browser(1);
                 Ok(TaskReply::Closing)
             }
-            TaskCommand::Start(page, action) | TaskCommand::StartCarsi(page, action, _) => {
+            TaskCommand::Start(page, action)
+            | TaskCommand::StartCarsi(page, action, _)
+            | TaskCommand::VisitCarsi(page, action, _) => {
                 if session.has_intervention(page) && !matches!(action, TaskAction::Evaluate { .. })
                 {
                     return Err("正在等待人工介入".into());
@@ -701,9 +752,9 @@ impl BrowserSession {
                 }
                 let send = || host.send_dev_tools_message(Some(&message)) != 0;
                 let sent = match entry {
-                    Some(deadline) => app
+                    Some((deadline, visit)) => app
                         .state::<ai4ld_core::access::prepare::Session>()
-                        .dispatch_carsi(page.task, deadline, send),
+                        .dispatch_carsi(page.task, deadline, visit, send),
                     None => send(),
                 };
                 if !sent {
@@ -1161,6 +1212,15 @@ impl Control {
                 ..Default::default()
             };
         }
+    }
+
+    fn current_document(&self, document: &str, address: &str) -> bool {
+        let main = self.main_document();
+        main.committed
+            && main.loaded
+            && main.error.is_none()
+            && self.context.as_deref() == Some(document)
+            && self.frame["url"] == address
     }
 
     fn main_document(&self) -> MainDocument {

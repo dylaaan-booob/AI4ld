@@ -232,6 +232,7 @@ impl BrowserSession {
             return;
         }
         session.tasks.cooldowns.clear();
+        session.tasks.visit_origins.clear();
         session.ending = None;
         drop(session);
         super::publish(app);
