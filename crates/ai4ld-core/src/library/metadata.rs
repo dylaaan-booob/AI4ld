@@ -94,6 +94,17 @@ pub enum EventDate {
 }
 
 impl EventDate {
+    pub(crate) fn parse_month(value: &str) -> Option<u8> {
+        value.parse().ok().or_else(|| {
+            [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ]
+            .iter()
+            .position(|v| value.eq_ignore_ascii_case(v))
+            .map(|i| i as u8 + 1)
+        })
+    }
+
     pub(crate) fn valid(self) -> bool {
         match self {
             Self::Year(y) => (1..=9999).contains(&y),

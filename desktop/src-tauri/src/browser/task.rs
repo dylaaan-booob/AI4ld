@@ -788,6 +788,9 @@ impl BrowserSession {
                 if control.sequence != operation.sequence {
                     return Err("操作已失效".into());
                 }
+                if control.navigation_replaced {
+                    return Ok(TaskReply::NavigationReplaced);
+                }
                 // A completed operation remains part of the service history,
                 // but only an explicit submission receipt survives navigation.
                 let mut result = control.outcome().transpose()?.cloned();
@@ -1091,6 +1094,7 @@ impl BrowserSession {
             result: None,
             frame: Value::Null,
             target: None,
+            navigation_replaced: false,
             navigation: Navigation::default(),
             early: HashMap::new(),
             #[cfg(feature = "desktop-test")]
@@ -1165,6 +1169,7 @@ pub(super) struct Control {
     result: Option<Result<PageResult, String>>,
     frame: Value,
     target: Option<String>,
+    navigation_replaced: bool,
     navigation: Navigation,
     // A popup can already have child frames before getFrameTree identifies its root.
     early: HashMap<String, Navigation>,
@@ -1421,6 +1426,7 @@ impl Control {
         self.recovery = recovery;
         self.prior_failure = None;
         self.target = None;
+        self.navigation_replaced = false;
         self.result = None;
         Ok((id, message.to_string().into_bytes()))
     }
@@ -1520,6 +1526,9 @@ impl Control {
                         .as_ref()
                         .is_some_and(|id| params["frame"]["loaderId"] != id.as_str())
                 {
+                    // A page can submit a form before its own load event. Report
+                    // the same replacement as a document change before Poll.
+                    self.navigation_replaced = true;
                     self.result = Some(Err("导航已被替换".into()));
                 }
                 if let Some(page) = page {

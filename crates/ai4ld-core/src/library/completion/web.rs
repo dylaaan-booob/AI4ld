@@ -175,7 +175,7 @@ struct Capture {
 }
 
 fn parse_date(raw: &str) -> Option<EventDate> {
-    let mut parts = raw.trim().split(['/', '-']);
+    let mut parts = raw.trim().split(['/', '-', ' ']);
     let year = parts.next()?;
     if year.len() != 4 {
         return None;
@@ -183,8 +183,10 @@ fn parse_date(raw: &str) -> Option<EventDate> {
     let year = year.parse().ok()?;
     let date = match (parts.next(), parts.next(), parts.next()) {
         (None, None, None) => EventDate::Year(year),
-        (Some(m), None, None) => EventDate::Month(year, m.parse().ok()?),
-        (Some(m), Some(d), None) => EventDate::Day(year, m.parse().ok()?, d.parse().ok()?),
+        (Some(m), None, None) => EventDate::Month(year, EventDate::parse_month(m)?),
+        (Some(m), Some(d), None) => {
+            EventDate::Day(year, EventDate::parse_month(m)?, d.parse().ok()?)
+        }
         _ => return None,
     };
     date.valid().then_some(date)
@@ -400,6 +402,72 @@ async fn observe(
     Ok((observed, capture))
 }
 
+// A DOI resolver may replace its document before CEF returns the navigation
+// receipt. PubMed, PMC and IEEE can instead finish loading an empty document
+// and navigate later. Only read the original task page, never resubmit.
+async fn article_landing(
+    client: &BrowserClient,
+    page: TaskPage,
+    address: String,
+    from_document: Option<String>,
+    deadline: SystemTime,
+) -> Visit<(PageResult, Capture)> {
+    let op = client
+        .start_page_action(
+            page,
+            TaskAction::RepeatableNavigation {
+                address,
+                from_document: from_document.clone(),
+                deadline,
+            },
+        )
+        .await?;
+    let mut document = match client.wait_managed_page_action(op).await {
+        Ok(result) => Some(result.document),
+        Err(e)
+            if e.get_ref()
+                .is_some_and(|cause| cause.is::<NavigationReplaced>()) =>
+        {
+            None
+        }
+        Err(_) => return Err(Failure::PageUnavailable),
+    };
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut invalidated = None;
+        if let Some(doc) = document.as_ref() {
+            match observe(client, page, doc, false).await {
+                Ok((result, capture))
+                    if matches!(capture.landing.as_str(), "empty" | "loading")
+                        && matches!(result.main_document.status, Some(200 | 202 | 203)) => {}
+                Err(Failure::PageUnavailable) => invalidated = Some(doc),
+                result => return result,
+            }
+        }
+        if tokio::time::Instant::now() >= until {
+            return Err(Failure::PageUnavailable);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let state = client
+            .task_pages(page.task)
+            .await?
+            .into_iter()
+            .find(|p| p.page == page && !p.closing)
+            .ok_or(Failure::PageUnavailable)?;
+        let main = &state.main_document;
+        if main.error.is_some() || !state.error.is_empty() || state.address == "about:blank" {
+            return Err(Failure::PageUnavailable);
+        }
+        if let Some(current) = &state.document
+            && (Some(current) == from_document.as_ref() || Some(current) == invalidated)
+            && main.loaded
+        {
+            return Err(Failure::PageUnavailable);
+        }
+        document = state.document.filter(|_| main.committed && main.loaded);
+    }
+}
+
 struct Operation<'a> {
     lib: &'a Library,
     db: &'a Connection,
@@ -577,17 +645,8 @@ impl Operation<'_> {
             self.recheck()?;
             let address = self.target.address.clone().ok_or(Failure::NoEntry)?;
             let resumed = from_document.is_some();
-            let nav = action(
-                client,
-                page,
-                TaskAction::RepeatableNavigation {
-                    address,
-                    from_document,
-                    deadline,
-                },
-            )
-            .await?;
-            let (observed, capture) = observe(client, page, &nav.document, false).await?;
+            let (observed, capture) =
+                article_landing(client, page, address, from_document, deadline).await?;
             let (observed, capture) = if capture.landing == "authentication" {
                 self.intervene(client, page, observed.document).await?
             } else {

@@ -49,6 +49,10 @@ class Site(BaseHTTPRequestHandler):
             self.wfile.write(b"""<script>addEventListener('load', () => setTimeout(
                 () => location.replace('/verification'), 0))</script>""")
             return
+        if path == "/results" and self.server.mode == "early-redirect":
+            self.wfile.write(b"""<form action="/verified" method="post"></form>
+                <script>document.forms[0].submit()</script>""")
+            return
         if path == "/verification" or path == "/results" and self.server.mode == "captcha":
             self.wfile.write(b"""<title>Web of Science</title>
               <main><p>Complete the verification below.</p><div class="h-captcha">Verification required</div></main>
@@ -66,6 +70,11 @@ class Site(BaseHTTPRequestHandler):
                 self.wfile.write(paint_signal(button=True))
         if path in ("/resource/resource.php", "/results", "/", "/saml/login"):
             self.wfile.write(b"<title>Citation index</title><main>Publications</main>")
+
+
+    def do_POST(self):
+        assert self.path == "/verified"
+        self.do_GET()
 
 
 def visit(home, server):
@@ -88,6 +97,13 @@ def visit(home, server):
             "/?auth=ShibbolethIdPForm2_IC2&entityID=https%3A%2F%2Fidp.xmu.edu.cn%2Fidp%2Fshibboleth"
             "&ShibFederation=ChineseFederation", "/federation", "/results"]
         wait_for(lambda: ui.view()["tabs"] == ["Citation index"])
+        if BACKGROUND:
+            server.mode = "early-redirect"
+            before = len(server.paths)
+            opened = access("prepare", sid)
+            assert opened["latest"]["outcome"] == "Opened", opened
+            assert server.paths[before:].count("/verified") == 1
+            assert server.paths[before:].count("/results") == 1
         server.mode = "institution-error"
         before = len(server.paths)
         failure = access("prepare", sid)

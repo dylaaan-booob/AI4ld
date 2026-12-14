@@ -107,3 +107,54 @@ Wiley 和 Europe PMC 的最小结构见 [web.py](../../desktop/tests/web.py)。�
 - `search show` 返回 `completed`，命中、取得、有效记录和确认候选均为 1。独立 CLI 进程用 `search results` 和 `search result --abstract` 读回 LeCun、Bengio 和 Hinton 的《Deep learning》，Nature，2015 年 5 月 28 日，DOI `10.1038/nature14539`，UT `WOS:000355286600030`。两种 ISSN 均匹配，摘要与原生 AB 一致。该次查询只新增一条历史，未选入文献库。
 
 本次确认了单批真实检索至 CLI 回读。尚未验证连续多批实站导出，单批成功也不能证明 F24 对后续批次的作用。保留 13:22 的失败记录，未增加自动重开设置的逻辑。
+
+## 12 月 14 日，合入 #160 和 #162 后的集中验收
+
+[49727a1](https://github.com/dylaaan-booob/AI4ld/commit/49727a1606dcf37c1d21acd2d015309f1b903f6b) 的 [main CI](https://github.com/dylaaan-booob/AI4ld/actions/runs/49239632074) 通过后，使用该提交的 `--platform-build` 归档包。Apple Silicon macOS，独立空数据目录和文献 Profile，按需开启阶段日志。下文为北京时间。只核查文章页与 PDF 线索，未点击 PDF 或下载正文。
+
+### 16:06–16:16，公开文章与写回
+
+未配置访问服务。通过 CLI 的 Search 精查、区间或关键词检索选入记录，等自动 API 补全结算后运行 `library web-complete`。所选记录当时已有摘要。下表中“已存在”表示网页也识别到了摘要，不能据此断言二者逐字一致。另用 `library show` 核实下述四条取得网页证据的记录均保存了与任务报告一致的 PDF 发现事实。
+
+| 入口 | 结果 |
+| --- | --- |
+| [Nature](https://www.nature.com/articles/nsmb.1371) | 首次启动等待系统授权，原任务继续。200，DOI 匹配，日期含在线日 2008-01-20 和出版月 2008-02，取得稳定 PDF 地址，摘要漏采。直接操作见隐私选择层，未改变偏好。公开 HTML 中，摘要位于主 article 的 section[aria-labelledby=Abs1]，同一 article 另含推荐文章卡片。旧逻辑排除了含 article 的上层节点。 |
+| [Wiley](https://doi.org/10.1002/sim.10183) | 200，任务完成，摘要已存在，在线日 2024-07-23、出版日 2024-09-30，保留文章及 PDF 地址。 |
+| [bioRxiv v2](https://www.biorxiv.org/content/10.1101/2024.12.23.629519v2) | 前次样本此次在 bioRxiv 精查未得记录，改取 2025-03-21 至 03-28 cell_biology 的第二行。200，修订 v2 匹配，摘要已存在。2025-03-21 与 2025/01/01 冲突，保留原值并标歧义，未推断首发。保留带版本的文章地址，PDF 覆盖部分。 |
+| [PubMed](https://pubmed.ncbi.nlm.nih.gov/22696767/) | 选取无 DOI 的 PMID。203，判空后关闭。普通标签显示检查浏览器，无需操作即进入文章，有摘要和 2012 May。随后在同一 Profile 再做一次显式补全，200，摘要已存在，仅有文章地址，网页日期解析无效。 |
+| [PMC](https://pmc.ncbi.nlm.nih.gov/articles/PMC3531190/) | 普通标签可见 GenBank、摘要、2012 Nov 26 及 PDF 按钮。该条有 DOI，正式入口优先按 DOI 导航。另找无 DOI 样本时，一次检索耗尽请求时间，另一次直接公开查询返回 503。 |
+| [IEEE Xplore](https://doi.org/10.1109/CVPR.2016.90) | 202，判空后关闭。普通标签自动进入文档 7780459，可见题名、摘要、PDF 按钮和加入平台的日期。后者不能当作出版日。再次显式补全时得到 200 和目标页分类，但 DOI 未核实，拒绝写回。 |
+| [Elsevier](https://doi.org/10.1016/j.molcel.2009.09.013) | 先得到 200，随后换文档返回 403，任务报告 page_unavailable。普通标签最终显示 Cell 的 CAPTCHA，未处理。该页属于 Cell，不能据此判断 ScienceDirect 的可用性或是否需要机构恢复。 |
+
+### 16:16–16:21，WoS 实站连续多批导出
+
+同一验收实例中首次配置厦大和 Web of Science。由 CLI 发起一次后台检索，指定 Nature 两个 ISSN，限取 1,001 条。通过 CARSI Portal 预选学校。系统授权后，观测到账号切换、登录派发和一次学校登录 POST。原任务发出介入请求，呈现后继续，经目录唯一匹配及详情页到达 WoS。未记录学校介入页的具体内容。
+
+Prepare 返回 Opened，检索接管同一服务页，提交一次。研究者在原页通过 WoS 验证，原任务自动继续。页面显示 Web of Science Core Collection。界面与 CLI 一致，`(PY=2023) AND IS=(0028-0836 OR 1476-4687)`、Relevance、3,282 条。界面共 66 页。回读 Prepare 仍是 Opened，保留页的 original_document 为 false。
+
+- 控件上限 1,000。第 1–1,000 条和第 1,001 条分别完成配置和核实。两次均记录 F24 派发、Blob 回执、原生下载匹配及完成、导出后复核和文件交付。结果页在两批间没有换文档。此证据确认当前机制可用，不能单独证明 F24 的必要性。
+- 调查内只有一次 WoS 检索。`search show` 为 completed，两批分别取得 1,000 和 1 条有效记录。`search results` 跨进程读回 1,001 行、1,001 个不同候选。抽查 1、1,000、1,001 的原始位置与 UT 分别为 WOS:001128871300003、WOS:001091881500002、WOS:001086924500004。三条的 SN 和 EI 均与范围一致。未选入这批记录。
+
+### 16:21–16:29，公开页面的结构观察与修订验证
+
+保持上述宿主和 Profile。独立 Core 探针只读取公开样本的结构、长度和日期等必要信息。候选修改只重建 CLI 和执行服务，等上一执行服务退出后使用。下述实站结果不包含后来在宿主内对换文档回执的调整。
+
+- 同一任务页等待后，IEEE 由 202 变为 200，PMC 则由 200 换为另一份 200 文档。IEEE 的 DOI 在摘要区的链接中，另有移动预览与桌面摘要。Nature 的摘要标题由 aria-labelledby 指向。修订后再次通过 CLI 访问，Nature 识别摘要并保留 PDF 地址，PubMed 识别摘要及 2012 May 的月精度，IEEE 核实 DOI、识别摘要、保存平台编号 7780459 和需要重新访问页面的线索。IEEE 没有可靠出版日期或稳定 PDF 直链。
+- 用原生标识在临时库中构造缺少摘要的记录，直接运行 Core 的 Web Completion，未经过 Search 选入。PMC3531190 收到 200，写回 1,227 字节摘要、2012-11-26 和 PDF 地址。Europe PMC 的 MED:31452104 首次未采到摘要，结构复查发现 div#abstract 在标题和分隔线后还有 div.section-content 和一层 div。修订后写回 1,098 字节摘要，保留平台给出的 2019/01/01，未独立核实日精度。
+- [GROMACS](https://doi.org/10.1016/j.softx.2015.06.001) 的检索和选入使用正式 CLI。网页任务先收到 200，随后 403。普通标签确认经 Elsevier linkinghub 进入 ScienceDirect 的人机验证页，研究者手动通过。首次重做显式补全时两次 200 仍失败。独立观察确认宿主报告导航被替换，同一任务页最终可读文章。调整为等候原页的最终文档后，新一次显式补全核实 DOI、摘要和平台标识 S2352711015000059，保留在线日 2015-07-15、出版日 2015-09-01 及文章地址。没有稳定 PDF 直链。此次人工验证在普通标签，不是原任务内介入。
+
+### 16:29–16:31，其他服务的 WAYFless
+
+本轮机构访问共三个产品，串行使用同一宿主和 Profile。Wiley 首次准备因页位已满未派发。关闭已完成的普通验收页后发起一次 WAYFless，主文档 HTTP 403，停止该入口。NATURE 一次 WAYFless，主文档先后两次 200，中间出现一次 POST 和文档替换，Prepare 报主文档导航失败。两次均未见新的学校登录 POST，不能据此认定成功复用。未重放认证。
+
+[受控 WAYFless 样本](../../desktop/tests/wayfless.py)在 200 页面加载完成前提交一次表单，旧宿主报同类导航失败。新宿主沿用已有文档替换通知，仅观察同一任务页的实际新文档。此实验不能确定 NATURE 实站失败的唯一原因。Wiley 和 NATURE 的机构访问均未验证成功。此次没有文章明确要求机构登录，真实受阻后的按需恢复仍未验证。单独的 403、人机验证或可选登录均未作为触发恢复的依据。
+
+### 16:51–16:56，Nature 与 Wiley 的 WAYFless 落点及登录复用
+
+按研究者确认的验收范围，#155 不再要求实站验证文章受阻后的机构恢复。此前实例已退出，使用 [873e460](https://github.com/dylaaan-booob/AI4ld/commit/873e46040f8ddc28294ddcdb0cedf6ee137e8924) 构建的新平台验收包，沿用独立目录和文献 Profile。通过正式 CLI 串行准备已有的两个服务。两者都走 WAYFless，未重新准备 WoS。
+
+- 16:51 发起 NATURE。研究者处理 macOS 系统授权后，16:53 观测到切换账号登录、派发登录和一次厦大登录 POST。多次换文档后主文档 200，Prepare 返回 Opened。用 `access open` 打开保留的 Nature 首页，再在同一 Profile 的普通标签访问[已核对的文章](https://www.nature.com/articles/nsmb.1371)，页面明确显示厦门大学提供完整访问权限。未点击 PDF。此次证实修订版能完成该流程，无法反推此前失败的唯一原因。
+- 16:54 Wiley 首次准备的首个主文档返回 403，被分类为普通页面，任务失败并关闭该页。随后在普通标签查看 [Wiley 公开首页](https://onlinelibrary.wiley.com/)，看到 Cloudflare 验证，未操作或刷新，页面自行进入首页。该观察不能证明已关闭的首个文档与公开首页相同。
+- 16:56 在同一宿主重新发起一次 Wiley 准备。首个文档仍为 403，这次识别出验证页并进入待介入状态。无需手动处理，原任务在同一页继续，后续主文档返回 200，Prepare 为 Opened。用 `access open` 呈现原服务页，Wiley Online Library 页头可见厦门大学校徽。两次 Wiley 准备均未再提交厦大登录表单。
+
+最后通过 `access status` 回读，两项均为 Prepared，服务页仍在，original_document 均为 true。以上验证了本次成功落点及机构访问复用。Wiley 首次 403 的分类差异仍有不确定性，未增加自动重试。未做文章受阻后的实站恢复。

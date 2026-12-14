@@ -6,9 +6,10 @@
   const archive = (location.hostname === "europepmc.org" && location.pathname.startsWith("/article/")) ||
     (!document.querySelector("main,article") &&
       [...document.querySelectorAll("li > a.abstract")].some(a => a.innerText.trim() === "Abstract"));
+  const archiveText = ":scope > div.abstract, :scope > div.section-content > div > div.abstract";
   if (!pdfOnly && archive && !["authentication", "challenge"].includes(classify())) {
     const deadline = performance.now() + 5000;
-    while (!document.querySelector("div#abstract > div.abstract")?.innerText.trim() && performance.now() < deadline)
+    while (!document.querySelector("div#abstract")?.querySelector(archiveText)?.innerText.trim() && performance.now() < deadline)
       await new Promise(resolve => setTimeout(resolve, 100));
   }
   const landing = classify();
@@ -28,21 +29,38 @@
   }
   const visible = el => el.checkVisibility({opacityProperty:true, visibilityProperty:true}) &&
     el.getClientRects().length > 0;
-  const related = "aside,nav,footer,.references,.related,.recommendations,[role=doc-bibliography]";
+  const related = "aside,nav,footer,.references,.related,.recommendations,.c-article-recommendations,[role=doc-bibliography]";
   const roots = [...document.querySelectorAll("article,main")].filter(el =>
-    visible(el) && !el.closest(related) && !el.querySelector("article"));
+    visible(el) && !el.closest(related) &&
+    ![...el.querySelectorAll("article")].some(child => !child.closest(related)));
+  // IEEE renders the publication DOI beside its abstract, not in head metadata.
+  const ieee = roots.length === 1 ? [...roots[0].querySelectorAll(
+    "xpl-document-abstract > section.document-abstract .abstract-desktop-div"
+  )].filter(el => visible(el) && !el.closest(related)) : [];
+  if (ieee.length === 1) {
+    for (const link of ieee[0].querySelectorAll(".stats-document-abstract-doi a[href]")) {
+      if (visible(link) && !link.closest(related)) dois.push(link.href);
+    }
+  }
   if (!pdfOnly && !abstracts.length) {
     try {
       let candidates = [];
       if (roots.length === 1) {
-        candidates = roots[0].querySelectorAll(
-          ".abstract-group > section.article-section__abstract,#abstract,.abstract,[role=doc-abstract],[itemprop=abstract]");
+        const root = roots[0];
+        candidates = [...root.querySelectorAll(
+          ".abstract-group > section.article-section__abstract,#abstract,.abstract,[role=doc-abstract],[itemprop=abstract]")];
+        if (ieee.length === 1) candidates.push(...ieee[0].querySelectorAll(".abstract-text"));
+        for (const section of root.querySelectorAll("section[aria-labelledby]")) {
+          const heading = document.getElementById(section.getAttribute("aria-labelledby"));
+          if (heading?.matches("h2,h3") && section.contains(heading) &&
+              heading.innerText.trim().toLowerCase() === "abstract") candidates.push(section);
+        }
       } else if (!roots.length && archive) {
         // Europe PMC has no article/main and also uses .abstract on a tab.
         const sections = document.querySelectorAll("div#abstract");
         if (sections.length === 1 &&
             sections[0].querySelector(":scope > h2")?.innerText.trim() === "Abstract") {
-          const content = sections[0].querySelectorAll(":scope > div.abstract");
+          const content = sections[0].querySelectorAll(archiveText);
           if (content.length === 1) candidates = content;
         }
       }
