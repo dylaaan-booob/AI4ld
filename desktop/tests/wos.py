@@ -10,6 +10,7 @@ import select
 import subprocess
 import tempfile
 import threading
+import time
 
 from browser import BACKGROUND, paint_signal, wait_for_button, EVIDENCE, TEMP_ROOT, access_cli, desktop, probe, wait_for, window_id
 
@@ -138,6 +139,9 @@ class Site(portal.Site):
                     page += ZERO
             if url.path == "/submit":
                 site.queries.append(parse_qs(url.query)["q"][0])
+                if site.case == "late-results":
+                    # Return after the caller starts observing the submitted editor.
+                    time.sleep(0.2)
                 page = "hits" if site.query_mode == "stale" else site.query_mode
             if url.path.startswith(("/wos/woscc/summary/", "/wos/alldb/summary/")):
                 page = Path(__file__).with_name("wos-export.html").read_text().replace("__CASE__", site.case)
@@ -332,6 +336,14 @@ def visit(home, site):
                 assert len(site.files) == before + 1 and site.files[-1]["last"] == ["1"]
                 assert limited["wos"]["batch"] == dict(first=1,last=1,capacity=3)
                 assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
+            for site.case in ("retired", "added", "late-results"):
+                submitted = len(site.queries)
+                before = len(site.files)
+                changed = search(*args, "--limit", "1")
+                assert len(site.queries) == submitted + 1
+                assert changed["retrieved"] == 1 and len(site.files) == before + 1
+                assert site.files[-1]["fields"] == site.files[0]["fields"]
+                assert site.files[-1]["saves"] == ["2"]
             for name, problem in [("missing", "wos_export_controls"), ("duplicate", "wos_export_controls"),
                                   ("disabled", "wos_export_controls"), ("wrong-fields", "wos_export_controls"),
                                   ("locked-range", "wos_export_controls"),

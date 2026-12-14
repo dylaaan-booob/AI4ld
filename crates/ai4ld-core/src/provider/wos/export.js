@@ -57,16 +57,8 @@ async ({address, total, first, last, phase}, query) => {
   const wanted = new Set(["authorTitleSource_AUTHORS","authorTitleSource_TITLE",
     "authorTitleSource_SOURCE","authorTitleSource_ISSN","authorTitleSource_PMID",
     "abstractKeywordAddress_ABSTRACT","abstractKeywordAddress_DOCTYPE","abstractKeywordAddress_KEYWORDS"]);
-  // Also verify the inactive controls observed in Allfold's
-  // electron/tests/wos-custom.test.cjs. Extra leaves must remain off.
-  const inactive = [
-    "authorTitleSource_CONFERENCE_INFO","authorTitleSource_CITTIMES","authorTitleSource_AUTHORSIDENTIFIERS",
-    "abstractKeywordAddress_ADDRS","abstractKeywordAddress_AFFILIATIONS","abstractKeywordAddress_JCR_CATEGORY",
-    "abstractKeywordAddress_SUBJECT_CATEGORY","abstractKeywordAddress_WOS_EDITIONS",
-    "citedRefUse_CITREF","citedRefUse_CITREFC","citedRefUse_USAGEIND","citedRefUse_HOT_PAPER","citedRefUse_HIGHLY_CITED",
-    "fundingOther_FUNDING","fundingOther_PUBINFO","fundingOther_OPEN_ACCESS","fundingOther_PAGEC",
-    "fundingOther_SABBR","fundingOther_IDS","fundingOther_LANG"
-  ];
+  // Require the export fields. Verify every other leaf offered in this
+  // dialog against the saved selection, independent of older WoS catalogs.
   const fields = () => {
     const leaves = new Map();
     for (const box of unique(custom()).querySelectorAll('input[type="checkbox"]')) {
@@ -77,7 +69,7 @@ async ({address, total, first, last, phase}, query) => {
       require(!leaves.has(name) && !box.indeterminate);
       leaves.set(name,usable(box));
     }
-    for (const name of [...wanted,...inactive]) require(leaves.has(name));
+    for (const name of wanted) require(leaves.has(name));
     return leaves;
   };
   const combo = () => one('wos-select button[role="combobox"]',dialog());

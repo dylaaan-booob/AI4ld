@@ -67,7 +67,9 @@ const fields = [
   "citedRefUse_CITREF","citedRefUse_CITREFC","citedRefUse_USAGEIND","citedRefUse_HOT_PAPER","citedRefUse_HIGHLY_CITED",
   "fundingOther_FUNDING","fundingOther_PUBINFO","fundingOther_OPEN_ACCESS","fundingOther_PAGEC",
   "fundingOther_SABBR","fundingOther_IDS","fundingOther_LANG"];
-if (mode === "missing") fields.pop();
+if (mode === "missing") fields.shift();
+if (mode === "retired") fields.pop();
+if (mode === "added") fields.push("fundingOther_NEW");
 if (mode === "duplicate") fields.push(fields[1]);
 if (mode === "no-cap") {
   const end = dialog.querySelector('[name="markTo"]');
@@ -79,6 +81,7 @@ if (mode === "groups") document.querySelector("[data-ta]").setAttribute("data-ta
 let selected = ["authorTitleSource_AUTHORS","authorTitleSource_TITLE","authorTitleSource_SOURCE",
   "authorTitleSource_CONFERENCE_INFO","authorTitleSource_CITTIMES","abstractKeywordAddress_ABSTRACT",
   "abstractKeywordAddress_ADDRS","abstractKeywordAddress_DOCTYPE","citedRefUse_HOT_PAPER","citedRefUse_HIGHLY_CITED"];
+if (mode === "added") selected.push("fundingOther_NEW");
 let saves = 0;
 function openDialog() {
   dialog.querySelector('[value="fromWholePage"]').checked = true;
