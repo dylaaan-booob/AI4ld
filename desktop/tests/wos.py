@@ -160,12 +160,22 @@ def visit(home, site):
                AI4LD_TEST_CARSI_TARGETS="webofscience.com",
                AI4LD_TEST_URL=f"http://127.0.0.1:{site.server_port}/wayfless")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
+    trace = home / "trace.log"
+    trace.touch(mode=0o600)
     command, access = access_cli(home, env)
     # The CLI's execution service may schedule metadata completion after selection.
     # Only the separate CEF host needs IP access to our HTTP fixture.
     cli = ["/usr/bin/sandbox-exec", "-p",
            '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))',
            command[0].with_name("ai4ld-loopback")]
+
+    def check_export(start, terminal, *expected):
+        lines = [row.split() for row in trace.read_text()[start:].splitlines()]
+        owner, = [row for row in lines if row[3] == "service.acquired"]
+        page, task = owner[2], owner[4]
+        stages = {row[3] for row in lines if row[2] == page}
+        assert set(expected) <= stages, (expected, stages)
+        assert any(row[3:] == [terminal, task] for row in lines), lines
 
     def search(*args, failure=False):
         return invoke("search", *args, failure=failure)
@@ -331,7 +341,10 @@ def visit(home, site):
             for site.case in ("rebuilt", "blob", "redirect", "async-url"):
                 print("export", site.case)
                 before = len(site.files)
+                start = trace.stat().st_size
                 limited = search(*args, "--limit", "1")
+                check_export(start, "task.finished", "query.confirmed", "download.request",
+                             "download.completed", "file.received", "service.released")
                 assert limited["limited"] and limited["retrieved"] == 1
                 assert len(site.files) == before + 1 and site.files[-1]["last"] == ["1"]
                 assert limited["wos"]["batch"] == dict(first=1,last=1,capacity=3)
@@ -458,6 +471,7 @@ def visit(home, site):
                     assert settled["state"]=="completed" and settled["confirmed"]==2
             site.case = ""
             site.slow = True
+            start = trace.stat().st_size
             slow = search(*args, "--background")["search_id"]
             wait_for(lambda: any(home.glob("ai4ld-export-*/*")))
             assert access("status", sid)["page"]["occupied"]
@@ -466,6 +480,7 @@ def visit(home, site):
             assert site.stopped.wait(3)
             assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
             assert search("results", slow) == []
+            check_export(start, "task.cancelled", "download.request", "download.cancelled", "page.closed")
             site.slow = False
             submitted = len(site.queries)
             site.query_mode = "pending"
@@ -506,6 +521,14 @@ def visit(home, site):
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
         events = ui.remaining_events()
+        observed = trace.read_text()
+        for stage in ("document.response status=200", "portal.match", "query.submitted", "query.confirmed",
+                      "controls.fields", "controls.inputs", "page.hidden", "export.gesture_sent", "export.blob",
+                      "service.retained", "service.acquired", "service.released",
+                      "download.request", "download.matched", "download.completed", "download.cancelled",
+                      "file.received", "task.cancelling", "page.closed"):
+            assert stage in observed, stage
+        assert not any(secret in observed for secret in ("http", "set-17", "127.0.0.1", str(home), sid))
         settings=[line for line in events if line.startswith("download setting at dispatch ")]
         assert len(settings)>2 and set(settings)=={"download setting at dispatch 3"}
         assert any(line.startswith("download update ") and line.split()[3:6] == ["0", "0", "1"] for line in events)
@@ -525,6 +548,11 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
     threading.Thread(target=site.serve_forever, daemon=True).start()
     try:
         visit(Path(folder), site)
+    except Exception:
+        trace = Path(folder) / "trace.log"
+        if trace.exists():
+            print("Last task events:", *trace.read_text().splitlines()[-40:], sep="\n")
+        raise
     finally:
         site.shutdown()
 print("PASS", EVIDENCE)

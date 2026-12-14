@@ -107,7 +107,8 @@ async ({origin, production, timeout}, visible) => {
   }
   const until = Date.now() + timeout;
   while (!controls() && Date.now() < until && onPortal()) await pause();
-  if (!controls()) return {error:"uninitialized"};
+  if (!controls()) return {error:"uninitialized",hidden:document.hidden,
+    scripts:typeof window.jQuery === "function"};
   if (controls().school.checked) {
     const error = await refresh(false);
     if (error) return {error};

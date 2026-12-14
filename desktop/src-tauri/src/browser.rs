@@ -281,6 +281,7 @@ wrap_life_span_handler! {
             let Some(index) = session.pages.iter().position(|page| page.id == id) else { return };
             let revoked=session.closed_intervention(id);
             let removed = session.pages.remove(index);
+            if removed.control.is_some() { ai4ld_core::review::event(id,"page.closed"); }
             if let Some(owner) = removed.owner {
                 session.settle_task(owner);
             }
@@ -618,19 +619,22 @@ impl BrowserSession {
             PageAction::Respond { .. } => unreachable!(),
             PageAction::New => "about:blank".to_string(),
             PageAction::Select { id } => {
-                let browser = session
+                let page = session
                     .pages
                     .iter()
                     .find(|p| p.id == id && !p.closing)
-                    .ok_or("页面已关闭")?
-                    .browser
-                    .clone();
+                    .ok_or("页面已关闭")?;
+                let browser = page.browser.clone();
+                let occupied = page.owner.is_some();
                 let previous = session.select(id);
                 drop(session);
                 if let Some(previous) = previous {
                     show(&previous, false);
                 }
                 show(&browser, true);
+                if occupied {
+                    ai4ld_core::review::event(id, "page.selected");
+                }
                 publish(window.app_handle());
                 return Ok(());
             }

@@ -9,6 +9,8 @@ mod local_ipc;
 pub mod provider;
 mod register;
 pub mod registry;
+#[doc(hidden)]
+pub mod review;
 pub mod run;
 mod storage;
 mod workspace;

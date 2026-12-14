@@ -203,6 +203,7 @@ wrap_download_handler! {
             let url=url.to_string();
             #[cfg(feature="desktop-test")]
             println!("download request {} {:?}",d.accepts(&url),_method.map(ToString::to_string));
+            review::event(browser.identifier(),"download.request");
             if !d.accepts(&url) || d.request.replace(url).is_some() {
                 d.failed=true;
             }
@@ -216,6 +217,7 @@ wrap_download_handler! {
             #[cfg(feature="desktop-test")]
             println!("download setting at dispatch {}", policy.get_raw());
             if policy == ContentSettingValues::BLOCK {
+                review::event(browser.identifier(),"download.blocked");
                 d.failed=true;
                 return 0;
             }
@@ -236,6 +238,7 @@ wrap_download_handler! {
                 d.failed=true;
                 return 1;
             }
+            review::event(browser.identifier(),"download.item");
             d.endpoints=Some((original,url));
             d.id=Some(item.id());
             d.destination=Some(callback.clone());
@@ -271,8 +274,12 @@ wrap_download_handler! {
                 && item.received_bytes()>=0
                 && (item.total_bytes()<=0 || item.total_bytes()==item.received_bytes())
                 && d.endpoints.as_ref().is_some_and(|(_,target)| *target==CefString::from(&item.url()).to_string()) {
+                review::event(browser.identifier(),"download.completed");
                 d.complete=Some(item.received_bytes());
-            } else {d.failed=true;}
+            } else {
+                review::event(browser.identifier(),if item.is_canceled()!=0 {"download.cancelled"} else {"download.incomplete"});
+                d.failed=true;
+            }
             drop(s);
             if closing {crate::browser::session::close(browser.clone(),true);}
         }

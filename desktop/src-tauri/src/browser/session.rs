@@ -177,6 +177,7 @@ impl BrowserSession {
         for task in impact.tasks.into_keys() {
             if session.tasks.live.get(&task) == Some(&TaskStatus::Active) {
                 session.tasks.live.insert(task, TaskStatus::Cancelling);
+                ai4ld_core::review::task(task, 0, "task.session_cancel");
                 session.settle_task(task);
             }
         }

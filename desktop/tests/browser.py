@@ -243,8 +243,11 @@ def probe(name):
     return path
 
 
-def window_id(pid):
-    window = subprocess.check_output([probe("window"), str(pid)], text=True).strip()
+def window_id(pid, *, diagnose=False):
+    args = [probe("window"), str(pid)]
+    if diagnose:
+        args.append("--diagnose")
+    window = subprocess.check_output(args, text=True).strip()
     if window == "hidden":
         return None
     if not window.isdecimal() or int(window) <= 0:
@@ -292,7 +295,9 @@ class Desktop:
 
     def step(self, name):
         if name == "exit" and BACKGROUND:
-            assert window_id(self.app.pid) is None
+            visible = window_id(self.app.pid, diagnose=True)
+            if visible is not None:
+                raise AssertionError(f"background host visible before exit: pid={self.app.pid} window={visible}")
         print(name, file=self.app.stdin, flush=True)
 
     def view(self):

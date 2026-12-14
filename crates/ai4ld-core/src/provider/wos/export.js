@@ -112,6 +112,7 @@ async ({address, total, first, last, phase}, query) => {
       if (proto.click === wrapped) proto.click = original;
     }
   };
+  let control = "menu";
   try {
     if (phase !== "verify" && query(expected.origin, null) === "authentication") return "authentication";
     check();
@@ -128,15 +129,18 @@ async ({address, total, first, last, phase}, query) => {
     await ready(()=>all("button#export-trigger-btn").length);
     click(one("button#export-trigger-btn"));
     await ready(()=>all("button#exportToFieldTaggedButton").length);
+    control = "dialog";
     click(one("button#exportToFieldTaggedButton"));
     await ready(()=>all('app-export-out-details input[name="markTo"]').length);
     const cap = capacity();
     let names;
     for (const configure of [true,false]) {
+      control = "custom";
       click(combo());
       await ready(()=>all("#option-customFieldSelection").length);
       const edit = one("button.custom-field-selection",one("#option-customFieldSelection"));
       require(edit.innerText.trim() === "Edit");
+      control = configure ? "fields" : "readback";
       click(edit);
       await ready(()=>custom()[0]?.querySelector('input[type="checkbox"]'));
       if (configure) {
@@ -149,10 +153,15 @@ async ({address, total, first, last, phase}, query) => {
       click(unique(all("button",unique(custom())).filter(el=>el.innerText.trim()==="Save selections")));
       await ready(()=>!custom().length && all('app-export-out-details input[name="markTo"]').length);
     }
+    control = "inputs";
     if (!range().checked) toggle(range());
     require(range().checked,"range");
     set(one('input[name="markFrom"]',dialog()),first);
     set(one('input[name="markTo"]',dialog()),Math.min(first+cap-1,last));
     return cap;
-  } catch (error) { return typeof error === "string" ? error : "controls"; }
+  } catch (error) {
+    const reason = typeof error === "string" ? error : "controls";
+    if (phase === "configure" && reason === "controls") return {control,hidden:document.hidden};
+    return reason;
+  }
 }

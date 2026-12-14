@@ -59,7 +59,7 @@ async fn connect(path: &Path, start_service: bool) -> io::Result<UnixStream> {
                 .arg(SERVICE_MODE)
                 .current_dir(storage::home_dir()?)
                 .env_clear()
-                .env("HOME", storage::home_dir()?)
+                .env("HOME", storage::system_home()?)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())

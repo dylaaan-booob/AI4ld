@@ -295,6 +295,33 @@ async fn search(
         let code = result
             .as_ref()
             .map_or(Some("changed"), |search| search["error"].as_str());
+        if code == Some("uninitialized")
+            && let Ok(value) = &result
+        {
+            crate::review::event(
+                page.id,
+                if value["hidden"] == true {
+                    "page.hidden"
+                } else {
+                    "page.visible"
+                },
+            );
+            if value["scripts"] == false {
+                crate::review::event(page.id, "portal.jquery_missing");
+            }
+        }
+        crate::review::event(
+            page.id,
+            match code {
+                Some("expired") => "portal.expired",
+                Some("uninitialized") => "portal.uninitialized",
+                Some("changed") => "portal.changed",
+                Some("incomplete") => "portal.incomplete",
+                Some("missing") => "portal.missing",
+                Some(_) => "portal.error",
+                None => "portal.response",
+            },
+        );
         if code == Some("expired") {
             return Err(EXPIRED);
         }
@@ -348,6 +375,7 @@ async fn search(
                         .map(|(_, value)| value)
                         .eq(selected["id"].as_str())
             })
+            .inspect(|_| crate::review::event(page.id, "portal.match"))
             .ok_or_else(|| "无法确认官方资源详情地址 (invalid_detail)".into());
     }
 }

@@ -265,6 +265,7 @@ async fn submit(
             Ok(reply) => match reply.value.as_str() {
                 Some("waiting") => (),
                 Some("submitted") => {
+                    crate::review::event(page.id, "query.submitted");
                     submitted_document = state.document;
                     query = None;
                 }
@@ -285,6 +286,7 @@ async fn submit(
                     if live.document != state.document || live.address != state.address || !route {
                         return Err(WosResultUnconfirmed);
                     }
+                    crate::review::event(page.id, "query.confirmed");
                     return Ok((live, total));
                 }
                 _ => return Err(WosResultUnconfirmed),
@@ -327,6 +329,14 @@ async fn export(
     let target = report.limit.unwrap_or(total).min(total);
     let step = async |phase: &str, last: u64, report: &mut Report, commit: &mut Commit<'_>| {
         loop {
+            crate::review::event(
+                state.page.id,
+                match phase {
+                    "configure" => "export.configure",
+                    "dispatch" => "export.dispatch",
+                    _ => "export.verify",
+                },
+            );
             let args = serde_json::json!({"phase":phase,"address":state.address,"total":total,
             "first":first,"last":last});
             let expression = format!(
@@ -361,13 +371,39 @@ async fn export(
                     }
                 })?
                 .value;
+            if let Some(control) = value["control"].as_str() {
+                crate::review::event(
+                    state.page.id,
+                    if value["hidden"] == true {
+                        "page.hidden"
+                    } else {
+                        "page.visible"
+                    },
+                );
+                crate::review::event(
+                    state.page.id,
+                    match control {
+                        "menu" => "controls.menu",
+                        "dialog" => "controls.dialog",
+                        "custom" => "controls.custom",
+                        "fields" => "controls.fields",
+                        "readback" => "controls.readback",
+                        "inputs" => "controls.inputs",
+                        _ => "controls.unknown",
+                    },
+                );
+                return Err(WosExportControls);
+            }
             if value == "authentication" {
                 // The page reports this only before clicking the export button.
                 intervene(client, state, report, commit).await?;
                 continue;
             }
             return match value.as_str() {
-                Some("controls") => Err(WosExportControls),
+                Some("controls") => {
+                    crate::review::event(state.page.id, "export.controls");
+                    Err(WosExportControls)
+                }
                 Some("range") => Err(WosExportRange),
                 Some("results") => Err(WosResultUnconfirmed),
                 _ => Ok(value),
@@ -388,8 +424,12 @@ async fn export(
     commit(report, None)?;
     let result = step("dispatch", last, report, commit).await?;
     let path = result["path"].as_str().ok_or(WosDownloadUnconfirmed)?;
-    let bytes = std::fs::read(path).map_err(|_| WosDownloadUnconfirmed)?;
+    let bytes = std::fs::read(path).map_err(|_| {
+        crate::review::event(state.page.id, "file.read_failed");
+        WosDownloadUnconfirmed
+    })?;
     if result["bytes"].as_u64() != Some(bytes.len() as u64) {
+        crate::review::event(state.page.id, "file.length_mismatch");
         return Err(WosDownloadUnconfirmed);
     }
     if step("verify", last, report, commit).await? != true
@@ -403,6 +443,7 @@ async fn export(
     {
         return Err(WosDownloadCleanup);
     }
+    crate::review::event(state.page.id, "file.received");
     Ok(Export {
         first,
         last,

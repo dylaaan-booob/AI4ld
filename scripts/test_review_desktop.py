@@ -45,7 +45,7 @@ class DesktopReview(unittest.TestCase):
             (crate / "src").mkdir(parents=True)
             (crate / "Cargo.toml").write_text(
                 f'[package]\nname="ai4ld-{name}"\nversion="0.1.0"\nedition="2021"\n'
-                '[features]\ntest-support=[]\n')
+                '[features]\ntest-support=[]\nplatform-review=[]\n')
             (crate / "src/lib.rs").touch()
         (self.repo / "cli/src/bin").mkdir()
         (self.repo / "cli/src/bin/ai4ld.rs").write_text("fn main() {}")
@@ -81,7 +81,11 @@ esac
 echo "$@" >> "$(dirname "$0")/builds"
 app=src-tauri/target/debug/bundle/macos/AI4ld.app/Contents
 mkdir -p "$app/MacOS" "$app/Frameworks/Chromium Embedded Framework.framework"
-echo AI4LD_TEST_URL > "$app/MacOS/ai4ld-desktop"
+case "$*" in
+*platform-review*) marker=.ai4ld-review;;
+*) marker=AI4LD_TEST_URL;;
+esac
+echo "$marker" > "$app/MacOS/ai4ld-desktop"
 chmod +x "$app/MacOS/ai4ld-desktop"
 """)
         npm.chmod(0o755)
@@ -91,6 +95,18 @@ chmod +x "$app/MacOS/ai4ld-desktop"
         self.command("git", "-c", "user.name=Tester", "-c", "user.email=test@example.org",
                      "commit", "-qm", "fixture")
         return self.command("git", "rev-parse", "HEAD").strip()
+
+    def test_platform_build_never_runs_samples(self):
+        sha = self.fixture()
+        for option in (("--case", "portal"), ("--system-keychain",), ("--worktree",), ("--foreground",)):
+            self.command("scripts/review-desktop", "--platform-build", *option, code=2)
+        log = self.command("scripts/review-desktop", sha, "--platform-build")
+        root = evidence_path(log)
+        self.assertEqual(json.loads((root / "run.json").read_text())["commit"], sha)
+        self.assertTrue((root / "bin/ai4ld").is_file())
+        self.assertTrue((root / "bin/AI4ld.app/Contents/MacOS/ai4ld-desktop").is_file())
+        self.assertFalse((root / "background").exists())
+        self.assertFalse((self.home / ".ai4ld-review").exists())
 
     def test_worktree_runs_current_sources_and_keeps_archive_separate(self):
         sha = self.fixture()
@@ -269,6 +285,10 @@ for _ in range(300):
         out = self.command("scripts/review-desktop", "--case", "get", code=3)
         self.assertIn("wrong desktop-test bundle", out)
         self.assertNotIn("Running background", out)
+        npm.write_text(npm.read_text().replace(".ai4ld-review", "ordinary"))
+        out = self.command("scripts/review-desktop", "--platform-build", code=3)
+        self.assertIn("wrong platform-review bundle", out)
+        self.assertFalse((evidence_path(out) / "bin").exists())
 
     def test_reject_pre_split_revision(self):
         self.fixture()

@@ -65,7 +65,16 @@ fn start() -> std::io::Result<()> {
             BrowserSession::initialize(app.handle(), &profile)?;
             let builder =
                 tauri::WebviewWindowBuilder::new(app, "browser", tauri::WebviewUrl::default())
-                    .title("AI4ld")
+                    .title(
+                        if cfg!(all(
+                            feature = "platform-review",
+                            not(feature = "desktop-test")
+                        )) {
+                            "AI4ld · 平台验收"
+                        } else {
+                            "AI4ld"
+                        },
+                    )
                     .visible(!background)
                     .focused(!background)
                     .inner_size(1050., 730.)

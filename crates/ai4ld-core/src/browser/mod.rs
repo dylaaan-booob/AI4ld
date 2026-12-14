@@ -309,21 +309,27 @@ impl BrowserClient {
         }
         let home = storage::home_dir()?;
         let bundle = "AI4ld.app/Contents/MacOS/ai4ld-desktop";
-        let executable = [
-            home.join("Applications").join(bundle),
-            env::current_exe()?.with_file_name(bundle),
-            Path::new("/Applications").join(bundle),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到配套的 AI4ld.app"))?;
+        let system_home = storage::system_home()?;
+        let executable = if storage::PLATFORM {
+            // Never fall back to an installed daily host for platform acceptance.
+            env::current_exe()?.with_file_name(bundle)
+        } else {
+            [
+                home.join("Applications").join(bundle),
+                env::current_exe()?.with_file_name(bundle),
+                Path::new("/Applications").join(bundle),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到配套的 AI4ld.app"))?
+        };
         let mut child = Command::new(executable)
             .arg("--background")
             .process_group(0)
             .current_dir(&home)
             .env_clear()
-            .env("HOME", &home)
-            .env("CFFIXED_USER_HOME", &home)
+            .env("HOME", &system_home)
+            .env("CFFIXED_USER_HOME", &system_home)
             .env("TMPDIR", env::temp_dir())
             .env("PATH", "/usr/bin:/bin")
             .stdin(Stdio::null())

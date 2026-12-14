@@ -395,6 +395,7 @@ async fn observe(
     }
     let mut capture: Capture =
         serde_json::from_value(observed.value.take()).map_err(|_| Failure::PageUnavailable)?;
+    crate::review::landing(page.id, &capture.landing);
     capture.address = observed.address.clone();
     Ok((observed, capture))
 }
