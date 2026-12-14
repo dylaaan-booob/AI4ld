@@ -536,6 +536,11 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
     threading.Thread(target=site.serve_forever, daemon=True).start()
     try:
         visit(Path(folder), site)
+    except Exception:
+        trace = Path(folder) / "trace.log"
+        if trace.exists():
+            print("Last task events:", *trace.read_text().splitlines()[-40:], sep="\n")
+        raise
     finally:
         site.shutdown()
 print("PASS", EVIDENCE)
