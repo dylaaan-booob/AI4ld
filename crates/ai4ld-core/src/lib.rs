@@ -60,6 +60,7 @@ pub enum ErrorKind {
     RegistryChanged,
     UnsupportedRegistryFormat,
     MaterialCancelled,
+    AcquisitionInterrupted,
     AcquisitionNotFound,
     MaterialCopyFailed,
     InvalidBody,

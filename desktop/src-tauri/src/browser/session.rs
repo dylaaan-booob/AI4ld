@@ -4,7 +4,10 @@ use ai4ld_core::browser::{
     GetId,
     task::{InterventionId, ServicePage, TaskId, TaskStatus},
 };
-use cef::{Browser, CefString, ImplBrowser, ImplBrowserHost, ImplRequest, ImplUrlrequest};
+use cef::{
+    Browser, CefString, ImplBrowser, ImplBrowserHost, ImplDownloadItemCallback, ImplRequest,
+    ImplUrlrequest,
+};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::Mutex,
@@ -28,6 +31,7 @@ pub struct Impact {
     tasks: HashMap<TaskId, TaskUse>,
     requests: Vec<InterventionId>,
     gets: HashMap<GetId, Option<String>>,
+    downloads: HashMap<u32, String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq)]
@@ -118,6 +122,12 @@ impl BrowserSession {
                 })
                 .collect(),
             requests: self.interventions.iter().map(|r| r.id).collect(),
+            downloads: self
+                .downloads
+                .iter()
+                .filter(|(_, d)| d.result.is_none())
+                .map(|(&id, d)| (id, d.name.clone()))
+                .collect(),
             gets: self
                 .gets
                 .active
@@ -182,17 +192,34 @@ impl BrowserSession {
             }
         }
         let gets: Vec<_> = session.gets.active.values().cloned().collect();
-        let pages: Vec<_> = session
-            .pages
+        // Keep each source attached until the last native item on it ends.
+        let downloads: Vec<_> = session
+            .downloads
+            .values_mut()
+            .filter(|d| d.result.is_none())
+            .filter_map(super::downloads::Download::cancel)
+            .collect();
+        let BrowserSession {
+            pages,
+            downloads: items,
+            ..
+        } = &mut *session;
+        let pages: Vec<_> = pages
             .iter_mut()
             .filter(|p| !p.closing)
-            .map(|p| {
+            .filter_map(|p| {
+                if items.values().any(|d| d.page == p.id && d.result.is_none()) {
+                    return None;
+                }
                 p.closing = true;
-                (p.browser.clone(), p.owner.is_some())
+                Some((p.browser.clone(), p.owner.is_some()))
             })
             .collect();
         drop(session);
         super::publish(app);
+        for callback in downloads {
+            callback.cancel();
+        }
         for get in gets {
             get.cancel();
         }
@@ -222,6 +249,7 @@ impl BrowserSession {
             || !session.pages.is_empty()
             || !session.tasks.live.is_empty()
             || !session.gets.active.is_empty()
+            || session.downloads.values().any(|d| d.result.is_none())
             || !app.state::<prepare::Session>().clear()
         {
             return;
@@ -232,10 +260,12 @@ impl BrowserSession {
             app.exit(0);
             return;
         }
+        session.downloads.clear();
         session.tasks.cooldowns.clear();
         session.tasks.visit_origins.clear();
         session.ending = None;
         drop(session);
+        super::downloads::publish(app);
         super::publish(app);
     }
 }

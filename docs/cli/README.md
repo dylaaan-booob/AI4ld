@@ -1044,7 +1044,31 @@ ai4ld material list "$paper_id"
 | `acquisition`、`source`、`version` | 本地导入为 `import`，没有网络来源，`source` 为 `null`。版本说明由 `--version` 提供，未知为 `null`。书目补全和晋升不重标已导入的文件。 |
 | `availability`、`path` | `available` 时可从绝对路径读取文件。缺失 `missing`、无法访问 `inaccessible`、身份变化 `changed` 时路径为 `null`，保留获取记录。文件身份核对不检测原地改写。 |
 
-源文件复制、原件发布、数据库关联失败分别可见 `material_copy_failed`、`material_publication_failed`、`material_association_failed`。目标 UUID 已删除时报告 `paper_not_found`。确认关联后，清理临时文件失败仅在 stderr 报告 `material_cleanup_failed`，保留成功结果。等待中断不会停止执行服务已接管的导入，未收到结果时先查 `material list`，避免重复添加附件。
+源文件复制、原件发布、数据库关联失败分别可见 `material_copy_failed`、`material_publication_failed`、`material_association_failed`。目标 UUID 已删除时报告 `paper_not_found`。确认关联后，临时文件清理失败会保留成功结果，同步导入在 stderr 报告 `material_cleanup_failed`，任务记录保留警告。
+
+### 后台获取和取消
+
+`--background` 在执行服务接管后返回 `acquisition_id`。其他终端可凭这个 ID 继续查看或等待。取得任务 ID 后仍应保留源文件，直到传输结束。
+
+```sh
+ai4ld material import "$paper_id" supplement ./data.csv --background
+ai4ld material status "$acquisition_id"
+ai4ld material wait "$acquisition_id" --progress
+# 若决定放弃尚未完成的工作
+ai4ld material cancel "$acquisition_id"
+ai4ld material wait "$acquisition_id"
+```
+
+`status` 和 `wait` 成功读取任务时退出 0，任务成败见 `state`。`wait --progress` 在 stderr 逐行输出进度 JSON，stdout 仅在结算后输出结果。等待时按 Ctrl+C 只中断本次观察，退出 1，诊断 `acquisition_interrupted` 附任务 ID。默认同步导入在任务失败或取消时退出 1。
+
+| 任务字段 | 如何判断 |
+| --- | --- |
+| `delivery` | `accepted` 表示执行服务已接管。交付受阻为 `blocked`，回执无法确认且未查到接管记录为 `unconfirmed`。交付失败时按诊断中的任务 ID 核对。 |
+| `bytes`、`total` | 已写入字节、已知总量。总量未知时为 `null`。 |
+| `cancel_requested` | `cancel` 返回 `accepted: true` 表示已登记停止请求。还要等待传输和写入实际结束。传输已完成且仍有资格关联时继续发布。 |
+| `transfer`、`writer_closed` | 区分未开始、传输中、完成、失败、取消和无法确认。只有 `writer_closed: true` 才已确认文件写入关闭。 |
+| `state`、`material` | `running` 表示尚未关联。`succeeded` 和 `material` 同时记录成功关联及当时的原件。当前可用性请重新查看 `material list`。失败、取消和失联未确认分别为 `failed`、`cancelled`、`unconfirmed`。 |
+| `settled`、`error`、`warnings` | 结算后等待结束，检查失败原因及清理警告。执行器失联后保留已提交结果，无法确认的清理会报告并保留现场。系统不自动重放。 |
 
 ### 操作一份原件
 
@@ -1107,7 +1131,7 @@ ai4ld library note save "$id" --base latest.json --proposed merged.md
 
 ## 永久删除全局文献
 
-先用 UUID 预览目标和影响。预览只读，返回 `paper_id`、题名、主要身份、笔记是否有内容（`has_note`）、材料及实际可用路径（`materials`）、删除影响（`impact`）及当前版本（`revision`）。
+先用 UUID 预览目标和影响。预览只读，返回 `paper_id`、题名、主要身份、笔记是否有内容（`has_note`）、材料及实际可用路径（`materials`）、在途材料获取（`acquisitions`）、删除影响（`impact`）及当前版本（`revision`）。
 
 ```sh
 ai4ld library delete-preview "$id"
@@ -1121,7 +1145,7 @@ ai4ld library delete-preview "$id"
 ai4ld library delete "$id" --authorized-revision "$revision"
 ```
 
-命令在同一事务中核对目标和版本并删除，成功返回 `paper_id` 和 `status: "deleted"`。若版本属于其他文献，或预览后发生晋升、身份或书目证据变更、笔记写入或新增材料，命令保留当前内容，报告 `user_intervention_required` 并退出 4。此时必须重新预览并取得研究者授权。目标已不存在时报告 `paper_not_found` 并退出 1。
+命令在同一事务中核对目标和版本并删除，成功返回 `paper_id` 和 `status: "deleted"`。若版本属于其他文献，或预览后发生晋升、身份或书目证据变更、笔记写入、材料关联变化或新增受影响的材料获取，命令保留当前内容，报告 `user_intervention_required` 并退出 4。此时必须重新预览并取得研究者授权。书目和笔记变更不撤销有效的本地导入。删除先提交时，旧任务失去关联资格并收到停止请求，按预览中的任务 ID 等待结算。旧任务不能将结果交给重新收录的文献。目标已不存在时报告 `paper_not_found` 并退出 1。
 
 ## 结果和诊断
 
