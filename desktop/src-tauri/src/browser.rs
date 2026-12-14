@@ -147,6 +147,7 @@ impl BrowserSession {
         popup_id: i32,
         gesture: bool,
         target: &str,
+        name: &str,
     ) -> Option<NewWindow> {
         let id = browser.identifier();
         if self.ending.is_some() || frame.is_valid() == 0 {
@@ -155,7 +156,7 @@ impl BrowserSession {
         let index = self.pages.iter().position(|p| p.id == id && !p.closing)?;
         if self.pages[index].owner.is_some() {
             return self
-                .reserve_popup(browser, frame, popup_id, gesture)
+                .reserve_popup(browser, frame, popup_id, gesture, target, name)
                 .map(NewWindow::Task);
         }
         if !gesture || self.selected != Some(id) {
@@ -234,7 +235,7 @@ wrap_life_span_handler! {
             }) else { return 1 };
             let state = self.app.state::<Mutex<BrowserSession>>();
             let target = _target_url.map(|url| url.to_string()).unwrap_or_default();
-            let origin = state.lock().unwrap().reserve_window(browser, frame, popup_id, _gesture!=0, &target);
+            let origin = state.lock().unwrap().reserve_window(browser, frame, popup_id, _gesture!=0, &target, &_name.map(ToString::to_string).unwrap_or_default());
             let Some(origin) = origin else {
                 if _gesture != 0 {
                     publish(&self.app);
@@ -524,6 +525,10 @@ wrap_request_handler! {
         fn resource_request_handler(&self, _browser:Option<&mut Browser>, frame: Option<&mut Frame>,
             _request:Option<&mut Request>, navigation:i32, download:i32, _initiator:Option<&CefString>,
             _disable:Option<&mut i32>) -> Option<ResourceRequestHandler> {
+            if navigation!=0 && download==0 && let (Some(browser),Some(f),Some(request))=(_browser,frame.as_deref(),_request)
+                && let Some(handler)=task::native::handler(&self.app,browser,f,request) {
+                return Some(handler);
+            }
             (navigation!=0 && download==0 && frame.is_some_and(|f|f.is_main()!=0))
                 .then(|| UpgradeLogin::new(self.app.clone()))
         }

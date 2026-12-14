@@ -23,6 +23,7 @@ pub struct TransferRequest {
 #[derive(Serialize, Deserialize)]
 pub enum Source {
     Get(Get),
+    Native(super::task::Native),
 }
 
 #[derive(Default, Serialize, Deserialize)]

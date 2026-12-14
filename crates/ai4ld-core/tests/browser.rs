@@ -3020,3 +3020,6 @@ async fn article_pdf_only() {
 
 #[path = "browser/body.rs"]
 mod body;
+
+#[path = "browser/body_native.rs"]
+mod body_native;

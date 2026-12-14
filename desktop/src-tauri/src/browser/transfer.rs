@@ -90,6 +90,9 @@ impl BrowserSession {
                 session.transfers.insert(id, Transfer::default());
                 drop(session);
                 let start = match source {
+                    Source::Native(action) => {
+                        super::task::native::start(app, receiver.clone(), path, action)
+                    }
                     Source::Get(get) => {
                         let site = tauri::Url::parse(&get.url)
                             .ok()

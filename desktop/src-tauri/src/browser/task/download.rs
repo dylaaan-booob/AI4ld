@@ -166,6 +166,10 @@ fn page<'a>(
 // Called after marking the page closing and dropping the session lock.
 // CEF may synchronously deliver the terminal update from cancel().
 pub(crate) fn stop(app: &AppHandle, browser: &Browser) -> bool {
+    if let Some(pending) = native::current(app, browser) {
+        pending.lock().unwrap().cancelled = true;
+        return true;
+    }
     let state = app.state::<Mutex<BrowserSession>>();
     let mut s = state.lock().unwrap();
     let Some(d) = page(&mut s, browser)
@@ -196,6 +200,9 @@ wrap_download_handler! {
     impl DownloadHandler {
         fn can_download(&self,browser:Option<&mut Browser>,url:Option<&CefString>,_method:Option<&CefString>)->i32{
             let (Some(browser),Some(url))=(browser,url) else {return 0};
+            if let Some(pending)=native::current(&self.app,browser) {
+                return i32::from(pending.lock().unwrap().can_download(browser,&url.to_string(),&_method.map(ToString::to_string).unwrap_or_default()));
+            }
             let state=self.app.state::<Mutex<BrowserSession>>();
             let mut s=state.lock().unwrap();
             let Some(d)=page(&mut s,browser).filter(|p|!p.closing)
@@ -226,6 +233,10 @@ wrap_download_handler! {
         fn on_before_download(&self,browser:Option<&mut Browser>,item:Option<&mut DownloadItem>,
                 _name:Option<&CefString>,callback:Option<&mut BeforeDownloadCallback>)->i32{
             let (Some(browser),Some(item),Some(callback))=(browser,item,callback) else {return 1};
+            if let Some(pending)=native::current(&self.app,browser) {
+                pending.lock().unwrap().before(browser,item,callback);
+                return 1;
+            }
             let state=self.app.state::<Mutex<BrowserSession>>();
             let mut s=state.lock().unwrap();
             let Some(d)=page(&mut s,browser).filter(|p|!p.closing).and_then(|p|p.control.as_mut()).and_then(Control::active_download) else {return 1};
@@ -246,6 +257,10 @@ wrap_download_handler! {
         }
         fn on_download_updated(&self,browser:Option<&mut Browser>,item:Option<&mut DownloadItem>,callback:Option<&mut DownloadItemCallback>){
             let (Some(browser),Some(item))=(browser,item) else {return};
+            if let Some(pending)=native::current(&self.app,browser) {
+                pending.lock().unwrap().update(browser,item,callback.as_deref());
+                return;
+            }
             let state=self.app.state::<Mutex<BrowserSession>>();
             let mut s=state.lock().unwrap();
             let Some(p)=page(&mut s,browser) else {return};

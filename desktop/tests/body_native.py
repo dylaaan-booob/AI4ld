@@ -1,0 +1,88 @@
+"""An original form in the literature profile, a real CEF host and an isolated Library."""
+import json
+import subprocess
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from browser import CALLER, EVIDENCE, TEMP_ROOT, desktop, access_cli
+
+# Structural form and redirect from Allfold body-native.fixture.cjs, R059.
+FORM = b"""<article><div class="download-pdf"><form class="ft-download-content__form--pdf"
+   action="/deliver/fulltext/micro/issue/body.pdf" target="body" method="post">
+   <input type="hidden" name="once" value="active + only">
+   <input name="omit" disabled><button type="submit" name="format" value="pdf">Download PDF</button>
+   </form></div><iframe name="body"></iframe></article>"""
+POST = "/deliver/fulltext/micro/issue/body.pdf"
+PDF = "/docserver/fulltext/micro/issue/body.pdf"
+
+
+class Publisher(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.requests.append(("GET", self.path))
+        if self.path == "/article":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Set-Cookie", "article=active; Path=/; HttpOnly")
+            data = FORM + FORM.split(b"<iframe")[0].replace(b'target="body"', b'target="_blank"')
+        elif self.path == PDF:
+            self.send_response(200)
+            if self.server.requests.count(("GET", PDF)) == 1:
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Disposition", "attachment; filename=article.pdf")
+                data = b"%PDF-original"
+            else:
+                self.send_header("Content-Type", "application/json")
+                data = b'{"next":"article"}'
+        else:
+            self.send_error(404)
+            return
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        self.server.requests.append(("POST", self.path))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        assert body == b"once=active+%2B+only&format=pdf"
+        assert self.headers["Cookie"] == "article=active"
+        self.send_response(303)
+        self.send_header("Location", PDF)
+        self.end_headers()
+
+
+with ThreadingHTTPServer(("127.0.0.1", 0), Publisher) as server, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as folder:
+    home = Path(folder)
+    (home / "AI4LD_DESKTOP_SAMPLE").touch()
+    env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
+               AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}")
+    server.requests = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        binary = access_cli(home, env)[0][0]
+
+        def cli(*args):
+            return json.loads(subprocess.check_output([binary, *args], cwd=home, env=env, timeout=20))
+
+        with desktop(home, env) as ui, subprocess.Popen(
+            [binary, "--execution-runtime"], cwd=home, env=env, stdout=subprocess.PIPE
+        ) as runtime:
+            assert runtime.stdout.read(1)
+            sample = subprocess.run([CALLER, "--ignored", "--exact", "body_native::original_action", "--nocapture"],
+                           cwd=home, env=env, check=True, timeout=30, text=True, stdout=subprocess.PIPE)
+            print(sample.stdout)
+            task = next(line.split()[1] for line in sample.stdout.splitlines() if line.startswith("associated "))
+            status = cli("material", "status", task)
+            item, = cli("material", "list", status["paper_id"])["items"]
+            assert item["version"] == "published" and item["is_pdf"]
+            assert item["material_id"] == status["material_id"]
+            assert Path(item["path"]).read_bytes() == b"%PDF-original"
+            assert runtime.wait(timeout=10) == 0
+            ui.step("exit")
+            assert ui.app.wait(timeout=10) == 0
+            assert [r for r in server.requests if r[1] != "/favicon.ico"] == [
+                ("GET", "/article"), ("POST", POST), ("GET", PDF), ("POST", POST), ("GET", PDF)]
+    finally:
+        server.shutdown()
+print("PASS", EVIDENCE)

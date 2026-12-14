@@ -66,6 +66,19 @@ pub enum TaskStatus {
     Cancelled,
 }
 
+/// A live control and the navigation the publication workflow has qualified.
+/// For GET forms `url` includes the submitted query. No fields are persisted.
+#[derive(Serialize, Deserialize)]
+pub struct Native {
+    pub page: TaskPage,
+    pub document: String,
+    pub selector: String,
+    pub method: String,
+    pub url: String,
+    /// HTML navigation target, including existing named frames or a new popup.
+    pub target: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub enum TaskAction {
     /// In-process only. Never accepted from a BrowserClient.
