@@ -14,14 +14,6 @@ const CONTROL_MS: u64 = if cfg!(feature = "test-support") {
     15000
 };
 
-pub(super) fn navigation(route: &Route, deadline: SystemTime) -> TaskAction {
-    TaskAction::RepeatableNavigation {
-        address: route.address.to_string(),
-        from_document: None,
-        deadline,
-    }
-}
-
 pub(super) async fn arrival(
     client: &BrowserClient,
     op: PageOperation,
@@ -87,7 +79,7 @@ pub(super) async fn visit(
             .await
             .map_err(|e| e.to_string())?;
         let op = client
-            .start_page_action(page, navigation(&route, deadline))
+            .start_page_action(page, TaskAction::Navigate(route.address.to_string()))
             .await
             .map_err(|_| "无法访问 Portal")?;
         result = arrival(client, op, "Portal 导航失败").await?;
@@ -170,74 +162,100 @@ async fn login(
     deadline: SystemTime,
     flow: &mut super::auth::Flow<'_>,
 ) -> Result<(TaskPage, PageResult), VisitError> {
-    if official(route, &result.address, LOGIN) && result.main_document.status == Some(200) {
-        let school = crate::access::INSTITUTIONS
-            .iter()
-            .find(|i| i.idp_entity_id == route.idp)
-            .ok_or("无法确认机构")?;
-        let args = json!({"origin":route.address.origin().ascii_serialization(),
-            "name":school.name, "idp":route.idp, "timeout":CONTROL_MS});
-        let action = evaluate(
-            client,
-            page,
-            &result.document,
-            format!("({})({args})", include_str!("institution.js")),
-        )
-        .await;
-        // The selector or submission may already have navigated. Re-observe
-        // this page only. Never submit again, even if the receipt is lost.
-        let until = Instant::now() + Duration::from_millis(CONTROL_MS);
-        loop {
-            let pages = client
-                .task_pages(page.task)
-                .await
-                .map_err(|_| "无法确认机构登录页面")?;
-            let current = pages
-                .iter()
-                .find(|p| p.page == page && !p.closing)
-                .ok_or("机构登录页已关闭")?;
-            if let Some(latest) = loaded(current)
-                && (latest.document != result.document
-                    || matches!(&action,Ok(v) if v=="manual")
-                    || Instant::now() >= until)
-            {
-                result = latest;
-                break;
-            }
-            if current.main_document.error.is_some() {
-                return Err("机构登录页加载失败".into());
-            }
-            sleep(Duration::from_millis(75)).await;
+    let mut selected = false;
+    let mut returned = false;
+    loop {
+        if !selected
+            && official(route, &result.address, LOGIN)
+            && result.main_document.status == Some(200)
+        {
+            // Preselection can still lead to the selector after /wxds.
+            // Allow one directory return after the single selection.
+            selected = true;
+            returned = false;
+            result = select_school(client, page, result, route).await?;
         }
+        let document;
+        (page, document) =
+            intervention::verify(client, page, result, service, Some(route), flow).await?;
+        let pages = client
+            .task_pages(page.task)
+            .await
+            .map_err(|_| "无法核实门户页面")?;
+        let current = pages
+            .iter()
+            .find(|p| p.page == page && p.document.as_ref() == Some(&document))
+            .and_then(loaded)
+            .ok_or("门户页面已变化")?;
+        if !official(route, &current.address, "/wxds") {
+            return Ok((page, current));
+        }
+        if returned {
+            return Err("门户登录后未进入资源目录".into());
+        }
+        returned = true;
+        let op = client
+            .start_page_action(
+                page,
+                TaskAction::RepeatableNavigation {
+                    address: route
+                        .address
+                        .join("/resource/resource.php")
+                        .map_err(|_| "无法构造资源页地址")?
+                        .into(),
+                    from_document: Some(document),
+                    deadline,
+                },
+            )
+            .await
+            .map_err(|_| "无法返回门户")?;
+        result = arrival(client, op, "门户导航失败").await?;
     }
-    let document;
-    (page, document) =
-        intervention::verify(client, page, result, service, Some(route), flow).await?;
-    let pages = client
-        .task_pages(page.task)
-        .await
-        .map_err(|_| "无法核实门户页面")?;
-    let current = pages
+}
+
+async fn select_school(
+    client: &BrowserClient,
+    page: TaskPage,
+    result: PageResult,
+    route: &Route,
+) -> Result<PageResult, VisitError> {
+    let school = crate::access::INSTITUTIONS
         .iter()
-        .find(|p| p.page == page && p.document.as_ref() == Some(&document))
-        .and_then(loaded)
-        .ok_or("门户页面已变化")?;
-    if !official(route, &current.address, "/wxds") {
-        return Ok((page, current));
+        .find(|i| i.idp_entity_id == route.idp)
+        .ok_or("无法确认机构")?;
+    let args = json!({"origin":route.address.origin().ascii_serialization(),
+            "name":school.name, "idp":route.idp, "timeout":CONTROL_MS});
+    let action = evaluate(
+        client,
+        page,
+        &result.document,
+        format!("({})({args})", include_str!("institution.js")),
+    )
+    .await;
+    // The selector or submission may already have navigated. Re-observe
+    // this page only. Never submit again, even if the receipt is lost.
+    let until = Instant::now() + Duration::from_millis(CONTROL_MS);
+    loop {
+        let pages = client
+            .task_pages(page.task)
+            .await
+            .map_err(|_| "无法确认机构登录页面")?;
+        let current = pages
+            .iter()
+            .find(|p| p.page == page && !p.closing)
+            .ok_or("机构登录页已关闭")?;
+        if let Some(latest) = loaded(current)
+            && (latest.document != result.document
+                || matches!(&action,Ok(v) if v=="manual")
+                || Instant::now() >= until)
+        {
+            return Ok(latest);
+        }
+        if current.main_document.error.is_some() {
+            return Err("机构登录页加载失败".into());
+        }
+        sleep(Duration::from_millis(75)).await;
     }
-    let op = client
-        .start_page_action(
-            page,
-            TaskAction::RepeatableNavigation {
-                address: route.address.to_string(),
-                from_document: Some(document),
-                deadline,
-            },
-        )
-        .await
-        .map_err(|_| "无法返回门户")?;
-    let next = arrival(client, op, "门户导航失败").await?;
-    Ok((page, next))
 }
 
 async fn checked_pages(

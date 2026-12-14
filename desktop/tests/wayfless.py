@@ -5,6 +5,7 @@ import tempfile
 import threading
 from urllib.parse import urlsplit
 
+from portal import PRESELECT
 from browser import BACKGROUND, wait_for_button, access_cli, EVIDENCE, TEMP_ROOT, desktop, wait_for, paint_signal
 
 SCHOOL = "https://idp.xmu.edu.cn/idp/shibboleth"
@@ -17,7 +18,10 @@ class Site(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         self.server.paths.append(self.path)
-        if path == "/resource/resource.php":
+        if self.path == PRESELECT:
+            self.send_response(302)
+            self.send_header("Location", "/resource/resource.php")
+        elif path == "/resource/resource.php":
             self.send_response(400)
         elif path in ("/", "/saml/login") and self.server.mode in ("initiator", "404", "410", "403"):
             self.send_response(200 if self.server.mode == "initiator" else int(self.server.mode))
@@ -175,7 +179,7 @@ def visit(home, server):
             failure = access("prepare", other["id"])["latest"]
             assert failure["outcome"] == "Failed" and reason in failure["error"], failure
             paths = [p for p in server.paths[before:] if p != "/favicon.ico"]
-            assert paths == ([] if "停止运行" in reason else ["/resource/resource.php"]), paths
+            assert paths == ([] if "停止运行" in reason else [PRESELECT, "/resource/resource.php"]), paths
         for product, params, expected in [
             ("GALE数据库", ["--gale-location-id", "A/B +中"], "/apps/menu?u=A%2FB%20%2B%E4%B8%AD"),
             ("智通达纸电全链一体化平台", ["--product-tenant-id", "A/B +"],

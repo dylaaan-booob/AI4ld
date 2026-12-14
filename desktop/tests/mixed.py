@@ -18,6 +18,8 @@ class Site(portal.Site):
         path = urlsplit(self.path).path
         if path in ("/", "/saml/login", "/Shibboleth.sso/Login", portal.PORTAL, "/apps/menu"):
             print("received", path, time.time_ns())
+        if self.path == portal.PRESELECT or path == "/wxds":
+            return super().do_GET()
         if path.startswith("/resource/") or path.startswith("/login/"):
             if path == portal.PORTAL:
                 self.server.entries.append("Portal")

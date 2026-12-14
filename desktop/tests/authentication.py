@@ -28,7 +28,7 @@ class Site(BaseHTTPRequestHandler):
         if path == "/" and self.server.mode == "stale":
             self.server.started.set()
             self.server.proceed.wait(15)
-        if path == "/" and self.server.mode == "consent":
+        if path == "/" and self.server.mode in ("consent", "repeat-terms", "unsafe-terms"):
             return self.redirect("/idp/profile/terms")
         if path == "/" and self.server.mode == "legacy":
             return self.redirect("/legacy?state=private-form")
@@ -38,6 +38,8 @@ class Site(BaseHTTPRequestHandler):
             return self.redirect(f"http://localhost:{self.server.server_port}/authserver/login")
         if path == "/":
             return self.redirect("/authserver/login?execution=private-form")
+        if path == "/switched":
+            self.server.switches += 1
         if path == "/hold":
             self.server.release.wait(10)
         self.send_response(200)
@@ -45,6 +47,9 @@ class Site(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         if path == "/authserver/login":
+            if self.server.mode == "submit-switch":
+                self.wfile.write('<form method="post"><button>账号登录</button></form>'.encode())
+                return
             if self.server.mode == "wrong-form":
                 self.wfile.write(b"""<script>addEventListener("DOMContentLoaded",()=>document.querySelector('form').action=
                     location.href.replace('127.0.0.1','localhost'))</script>""")
@@ -52,6 +57,14 @@ class Site(BaseHTTPRequestHandler):
                 self.wfile.write(b'<input autocomplete="one-time-code">')
             if self.server.mode == "manual":
                 self.wfile.write(b"<script>fetch('/hold').then(() => location.replace('/idp/profile/terms'))</script>")
+            if self.server.mode in ("delayed", "no-account"):
+                self.wfile.write("""<main>企业微信扫码登录</main><a hidden onclick="
+                    fetch('/switched');this.hidden=true;setTimeout(()=>document.querySelector('form').hidden=false,450)">
+                    <span>账号登录</span></a>
+                    <script>addEventListener('DOMContentLoaded',()=>{
+                      document.querySelector('form').hidden=true;
+                      setTimeout(()=>document.querySelector('a').hidden=false,250);
+                    })</script>""".encode())
             if self.server.mode == "switch":
                 self.wfile.write(b"""<button onclick="this.hidden=true;document.querySelector('form').hidden=false">
                     Password login</button><script>addEventListener('DOMContentLoaded',()=>document.querySelector('form').hidden=true)</script>""")
@@ -67,7 +80,9 @@ class Site(BaseHTTPRequestHandler):
             field = ("_eventId_TermsRejected" if terms else "_eventId_AttributeReleaseRejected")
             choice = ('type="checkbox" name="_shib_idp_consentIds" value="terms" required' if terms else
                       'type="radio" name="_shib_idp_consentOptions" value="_shib_idp_globalConsent"')
-            self.wfile.write(f"""<form method="post">
+            if self.server.mode == "unsafe-terms":
+                self.wfile.write(b'<input autocomplete="one-time-code">')
+            self.wfile.write(f"""<form method="post" onsubmit="return false">
                <input type="hidden" name="execution" value="private-form">
                <input {choice}><button name="_eventId_proceed" value="yes">Accept</button>
                </form><button name="{field}">Reject</button>""".encode())
@@ -80,8 +95,12 @@ class Site(BaseHTTPRequestHandler):
             terms = self.path.endswith("terms")
             choice = {"_shib_idp_consentIds": ["terms"]} if terms else {"_shib_idp_consentOptions": ["_shib_idp_globalConsent"]}
             self.server.posts.append(values == dict(choice, execution=["private-form"], _eventId_proceed=["yes"]))
+            if self.server.mode == "repeat-terms":
+                return self.redirect("/idp/profile/terms")
             return self.redirect("/idp/profile/release" if terms else f"http://localhost:{self.server.server_port}/landing")
         self.server.posts.append(values == {"username": ["sample-user"], "password": ["sample-pass"]})
+        if self.server.mode == "delayed":
+            return self.redirect("/idp/profile/terms")
         if self.server.mode == "shared":
             assert self.server.finish_login.wait(15)
         if self.server.mode == "reject":
@@ -180,6 +199,11 @@ def visit(home, server):
         result = access("prepare", sid, "--timeout", "5")
         assert server.posts == [True] and result["latest"]["outcome"] == "Opened"
         assert result["latest"]["automatic_login_authorized"]
+        server.mode = "delayed"
+        server.posts.clear()
+        result = access("prepare", sid, "--timeout", "6")
+        assert server.switches == 1 and server.posts == [True, True, True], (server.switches,server.posts,result)
+        assert result["latest"]["outcome"] == "Opened"
         server.mode = "shared"
         server.posts.clear()
         first = access("prepare", sid, "--background")["latest"]["id"]
@@ -208,6 +232,7 @@ def visit(home, server):
         assert result["latest"].get("error") == "institution_credentials_rejected"
         assert result["latest"]["automatic_login_authorized"]
         assert result["prepared"]
+        manual(sid, "submit-switch")
         manual(sid, "wrong-form")
         manual(sid, "challenge")
         manual(sid, "untrusted")
@@ -235,12 +260,21 @@ def visit(home, server):
         assert not access("credential-status")["configured"]
         server.keychain = None
         manual(sid, "valid")
+        manual(sid, "no-account")
+        assert server.switches == 2
         server.mode = "manual"
         attempt, page = pending(sid)
         server.release.set()
         wait_for(lambda: len(server.posts) == 2)
         resumed = access("wait", attempt)["latest"]
         assert resumed["outcome"] == "Opened" and resumed["target_page_id"] == page
+        manual(sid, "unsafe-terms")
+        server.mode = "repeat-terms"
+        attempt = access("prepare", sid, "--background")["latest"]["id"]
+        wait_for(lambda: access("progress", attempt)["latest"].get("interventions"))
+        access("cancel", attempt)
+        assert access("wait", attempt)["latest"]["outcome"] == "Cancelled"
+        assert server.posts == [True]
         server.mode = "consent"
         server.posts.clear()
         result = access("prepare", sid, "--timeout", "4")
@@ -262,6 +296,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
     site.started = threading.Event()
     site.proceed = threading.Event()
     site.release = threading.Event()
+    site.switches = 0
     site.posts = []
     site.mode = "valid"
     threading.Thread(target=site.serve_forever, daemon=True).start()

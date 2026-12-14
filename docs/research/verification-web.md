@@ -46,6 +46,14 @@ Wiley 和 Europe PMC 的最小结构见 [web.py](../../desktop/tests/web.py)。�
 
 ### 对照 Allfold 固定提交 336f47f2
 
-[入口构造](https://github.com/dylaaan-booob/allfold/blob/336f47f2/src/allfold/application/carsi_entry.py#L55-L71)分别生成产品 WAYFless 和可选的门户预选机构地址。[门户操作](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/browser-operations.cjs#L73-L108)在启用预选时携带学校标识进入 Shibboleth，回到 wxds 后再进入目录。AI4ld 保留了产品 WAYFless、[门户内选校](../../crates/ai4ld-core/src/access/prepare/institution.js)和 wxds 回跳，但[入口构造](../../crates/ai4ld-core/src/access/prepare/carsi.rs)没有对应的预选分支。预选学校与指定某个产品优先走门户是两个不同决定。
+[入口构造](https://github.com/dylaaan-booob/allfold/blob/336f47f2/src/allfold/application/carsi_entry.py#L55-L71)分别生成产品 WAYFless 和可选的门户预选机构地址。[门户操作](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/browser-operations.cjs#L73-L108)在启用预选时携带学校标识进入 Shibboleth，回到 wxds 后再进入目录。实站验收所用的 1880e41 保留了产品 WAYFless、[门户内选校](../../crates/ai4ld-core/src/access/prepare/institution.js)和 wxds 回跳，但[入口构造](../../crates/ai4ld-core/src/access/prepare/carsi.rs)没有对应的预选分支。预选学校与指定某个产品优先走门户是两个不同决定。
 
-[Allfold 的认证协调](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/browser/browser-runtime.cjs#L367-L451)按文档记录已尝试的步骤，确认条款时用原表单及提交控件构造同源导航。AI4ld 在单次准备内按步骤去重，识别适用条款后勾选并点击页面提交控件。此次没有取得声明页消失前的结构、识别分支或操作回执，无法判定具体卡在哪一步。未为复现重放认证。
+[Allfold 的认证协调](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/browser/browser-runtime.cjs#L367-L451)按文档记录已尝试的步骤，确认条款时用原表单及提交控件构造同源导航。1880e41 在单次准备内按步骤去重，识别适用条款后勾选并点击页面提交控件。此次没有取得声明页消失前的结构、识别分支或操作回执，无法判定具体卡在哪一步。未为复现重放认证。
+
+### 12 月 14 日的迁移复核与环回验证
+
+- Portal 入口现在用当前机构的 IdP 直达 CARSI Shibboleth，返回 wxds 后进入资源目录。若仍显示选校页，继续按名称和 IdP 匹配。AI4ld 进入 Portal 时默认预选，不另设 Allfold 的开关。产品 WAYFless 的优先顺序保持不变。
+- 在厦大 CAS 等待延迟呈现的账号入口和密码表单。切换账号页不读钥匙串，核实密码表单后才为登录读取。切换后观察当前文档。密码、已支持的必需条款和属性释放分别限制为一次，回到同一表单时交给研究者。声明沿用原文档的表单字段与提交控件，通过浏览器原生同源 POST 导航。额外验证和无法核实的表单仍需人工介入。
+- 原隔离应用的本地对照页收到了三次点击，只有当前页导航到达目标。对照 [Allfold 的新页处理](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/browser/browser-runtime.cjs#L178-L199)，旧版 AI4ld 只允许有任务归属的弹窗。现在选中的普通页和空闲服务页可以在用户点击后打开独立文献页，仍受容量限制。后台脚本不能自行开窗。任务操作和人工介入继续单独核对归属。
+- 另查了目录与模板参数、选校、门户筛选、资源匹配与详情、访问落点、会话失效、页面保留和按需恢复。尚有一处限流处理差异。[Allfold 的 Visit](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/browser-operations.cjs#L441-L453) 在点击前检查门户及已知目标站点的等待期，成功后按详情页记录落点来源。AI4ld 已对导航检查站点冷却，尚未在详情页点击前做同样的双重检查。
+- 上述调整使用隔离 CEF 环回和合成身份验证。未重新发起学校登录，未确认实站声明卡住的唯一原因，也未确认 Portal 能进入 WoS。真实原生检索、排序、导出和 F24 仍待验收。

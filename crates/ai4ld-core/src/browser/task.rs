@@ -380,17 +380,11 @@ impl BrowserClient {
     pub(crate) async fn start_carsi_entry(
         &self,
         page: TaskPage,
-        mut action: TaskAction,
+        action: TaskAction,
         limit: Duration,
     ) -> io::Result<(PageOperation, std::time::SystemTime)> {
         loop {
             let deadline = std::time::SystemTime::now() + limit;
-            if let TaskAction::RepeatableNavigation {
-                deadline: until, ..
-            } = &mut action
-            {
-                *until = deadline;
-            }
             match self
                 .task(TaskCommand::StartCarsi(page, action.clone(), deadline))
                 .await?

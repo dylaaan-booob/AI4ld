@@ -46,6 +46,12 @@ class Article(BaseHTTPRequestHandler):
             title = {"/target": "Study", "/link": "Reference", "/blank": "Methods"}.get(
                 self.path, "Reading")
             self.wfile.write(f"<title>{title}</title><h1>Research notes</h1>".encode())
+            if self.path == "/paper" and BACKGROUND:
+                self.wfile.write(b"""<script>window.open('/unmanaged')</script>
+                    <a style="position:absolute;inset:0;z-index:2" href="/link" target="_blank"
+                       onclick="this.hidden=true;fetch('/clicked')">Reference</a>
+                    <button style="position:absolute;inset:0;z-index:1"
+                       onclick="window.open('/target')">Open</button>""")
             if self.path == "/paper" and not BACKGROUND:
                 if hasattr(self.server, "capture"):
                     # A paint from the first visit says nothing about the view
@@ -135,6 +141,15 @@ def visit(home, server, caller):
                 "closed " + source, "closed " + late}
             assert server.paths.count("/late") <= 1
             wait_for(lambda: view()["tabs"] == ["Reading"])
+            for path, title in (("/link", "Reference"), ("/target", "Study")):
+                step(f"article {page.split()[-1]}")
+                wait_for(lambda: "/clicked" in server.paths)
+                wait_for(lambda: view().get("selected") == title)
+                assert view()["tabs"] == ["Reading", title] and server.paths.count(path) == 1
+                step("close")
+                assert ui.event(4).startswith("closed ")
+                wait_for(lambda: view().get("selected") == "Reading")
+            assert "/unmanaged" not in server.paths
         step("exit")
         assert app.wait(timeout=10) == 0
         assert ui.event(3) == "closed " + page.split()[-1]

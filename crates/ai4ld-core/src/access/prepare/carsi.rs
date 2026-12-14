@@ -117,7 +117,13 @@ impl Route {
             address = address.replace("{statista_auth_target}", &encode(&target));
         }
         if portal.is_some() {
-            address = "https://ds.carsi.edu.cn/resource/resource.php".into();
+            // Preselect the configured institution only for the Portal entry.
+            // The return from /wxds must go to the directory, never back here.
+            address = format!(
+                "https://ds.carsi.edu.cn/Shibboleth.sso/Login?entityID={}&target={}",
+                encode(&idp),
+                encode("https://ds.carsi.edu.cn/wxds")
+            );
         }
         if address.contains('{') {
             return Err(VisitError::Portal(MissingParameter));

@@ -20,9 +20,6 @@ pub struct Authorization {
 }
 
 impl Authorization {
-    pub fn needs_account(&self) -> bool {
-        matches!(self.step.as_str(), "login" | "account")
-    }
     pub fn login(&self) -> bool {
         self.step == "login"
     }
@@ -160,7 +157,8 @@ fn trusted(idp: &str, address: &str) -> bool {
 pub(super) struct Flow<'a> {
     session: &'a Session,
     pub dispatched: bool,
-    attempted: std::collections::HashSet<String>,
+    switched: Option<String>,
+    forms: std::collections::HashSet<String>,
 }
 
 impl<'a> Flow<'a> {
@@ -168,7 +166,8 @@ impl<'a> Flow<'a> {
         Self {
             session,
             dispatched: false,
-            attempted: Default::default(),
+            switched: None,
+            forms: Default::default(),
         }
     }
 
@@ -180,6 +179,7 @@ impl<'a> Flow<'a> {
         service: &AccessService,
         idp: &str,
     ) -> Result<PageResult, VisitError> {
+        let mut ready_by = tokio::time::Instant::now() + Duration::from_secs(2);
         loop {
             let step = match inspect(client, page, &current, idp).await {
                 Ok(step) => step,
@@ -194,12 +194,29 @@ impl<'a> Flow<'a> {
                 Err(error) => return Err(error),
             };
             let step = step.as_str();
-            if !matches!(current.main_document.status, Some(200..=299))
-                || !(matches!(step, "login" | "account") && idp == XMU
-                    || matches!(step, "terms" | "release"))
-                || !self.attempted.insert(step.to_owned())
+            // CAS can render the switch and the password form after load.
+            // Recheck the bound document only. Never repeat a click while waiting.
+            let switched = self.switched.as_ref() == Some(&current.document);
+            if (step == "pending" || (step == "account" && switched))
+                && tokio::time::Instant::now() < ready_by
             {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            if !matches!(current.main_document.status, Some(200..=299)) {
                 break;
+            }
+            // Re-observe a newly committed document. A return to the same
+            // login step must not restart the previous action, even on reload.
+            match step {
+                "account" if idp == XMU && self.forms.is_empty() && self.switched.is_none() => {
+                    self.switched = Some(current.document.clone());
+                }
+                "login" if idp == XMU && self.forms.is_empty() => {
+                    self.forms.insert(step.into());
+                }
+                "terms" | "release" if self.forms.insert(step.into()) => {}
+                _ => break,
             }
             let action = Authorization {
                 service: service.clone(),
@@ -239,6 +256,7 @@ impl<'a> Flow<'a> {
                 if let Some(document) = snapshot.document.filter(|_| snapshot.main_document.loaded)
                     && (document != current.document || tokio::time::Instant::now() >= until)
                 {
+                    ready_by = tokio::time::Instant::now() + Duration::from_secs(2);
                     current = PageResult {
                         document,
                         address: snapshot.address,

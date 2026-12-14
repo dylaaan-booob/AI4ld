@@ -104,9 +104,8 @@ pub fn dispatch(
 ) -> Option<ai4ld_core::browser::task::PageOperation> {
     use ai4ld_core::browser::task::TaskReply;
     use tauri::Manager;
-    let secret = if action.needs_account() {
-        let account = read(&STORE.lock().unwrap()).ok()??;
-        action.login().then_some(account)
+    let secret = if action.login() {
+        Some(read(&STORE.lock().unwrap()).ok()??)
     } else {
         None
     };

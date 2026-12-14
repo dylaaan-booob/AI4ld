@@ -932,11 +932,8 @@ async fn prepare(
             .await
             .map_err(|e| e.to_string())?;
         let (op, deadline) = if let Some(route) = &route {
-            let action = if route.portal.is_some() {
-                portal::navigation(route, SystemTime::now() + limit)
-            } else {
-                TaskAction::Navigate(route.address.to_string())
-            };
+            // Both WAYFless and the preselected Portal entry start authentication.
+            let action = TaskAction::Navigate(route.address.to_string());
             client
                 .start_carsi_entry(page, action, limit)
                 .await

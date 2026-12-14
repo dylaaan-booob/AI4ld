@@ -9,6 +9,8 @@ from urllib.parse import urlsplit, parse_qs
 
 from browser import BACKGROUND, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, wait_for
 
+PRESELECT = ("/Shibboleth.sso/Login?entityID=https%3A%2F%2Fidp.xmu.edu.cn%2Fidp%2Fshibboleth"
+             "&target=https%3A%2F%2Fds.carsi.edu.cn%2Fwxds")
 PORTAL = "/resource/resource.php"
 LOOKUP = "/resource/getResource.php"
 DETAIL = "/resource/resourceDetail.php?id=17"
@@ -76,6 +78,11 @@ class Site(BaseHTTPRequestHandler):
         self.server.paths.append(self.path)
         mode = self.server.mode
         body = "<title>Publication</title><main>Articles</main>"
+        if self.path == PRESELECT:
+            self.send_response(302)
+            self.send_header("Location", "/authserver/login" if mode in ("cas", "denied") else "/wxds")
+            self.end_headers()
+            return
         if url.path == "/authserver/login":
             body = """<title>CAS</title><form method=post action="/authserver/login">
                 <input name=username><input name=password type=password>
@@ -111,7 +118,7 @@ class Site(BaseHTTPRequestHandler):
             body = """<title>Verify you are human</title><h1>Verify you are human</h1>
                 <script>fetch('/release').then(()=>setTimeout(()=>location.href='/articles',600))</script>"""
         elif url.path == PORTAL:
-            if mode in ("first", "cas", "denied") and not self.server.release.is_set():
+            if mode == "first" and not self.server.release.is_set():
                 self.send_response(302)
                 self.send_header("Location", LOGIN)
                 self.end_headers()
@@ -246,6 +253,7 @@ def visit(home, server):
     with desktop(home, env) as ui:
         server.mode = "detail-disappeared"
         expired = access("prepare",sid)
+        assert [p for p in server.paths if p != "/favicon.ico"][:3] == [PRESELECT, "/wxds", PORTAL], server.paths
         assert expired["latest"]["error"] == "carsi_session_expired", expired
         assert server.paths.count(DETAIL) == 1 and "/click/17" not in server.paths
         ui.step("access")
@@ -270,6 +278,7 @@ def visit(home, server):
         assert completed["prepared"] and completed["latest"]["outcome"] == "Opened", completed
         assert completed["latest"]["id"] == pending["id"]
         assert server.paths.count("/Shibboleth.sso/Login") == server.paths.count("/click/17") == 1
+        assert server.paths.count(PRESELECT) == server.paths.count(LOGIN) == 1
         wait_for(lambda: "目标已打开" in ui.view()["access"] and not ui.view()["requests"])
         server.paths.clear()
         server.mode = "late-race"
@@ -296,7 +305,7 @@ def visit(home, server):
             assert (DETAIL in server.paths) == (mode in ("detail", "redirect-detail")) and "/click/17" not in server.paths
             if mode == "mismatch":
                 assert DETAIL.replace("17", "88") not in server.paths
-            assert all(not p.startswith("/Shibboleth.sso/") for p in server.paths)
+            assert [p for p in server.paths if p.startswith("/Shibboleth.sso/")] == [PRESELECT]
             assert server.paths.count(PORTAL) == 1
         server.mode = "same"
         server.paths.clear()
@@ -349,7 +358,8 @@ def visit(home, server):
             else:
                 result = access("prepare", sid, "--timeout", "10")["latest"]
             assert server.valid and server.paths.count("/authserver/login") == 2
-            assert server.paths.count("/Shibboleth.sso/Login") == 1
+            assert server.paths.count(PRESELECT) == 1 and LOGIN not in server.paths
+            assert "/Shibboleth.sso/Login" not in server.paths
             if mode == "cas":
                 assert result["outcome"] == "Opened" and server.paths.count("/click/17") == 1
             else:

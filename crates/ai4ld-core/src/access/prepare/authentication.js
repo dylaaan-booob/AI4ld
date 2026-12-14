@@ -41,12 +41,32 @@ function institution(address, expected, credentials) {
     if (expected === null) return step;
     if (expected !== step || credentials) return "manual";
     for (const el of choices) el.checked = true;
-    button.click();
+    // Match Allfold's same-origin POST including the submitter, without
+    // transporting the form data outside this document or replaying a click.
+    if (!form.checkValidity() || !localPost(button, form)) return "manual";
+    const data = new FormData(form, button);
+    if (!localPost(button, form) || [...data.values()].some(value => typeof value !== "string")) return "manual";
+    const post = document.createElement("form");
+    post.hidden = true;
+    post.method = "post";
+    post.target = "_self";
+    post.action = button.hasAttribute("formaction") ? button.formAction : form.action;
+    for (const [name, value] of data) {
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = name;
+      input.value = value;
+      post.append(input);
+    }
+    document.body.append(post);
+    HTMLFormElement.prototype.submit.call(post);
     return "submitted";
   }
   if (!passwords.length) {
-    const options = [...document.querySelectorAll("button,[role=button],a")].filter(el =>
-      usable(el) && /密码登[录陆]|账[户号]登录|帐号登录|password\s+(login|sign.in)|use password/i.test(el.innerText));
+    const options = [...document.querySelectorAll("button,[role=button],a,input[type=button]")].filter(el =>
+      usable(el) && !(el.form && el.type === "submit") && /密码登[录陆]|账[户号]登录|帐号登录|账号密码|password\s+(login|sign.in)|(?:use|sign.in.with).{0,15}password/i
+        .test([el.innerText, el.ariaLabel, el.tagName === "INPUT" ? el.value : ""].join(" ")));
+    if (!options.length && /^\/authserver\/login\/?$/.test(location.pathname)) return "pending";
     if (options.length !== 1) return "manual";
     if (expected === null) return "account";
     if (expected !== "account" || credentials) return "manual";

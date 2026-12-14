@@ -59,6 +59,7 @@ impl BrowserSession {
             .iter()
             .filter(|p| p.owner.is_none() || p.service.is_some())
             .count()
+            + self.pending_user_popups()
             + self.tasks.reservations.len()
             >= RETAINED_LIMIT
         {
@@ -103,10 +104,15 @@ impl BrowserSession {
         Ok(false)
     }
 
+    fn pending_user_popups(&self) -> usize {
+        self.pages.iter().map(|p| p.user_popups.len()).sum()
+    }
+
     fn used_pages(&self) -> usize {
         // Count admitted actions before sending a possibly one-shot script.
         // A native popup replaces its reservation once it has been registered.
         self.pages.len()
+            + self.pending_user_popups()
             + self
                 .pages
                 .iter()
@@ -838,9 +844,6 @@ impl BrowserSession {
         gesture: bool,
     ) -> Option<PopupOrigin> {
         let id = browser.identifier();
-        if frame.is_valid() == 0 {
-            return None;
-        }
         let manual = self
             .manual_request(id)
             .filter(|_| gesture && self.selected == Some(id));
@@ -880,12 +883,11 @@ impl BrowserSession {
     }
 
     pub(super) fn popup_aborted(&mut self, id: i32, popup_id: i32) {
-        if let Some(control) = self
-            .pages
-            .iter_mut()
-            .find(|p| p.id == id)
-            .and_then(|p| p.control.as_mut())
-        {
+        let Some(page) = self.pages.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        page.user_popups.retain(|pending| *pending != popup_id);
+        if let Some(control) = page.control.as_mut() {
             control.manual_popups.retain(|pending| *pending != popup_id);
             if matches!(control.opening, Some(Opening::Creating(current)) if current == popup_id) {
                 control.opening = Some(Opening::Aborted);
@@ -900,7 +902,7 @@ impl BrowserSession {
             return;
         }
         let opener = origin.opener;
-        Self::register(app, browser, String::new(), Some(opener.task));
+        Self::register(app, browser, String::new(), Some(opener.task), false);
         let page = TaskPage {
             task: opener.task,
             id,
