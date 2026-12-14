@@ -38,6 +38,12 @@ pub(super) fn start(
     }
     receiver.on_cancel(move || {
         runner.post_task(Some(&mut Cancel::new(handle)));
+        #[cfg(feature = "desktop-test")]
+        for gate in ["slow-write", "slow-close"] {
+            if std::path::Path::new(gate).exists() {
+                std::fs::write(format!("{gate}.cancel"), []).unwrap();
+            }
+        }
     });
     Ok(thread)
 }
@@ -190,6 +196,8 @@ wrap_urlrequest_client! {
             if len==0 {return}
             let mut state=self.state.lock().unwrap();
             let Some(output)=state.output.as_mut() else{return};
+            #[cfg(feature="desktop-test")]
+            pause("slow-write");
             // SAFETY: CEF lends this chunk until the callback returns.
             if output.write(unsafe{std::slice::from_raw_parts(data,len)}).is_err(){
                 state.failed=true;
@@ -238,7 +246,26 @@ wrap_urlrequest_client! {
                 _=>Status::Failed,
             };
             self.hop.receiver.progress(output.bytes(),state.total);
+            #[cfg(feature="desktop-test")]
+            pause("slow-close");
             self.hop.receiver.finish(output.finish(status,head));
         }
+    }
+}
+
+// Hold the actual CEF callback, outside the session lock, until a separate
+// CLI has requested cancellation and the host has posted it to this thread.
+#[cfg(feature = "desktop-test")]
+fn pause(gate: &str) {
+    let path = std::path::Path::new(gate);
+    if !path.is_file() {
+        return;
+    }
+    std::fs::write(path.with_extension("paused"), []).unwrap();
+    for _ in 0..1000 {
+        if !path.is_file() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }

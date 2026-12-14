@@ -63,6 +63,8 @@ pub enum ErrorKind {
     AcquisitionInterrupted,
     AcquisitionNotFound,
     MaterialCopyFailed,
+    InvalidSupplementTarget,
+    MaterialDownloadFailed,
     InvalidBody,
     BodyExists,
     MaterialBusy,

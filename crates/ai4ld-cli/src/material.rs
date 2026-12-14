@@ -30,6 +30,22 @@ pub enum Material {
         #[arg(long)]
         background: bool,
     },
+    /// 匿名下载公网 HTTP(S) 附件，默认返回 acquisition_id。需要登录时在普通用户页下载后显式导入
+    Download {
+        /// 选入后取得的 Paper UUID
+        paper_id: Uuid,
+        /// 明确指定的公开附件网址。禁止登录信息、非公网目标和 HTTPS 降级
+        url: String,
+        /// 修复已确认缺失的附件
+        #[arg(long, num_args = 2, value_names = ["MATERIAL_ID", "ORIGINAL_ID"], conflicts_with = "replace")]
+        repair: Option<Vec<Uuid>>,
+        /// 明确替换当前附件，关联成功后才退役旧件
+        #[arg(long, num_args = 2, value_names = ["MATERIAL_ID", "ORIGINAL_ID"])]
+        replace: Option<Vec<Uuid>>,
+        /// 等到原件关联完成并返回材料详情
+        #[arg(long)]
+        wait: bool,
+    },
     /// 用本地文件修复已确认缺失的原件，保留材料标识，默认等待关联
     Repair(Change),
     /// 用本地文件明确替换当前原件，默认等待关联，关联成功后才退役旧件
@@ -127,6 +143,30 @@ impl Material {
             Self::List { paper_id } => {
                 print_value(Library::local().and_then(|lib| lib.materials(paper_id)))
             }
+            Self::Download {
+                paper_id,
+                url,
+                repair,
+                replace,
+                wait,
+            } => {
+                let original = |ids: Vec<Uuid>| Original {
+                    paper_id,
+                    material_id: ids[0],
+                    original_id: ids[1],
+                };
+                let target = if let Some(ids) = repair {
+                    Destination::Repair(original(ids))
+                } else if let Some(ids) = replace {
+                    Destination::Replace(original(ids))
+                } else {
+                    Destination::New {
+                        paper_id,
+                        kind: Kind::Supplement,
+                    }
+                };
+                acquire(!wait, |id| run::submit_supplement(id, target, url))
+            }
             Self::Replace(change) => change.execute(&dir, Destination::Replace),
             Self::Repair(change) => change.execute(&dir, Destination::Repair),
             Self::Status { acquisition_id } => {
@@ -185,8 +225,12 @@ impl Material {
 }
 
 fn submit(background: bool, request: Import) -> ExitCode {
+    acquire(background, |id| run::submit_material(id, request))
+}
+
+fn acquire(background: bool, submit: impl FnOnce(Uuid) -> ai4ld_core::Result<()>) -> ExitCode {
     let id = Uuid::new_v4();
-    if let Err(error) = run::submit_material(id, request) {
+    if let Err(error) = submit(id) {
         return acquisition_error(id, &error);
     }
     if background {

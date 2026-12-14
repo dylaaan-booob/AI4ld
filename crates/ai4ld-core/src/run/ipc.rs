@@ -40,7 +40,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 15;
+const VERSION: u8 = 17;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 
@@ -84,6 +84,11 @@ enum Request {
     Body {
         id: Uuid,
         request: Box<BodyDownload>,
+    },
+    Supplement {
+        id: Uuid,
+        target: Target,
+        url: String,
     },
     Search {
         search_id: Uuid,
@@ -145,6 +150,7 @@ async fn request_socket(request: Request) -> io::Result<UnixStream> {
         Request::Start(_)
             | Request::Import { .. }
             | Request::Body { .. }
+            | Request::Supplement { .. }
             | Request::LookupSources(_)
             | Request::Discover(_)
             | Request::Registry(_)
@@ -188,7 +194,7 @@ async fn handle(
     .await??;
     let request = match request {
         Request::Start(request) => request,
-        request @ (Request::Import { .. } | Request::Body { .. }) => {
+        request @ (Request::Import { .. } | Request::Body { .. } | Request::Supplement { .. }) => {
             let (accepted, receipt) = tokio::sync::oneshot::channel();
             let task = tokio::task::spawn_blocking(move || {
                 let library = Library::local()?;
@@ -201,6 +207,9 @@ async fn handle(
                     }
                     Request::Body { id, request } => {
                         library.execute_body(id, *request, accepted, |_| {})
+                    }
+                    Request::Supplement { id, target, url } => {
+                        library.execute_download(id, target, url, accepted)
                     }
                     _ => unreachable!(),
                 }
@@ -494,6 +503,17 @@ pub async fn submit_material(id: Uuid, request: Import) -> Result<()> {
     let path = request.file.clone();
     let target = request.target;
     deliver_material(id, target, &path, Request::Import { id, request }).await
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn submit_supplement(id: Uuid, target: Target, url: String) -> Result<()> {
+    deliver_material(
+        id,
+        target,
+        Path::new(""),
+        Request::Supplement { id, target, url },
+    )
+    .await
 }
 
 #[tokio::main(flavor = "current_thread")]

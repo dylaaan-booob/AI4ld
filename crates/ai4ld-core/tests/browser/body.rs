@@ -248,3 +248,117 @@ fn later_revision_rejects_the_original_but_same_revision_and_notes_do_not() {
             });
     });
 }
+
+#[test]
+#[ignore = "isolated desktop-test bundle"]
+fn response_reuse() {
+    use std::io::Read;
+    assert!(std::path::Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let origin = std::env::var("GET_ORIGIN").unwrap();
+    assert!(origin.starts_with("http://127.0.0.1:"));
+    let lib = Library::local().unwrap();
+    let Admission::Created(paper) = lib
+        .admit(Publication {
+            title: Some("Current page"),
+            doi: Some("10.1234/reuse"),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let article = Article::current(&paper);
+    let candidate = |path: &str| BodyDownload {
+        paper_id: paper.paper_id,
+        article: article.clone(),
+        version: None,
+        source: Source::Get(Get {
+            url: format!("{origin}/{path}"),
+            referer: Some(format!("{origin}/paper")),
+            ..Default::default()
+        }),
+    };
+    for (path, expected, status, cached) in [
+        (
+            "landing",
+            r#"<meta name="citation_pdf_url" content="/published.pdf">"#,
+            200,
+            false,
+        ),
+        (
+            "index",
+            r#"<meta name="citation_pdf_url" content="/published.pdf">"#,
+            200,
+            true,
+        ),
+        ("expired", r#"{"error":"expired signature"}"#, 403, false),
+    ] {
+        let id = Uuid::new_v4();
+        let mut response = None;
+        let outcome = lib.download_body(id, candidate(path), |current| {
+            let mut text = String::new();
+            current.file.read_to_string(&mut text).unwrap();
+            response = Some((current.response.clone(), text, current.redirects.to_vec()));
+        });
+        assert_eq!(
+            outcome.unwrap_err().kind,
+            ai4ld_core::ErrorKind::InvalidBody
+        );
+        let (head, text, hops) = response.unwrap();
+        println!(
+            "response {path} status={} cached={}",
+            head.status, head.cached
+        );
+        assert_eq!(head.status, status);
+        assert_eq!(head.cached, cached);
+        assert_eq!(text, expected);
+        assert!(
+            head.headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("x-structure") && v == "record")
+        );
+        if path == "landing" {
+            assert_eq!(head.url, format!("{origin}/index"));
+            assert_eq!(hops.len(), 1);
+            assert_eq!(hops[0].status, 302);
+            assert_eq!(hops[0].url, format!("{origin}/landing"));
+        }
+        assert!(lib.materials(paper.paper_id).unwrap().items.is_empty());
+    }
+    let mut different = candidate("different");
+    different.source = Source::Get(Get {
+        url: format!("{origin}/different").replace("127.0.0.1", "localhost"),
+        ..Default::default()
+    });
+    assert_eq!(
+        lib.download_body(Uuid::new_v4(), different, |_| {})
+            .unwrap_err()
+            .kind,
+        ai4ld_core::ErrorKind::InvalidBody
+    );
+    for path in ["partial", "short"] {
+        let id = Uuid::new_v4();
+        assert!(
+            lib.download_body(id, candidate(path), |_| panic!("not a discovery response"))
+                .is_err()
+        );
+        let task = lib.acquisition_status(id).unwrap();
+        assert!(
+            task.writer_closed && task.bytes > 0 && task.material.is_none(),
+            "{task:?}"
+        );
+        assert_eq!(
+            task.transfer,
+            if path == "partial" {
+                Transfer::Completed
+            } else {
+                Transfer::Failed
+            }
+        );
+    }
+    let item = lib
+        .download_body(Uuid::new_v4(), candidate("compressed"), |_| panic!())
+        .unwrap()
+        .value;
+    assert_eq!(fs::read(item.path.unwrap()).unwrap(), b"%PDF-compressed");
+}
