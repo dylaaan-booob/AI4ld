@@ -148,3 +148,13 @@ Prepare 返回 Opened，检索接管同一服务页，提交一次。研究者�
 本轮机构访问共三个产品，串行使用同一宿主和 Profile。Wiley 首次准备因页位已满未派发。关闭已完成的普通验收页后发起一次 WAYFless，主文档 HTTP 403，停止该入口。NATURE 一次 WAYFless，主文档先后两次 200，中间出现一次 POST 和文档替换，Prepare 报主文档导航失败。两次均未见新的学校登录 POST，不能据此认定成功复用。未重放认证。
 
 [受控 WAYFless 样本](../../desktop/tests/wayfless.py)在 200 页面加载完成前提交一次表单，旧宿主报同类导航失败。新宿主沿用已有文档替换通知，仅观察同一任务页的实际新文档。此实验不能确定 NATURE 实站失败的唯一原因。Wiley 和 NATURE 的机构访问均未验证成功。此次没有文章明确要求机构登录，真实受阻后的按需恢复仍未验证。单独的 403、人机验证或可选登录均未作为触发恢复的依据。
+
+### 16:51–16:56，Nature 与 Wiley 的 WAYFless 落点及登录复用
+
+按研究者确认的验收范围，#155 不再要求实站验证文章受阻后的机构恢复。此前实例已退出，使用 [873e460](https://github.com/dylaaan-booob/AI4ld/commit/873e46040f8ddc28294ddcdb0cedf6ee137e8924) 构建的新平台验收包，沿用独立目录和文献 Profile。通过正式 CLI 串行准备已有的两个服务。两者都走 WAYFless，未重新准备 WoS。
+
+- 16:51 发起 NATURE。研究者处理 macOS 系统授权后，16:53 观测到切换账号登录、派发登录和一次厦大登录 POST。多次换文档后主文档 200，Prepare 返回 Opened。用 `access open` 打开保留的 Nature 首页，再在同一 Profile 的普通标签访问[已核对的文章](https://www.nature.com/articles/nsmb.1371)，页面明确显示厦门大学提供完整访问权限。未点击 PDF。此次证实修订版能完成该流程，无法反推此前失败的唯一原因。
+- 16:54 Wiley 首次准备的首个主文档返回 403，被分类为普通页面，任务失败并关闭该页。随后在普通标签查看 [Wiley 公开首页](https://onlinelibrary.wiley.com/)，看到 Cloudflare 验证，未操作或刷新，页面自行进入首页。该观察不能证明已关闭的首个文档与公开首页相同。
+- 16:56 在同一宿主重新发起一次 Wiley 准备。首个文档仍为 403，这次识别出验证页并进入待介入状态。无需手动处理，原任务在同一页继续，后续主文档返回 200，Prepare 为 Opened。用 `access open` 呈现原服务页，Wiley Online Library 页头可见厦门大学校徽。两次 Wiley 准备均未再提交厦大登录表单。
+
+最后通过 `access status` 回读，两项均为 Prepared，服务页仍在，original_document 均为 true。以上验证了本次成功落点及机构访问复用。Wiley 首次 403 的分类差异仍有不确定性，未增加自动重试。未做文章受阻后的实站恢复。
