@@ -19,6 +19,18 @@ LOGIN = "/login/index.html"
 PRODUCT = "化学化工新闻"
 SCHOOL = "https://idp.xmu.edu.cn/idp/shibboleth"
 
+# CARSI, 2026-12-14. Hidden CEF held the body fade-in at time zero.
+# A long delay keeps the same observable state even on a rendering host.
+FADE = """<body style="opacity:0;transition:opacity 1s 60s"><script>
+  getComputedStyle(document.body).opacity;
+  document.body.style.opacity = "1";
+  document.addEventListener("click", () => {
+    if (document.hidden && getComputedStyle(document.body).opacity === "0" &&
+        document.body.getAnimations().some(a => a.transitionProperty === "opacity" && a.playState === "running"))
+      navigator.sendBeacon("/fade" + location.pathname);
+  }, {capture:true, once:true});
+</script>"""
+
 # Model the page's jQuery event contract. Network activity and redirects use native XHR.
 DIRECTORY = """
 <title>Portal</title>
@@ -141,6 +153,8 @@ class Site(BaseHTTPRequestHandler):
                 body = body.replace("setTimeout(()=>document.querySelector", "//setTimeout(()=>document.querySelector")
             if mode == "blank":
                 body = '<body style="opacity:0">' + body
+            if mode in ("same", "fade"):
+                body = FADE + '<div style="opacity:0"><button class="Btn1 searBtn">Hidden</button></div>' + body
             if mode == "broken-script":
                 body = body.split("<script>")[0] + '<script src="/vendor.js"></script>'
             if mode == "late":
@@ -210,6 +224,8 @@ class Site(BaseHTTPRequestHandler):
                   "late-race": "open(target + '/verification');fetch('/release').then(()=>location.href=target)",
                   "unknown": "return",
               }.get(mode, "location.href=target"))
+            if mode in ("same", "fade"):
+                body = FADE + body
             if mode == "detail-disappeared":
                 body = """<title>Loading</title><script>
                   setTimeout(()=>location.href="/login/index.html?duringVisit",100)
@@ -374,6 +390,7 @@ def visit(home, server):
         paths = server.paths
         assert paths.count(PORTAL) == paths.count(DETAIL) == paths.count("/articles") == 1, paths
         assert paths.count("/click/17") == 1 and "/premature" not in paths
+        assert "/fade" + PORTAL in paths and "/fade" + urlsplit(DETAIL).path in paths, paths
         assert [parse_qs(urlsplit(path).query, keep_blank_values=True)["searchKey"][0]
                 for path in paths if path.startswith(LOOKUP+"?isShowAll=y")] == ["other","", "other", PRODUCT]
         for mode in ("popup", "race", "unknown"):

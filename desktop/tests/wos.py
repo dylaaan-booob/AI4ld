@@ -494,7 +494,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
     site.paths = []
     site.queries = []
     site.query_mode = "hits"
-    site.mode = "ok"
+    site.mode = "fade" if BACKGROUND else "ok"
     threading.Thread(target=site.serve_forever, daemon=True).start()
     try:
         visit(Path(folder), site)

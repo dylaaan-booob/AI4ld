@@ -1,9 +1,8 @@
 // CARSI DOM and jQuery contract adapted from Allfold 336f47f2 page-actions.cjs.
 // Copyright 2026 Adrian Gao. Modified 2026-12-13. See tools/carsi/README.md.
-async ({origin, production, timeout}) => {
+async ({origin, production, timeout}, visible) => {
   const onPortal = () => self === top && location.origin === origin &&
     location.pathname === "/resource/resource.php";
-  const visible = el => el.checkVisibility({opacityProperty:true, visibilityProperty:true});
   const usable = el => visible(el) && !el.matches(":disabled,[aria-disabled=true]") &&
     !el.readOnly && getComputedStyle(el).pointerEvents !== "none";
   const unique = selector => {

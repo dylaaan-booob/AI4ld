@@ -8,6 +8,7 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use std::time::SystemTime;
 use tokio::time::{Duration, Instant, sleep};
+const PORTAL_VISIBLE: &str = include_str!("portal-visible.js");
 const CONTROL_MS: u64 = if cfg!(feature = "test-support") {
     3000
 } else {
@@ -287,7 +288,7 @@ async fn search(
 ) -> Result<Url, VisitError> {
     let origin = route.address.origin().ascii_serialization();
     let args = json!({"origin":origin,"production":production,"timeout":CONTROL_MS});
-    let expression = format!("({})({args})", include_str!("resource.js"));
+    let expression = format!("({})({args},{PORTAL_VISIBLE})", include_str!("resource.js"));
     let mut result = evaluate(client, page, document, expression.clone()).await;
     let mut retried = false;
     'read: loop {
@@ -396,7 +397,7 @@ async fn enter(
     }
     let control = |click| {
         format!(
-            "({})({},{click})",
+            "({})({},{click},{PORTAL_VISIBLE})",
             include_str!("detail.js"),
             json!(url.as_str())
         )
