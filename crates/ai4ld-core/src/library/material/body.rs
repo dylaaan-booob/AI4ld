@@ -20,6 +20,7 @@ pub struct BodyDownload {
 
 pub struct CurrentResponse<'a> {
     pub response: &'a Response,
+    pub redirects: &'a [Response],
     pub file: &'a mut File,
 }
 
@@ -62,9 +63,14 @@ impl Library {
                 .block_on(BrowserClient::connect())
                 .map_err(|_| Error::new(ErrorKind::Runtime, "桌面宿主不可用", &self.path))?;
             let output = self.private_output(task.paper_id)?;
+            // The host can distinguish a slow owner from a dead one even
+            // when the owner never acknowledges the terminal result.
+            output.staging.try_lock().map_err(|e| {
+                cleanup_error(Error::io(&output.path, e.into()), output.clean_directory())
+            })?;
             let result =
                 runtime.block_on(self.receive_body(db, task, &host, &output, request.source));
-            let outcome = match result {
+            let (outcome, redirects) = match result {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     task.transfer = Transfer::Unconfirmed;
@@ -118,9 +124,18 @@ impl Library {
                 {
                     inspect(CurrentResponse {
                         response: &response,
+                        redirects: &redirects,
                         file: &mut file,
                     });
                     return Err(failed(ErrorKind::InvalidBody, "响应不是可用的正文 PDF"));
+                }
+                if response.status == 206
+                    && response.headers.iter().any(|(name, value)| {
+                        name.eq_ignore_ascii_case("content-range")
+                            && strict_subrange(value) == Some(true)
+                    })
+                {
+                    return Err(failed(ErrorKind::InvalidBody, "仅收到正文的一部分"));
                 }
                 let source = reqwest::Url::parse(&response.url)
                     .ok()
@@ -195,7 +210,7 @@ impl Library {
         host: &BrowserClient,
         output: &PrivateOutput,
         source: Source,
-    ) -> Result<Outcome> {
+    ) -> Result<(Outcome, Vec<Response>)> {
         let id = output.id;
         let mut cmd = Command::Start(TransferRequest {
             id,
@@ -218,7 +233,7 @@ impl Library {
             }
             if let Some(outcome) = snapshot.outcome {
                 let _ = host.transfer(Command::Release(id)).await;
-                return Ok(outcome);
+                return Ok((outcome, snapshot.redirects));
             }
             if !cancelled && self.cancel_requested(db, task.acquisition_id)? {
                 cancelled = true;
@@ -229,4 +244,23 @@ impl Library {
             }
         }
     }
+}
+
+// Only a well-formed single range that positively identifies an incomplete
+// representation rules out the response. This is not a range assembler.
+fn strict_subrange(value: &str) -> Option<bool> {
+    let (unit, range) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (bounds, total) = range.split_once('/')?;
+    let (start, end) = bounds.split_once('-')?;
+    let number = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
+    };
+    let (start, end, total) = (number(start)?, number(end)?, number(total)?);
+    Some(start <= end && end < total && (start > 0 || end + 1 < total))
 }

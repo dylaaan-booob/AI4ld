@@ -66,30 +66,122 @@ wrap_task! {
                 self.receiver.finish(Outcome{status:Status::WriteFailed,file:None,response:None,writer_closed:false});
                 return
             };
+            let first_party=self.get.referer.clone().unwrap_or_else(||self.get.url.clone());
             let state=Arc::new(Mutex::new(State{output:Some(output),total:None,failed:false}));
-            let mut context=self.context.clone();
-            let mut client=Stream::new(self.receiver.clone(),state.clone(),self.handle.clone());
-            let handle=request_create().and_then(|mut request|{
-                request.set_url(Some(&self.get.url.as_str().into()));
-                request.set_method(Some(&"GET".into()));
-                request.set_flags((Flags::UR_FLAG_STOP_ON_REDIRECT
-                    | Flags::UR_FLAG_NO_RETRY_ON_5XX
-                    | Flags::UR_FLAG_ALLOW_STORED_CREDENTIALS).0 as i32);
-                urlrequest_create(Some(&mut request),Some(&mut client),Some(&mut context))
-            });
-            if handle.is_none() {
-                if let Some(output)=state.lock().unwrap().output.take() {
-                    self.receiver.finish(output.finish(Status::Failed,None));
-                }
-            } else {
-                *self.handle.lock().unwrap()=handle;
-            }
+            let hop=Hop {get:(*self.get).clone(),first_party,redirects:0,context:self.context.clone(),receiver:self.receiver.clone(),handle:self.handle.clone()};
+            hop.send(state);
         }
     }
 }
 
+#[derive(Clone)]
+struct Hop {
+    get: Get,
+    first_party: String,
+    redirects: u8,
+    context: RequestContext,
+    receiver: Receiver,
+    handle: Handle,
+}
+
+fn address(value: &str) -> Option<tauri::Url> {
+    let mut url = tauri::Url::parse(value).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    url.set_fragment(None);
+    Some(url)
+}
+
+impl Hop {
+    fn request(&mut self) -> Option<Request> {
+        let url = address(&self.get.url)?;
+        let request = request_create()?;
+        request.set_url(Some(&url.as_str().into()));
+        request.set_method(Some(&"GET".into()));
+        request.set_flags(
+            (Flags::UR_FLAG_STOP_ON_REDIRECT
+                | Flags::UR_FLAG_NO_RETRY_ON_5XX
+                | Flags::UR_FLAG_ALLOW_STORED_CREDENTIALS)
+                .0 as i32,
+        );
+        let first = address(&self.first_party)?;
+        request.set_first_party_for_cookies(Some(&first.as_str().into()));
+        let mut headers = CefStringMultimap::new();
+        for (key, value) in &self.get.headers {
+            let name = key.to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "cookie" | "cookie2" | "host" | "referer" | "proxy-authorization" | "origin"
+            ) || key.contains(['\r', '\n'])
+                || value.contains(['\r', '\n'])
+            {
+                return None;
+            }
+            if !headers.append(key, value) {
+                return None;
+            }
+        }
+        request.set_header_map(Some(&mut headers));
+        if let Some(referer) = self.get.referer.take() {
+            let source = address(&referer)?;
+            if !(source.scheme() == "https" && url.scheme() == "http") {
+                let sent = if source.origin() == url.origin() {
+                    source.to_string()
+                } else {
+                    format!("{}/", source.origin().ascii_serialization())
+                };
+                request.set_referrer(
+                    Some(&sent.as_str().into()),
+                    ReferrerPolicy::REDUCE_REFERRER_GRANULARITY_ON_TRANSITION_CROSS_ORIGIN,
+                );
+                self.get.referer = Some(sent);
+            }
+        }
+        Some(request)
+    }
+
+    fn send(mut self, state: Arc<Mutex<State>>) {
+        let handle = self.request().and_then(|mut request| {
+            let mut client = Stream::new(self.clone(), state.clone());
+            urlrequest_create(
+                Some(&mut request),
+                Some(&mut client),
+                Some(&mut self.context),
+            )
+        });
+        if let Some(handle) = handle {
+            *self.handle.lock().unwrap() = Some(handle);
+        } else if let Some(output) = state.lock().unwrap().output.take() {
+            self.receiver.finish(output.finish(Status::Failed, None));
+        }
+    }
+
+    fn redirect(&self, head: &Head) -> Option<Self> {
+        let from = address(&self.get.url)?;
+        let to = address(&head.url)?;
+        if self.redirects >= 20 || (from.scheme() == "https" && to.scheme() == "http") {
+            return None;
+        }
+        let mut next = self.clone();
+        next.redirects += 1;
+        next.get.url = to.to_string();
+        // Only representation preferences survive a change of origin. The
+        // profile itself chooses destination cookies for each new request.
+        if from.origin() != to.origin() {
+            next.get.headers.retain(|(k, _)| {
+                k.eq_ignore_ascii_case("accept") || k.eq_ignore_ascii_case("accept-language")
+            });
+        }
+        Some(next)
+    }
+}
+
 wrap_urlrequest_client! {
-    struct Stream { receiver:Receiver,state:Arc<Mutex<State>>,handle:Handle }
+    struct Stream { hop:Hop,state:Arc<Mutex<State>> }
     impl UrlrequestClient {
         fn on_download_progress(&self,_request:Option<&mut Urlrequest>,_current:i64,total:i64){
             self.state.lock().unwrap().total=u64::try_from(total).ok();
@@ -105,10 +197,10 @@ wrap_urlrequest_client! {
                 if let Some(request)=request { request.cancel(); }
                 return;
             }
-            self.receiver.progress(output.bytes(),state.total);
+            self.hop.receiver.progress(output.bytes(),state.total);
         }
         fn on_request_complete(&self,request:Option<&mut Urlrequest>){
-            self.handle.lock().unwrap().take();
+            let cancelled=self.hop.handle.lock().unwrap().take().is_none();
             let mut state=self.state.lock().unwrap();
             let Some(output)=state.output.take() else{return};
             let head=request.as_ref().and_then(|r| {
@@ -121,14 +213,32 @@ wrap_urlrequest_client! {
                     cached:r.response_was_cached()!=0,
                 })
             });
+            if !cancelled && !state.failed && output.bytes()==0
+                && request.as_ref().is_some_and(|r|r.request_status()==UrlrequestStatus::CANCELED)
+                && let Some(head)=head.as_ref()
+                && matches!(head.status,301|302|303|307|308)
+                && head.headers.iter().any(|(k,v)|k.eq_ignore_ascii_case("location") && !v.is_empty()) {
+                if let Some(next)=self.hop.redirect(head) {
+                    let mut response=head.clone();
+                    response.url=self.hop.get.url.clone();
+                    self.hop.receiver.redirect(response);
+                    state.output=Some(output);
+                    state.total=None;
+                    drop(state);
+                    next.send(self.state.clone());
+                }else{
+                    self.hop.receiver.finish(output.finish(Status::Failed,None));
+                }
+                return
+            }
             let status=match request {
                 _ if state.failed=>Status::WriteFailed,
                 Some(r) if r.request_status()==UrlrequestStatus::SUCCESS=>Status::Completed,
                 Some(r) if r.request_status()==UrlrequestStatus::CANCELED=>Status::Cancelled,
                 _=>Status::Failed,
             };
-            self.receiver.progress(output.bytes(),state.total);
-            self.receiver.finish(output.finish(status,head));
+            self.hop.receiver.progress(output.bytes(),state.total);
+            self.hop.receiver.finish(output.finish(status,head));
         }
     }
 }

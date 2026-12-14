@@ -26,7 +26,7 @@ pub enum Source {
     Native(super::task::Native),
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Get {
     pub url: String,
     pub referer: Option<String>,
@@ -38,6 +38,7 @@ pub struct Snapshot {
     pub bytes: u64,
     pub total: Option<u64>,
     pub outcome: Option<Outcome>,
+    pub redirects: Vec<Response>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
