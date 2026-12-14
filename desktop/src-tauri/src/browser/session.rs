@@ -31,6 +31,7 @@ pub struct Impact {
     tasks: HashMap<TaskId, TaskUse>,
     requests: Vec<InterventionId>,
     gets: HashMap<GetId, Option<String>>,
+    transfers: HashMap<ai4ld_core::browser::transfer::Uuid, Option<String>>,
     downloads: HashMap<u32, String>,
 }
 
@@ -128,6 +129,12 @@ impl BrowserSession {
                 .filter(|(_, d)| d.result.is_none())
                 .map(|(&id, d)| (id, d.name.clone()))
                 .collect(),
+            transfers: self
+                .transfers
+                .iter()
+                .filter(|(_, t)| t.active())
+                .map(|(id, t)| (*id, t.site()))
+                .collect(),
             gets: self
                 .gets
                 .active
@@ -191,6 +198,11 @@ impl BrowserSession {
                 session.settle_task(task);
             }
         }
+        let stops: Vec<_> = session
+            .transfers
+            .values_mut()
+            .filter_map(super::transfer::Transfer::cancel)
+            .collect();
         let gets: Vec<_> = session.gets.active.values().cloned().collect();
         // Keep each source attached until the last native item on it ends.
         let downloads: Vec<_> = session
@@ -219,6 +231,9 @@ impl BrowserSession {
         super::publish(app);
         for callback in downloads {
             callback.cancel();
+        }
+        for stop in stops {
+            stop();
         }
         for get in gets {
             get.cancel();
@@ -249,6 +264,7 @@ impl BrowserSession {
             || !session.pages.is_empty()
             || !session.tasks.live.is_empty()
             || !session.gets.active.is_empty()
+            || session.transfers.values().any(|t| t.active())
             || session.downloads.values().any(|d| d.result.is_none())
             || !app.state::<prepare::Session>().clear()
         {

@@ -30,6 +30,8 @@ pub struct Acquisition {
     pub material_id: Uuid,
     pub kind: Kind,
     pub target: Target,
+    #[serde(skip)]
+    pub(super) article: Option<Box<crate::library::completion::web::Article>>,
     pub state: State,
     pub delivery: Delivery,
     pub transfer: Transfer,
@@ -55,6 +57,7 @@ impl Acquisition {
             acquisition_id: id,
             paper_id: target.paper_id(),
             target,
+            article: None,
             material_id: match target {
                 Target::New { .. } => Uuid::new_v4(),
                 Target::Repair(old) | Target::Replace(old) => old.material_id,

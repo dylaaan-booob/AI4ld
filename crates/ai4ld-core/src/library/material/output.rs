@@ -32,18 +32,22 @@ impl Library {
 
 impl PrivateOutput {
     pub(crate) fn create(&self) -> io::Result<(File, Identity)> {
-        let writer = File::options()
-            .create_new(true)
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW_ANY)
-            .mode(0o600)
-            .open(&self.path)?;
-        let identity = Identity::of(&writer.metadata()?);
-        Ok((writer, identity))
+        let (file, (device, inode)) = create_transfer_output(&self.path)?;
+        Ok((
+            file,
+            Identity {
+                device: device as i64,
+                inode: inode as i64,
+            },
+        ))
     }
 
     pub(crate) fn clean(&self, identity: Identity) -> Result<()> {
         identity.remove(&self.path)?;
+        self.clean_directory()
+    }
+
+    pub(super) fn clean_directory(&self) -> Result<()> {
         let stage = self.path.parent().unwrap();
         let failure =
             |e| Error::new(ErrorKind::MaterialCleanupFailed, "无法清理传输目录", stage).because(e);
@@ -55,4 +59,16 @@ impl PrivateOutput {
         }
         fs::remove_dir(stage).map_err(failure)
     }
+}
+
+/// Used by the desktop host for a leaf allocated by the execution service.
+pub fn create_transfer_output(path: &Path) -> io::Result<(File, (u64, u64))> {
+    let writer = File::options()
+        .create_new(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW_ANY)
+        .mode(0o600)
+        .open(path)?;
+    let meta = writer.metadata()?;
+    Ok((writer, (meta.dev(), meta.ino())))
 }

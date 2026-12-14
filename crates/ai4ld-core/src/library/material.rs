@@ -1,10 +1,13 @@
 //! Shared originals. File bytes never cross the execution service socket.
 mod acquisition;
+mod body;
+pub use body::{BodyDownload, CurrentResponse};
 mod output;
 use super::Library;
 use crate::{Error, ErrorKind, Report, Result};
 pub use acquisition::{Acquisition, State, Transfer};
 pub(crate) use output::PrivateOutput;
+pub use output::create_transfer_output;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -535,6 +538,7 @@ impl Library {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(failure)?;
         let (_, previous) = self.check_target(&tx, task.target)?;
+        self.check_article(&tx, task)?;
         let current = open_directory(&dir)
             .and_then(|d| d.metadata())
             .map_err(|e| Error::io(&dir, e))?;
@@ -771,7 +775,7 @@ fn copy_file(
     Ok(true)
 }
 
-fn close_writer(writer: File) -> io::Result<()> {
+pub fn close_writer(writer: File) -> io::Result<()> {
     use std::os::fd::IntoRawFd;
     // SAFETY: into_raw_fd transfers sole ownership. Do not retry a failed close.
     if unsafe { libc::close(writer.into_raw_fd()) } != 0 {

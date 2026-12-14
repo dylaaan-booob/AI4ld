@@ -3017,3 +3017,6 @@ async fn article_pdf_only() {
     client.finish_task(task).await.unwrap();
     client.wait_task_end(task).await.unwrap();
 }
+
+#[path = "browser/body.rs"]
+mod body;

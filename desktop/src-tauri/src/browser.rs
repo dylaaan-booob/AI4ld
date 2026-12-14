@@ -1,7 +1,9 @@
 mod downloads;
 mod get;
 pub mod session;
+mod stream;
 mod task;
+mod transfer;
 use ai4ld_core::browser::task::{
     InterventionAction, InterventionId, InterventionRevision, PopupOrigin, ServicePage,
     TaskCommand, TaskId,
@@ -91,6 +93,7 @@ pub struct BrowserSession {
     context: Option<RequestContext>,
     pages: Vec<Page>,
     gets: get::Requests,
+    transfers: transfer::Transfers,
     downloads: std::collections::BTreeMap<u32, downloads::Download>,
     selected: Option<i32>,
     toolbar_height: i32,

@@ -59,7 +59,7 @@ const tabs = document.querySelector("#tabs")!;
 const labels = { Clear: "清理会话", Quit: "退出浏览器", Reset: "完整重置" };
 type End = keyof typeof labels;
 type TaskUse = { status: string, pages: number, sites: string[], steps: string[], capacity_denied: boolean };
-type Impact = { downloads: Record<string, string>, preparations: Record<string,string>, pages: number[], tasks: Record<string, TaskUse>, requests: string[], gets: Record<string, string | null>, services: unknown[] };
+type Impact = { transfers: Record<string, string | null>, downloads: Record<string, string>, preparations: Record<string,string>, pages: number[], tasks: Record<string, TaskUse>, requests: string[], gets: Record<string, string | null>, services: unknown[] };
 const work = document.querySelector("#work")!;
 let preview: Impact | undefined;
 const header = document.querySelector("header")!;
@@ -236,6 +236,7 @@ window.addEventListener("session", event => {
   const { pages, services, requests: pending } = impact;
   const tasks = Object.keys(impact.tasks).sort();
   const gets = Object.keys(impact.gets).sort();
+  const transfers = Object.keys(impact.transfers).sort();
   function row(kind: string, id: string, description: string, added: boolean) {
     const item = document.createElement("li");
     const label = document.createElement("b");
@@ -261,6 +262,9 @@ window.addEventListener("session", event => {
   for (const [id, service] of preparations) {
     rows.push(row("准备", id, "服务 " + service.slice(0, 8), !preview?.preparations[id]));
   }
+  for (const id of transfers) {
+    rows.push(row("正文", id, impact.transfers[id] ?? "正在下载", !(id in (preview?.transfers ?? {}))));
+  }
   for (const id of gets) {
     rows.push(row("GET", id, impact.gets[id] ?? "正在请求", !(id in (preview?.gets ?? {}))));
   }
@@ -274,13 +278,14 @@ window.addEventListener("session", event => {
   if (tasks.length) summary.push(`${tasks.length} 项任务` + (pending.length ? `（${pending.length} 项待介入）` : ""));
   if (preparations.length) summary.push(`${preparations.length} 项服务准备`);
   if (pendingDownloads.length) summary.push(`${pendingDownloads.length} 项下载`);
+  if (transfers.length) summary.push(`${transfers.length} 项正文下载`);
   if (gets.length) summary.push(`${gets.length} 项 GET`);
   prompt.querySelector("strong")!.textContent = changed ? "占用已变化" : label + "？";
   prompt.querySelector("span")!.textContent = summary.join(" · ");
   header.hidden = requests.inert = true;
   keep.disabled = confirmSession.disabled = false;
   prompt.hidden = keep.hidden = confirmSession.hidden = false;
-  confirmSession.textContent = pendingDownloads.length || tasks.length || gets.length || preparations.length ? "一并取消，" + label : label;
+  confirmSession.textContent = pendingDownloads.length || tasks.length || gets.length || transfers.length || preparations.length ? "一并取消，" + label : label;
   confirmSession.onclick = () => endSession(action, impact);
   keep.focus();
   work.querySelector("em")?.scrollIntoView({ block: "nearest" });
