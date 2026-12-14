@@ -71,6 +71,7 @@ scripts/review-desktop HEAD --all
 | managed | CLI 托管、共享、取消、超时、配置保护、会话清理与重置、宿主失联 | 准备进度与影响预览 |
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
+| body_get | 正文流式传输、原响应、取消、失联和正式 CLI 回读 | 仅后台 |
 | task | 连续建页、等待中断和取消 | 用户页焦点、任务占用、隐藏后继续 |
 | popup | 取消后迟到创建和实际关闭 | opener、表单、子 Frame、原生中止、焦点 |
 | service | 保留、替换、取消、重启 | 用户操作和使用权切换 |
@@ -273,6 +274,22 @@ scripts/test-offline -p ai4ld-cli --test runtime
 - 核对二进制正文、512 KiB 上限、实际超限和正文短于声明长度。上限针对 CEF 交付的字节，给 4 MiB 本地消息中的 JSON 编码和元数据留出空间。超限或中途断开都不交付部分正文。
 - `BrowserGet::wait()` 可以撤回等待后继续调用。慢响应超过 5 秒，仍只收到一次请求。`cancel()` 返回取消是否已受理，最终结局以 OnRequestComplete 为准。用服务端连接关闭和再次取消核实。宿主另存最近 16 项 GET 完成结果，超出保留范围或失去原实例时报告无法确认。
 - 在无可见窗口时冷启动，丢弃发起回执后向原实例查询。再让宿主在另一请求到达后异常退出，核对每项均只到达一次。另起前台样本，在独立 Profile 中先用 GET 写入合成 Cookie，核对标签页仍为空。打开文献页，核对双向 Cookie、缓存资源实际请求次数、受信任 UI 与业务 Context 隔离，以及 GET 前后的当前选页。截图为 `native-get.png`。
+
+## 通过文献 Profile 获取正文
+
+```sh
+scripts/test-offline -p ai4ld-core --test browser -- body::
+scripts/review-desktop --worktree --case body_get --case get
+```
+
+[Core 样本](../../../crates/ai4ld-core/tests/browser/body.rs)通过真实桌面 IPC 提供受控响应。检查缺摘要时下载、来源与版本、完整和部分 206，下载期间改变预印本修订、同版补全和笔记。受控宿主只用于稳定安排提交顺序。
+
+[body_get](../../../desktop/tests/body_get.py) 使用隔离的后台 CEF 包和环回站点。内部入口 `run::submit_body` 接收已确认的 Paper、`Article::current`、请求和有依据的版本，实际执行服务接管任务。保留未知版本时传入 `None`。正文没有手填网址命令。
+
+- `body::profile_get` 发起无页面请求，服务器逐跳记录方法、请求头和合成 Cookie。跨站后仅保留适用的 Accept 和 Accept-Language，Referer 裁到来源站点，跳回时不恢复原路径。用[单页 PDF](../../../crates/ai4ld-cli/tests/material/manuscript.pdf)追加二进制字节，将前两个字节先单独送出，不提供总长。检查无额外请求、无新标签页、执行服务退出后的 `material status`、`material list` 和整个文件的字节。
+- 在 `localhost` 设置合成 Partitioned Cookie，比较无页面 GET 与 `127.0.0.1` 文档中的真实 `localhost` 子 Frame。本版 CEF 中，子 Frame 未收到无页面请求的值，子 Frame 设置同名 Cookie 后可在原 Frame 读回。无页面请求改变首方网址后仍收到原值。依赖原文档分区的动作须在原上下文中执行，不能凭 `set_first_party_for_cookies` 推断能复用该分区。
+- `body::response_reuse` 通过 `Library::download_body` 的回调在私有文件关闭写入后就地读取当前 HTML 与 403 JSON。核实重定向、响应头、命中缓存时服务器未收到第二次请求、签名过期、错误 MIME、截断、部分 206 和 gzip 解码后字节。运行期解析由文献业务提供，任务和原件只保留可公开的来源站点。
+- 分别在慢写、网络完成后等待关闭、传输中和成功关联后通过 CLI 取消。测试包在写入或关闭时阻塞对应 CEF 工作线程，等到取消已投递再释放。检查期间 UI 仍可查询、关闭前无关联、迟到取消不撤销已完成传输。分别清理会话和退出，核对实际连接关闭、原生终态、任务结果及退出。强制结束执行器或宿主时核对未确认状态和请求次数。环回样本不验证真实平台权限或发现规则。
 
 ## 主文档与任务导航恢复
 

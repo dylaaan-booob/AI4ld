@@ -51,9 +51,11 @@ pub(super) fn start(
 wrap_task! {
     struct Cancel { handle: Handle }
     impl Task {
-        fn execute(&self){
-            let request=self.handle.lock().unwrap().take();
-            if let Some(request)=request {request.cancel();}
+        fn execute(&self) {
+            let request = self.handle.lock().unwrap().take();
+            if let Some(request) = request {
+                request.cancel();
+            }
         }
     }
 }
@@ -65,16 +67,36 @@ struct State {
 }
 
 wrap_task! {
-    struct Start { context:RequestContext, receiver:Receiver,path:PathBuf,get:Arc<Get>,handle:Handle }
+    struct Start { context: RequestContext, receiver: Receiver, path: PathBuf, get: Arc<Get>, handle: Handle }
     impl Task {
-        fn execute(&self){
-            let Ok(output)=Output::create(&self.path) else {
-                self.receiver.finish(Outcome{status:Status::WriteFailed,file:None,response:None,writer_closed:false});
-                return
+        fn execute(&self) {
+            let Ok(output) = Output::create(&self.path) else {
+                self.receiver.finish(Outcome {
+                    status: Status::WriteFailed,
+                    file: None,
+                    response: None,
+                    writer_closed: false,
+                });
+                return;
             };
-            let first_party=self.get.referer.clone().unwrap_or_else(||self.get.url.clone());
-            let state=Arc::new(Mutex::new(State{output:Some(output),total:None,failed:false}));
-            let hop=Hop {get:(*self.get).clone(),first_party,redirects:0,context:self.context.clone(),receiver:self.receiver.clone(),handle:self.handle.clone()};
+            let first_party = self
+                .get
+                .referer
+                .clone()
+                .unwrap_or_else(|| self.get.url.clone());
+            let state = Arc::new(Mutex::new(State {
+                output: Some(output),
+                total: None,
+                failed: false,
+            }));
+            let hop = Hop {
+                get: (*self.get).clone(),
+                first_party,
+                redirects: 0,
+                context: self.context.clone(),
+                receiver: self.receiver.clone(),
+                handle: self.handle.clone(),
+            };
             hop.send(state);
         }
     }
@@ -187,68 +209,93 @@ impl Hop {
 }
 
 wrap_urlrequest_client! {
-    struct Stream { hop:Hop,state:Arc<Mutex<State>> }
+    struct Stream { hop: Hop, state: Arc<Mutex<State>> }
     impl UrlrequestClient {
-        fn on_download_progress(&self,_request:Option<&mut Urlrequest>,_current:i64,total:i64){
-            self.state.lock().unwrap().total=u64::try_from(total).ok();
+        fn on_download_progress(&self, _request: Option<&mut Urlrequest>, _current: i64, total: i64) {
+            self.state.lock().unwrap().total = u64::try_from(total).ok();
         }
-        fn on_download_data(&self,request:Option<&mut Urlrequest>,data:*const u8,len:usize){
-            if len==0 {return}
-            let mut state=self.state.lock().unwrap();
-            let Some(output)=state.output.as_mut() else{return};
-            #[cfg(feature="desktop-test")]
-            pause("slow-write");
-            // SAFETY: CEF lends this chunk until the callback returns.
-            if output.write(unsafe{std::slice::from_raw_parts(data,len)}).is_err(){
-                state.failed=true;
-                drop(state);
-                if let Some(request)=request { request.cancel(); }
+        fn on_download_data(&self, request: Option<&mut Urlrequest>, data: *const u8, len: usize) {
+            if len == 0 {
                 return;
             }
-            self.hop.receiver.progress(output.bytes(),state.total);
+            let mut state = self.state.lock().unwrap();
+            let Some(output) = state.output.as_mut() else {
+                return;
+            };
+            #[cfg(feature = "desktop-test")]
+            pause("slow-write");
+            // SAFETY: CEF lends this chunk until the callback returns.
+            if output
+                .write(unsafe { std::slice::from_raw_parts(data, len) })
+                .is_err()
+            {
+                state.failed = true;
+                drop(state);
+                if let Some(request) = request {
+                    request.cancel();
+                }
+                return;
+            }
+            self.hop.receiver.progress(output.bytes(), state.total);
         }
-        fn on_request_complete(&self,request:Option<&mut Urlrequest>){
-            let cancelled=self.hop.handle.lock().unwrap().take().is_none();
-            let mut state=self.state.lock().unwrap();
-            let Some(output)=state.output.take() else{return};
-            let head=request.as_ref().and_then(|r| {
-                let response=r.response()?;
-                let mut headers=CefStringMultimap::new();
+        fn on_request_complete(&self, request: Option<&mut Urlrequest>) {
+            let cancelled = self.hop.handle.lock().unwrap().take().is_none();
+            let mut state = self.state.lock().unwrap();
+            let Some(output) = state.output.take() else {
+                return;
+            };
+            let head = request.as_ref().and_then(|r| {
+                let response = r.response()?;
+                let mut headers = CefStringMultimap::new();
                 response.header_map(Some(&mut headers));
-                Some(Head{
-                    url:CefString::from(&response.url()).to_string(),status:response.status(),
-                    headers:headers.into_iter().flat_map(|(k,values)|values.into_iter().map(move|v|(k.clone(),v))).collect(),
-                    cached:r.response_was_cached()!=0,
+                Some(Head {
+                    url: CefString::from(&response.url()).to_string(),
+                    status: response.status(),
+                    headers: headers
+                        .into_iter()
+                        .flat_map(|(k, values)| values.into_iter().map(move |v| (k.clone(), v)))
+                        .collect(),
+                    cached: r.response_was_cached() != 0,
                 })
             });
-            if !cancelled && !state.failed && output.bytes()==0
-                && request.as_ref().is_some_and(|r|r.request_status()==UrlrequestStatus::CANCELED)
-                && let Some(head)=head.as_ref()
-                && matches!(head.status,301|302|303|307|308)
-                && head.headers.iter().any(|(k,v)|k.eq_ignore_ascii_case("location") && !v.is_empty()) {
-                if let Some(next)=self.hop.redirect(head) {
-                    let mut response=head.clone();
-                    response.url=self.hop.get.url.clone();
+            if !cancelled
+                && !state.failed
+                && output.bytes() == 0
+                && request
+                    .as_ref()
+                    .is_some_and(|r| r.request_status() == UrlrequestStatus::CANCELED)
+                && let Some(head) = head.as_ref()
+                && matches!(head.status, 301 | 302 | 303 | 307 | 308)
+                && head
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k.eq_ignore_ascii_case("location") && !v.is_empty())
+            {
+                if let Some(next) = self.hop.redirect(head) {
+                    let mut response = head.clone();
+                    response.url = self.hop.get.url.clone();
                     self.hop.receiver.redirect(response);
-                    state.output=Some(output);
-                    state.total=None;
+                    state.output = Some(output);
+                    state.total = None;
                     drop(state);
                     next.send(self.state.clone());
-                }else{
-                    self.hop.receiver.finish(output.finish(Status::Failed,None));
+                } else {
+                    self.hop
+                        .receiver
+                        .finish(output.finish(Status::Failed, None));
                 }
-                return
+                return;
             }
-            let status=match request {
-                _ if state.failed=>Status::WriteFailed,
-                Some(r) if r.request_status()==UrlrequestStatus::SUCCESS=>Status::Completed,
-                Some(r) if r.request_status()==UrlrequestStatus::CANCELED=>Status::Cancelled,
-                _=>Status::Failed,
+            let status = match request {
+                _ if state.failed => Status::WriteFailed,
+                Some(r) if r.request_status() == UrlrequestStatus::SUCCESS => Status::Completed,
+                Some(r) if r.request_status() == UrlrequestStatus::CANCELED => Status::Cancelled,
+                _ => Status::Failed,
             };
-            self.hop.receiver.progress(output.bytes(),state.total);
-            #[cfg(feature="desktop-test")]
+            self.hop.receiver.progress(output.bytes(), state.total);
+            #[cfg(feature = "desktop-test")]
             pause("slow-close");
-            self.hop.receiver.finish(output.finish(status,head));
+            self.hop.receiver.finish(output.finish(status, head));
         }
     }
 }
