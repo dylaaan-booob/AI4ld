@@ -492,12 +492,15 @@ impl Library {
         }
         let result = self.associate(db, task, &output.paper, &mut item, identity);
         let cleanup = output.clean(identity);
-        let previous = result.map_err(|error| {
-            cleanup_error(
-                cleanup_error(error, cleanup.clone()),
-                identity.remove(&path),
-            )
-        })?;
+        let previous = match result {
+            Ok(previous) => previous,
+            Err(error) => {
+                return Err(cleanup_error(
+                    cleanup_error(error, cleanup),
+                    identity.remove(&path),
+                ));
+            }
+        };
         let mut warnings: Vec<_> = cleanup.err().into_iter().collect();
         if let Some((old, old_identity)) = previous {
             warnings.extend(old_identity.retire(old).err());
@@ -516,8 +519,7 @@ impl Library {
         item: &mut Material,
         identity: Identity,
     ) -> Result<Option<(Material, Identity)>> {
-        let paper_id = item.paper_id;
-        let kind = item.kind;
+        let paper_id = task.paper_id;
         let dir = self.documents(paper_id)?;
         let failure = |e| {
             Error::new(
@@ -556,27 +558,36 @@ impl Library {
             params![Uuid::new_v4(), paper_id],
         )
         .map_err(failure)?;
-        tx.execute(
-            "INSERT INTO materials (paper_id, material_id, original_id, body, filename,
-                                   version, is_pdf, device, inode)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
-             ON CONFLICT(material_id) DO UPDATE SET
-                 original_id=excluded.original_id, filename=excluded.filename,
-                 version=excluded.version, is_pdf=excluded.is_pdf,
-                 device=excluded.device, inode=excluded.inode",
-            params![
-                paper_id,
-                item.material_id,
-                item.original_id,
-                kind == Kind::Body,
-                item.filename,
-                item.version,
-                item.is_pdf,
-                identity.device,
-                identity.inode
-            ],
-        )
-        .map_err(failure)?;
+        let changed = tx
+            .execute(
+                if previous.is_some() {
+                    "UPDATE materials SET original_id=?3, filename=?5, version=?6, is_pdf=?7,
+                 device=?8, inode=?9 WHERE paper_id=?1 AND material_id=?2 AND body=?4"
+                } else {
+                    "INSERT INTO materials (paper_id, material_id, original_id, body, filename,
+                                        version, is_pdf, device, inode)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"
+                },
+                params![
+                    task.paper_id,
+                    task.material_id,
+                    item.original_id,
+                    task.kind == Kind::Body,
+                    item.filename,
+                    item.version,
+                    item.is_pdf,
+                    identity.device,
+                    identity.inode
+                ],
+            )
+            .map_err(failure)?;
+        if changed != 1 {
+            return Err(Error::new(
+                ErrorKind::MaterialAssociationFailed,
+                "材料目标已变化",
+                &dir,
+            ));
+        }
         task.state = State::Succeeded;
         task.material = Some(item.clone());
         self.save_acquisition(&tx, task)?;

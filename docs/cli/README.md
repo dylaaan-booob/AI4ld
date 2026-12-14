@@ -1063,6 +1063,7 @@ ai4ld material wait "$acquisition_id"
 
 | 任务字段 | 如何判断 |
 | --- | --- |
+| `target` | 新增材料时 `new` 给出文献与材料种类。修复或替换时 `repair` 或 `replace` 记录提交时指定的文献、材料和原件标识。 |
 | `delivery` | `accepted` 表示执行服务已接管。交付受阻为 `blocked`，回执无法确认且未查到接管记录为 `unconfirmed`。交付失败时按诊断中的任务 ID 核对。 |
 | `bytes`、`total` | 已写入字节、已知总量。总量未知时为 `null`。 |
 | `cancel_requested` | `cancel` 返回 `accepted: true` 表示已登记停止请求。还要等待传输和写入实际结束。传输已完成且仍有资格关联时继续发布。 |

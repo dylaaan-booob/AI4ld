@@ -905,3 +905,49 @@ fn while_replacing_one_supplement_keep_it_readable_and_block_only_its_writers_un
     );
     s.json(".", &remove);
 }
+
+#[test]
+fn blocked_replacement_delivery_reports_the_observed_original_without_claiming_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    fs::write(s.path("a.csv"), b"old").unwrap();
+    fs::write(s.path("b.csv"), b"new").unwrap();
+    let old = s.json(".", &["material", "import", &paper, "supplement", "a.csv"]);
+    let [id, material, current] = original(&old);
+    s.wait_for_exit();
+    let runtime = s.path(".ai4ld");
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
+    let failure = s.failure(
+        ".",
+        &[
+            "material",
+            "replace",
+            id,
+            material,
+            current,
+            "b.csv",
+            "--background",
+        ],
+        "runtime_error",
+    );
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    let blocked = s.json(
+        ".",
+        &[
+            "material",
+            "status",
+            failure["acquisition_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(blocked["delivery"], "blocked");
+    assert_eq!(blocked["material_id"], material);
+    assert_eq!(blocked["target"]["replace"]["original_id"], current);
+    assert_eq!(blocked["kind"], "supplement");
+    assert!(blocked["material"].is_null());
+    assert_eq!(
+        s.json(".", &["material", "list", id])["items"],
+        json!([old])
+    );
+    s.json(".", &["material", "remove", id, material, current]);
+}
