@@ -68,12 +68,20 @@ class Publisher(BaseHTTPRequestHandler):
         self.server.requests.append(("POST", self.path))
         body = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path == "/slow":
-            self.send_response(200)
+            self.send_response(206 if self.server.case == "partial" else 200)
+            if self.server.case == "partial":
+                self.send_header("Content-Range", "bytes 0-262148/500000")
+            if self.server.case == "short":
+                self.send_header("Content-Length", "500000")
             self.send_header("Content-Type", "application/pdf")
             self.send_header("Content-Disposition", "attachment; filename=slow.pdf")
             self.end_headers()
             self.wfile.write(b"%PDF-" + b"x"*262144)
             self.wfile.flush()
+            if self.server.case in ("late", "partial", "short"):
+                assert self.server.release.wait(10)
+                self.server.closed.set()
+                return
             self.connection.settimeout(15)
             if not self.connection.recv(1):
                 self.server.closed.set()
@@ -87,12 +95,22 @@ class Publisher(BaseHTTPRequestHandler):
 
 def stop(home, env, ui, case, cli):
     count = server.requests.count(("POST", "/slow"))
+    server.case = case
+    server.release = threading.Event()
     server.closed.clear()
+    if case == "late":
+        (home / "hold-native").touch()
     with subprocess.Popen([CALLER, "--ignored", "--exact", "body_native::in_progress", "--nocapture"],
                           cwd=home, env={**env, "NATIVE_STOP": case}, stdout=subprocess.PIPE, text=True) as sample:
         _, task, pid = next(line.split() for line in sample.stdout if line.startswith("in_progress "))
         print(case, task)
-        if case == "cancel":
+        if case in ("late", "partial", "short"):
+            server.release.set()
+            if case == "late":
+                wait_for(lambda: (home / "native-completed").exists())
+                assert cli("material", "cancel", task)["accepted"]
+
+        elif case == "cancel":
             assert cli("material", "cancel", task)["accepted"]
         elif case == "lost":
             os.kill(int(pid), signal.SIGKILL)
@@ -108,8 +126,15 @@ def stop(home, env, ui, case, cli):
         print(sample.stdout.read())
         status = cli("material", "status", task)
         print(case,status["state"], status["bytes"], status["warnings"])
-        assert status["bytes"] == 262149 and not status["material"]
+        assert status["bytes"] == 262149
+        if case == "late":
+            (home / "hold-native").unlink()
+            assert status["cancel_requested"] and status["state"] == "succeeded"
+            assert Path(status["material"]["path"]).read_bytes() == b"%PDF-" + b"x"*262144
+        else:
+            assert not status["material"]
         assert server.requests.count(("POST", "/slow")) == count+1
+        assert not any(method=="GET" and path=="/slow" for method,path in server.requests)
         if case not in ("crash", "lost"):
             assert not status["warnings"]
 
@@ -129,6 +154,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Publisher) as server, tempfile.Tempor
             return json.loads(subprocess.check_output([binary, *args], cwd=home, env=env, timeout=20))
 
         env["AI4LD_TEST_CLI"] = binary
+        env["AI4LD_TEST_DROP_NATIVE_RECEIPT"] = "1"
         with desktop(home, env) as ui:
             sample = subprocess.run([CALLER, "--ignored", "--exact", "body_native::original_action", "--nocapture"],
                            cwd=home, env=env, check=True, timeout=30, text=True, stdout=subprocess.PIPE)
@@ -142,7 +168,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Publisher) as server, tempfile.Tempor
             assert [r for r in server.requests if r[1] != "/favicon.ico"] == [
                 ("GET", "/article"), ("POST", POST), ("GET", PDF), ("POST", POST), ("GET", PDF),
                 ("GET", "/duplicate"), ("GET", "/duplicate"),("GET","/article"), ("GET", "/inline")]
-            for case in ("cancel", "clear", "lost", "quit"):
+            for case in ("cancel", "partial", "short", "late", "clear", "lost", "quit"):
                 stop(home, env, ui, case, cli)
             assert ui.app.wait(timeout=10) == 0
         with desktop(home,env) as ui:

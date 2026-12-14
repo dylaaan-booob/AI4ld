@@ -297,6 +297,15 @@ wrap_resource_request_handler! {
                 d.done=Some(d.empty(Status::WriteFailed));
             }
             d.network=Some(success);
+            // An interrupted DownloadItem can immediately retry even a POST
+            // as GET outside the page request handler. Stop it on the native
+            // network failure, without waiting for the next progress poll.
+            if !success && !d.cancelled {
+                d.failed=true;
+                let stop=d.cancel.take();
+                drop(d);
+                if let Some(cb)=stop {cb.cancel();}
+            }
         }
     }
 }
@@ -439,10 +448,7 @@ fn settle(app: &AppHandle, pending: &Shared) {
     {
         d.failed = true;
     }
-    if d.network == Some(false) && d.done.is_none() && !d.cancelled {
-        d.failed = true;
-    }
-    if d.network.is_some() && d.item.is_none() && Instant::now() >= d.deadline {
+    if d.network.is_some() && d.done.is_none() && d.item.is_none() && Instant::now() >= d.deadline {
         d.failed = true;
     }
     let stop = d.failed || d.cancelled;
@@ -469,10 +475,28 @@ fn settle(app: &AppHandle, pending: &Shared) {
             Status::Failed
         }));
     }
+    // Let the independent CLI deliver its cancellation after the actual CEF
+    // completion, while the result is still pending handoff.
+    #[cfg(feature = "desktop-test")]
+    if d.done
+        .as_ref()
+        .is_some_and(|o| o.status == Status::Completed)
+        && !d.cancelled
+        && std::path::Path::new("hold-native").exists()
+        && Instant::now() < d.deadline
+    {
+        std::fs::write("native-completed", []).unwrap();
+        post_delayed_task(
+            ThreadId::UI,
+            Some(&mut Check::new(app.clone(), pending.clone())),
+            40,
+        );
+        return;
+    }
     if (d.network.is_some() || d.request.is_none())
         && let Some(mut outcome) = d.done.take()
     {
-        if d.failed && outcome.status == Status::Completed {
+        if (d.failed || d.network != Some(true)) && outcome.status == Status::Completed {
             outcome.status = Status::Failed;
         }
         let mut closing = vec![];

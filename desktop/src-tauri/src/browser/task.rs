@@ -1462,6 +1462,14 @@ impl Control {
             }
             return;
         }
+        #[cfg(feature = "desktop-test")]
+        if self.native.is_some()
+            && message["id"] == self.sequence
+            && std::env::var_os("AI4LD_TEST_DROP_NATIVE_RECEIPT").is_some()
+        {
+            println!("dropped native receipt");
+            return;
+        }
         if let Some(d) = &mut self.download {
             d.observe(message);
         }

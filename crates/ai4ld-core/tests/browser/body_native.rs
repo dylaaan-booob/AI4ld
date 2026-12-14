@@ -222,9 +222,30 @@ async fn in_progress() {
         .await
         .unwrap();
     assert_eq!(service.wait().unwrap().success(), case != "lost");
-    assert!(result.settled && result.material.is_none());
+    assert!(result.settled);
+    if matches!(case.as_str(), "late" | "short" | "partial") {
+        let expected = match case.as_str() {
+            "late" => State::Succeeded,
+            _ => State::Failed,
+        };
+        assert_eq!(result.state, expected, "{result:?}");
+        assert_eq!(
+            result.transfer,
+            if case == "short" {
+                Transfer::Failed
+            } else {
+                Transfer::Completed
+            }
+        );
+        assert!(result.writer_closed);
+        client.finish_task(task).await.unwrap();
+        client.wait_task_end(task).await.unwrap();
+        return;
+    }
+    assert!(result.material.is_none());
     if matches!(case.as_str(), "lost" | "crash") {
         assert_eq!(result.transfer, Transfer::Unconfirmed);
+        assert_eq!(result.state, State::Unconfirmed);
         return;
     }
     assert_eq!(result.state, State::Cancelled, "{result:?}");
