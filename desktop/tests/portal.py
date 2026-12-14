@@ -151,11 +151,12 @@ class Site(BaseHTTPRequestHandler):
             if mode != "same":
                 body = body.replace("hidden id=\"panel\"", "id=\"panel\"").replace('<div class="x-container shade">Loading</div>', "")
                 body = body.replace("setTimeout(()=>document.querySelector", "//setTimeout(()=>document.querySelector")
-            if mode == "blank":
+            if mode in ("blank", "transparent"):
                 body = '<body style="opacity:0">' + body
-            if mode in ("same", "fade"):
+            if mode == "same":
                 body = FADE + '<div style="opacity:0"><button class="Btn1 searBtn">Hidden</button></div>' + body
-            if mode == "broken-script":
+            if mode in ("blank", "broken-script"):
+                # The failed historical page had controls but no working jQuery.
                 body = body.split("<script>")[0] + '<script src="/vendor.js"></script>'
             if mode == "late":
                 body = body.replace('fire("ajaxComplete");', 'fire("ajaxComplete");if(query==="化学化工新闻" && flag==="y")setTimeout(()=>location.href="/login/index.html?late",350)')
@@ -224,8 +225,10 @@ class Site(BaseHTTPRequestHandler):
                   "late-race": "open(target + '/verification');fetch('/release').then(()=>location.href=target)",
                   "unknown": "return",
               }.get(mode, "location.href=target"))
-            if mode in ("same", "fade"):
+            if mode == "same":
                 body = FADE + body
+            if mode == "transparent":
+                body = '<body style="opacity:0">' + body
             if mode == "detail-disappeared":
                 body = """<title>Loading</title><script>
                   setTimeout(()=>location.href="/login/index.html?duringVisit",100)
@@ -375,6 +378,8 @@ def visit(home, server):
             server.mode = mode
             status = access("prepare", sid)
             assert code in status["latest"].get("error", ""), (mode, status)
+            if mode in ("blank", "broken-script"):
+                assert "/vendor.js" in server.paths and not any(p.startswith(LOOKUP) for p in server.paths)
             assert (DETAIL in server.paths) == (mode in ("detail", "redirect-detail")) and "/click/17" not in server.paths
             if mode == "mismatch":
                 assert DETAIL.replace("17", "88") not in server.paths

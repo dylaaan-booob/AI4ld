@@ -86,4 +86,5 @@ Wiley 和 Europe PMC 的最小结构见 [web.py](../../desktop/tests/web.py)。�
 - 12:10，单独准备停在 CARSI 资源目录。呈现原页后能看到本校资源 228 条。直接取消本校筛选后目录显示 364 条，搜索 Web of Science 仅有一条校购匹配。经详情页进入 WoS，首次点击未观察到请求，之后观察到正常跳转。Smart Search 选中 All Databases，页面可确认厦门大学机构标识。这个过程没有成功保留服务页，没有启动检索。临时观察界面上的“复核中”只表示收到了复核请求，该观察分支不会恢复失败的任务。
 - 12:18，直接运行一次 `search keyword --provider wos`，沿用 11:53 的检索条件。自动登录后 CARSI 资源目录主文档返回 200。尚未呈现原页时，目录只发出首次加载请求，输入框、搜索按钮和筛选框各有一个，都有布局且自身可见。`document.hidden` 为 true，整个 body 的 opacity 过渡处于 running，时间停在 0，透明度为 0。原逻辑检查祖先透明度，三个控件都被排除。
 - 仅呈现同一页后，过渡结束，body 透明度变为 1，三个控件都通过检查，目录请求数未变。未手动代办后续步骤。准备结算为 `resource_uninitialized`，检索报告 `wos_service_error`，未向 WoS 提交，命中数未知，CLI 读回 0 条记录。
-- [后台门户样本](../../desktop/tests/portal.py)延长同类过渡的延迟，在旧版本复现相同错误。修复只在后台识别正在淡入的 body，仍排除静态透明页面、隐藏面板和遮罩。详情页使用同一逻辑，实站只在目录页确认过该现象。修复后从登录到 CLI 读回的连续实站流程仍待验证。
+- [后台门户样本](../../desktop/tests/portal.py)延长同类过渡的延迟，在旧版本复现相同错误。实站只在目录页确认过该现象。
+- 对照 Allfold 的历史验收记录（2026-10-28，Run WoS）及[目录与详情控件判断](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/page-actions.cjs#L54-L66)。历史空白页曾出现脚本误回登录 HTML、jQuery 不可用。此次脚本正常，两种情况均可表现为 body 透明。目录和详情页按控件自身、所在面板、加载状态及实际操作结果判断，忽略 body 透明度，不依赖动画类型。修复后从登录到 CLI 读回的连续实站流程仍待验证。
