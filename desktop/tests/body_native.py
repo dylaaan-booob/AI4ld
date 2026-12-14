@@ -3,6 +3,7 @@ import json
 import subprocess
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -26,6 +27,24 @@ class Publisher(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/html")
             self.send_header("Set-Cookie", "article=active; Path=/; HttpOnly")
             data = FORM + FORM.split(b"<iframe")[0].replace(b'target="body"', b'target="_blank"')
+            data += b"""<iframe name="other"></iframe>
+                <a id="inline" href="/inline" target="body">PDF</a><a id="duplicate" href="/duplicate" target="body"
+                 onclick="setTimeout(() => frames.other.location='/duplicate', 0)">PDF</a>"""
+        elif self.path == "/long":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            data = b'<form method="post" action="/slow"><button id="download">PDF</button></form>'
+        elif self.path == "/inline":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            data = b"%PDF-inline"
+        elif self.path == "/duplicate":
+            if self.server.requests.count(("GET", self.path)) == 2:
+                time.sleep(2)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Disposition", "attachment; filename=duplicate.pdf")
+            data = b"%PDF-duplicate"
         elif self.path == PDF:
             self.send_response(200)
             if self.server.requests.count(("GET", PDF)) == 1:
@@ -45,6 +64,17 @@ class Publisher(BaseHTTPRequestHandler):
     def do_POST(self):
         self.server.requests.append(("POST", self.path))
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/slow":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Disposition", "attachment; filename=slow.pdf")
+            self.end_headers()
+            self.wfile.write(b"%PDF-" + b"x"*262144)
+            self.wfile.flush()
+            self.connection.settimeout(15)
+            if not self.connection.recv(1):
+                self.server.closed.set()
+            return
         assert body == b"once=active+%2B+only&format=pdf"
         assert self.headers["Cookie"] == "article=active"
         self.send_response(303)
@@ -58,6 +88,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Publisher) as server, tempfile.Tempor
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}")
     server.requests = []
+    server.closed = threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         binary = access_cli(home, env)[0][0]
@@ -65,10 +96,8 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Publisher) as server, tempfile.Tempor
         def cli(*args):
             return json.loads(subprocess.check_output([binary, *args], cwd=home, env=env, timeout=20))
 
-        with desktop(home, env) as ui, subprocess.Popen(
-            [binary, "--execution-runtime"], cwd=home, env=env, stdout=subprocess.PIPE
-        ) as runtime:
-            assert runtime.stdout.read(1)
+        env["AI4LD_TEST_CLI"] = binary
+        with desktop(home, env) as ui:
             sample = subprocess.run([CALLER, "--ignored", "--exact", "body_native::original_action", "--nocapture"],
                            cwd=home, env=env, check=True, timeout=30, text=True, stdout=subprocess.PIPE)
             print(sample.stdout)
@@ -78,11 +107,22 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Publisher) as server, tempfile.Tempor
             assert item["version"] == "published" and item["is_pdf"]
             assert item["material_id"] == status["material_id"]
             assert Path(item["path"]).read_bytes() == b"%PDF-original"
-            assert runtime.wait(timeout=10) == 0
+            assert [r for r in server.requests if r[1] != "/favicon.ico"] == [
+                ("GET", "/article"), ("POST", POST), ("GET", PDF), ("POST", POST), ("GET", PDF),
+                ("GET", "/duplicate"), ("GET", "/duplicate"), ("GET", "/inline")]
+            with subprocess.Popen([CALLER, "--ignored", "--exact", "body_native::in_progress", "--nocapture"],
+                                  cwd=home,env={**env,"NATIVE_STOP":"cancel"},stdout=subprocess.PIPE,text=True) as sample:
+                task = next(line.split()[1] for line in sample.stdout if line.startswith("in_progress "))
+                print("cancelling", task)
+                cli("material","cancel",task)
+                assert server.closed.wait(5)
+                assert sample.wait(timeout=10)==0
+                print(sample.stdout.read())
+                status = cli("material","status",task)
+                print(status)
+                assert status["bytes"] == 262149 and not status["warnings"]
             ui.step("exit")
             assert ui.app.wait(timeout=10) == 0
-            assert [r for r in server.requests if r[1] != "/favicon.ico"] == [
-                ("GET", "/article"), ("POST", POST), ("GET", PDF), ("POST", POST), ("GET", PDF)]
     finally:
         server.shutdown()
 print("PASS", EVIDENCE)

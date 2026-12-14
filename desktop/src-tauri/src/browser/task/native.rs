@@ -345,8 +345,12 @@ impl Attempt {
         self.item = Some(item.id());
         let bytes = item.received_bytes();
         let total = item.total_bytes();
-        self.receiver
-            .progress(bytes.max(0) as u64, (total > 0).then_some(total as u64));
+        // Chromium resets received_bytes to zero when it cancels the item.
+        // Keep the last measured progress on terminal failure.
+        if bytes > 0 || item.is_complete() != 0 {
+            self.receiver
+                .progress(bytes.max(0) as u64, (total > 0).then_some(total as u64));
+        }
         if item.is_in_progress() != 0 {
             self.cancel = cb.cloned();
             return;

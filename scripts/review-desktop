@@ -19,7 +19,7 @@ from pathlib import Path
 
 # Exact libtest invocations per Python scenario, including separate callers.
 BACKGROUND = {
-    "body_native": ["body_native::original_action"],
+    "body_native": ["body_native::original_action", "body_native::in_progress"],
     "web": ["web_completion_article", "article_pdf_only"],
     "wos": [],
     "downloads": ["session_research"],

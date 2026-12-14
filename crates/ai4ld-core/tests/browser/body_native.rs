@@ -3,7 +3,24 @@ use ai4ld_core::{
     library::{completion::web::Article, material::*},
     run,
 };
-use std::{env, path::Path};
+use std::{
+    env,
+    io::Read,
+    path::Path,
+    process::{Child, Command, Stdio},
+};
+
+// The test binary is not the CLI. Start the real runtime only after the
+// document is ready so a slow renderer cannot exhaust its idle interval.
+fn runtime() -> Child {
+    let mut child = Command::new(env::var_os("AI4LD_TEST_CLI").unwrap())
+        .arg("--execution-runtime")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
+    child
+}
 
 #[tokio::test]
 #[ignore = "isolated desktop material acquisition"]
@@ -35,6 +52,7 @@ async fn original_action() {
     };
     let id = Uuid::new_v4();
     let body = request("body");
+    let mut service = runtime();
     let result = tokio::task::spawn_blocking(move || {
         run::submit_body(id, body).unwrap();
         run::wait_material(id).unwrap()
@@ -44,6 +62,7 @@ async fn original_action() {
     assert_eq!(result.state, State::Succeeded, "{result:?}");
     assert!(result.writer_closed && result.settled);
     println!("associated {id}");
+    assert!(service.wait().unwrap().success());
     let mut popup = request("_blank");
     let lib = ai4ld_core::library::Library::local().unwrap();
     let ai4ld_core::library::Admission::Created(record) = lib
@@ -58,6 +77,19 @@ async fn original_action() {
     };
     popup.paper_id = record.paper_id;
     popup.article = Article::current(&record);
+    let candidate = |case: &str, doc: &str| BodyDownload {
+        article: Article::current(&record),
+        paper_id: record.paper_id,
+        version: None,
+        source: Source::Native(Native {
+            page,
+            document: doc.into(),
+            selector: format!("#{case}"),
+            url: format!("{origin}/{case}"),
+            method: "GET".into(),
+            target: "body".into(),
+        }),
+    };
     tokio::task::spawn_blocking(move || {
         use std::io::Read;
         let mut seen = None;
@@ -71,6 +103,97 @@ async fn original_action() {
     })
     .await
     .unwrap();
+    let request = candidate("duplicate", &doc.document);
+    tokio::task::spawn_blocking(move || {
+        let lib = ai4ld_core::library::Library::local().unwrap();
+        let id = Uuid::new_v4();
+        let paper = request.paper_id;
+        let result = lib.download_body(id, request, |_| panic!());
+        assert!(result.is_err(), "ambiguous native output accepted");
+        assert!(lib.materials(paper).unwrap().items.is_empty());
+    })
+    .await
+    .unwrap();
+    let request = candidate("inline", &doc.document);
+    tokio::task::spawn_blocking(move || {
+        let lib = ai4ld_core::library::Library::local().unwrap();
+        let item = lib
+            .download_body(Uuid::new_v4(), request, |_| panic!())
+            .unwrap()
+            .value;
+        assert_eq!(std::fs::read(item.path.unwrap()).unwrap(), b"%PDF-inline");
+    })
+    .await
+    .unwrap();
     client.finish_task(task).await.unwrap();
     client.wait_task_end(task).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "isolated desktop material acquisition"]
+async fn in_progress() {
+    use ai4ld_core::library::{Admission, Library, Publication};
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let lib = Library::local().unwrap();
+    let case = env::var("NATIVE_STOP").unwrap();
+    let Admission::Created(paper) = lib
+        .admit(Publication {
+            title: Some("Long transfer"),
+            doi: Some(&format!("10.1234/{case}")),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let client = BrowserClient::existing().await.unwrap();
+    let task = client.begin_task().await.unwrap();
+    let page = client.new_task_page(task).await.unwrap();
+    let origin = env::var("AI4LD_TEST_URL").unwrap();
+    let op = client
+        .start_page_action(page, TaskAction::Navigate(format!("{origin}/long")))
+        .await
+        .unwrap();
+    let doc = client.wait_page_action(op).await.unwrap();
+    let id = Uuid::new_v4();
+    let request = BodyDownload {
+        article: Article::current(&paper),
+        paper_id: paper.paper_id,
+        version: None,
+        source: Source::Native(Native {
+            page,
+            document: doc.document,
+            selector: "#download".into(),
+            url: format!("{origin}/slow"),
+            method: "POST".into(),
+            target: "_self".into(),
+        }),
+    };
+    let mut service = runtime();
+    tokio::task::spawn_blocking(move || run::submit_body(id, request).unwrap())
+        .await
+        .unwrap();
+    loop {
+        let status = lib.acquisition_status(id).unwrap();
+        assert!(!status.settled, "{status:?}");
+        if status.bytes > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    assert!(client.finish_task(task).await.is_err());
+    assert!(client.close_task_page(page).await.is_err());
+    println!("in_progress {id}");
+    let result = tokio::task::spawn_blocking(move || run::wait_material(id).unwrap())
+        .await
+        .unwrap();
+    assert!(service.wait().unwrap().success());
+    assert!(result.settled && result.material.is_none());
+    assert_eq!(result.state, State::Cancelled, "{result:?}");
+    assert_eq!(result.transfer, Transfer::Cancelled);
+    assert!(result.writer_closed);
+    if case == "cancel" {
+        client.finish_task(task).await.unwrap();
+        client.wait_task_end(task).await.unwrap();
+    }
 }
