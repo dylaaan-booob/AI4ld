@@ -1020,6 +1020,32 @@ DOI 身份始终按规范化值匹配，`bibliography.doi_spellings` 保留观�
 
 Ctrl-C 只结束本次等待。要取消执行，请用 `completion cancel`。`accepted: true` 表示执行器已收到请求，最终结局以 `wait` 或 `status` 为准。
 
+## 导入和读取共享原件
+
+选入文献后，用回执中的 Paper UUID 指定归属。即使还没有摘要，也可以在任意有效工作目录导入本地普通文件。
+
+```sh
+ai4ld material import "$paper_id" body ./manuscript.pdf --version '预印本 v2'
+ai4ld material import "$paper_id" supplement ./appendix.pdf
+ai4ld material import "$paper_id" supplement ./data.csv
+ai4ld material list "$paper_id"
+```
+
+`import` 默认等待执行服务完成关联，返回这次导入的材料。相对文件路径以 `-C` 指定的目录或进程当前目录为准。导入保留源文件，将独立副本放在共享应用数据目录的 `Documents` 下。移动源文件、删除原调查或更换项目不影响副本。导入和读取都无需启动浏览器。
+
+每篇文献只有一份当前正文。正文文件须以五字节 `%PDF-` 开头，否则报告 `invalid_body`。已有正文关联时，即使文件丢失，普通导入仍会报告 `body_exists`，正在写入时可能报告 `material_busy`。每次导入补充材料都会创建独立的附件，PDF 附录、数据、代码、Office 文件和压缩包均可导入。
+
+`list` 直接读取共享文献库，返回 `paper_id`、共享笔记是否有内容（`has_note`）及材料列表 `items`。各项字段与导入成功结果相同。
+
+| 字段 | 含义 |
+| --- | --- |
+| `material_id`、`original_id` | 材料的稳定标识、本次关联的具体原件标识。 |
+| `kind`、`filename`、`is_pdf` | 正文 `body` 或补充材料 `supplement`、文件名、按实际字节识别的 PDF 标记。 |
+| `acquisition`、`source`、`version` | 本地导入为 `import`，没有网络来源，`source` 为 `null`。版本说明由 `--version` 提供，未知为 `null`。书目补全和晋升不重标已导入的文件。 |
+| `availability`、`path` | `available` 时可从绝对路径读取文件。缺失 `missing`、无法访问 `inaccessible`、身份变化 `changed` 时路径为 `null`，保留获取记录。文件身份核对不检测原地改写。 |
+
+源文件复制、原件发布、数据库关联失败分别可见 `material_copy_failed`、`material_publication_failed`、`material_association_failed`。目标 UUID 已删除时报告 `paper_not_found`。确认关联后，清理临时文件失败仅在 stderr 报告 `material_cleanup_failed`，保留成功结果。等待中断不会停止执行服务已接管的导入，未收到结果时先查 `material list`，避免重复添加附件。
+
 ## 读写共享文献笔记
 
 每篇文献在文献库中有一份当前 Markdown 笔记。项目里的 `WORKSPACE.md` 随 Git 历史变化，从旧提交找到的文献 UUID 仍指向当前笔记。移除引用、移除工作树或解除项目注册都不会删除笔记。
@@ -1063,13 +1089,13 @@ ai4ld library note save "$id" --base latest.json --proposed merged.md
 
 ## 永久删除全局文献
 
-先用 UUID 预览目标和影响。预览只读，返回 `paper_id`、题名、主要身份、笔记是否有内容（`has_note`）、删除影响（`impact`）及当前版本（`revision`）。
+先用 UUID 预览目标和影响。预览只读，返回 `paper_id`、题名、主要身份、笔记是否有内容（`has_note`）、材料及实际可用路径（`materials`）、删除影响（`impact`）及当前版本（`revision`）。
 
 ```sh
 ai4ld library delete-preview "$id"
 ```
 
-宿主须向研究者明确展示目标 UUID 和影响，并取得研究者的明确授权。删除会永久移除全局文献、各版本的全部身份、书目证据和共享笔记。所有项目中的原 UUID 引用都将失效，科研文件和 Git 历史保持原样。即使以后再次收录同一出版记录，也会分配新 UUID。
+宿主须向研究者明确展示目标 UUID 和影响，并取得研究者的明确授权。删除会永久移除全局文献、各版本的全部身份、书目证据、共享笔记和材料关联。提交后仅清理能确认归属的库内原件，保留外部导入源。无法核实或清理的文件会报告 `material_cleanup_failed` 警告。所有项目中的原 UUID 引用都将失效，科研文件和 Git 历史保持原样。即使以后再次收录同一出版记录，也会分配新 UUID。
 
 外部 AI 无权自行决定删除。`revision` 只用于核对文献状态，CLI 无法验证真人授权。仅在取得授权后，将研究者已核对的预览中的 `revision` 作为下列命令的 `$revision`。
 
@@ -1077,7 +1103,7 @@ ai4ld library delete-preview "$id"
 ai4ld library delete "$id" --authorized-revision "$revision"
 ```
 
-命令在同一事务中核对目标和版本并删除，成功返回 `paper_id` 和 `status: "deleted"`。若版本属于其他文献，或预览后发生晋升、身份或书目证据变更、笔记写入，命令保留当前内容，报告 `user_intervention_required` 并退出 4。此时必须重新预览并取得研究者授权。目标已不存在时报告 `paper_not_found` 并退出 1。
+命令在同一事务中核对目标和版本并删除，成功返回 `paper_id` 和 `status: "deleted"`。若版本属于其他文献，或预览后发生晋升、身份或书目证据变更、笔记写入或新增材料，命令保留当前内容，报告 `user_intervention_required` 并退出 4。此时必须重新预览并取得研究者授权。目标已不存在时报告 `paper_not_found` 并退出 1。
 
 ## 结果和诊断
 

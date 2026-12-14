@@ -13,6 +13,20 @@ scripts/review-cli "$sha" --case concurrent_promotion_and_note_save_preserve_bot
 
 第一条在当前工作区核对并发收录。归档检查晋升与笔记并发写入、独立 UUID 之间迟到的声明，以及并发 Select 共用 UUID 和补全、删除后重选不继承旧笔记。删除调查与删除 Paper 分开验证。用 `scripts/test-offline -p ai4ld-core --lib deleting_a_session_withdraws` 在删除后放行迟到页，检查是否拒收。
 
+## 本地材料导入与删除
+
+```sh
+scripts/test-offline -p ai4ld-cli --test material
+scripts/test-offline -p ai4ld-core --test material --test promotion --test deletion
+scripts/review-cli "$sha" --case local_body_survives_source_move_and_restart_across_projects \
+  --case concurrent_imports_choose_one_body_and_retain_each_supplement \
+  --case deletion_requires_new_authorization_and_preserves_foreign_files
+```
+
+[CLI 样本](../../../crates/ai4ld-cli/tests/material.rs)复用隔离 Crossref 检索结果，正式选入缺摘要的文献。检查移走源文件、跨项目与执行服务重启后的原件身份和字节，正文与附件的五字节前缀对照、多进程并发、同一文件导入不同文献、笔记独立性和删除授权。隔离 HOME 阻止启动日常桌面应用。
+
+[Core 样本](../../../crates/ai4ld-core/tests/material.rs)在真实复制进度回调中截短源文件、换入其他输出或删除后重收录同一 DOI。用隔离目录的 macOS ACL 单独阻止临时文件清理，核对关联成功、可读路径及警告。`promotion_and_note_save_during_local_import_preserve_each_original` 在已有正文和附件时，于另一附件复制期间完成晋升和笔记编辑。
+
 ## 执行责任与访问失败
 
 ```sh

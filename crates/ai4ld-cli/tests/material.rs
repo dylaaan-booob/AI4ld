@@ -1,0 +1,292 @@
+mod common;
+#[allow(dead_code)]
+#[path = "common/run.rs"]
+mod run;
+use run::RunSandbox;
+use serde_json::json;
+use std::{fs, path::Path};
+
+const APP: &str = "Library/Application Support/AI4ld";
+const PROJECT: &str = "Research/study/main";
+
+fn select(s: &RunSandbox) -> String {
+    let session = s.json(".", &["search", "session", "create"]);
+    let session = session["session_id"].as_str().unwrap();
+    ai4ld_core::provider::crossref_sample(&s.path(APP), session.parse().unwrap());
+    let candidates = s.json(".", &["search", "candidates", session]);
+    let id = candidates[0]["candidate_id"].as_str().unwrap();
+    fs::write(s.path(APP).join("private"), "blocked").unwrap();
+    let selected = s.json(PROJECT, &["search", "select", session, id]);
+    let paper = selected[0]["paper_id"].as_str().unwrap();
+    assert!(
+        s.json(".", &["library", "show", paper, "--abstract"])["bibliography"]["abstract_text"]
+            .is_null()
+    );
+    paper.to_owned()
+}
+
+#[test]
+fn local_body_survives_source_move_and_restart_across_projects() {
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    s.json(".", &["project", "create", "replication"]);
+    let mut bytes = b"%PDF-".to_vec();
+    bytes.resize(1_048_576, 0xaa);
+    let file = "正文.dat";
+    let source = s.path(PROJECT).join(file);
+    fs::write(&source, &bytes).unwrap();
+    let body = s.json(
+        ".",
+        &[
+            "-C",
+            PROJECT,
+            "material",
+            "import",
+            &paper,
+            "body",
+            file,
+            "--version",
+            "作者稿 v1",
+        ],
+    );
+    assert_eq!(body["paper_id"], paper);
+    assert_eq!(body["kind"], "body");
+    assert_eq!(body["filename"], file);
+    assert_eq!(body["version"], "作者稿 v1");
+    assert_eq!(body["acquisition"], "import");
+    assert_eq!(body["is_pdf"], true);
+    assert_eq!(body["availability"], "available");
+    assert!(body["source"].is_null());
+    assert_ne!(body["material_id"], body["original_id"]);
+    assert!(!body["material_id"].as_str().unwrap().is_empty());
+    assert!(!body["original_id"].as_str().unwrap().is_empty());
+    let path = Path::new(body["path"].as_str().unwrap());
+    assert!(path.starts_with(s.path(APP)));
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    fs::rename(&source, s.path("moved")).unwrap();
+    s.wait_for_exit();
+    let list = s.json("Research/replication/main", &["material", "list", &paper]);
+    assert_eq!(
+        list,
+        json!({"paper_id":paper,"has_note":false,"items":[body]})
+    );
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert!(!s.path(".ai4ld/exec.sock").exists());
+}
+
+#[test]
+fn supplements_use_actual_bytes_and_body_requires_only_the_pdf_prefix() {
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    let examples = [
+        ("table.pdf", b"i,val\n1,2".as_slice(), false),
+        ("appendix.csv", b"%PDF-", true),
+        ("code.py", b"print(42)", false),
+        ("notes.docx", b"PK\x03\x04notes", false),
+        ("raw.zip", b"PK\x03\x04raw", false),
+        ("tiny.pdf", b"%PDF", false),
+    ];
+    let mut expected = vec![];
+    for (file, bytes, pdf) in examples {
+        fs::write(s.path(file), bytes).unwrap();
+        if !pdf {
+            s.failure(
+                ".",
+                &["material", "import", &paper, "body", file],
+                "invalid_body",
+            );
+        }
+        let item = s.json(".", &["material", "import", &paper, "supplement", file]);
+        assert_eq!(item["is_pdf"], pdf);
+        assert_eq!(item["version"], json!(null));
+        assert_eq!(item["kind"], "supplement");
+        assert_eq!(fs::read(item["path"].as_str().unwrap()).unwrap(), bytes);
+        expected.push(item);
+    }
+    let body = s.json(".", &["material", "import", &paper, "body", "appendix.csv"]);
+    assert_eq!(body["is_pdf"], true);
+    expected.insert(0, body);
+    s.failure(
+        ".",
+        &["material", "import", &paper, "supplement", "."],
+        "material_copy_failed",
+    );
+    assert_eq!(
+        s.json(".", &["material", "list", &paper])["items"],
+        json!(expected)
+    );
+}
+
+#[test]
+fn concurrent_imports_choose_one_body_and_retain_each_supplement() {
+    use std::thread;
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    fs::write(s.path("source"), b"%PDF-01").unwrap();
+    let import = |kind| {
+        s.command(env!("CARGO_BIN_EXE_ai4ld"), ".")
+            .args(["material", "import", &paper, kind, "source"])
+            .output()
+            .unwrap()
+    };
+    let (a, b, c, d) = thread::scope(|scope| {
+        let a = scope.spawn(|| import("body"));
+        let b = scope.spawn(|| import("supplement"));
+        let c = scope.spawn(|| import("supplement"));
+        (
+            import("body"),
+            a.join().unwrap(),
+            b.join().unwrap(),
+            c.join().unwrap(),
+        )
+    });
+    let (winner, loser) = if a.status.success() { (a, b) } else { (b, a) };
+    assert!(winner.status.success() && c.status.success() && d.status.success());
+    assert_eq!(loser.status.code(), Some(1));
+    let error: serde_json::Value = serde_json::from_slice(&loser.stderr).unwrap();
+    assert!(
+        matches!(
+            error["code"].as_str(),
+            Some("body_exists" | "material_busy")
+        ),
+        "{error}"
+    );
+    s.failure(
+        ".",
+        &["material", "import", &paper, "body", "source"],
+        "body_exists",
+    );
+    let items = s.json(".", &["material", "list", &paper]);
+    let items = items["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(
+        items[0],
+        serde_json::from_slice::<serde_json::Value>(&winner.stdout).unwrap()
+    );
+    assert_ne!(items[1]["material_id"], items[2]["material_id"]);
+    assert_ne!(items[1]["path"], items[2]["path"]);
+    assert!(
+        items
+            .iter()
+            .all(|i| fs::read(i["path"].as_str().unwrap()).unwrap() == b"%PDF-01")
+    );
+}
+
+#[test]
+fn deletion_requires_new_authorization_and_preserves_foreign_files() {
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    let preview = || s.json(".", &["library", "delete-preview", &paper]);
+    let previous = preview();
+    fs::write(s.path("data"), b"%PDF-01").unwrap();
+    let body = s.json(".", &["material", "import", &paper, "body", "data"]);
+    let extra = s.json(".", &["material", "import", &paper, "supplement", "data"]);
+    let path = Path::new(body["path"].as_str().unwrap());
+    let other = Path::new(extra["path"].as_str().unwrap());
+    s.expect_exit(
+        ".",
+        &[
+            "library",
+            "delete",
+            &paper,
+            "--authorized-revision",
+            previous["revision"].as_str().unwrap(),
+        ],
+        4,
+    );
+    let reviewed = preview();
+    assert_eq!(reviewed["materials"], json!([body, extra]));
+    fs::rename(other, s.path("displaced")).unwrap();
+    fs::write(other, "unrelated").unwrap();
+    let list = s.json(".", &["material", "list", &paper]);
+    assert_eq!(list["items"][1]["availability"], "changed");
+    assert!(list["items"][1]["path"].is_null());
+    let result = s.cli(
+        ".",
+        &[
+            "library",
+            "delete",
+            &paper,
+            "--authorized-revision",
+            reviewed["revision"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stderr).unwrap()["code"],
+        "material_cleanup_failed"
+    );
+    assert!(!path.exists());
+    assert_eq!(fs::read(other).unwrap(), b"unrelated");
+    assert_eq!(fs::read(s.path("data")).unwrap(), b"%PDF-01");
+    s.failure(".", &["material", "list", &paper], "paper_not_found");
+}
+
+#[test]
+fn separate_papers_keep_independent_originals_and_notes_when_one_copy_is_missing() {
+    use ai4ld_core::library::{Admission, Library, Publication};
+    use std::os::unix::fs::MetadataExt;
+    let s = RunSandbox::new();
+    let first = select(&s);
+    let Admission::Created(other) = Library::in_app_dir(&s.path(APP))
+        .admit(Publication {
+            title: Some("Other"),
+            doi: Some("10.1234/other"),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let second = other.paper_id.to_string();
+    fs::write(s.path("sample.pdf"), b"%PDF-").unwrap();
+    let import = |paper: &str| s.json(".", &["material", "import", paper, "body", "sample.pdf"]);
+    let a = import(&first);
+    let b = import(&second);
+    let p = Path::new(a["path"].as_str().unwrap());
+    let q = Path::new(b["path"].as_str().unwrap());
+    assert_ne!(
+        fs::metadata(p).unwrap().ino(),
+        fs::metadata(q).unwrap().ino()
+    );
+    let base = s.json(".", &["library", "note", "read", &first, "--base"]);
+    fs::write(s.path("base"), base.to_string()).unwrap();
+    fs::write(s.path("note"), "Reading").unwrap();
+    s.json(
+        ".",
+        &[
+            "library",
+            "note",
+            "save",
+            &first,
+            "--base",
+            "base",
+            "--proposed",
+            "note",
+        ],
+    );
+    fs::remove_file(p).unwrap();
+    let list = s.json(PROJECT, &["material", "list", &first]);
+    assert_eq!(list["has_note"], true);
+    assert_eq!(list["items"][0]["availability"], "missing");
+    assert_eq!(list["items"][0]["original_id"], a["original_id"]);
+    assert_eq!(list["items"][0]["path"], json!(null));
+    assert_eq!(
+        s.cli(PROJECT, &["library", "note", "read", &first]).stdout,
+        b"Reading"
+    );
+    assert_eq!(
+        s.json(".", &["material", "list", &second])["items"],
+        json!([b])
+    );
+    assert_eq!(fs::read(q).unwrap(), b"%PDF-");
+    s.failure(
+        ".",
+        &["material", "import", &first, "body", "sample.pdf"],
+        "body_exists",
+    );
+    s.failure(
+        ".",
+        &["-C", "absent", "material", "list", &first],
+        "invalid_directory",
+    );
+}

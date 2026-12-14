@@ -1,4 +1,4 @@
-use super::{Identifier, Library};
+use super::{Identifier, Library, material::Material};
 use crate::{Error, ErrorKind, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
@@ -8,6 +8,7 @@ pub struct DeletionPreview {
     pub paper_id: Uuid,
     pub title: String,
     pub primary_identity: Identifier,
+    pub materials: Vec<Material>,
     pub has_note: bool,
     pub revision: Uuid,
     pub impact: &'static str,
@@ -16,7 +17,14 @@ pub struct DeletionPreview {
 impl Library {
     pub fn delete_preview(&self, id: Uuid) -> Result<DeletionPreview> {
         let db = self.reader()?.ok_or_else(|| self.missing_paper(id))?;
-        self.preview_on(&db, id)
+        let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
+        let mut preview = self.preview_on(&tx, id)?;
+        preview.materials = self
+            .originals(&tx, id)?
+            .into_iter()
+            .map(|(item, _)| item)
+            .collect();
+        Ok(preview)
     }
 
     fn preview_on(&self, db: &Connection, id: Uuid) -> Result<DeletionPreview> {
@@ -25,11 +33,12 @@ impl Library {
             [id],
             |row| Ok(DeletionPreview {
                 paper_id: id,
+                materials:vec![],
                 title: row.get(0)?,
                 primary_identity: row.get(1)?,
                 has_note: row.get(2)?,
                 revision: row.get(3)?,
-                impact: "从全局文献库永久删除该文献、全部身份、书目证据和共享笔记。所有项目中的原 UUID 引用将失效。",
+                impact: "从全局文献库永久删除该文献、全部身份、书目证据、共享笔记和可核实的材料原件。所有项目中的原 UUID 引用将失效。",
             }),
         )
         .optional()
@@ -38,7 +47,7 @@ impl Library {
     }
 
     /// The host must obtain explicit researcher authorization for this preview.
-    pub fn delete(&self, id: Uuid, authorized_revision: Uuid) -> Result<()> {
+    pub fn delete(&self, id: Uuid, authorized_revision: Uuid) -> Result<crate::Report<()>> {
         let mut db = self
             .open_existing(OpenFlags::SQLITE_OPEN_READ_WRITE)?
             .ok_or_else(|| self.missing_paper(id))?;
@@ -50,13 +59,22 @@ impl Library {
         if self.preview_on(&tx, id)?.revision != authorized_revision {
             return Err(Error::new(
                 ErrorKind::UserInterventionRequired,
-                "删除依据与当前文献不符，目标、身份、书目证据或笔记可能已变化。请重新预览并取得研究者的明确授权",
+                "删除依据与当前文献不符，目标、身份、书目证据、材料或笔记可能已变化。请重新预览并取得研究者的明确授权",
                 &self.path,
             ).because(id));
         }
+        let originals = self.originals(&tx, id)?;
         super::search::revisions::withdraw(&tx, id).map_err(|e| self.problem(e))?;
         tx.execute("DELETE FROM papers WHERE paper_id=?1", [id])
             .map_err(|e| self.problem(e))?;
-        tx.commit().map_err(|e| self.problem(e))
+        tx.commit().map_err(|e| self.problem(e))?;
+        let warnings = originals
+            .into_iter()
+            .filter_map(|(item, identity)| identity.retire(item).err())
+            .collect();
+        Ok(crate::Report {
+            value: (),
+            warnings,
+        })
     }
 }

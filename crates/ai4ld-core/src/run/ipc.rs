@@ -3,6 +3,7 @@ use crate::{
     Error, ErrorKind, Report, Result,
     library::{
         Library, completion,
+        material::{Import, Material},
         search::{Delivery, Query, State as SearchState, Summary},
         sources::{SourceLookup, SourceReceipt, SourceResults},
     },
@@ -39,7 +40,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 12;
+const VERSION: u8 = 13;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 
@@ -76,6 +77,7 @@ async fn connect(path: &Path, start_service: bool) -> io::Result<UnixStream> {
 #[derive(Serialize, Deserialize)]
 enum Request {
     Start(Box<Submission>),
+    Import(Import),
     Search { search_id: Uuid, background: bool },
     CancelSearch(Uuid),
     LookupSources(SourceLookup),
@@ -128,6 +130,7 @@ async fn request_socket(request: Request) -> io::Result<UnixStream> {
     let start_service = matches!(
         request,
         Request::Start(_)
+            | Request::Import(_)
             | Request::LookupSources(_)
             | Request::Discover(_)
             | Request::Registry(_)
@@ -171,6 +174,14 @@ async fn handle(
     .await??;
     let request = match request {
         Request::Start(request) => request,
+        Request::Import(request) => {
+            // Disconnecting the observer does not stop a managed copy.
+            let reply = tokio::task::spawn_blocking(move || {
+                Library::local()?.import_material(request, |_, _| {})
+            })
+            .await?;
+            return timeout(HANDSHAKE, send(&mut socket, &reply)).await?;
+        }
         Request::Search {
             search_id,
             background,
@@ -444,6 +455,22 @@ pub(crate) async fn serve_inner() -> io::Result<()> {
             }
         }
     }
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn import_material(request: Import) -> Result<Report<Material>> {
+    let path = request.file.clone();
+    let mut socket = request_socket(Request::Import(request))
+        .await
+        .map_err(|e| Error::new(ErrorKind::Runtime, "无法交付材料导入", &path).because(e))?;
+    receive(&mut socket).await.map_err(|e| {
+        Error::new(
+            ErrorKind::Runtime,
+            "未收到导入结果，请先查看该文献的材料",
+            &path,
+        )
+        .because(e)
+    })?
 }
 
 fn source_error(kind: ErrorKind, message: &str) -> Error {
