@@ -332,6 +332,12 @@ def visit(home, site):
                 assert len(site.files) == before + 1 and site.files[-1]["last"] == ["1"]
                 assert limited["wos"]["batch"] == dict(first=1,last=1,capacity=3)
                 assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
+            for site.case in ("retired", "added"):
+                before = len(site.files)
+                changed = search(*args, "--limit", "1")
+                assert changed["retrieved"] == 1 and len(site.files) == before + 1
+                assert site.files[-1]["fields"] == site.files[0]["fields"]
+                assert site.files[-1]["saves"] == ["2"]
             for name, problem in [("missing", "wos_export_controls"), ("duplicate", "wos_export_controls"),
                                   ("disabled", "wos_export_controls"), ("wrong-fields", "wos_export_controls"),
                                   ("locked-range", "wos_export_controls"),
