@@ -15,6 +15,7 @@ Commands:
   project     管理科研项目
   worktree    管理当前科研项目的工作树
   library     访问本机跨项目共享的文献库
+  material    导入与查看共享文献库中的正文和独立补充材料
   source      查找出版来源与核实原生标识
   search      检索文献与管理调查
   completion  查询和控制独立执行的文献补全
@@ -804,8 +805,8 @@ Commands:
   list            列出文献 UUID、题名和主要身份
   show            按 UUID、正式版或预印本的直接标识查看当前书目、各出版记录的来源、关注与默认号码、版本证据及出版时间线
   note            读取或保存全局共享的文献笔记
-  delete-preview  预览永久删除的目标、影响和当前版本，供研究者核对
-  delete          仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
+  delete-preview  预览永久删除的目标、材料原件、影响和当前版本，供研究者核对
+  delete          仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据、共享笔记和可核实的材料原件
   help            Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1069,7 +1070,7 @@ Options:
 ## `ai4ld library delete-preview`
 
 ```text
-预览永久删除的目标、影响和当前版本，供研究者核对
+预览永久删除的目标、材料原件、影响和当前版本，供研究者核对
 
 Usage: ai4ld library delete-preview [OPTIONS] <PAPER_ID>
 
@@ -1090,7 +1091,7 @@ Options:
 ## `ai4ld library delete`
 
 ```text
-仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据和共享笔记
+仅在宿主取得研究者明确授权后，从全局文献库永久删除文献、身份、证据、共享笔记和可核实的材料原件
 
 Usage: ai4ld library delete [OPTIONS] --authorized-revision <REVISION> <PAPER_ID>
 
@@ -1102,6 +1103,81 @@ Options:
       --authorized-revision <REVISION>
           研究者授权所依据的 delete-preview 结果中的 revision
 
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material`
+
+```text
+导入与查看共享文献库中的正文和独立补充材料
+
+Usage: ai4ld material [OPTIONS] <COMMAND>
+
+Commands:
+  import  复制本地普通文件，保留源文件，默认等待执行服务关联原件。无需摘要或浏览器
+  list    查看笔记是否有内容、各份材料与原件身份、版本、可用性和可读路径
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material import`
+
+```text
+复制本地普通文件，保留源文件，默认等待执行服务关联原件。无需摘要或浏览器
+
+Usage: ai4ld material import [OPTIONS] <PAPER_ID> <KIND> <FILE>
+
+Arguments:
+  <PAPER_ID>
+          选入后取得的 Paper UUID
+
+  <KIND>
+          body 仅接受以 %PDF- 开头的正文，已有正文时拒绝覆盖。每次 supplement 新增独立附件
+
+          [possible values: body, supplement]
+
+  <FILE>
+          导入源，相对路径以本次工作目录为准
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --version <VERSION>
+          原件的版本说明，省略表示未知
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material list`
+
+```text
+查看笔记是否有内容、各份材料与原件身份、版本、可用性和可读路径
+
+Usage: ai4ld material list [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+
+
+Options:
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录
 

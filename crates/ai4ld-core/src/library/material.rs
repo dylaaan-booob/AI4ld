@@ -1,0 +1,572 @@
+//! Shared originals. File bytes never cross the execution service socket.
+use super::Library;
+use crate::{Error, ErrorKind, Report, Result};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS materials (
+    paper_id BLOB NOT NULL REFERENCES papers(paper_id) ON DELETE CASCADE,
+    material_id BLOB PRIMARY KEY NOT NULL,
+    original_id BLOB UNIQUE NOT NULL,
+    body INTEGER NOT NULL,
+    filename TEXT NOT NULL,
+    version TEXT,
+    is_pdf INTEGER NOT NULL,
+    device INTEGER NOT NULL,
+    inode INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS paper_materials ON materials(paper_id);
+CREATE UNIQUE INDEX IF NOT EXISTS single_body ON materials(paper_id) WHERE body=1;
+";
+
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Body,
+    Supplement,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Import {
+    pub paper_id: Uuid,
+    pub kind: Kind,
+    pub file: PathBuf,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Materials {
+    pub paper_id: Uuid,
+    pub has_note: bool,
+    pub items: Vec<Material>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Material {
+    pub paper_id: Uuid,
+    pub material_id: Uuid,
+    pub original_id: Uuid,
+    pub kind: Kind,
+    pub filename: String,
+    pub version: Option<String>,
+    pub is_pdf: bool,
+    pub acquisition: String,
+    pub source: Option<String>,
+    pub availability: Availability,
+    pub path: Option<PathBuf>,
+}
+
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Availability {
+    Available,
+    Missing,
+    Inaccessible,
+    Changed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Identity {
+    device: i64,
+    inode: i64,
+}
+
+impl Identity {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev() as i64,
+            inode: metadata.ino() as i64,
+        }
+    }
+    fn check(self, path: &Path) -> Availability {
+        match File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY)
+            .open(path)
+            .and_then(|f| f.metadata())
+        {
+            Ok(m) if m.is_file() && self == Self::of(&m) => Availability::Available,
+            Ok(_) => Availability::Changed,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Availability::Missing,
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Availability::Changed,
+            Err(_) => Availability::Inaccessible,
+        }
+    }
+}
+
+impl Material {
+    fn observe(&mut self, directory: &Path, identity: Identity) {
+        let path = directory
+            .join(self.original_id.to_string())
+            .join(&self.filename);
+        self.availability = identity.check(&path);
+        self.path = (self.availability == Availability::Available).then_some(path);
+    }
+}
+
+impl Library {
+    fn documents(&self, paper_id: Uuid) -> Result<PathBuf> {
+        // Resolve the Library root itself (e.g. /tmp on macOS). Never follow
+        // symlinks below it when accessing managed directories and originals.
+        let app = self.path.parent().unwrap();
+        Ok(app
+            .canonicalize()
+            .map_err(|e| Error::io(app, e))?
+            .join("Documents")
+            .join(paper_id.to_string()))
+    }
+
+    pub fn materials(&self, paper_id: Uuid) -> Result<Materials> {
+        let db = self.reader()?.ok_or_else(|| self.missing_paper(paper_id))?;
+        let tx = db.unchecked_transaction().map_err(|e| self.problem(e))?;
+        let has_note = tx
+            .query_row(
+                "SELECT note<>'' FROM papers WHERE paper_id=?1",
+                [paper_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| self.problem(e))?
+            .ok_or_else(|| self.missing_paper(paper_id))?;
+        let items = self
+            .originals(&tx, paper_id)?
+            .into_iter()
+            .map(|(item, _)| item)
+            .collect();
+        Ok(Materials {
+            paper_id,
+            has_note,
+            items,
+        })
+    }
+
+    pub(super) fn originals(
+        &self,
+        db: &Connection,
+        paper_id: Uuid,
+    ) -> Result<Vec<(Material, Identity)>> {
+        let dir = self.documents(paper_id)?;
+        let mut query = db
+            .prepare(
+                "SELECT material_id, original_id, body, filename, version, is_pdf, device, inode
+             FROM materials WHERE paper_id=?1 ORDER BY body DESC, rowid",
+            )
+            .map_err(|e| self.problem(e))?;
+        query
+            .query_map([paper_id], |row| {
+                let identity = Identity {
+                    device: row.get(6)?,
+                    inode: row.get(7)?,
+                };
+                let mut item = Material {
+                    paper_id,
+                    material_id: row.get(0)?,
+                    original_id: row.get(1)?,
+                    kind: if row.get(2)? {
+                        Kind::Body
+                    } else {
+                        Kind::Supplement
+                    },
+                    filename: row.get(3)?,
+                    version: row.get(4)?,
+                    is_pdf: row.get(5)?,
+                    acquisition: "import".into(),
+                    source: None,
+                    availability: Availability::Missing,
+                    path: None,
+                };
+                item.observe(&dir, identity);
+                Ok((item, identity))
+            })
+            .and_then(|rows| rows.collect())
+            .map_err(|e| self.problem(e))
+    }
+
+    fn check_target(&self, db: &Connection, paper_id: Uuid, kind: Kind) -> Result<()> {
+        let occupied = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM materials WHERE paper_id=?1 AND body=1)
+             FROM papers WHERE paper_id=?1",
+                [paper_id],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()
+            .map_err(|e| self.problem(e))?
+            .ok_or_else(|| self.missing_paper(paper_id))?;
+        if kind == Kind::Body && occupied {
+            return Err(Error::new(
+                ErrorKind::BodyExists,
+                "已有正文，普通导入不能替换原件",
+                &self.path,
+            )
+            .because(paper_id));
+        }
+        Ok(())
+    }
+
+    /// Copy a local original under the execution service's ownership. Progress
+    /// reports bytes written and the initial source size, before publication.
+    pub fn import_material(
+        &self,
+        request: Import,
+        mut progress: impl FnMut(u64, u64),
+    ) -> Result<Report<Material>> {
+        let Import {
+            paper_id,
+            kind,
+            file,
+            version,
+        } = request;
+        let mut db = self
+            .open_existing(OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            .ok_or_else(|| self.missing_paper(paper_id))?;
+        let dir = self.documents(paper_id)?;
+        self.check_target(&db, paper_id, kind)?;
+        ensure_directory(dir.parent().unwrap())?;
+        // The Paper directory is the one shared Body target. New Supplements
+        // have unique IDs, so no two writers ever contend for those targets.
+        let owner = ensure_directory(&dir)?;
+        if kind == Kind::Body {
+            owner.try_lock().map_err(|e| match e {
+                fs::TryLockError::WouldBlock => {
+                    Error::new(ErrorKind::MaterialBusy, "正文正在写入", &dir)
+                }
+                fs::TryLockError::Error(e) => Error::io(&dir, e),
+            })?;
+            self.check_target(&db, paper_id, kind)?;
+        }
+        let failure =
+            |e| Error::new(ErrorKind::MaterialCopyFailed, "无法复制本地普通文件", &file).because(e);
+        let mut input = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(&file)
+            .map_err(failure)?;
+        let metadata = input.metadata().map_err(failure)?;
+        if !metadata.is_file() {
+            return Err(Error::new(
+                ErrorKind::MaterialCopyFailed,
+                "导入源必须是普通文件",
+                &file,
+            ));
+        }
+        let mut prefix = [0u8; 5];
+        let count = io::copy(&mut (&mut input).take(5), &mut &mut prefix[..]).map_err(failure)?;
+        if kind == Kind::Body && &prefix != b"%PDF-" {
+            return Err(Error::new(
+                ErrorKind::InvalidBody,
+                "正文必须以 %PDF- 开头",
+                &file,
+            ));
+        }
+        let filename = file
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| Error::new(ErrorKind::Io, "缺少文件名", &file))?
+            .to_owned();
+        let original_id = Uuid::new_v4();
+        let part = dir.join(format!(".{original_id}.part"));
+        let writer = File::options()
+            .create_new(true)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW_ANY)
+            .mode(0o600)
+            .open(&part)
+            .map_err(failure)?;
+        let identity = Identity::of(&writer.metadata().map_err(failure)?);
+        let copied = copy_file(
+            input,
+            writer,
+            &prefix[..count as usize],
+            metadata.len(),
+            &mut progress,
+        );
+        if let Err(error) = copied {
+            return Err(cleanup_error(failure(error), identity.remove(&part)));
+        }
+        let mut item = Material {
+            paper_id,
+            material_id: Uuid::new_v4(),
+            original_id,
+            kind,
+            filename,
+            version,
+            is_pdf: &prefix == b"%PDF-",
+            acquisition: "import".into(),
+            source: None,
+            availability: Availability::Missing,
+            path: None,
+        };
+        let output = dir.join(original_id.to_string());
+        let path = output.join(&item.filename);
+        if let Err(e) = identity.publish(&owner, &part, &path) {
+            let error =
+                Error::new(ErrorKind::MaterialPublicationFailed, "无法发布原件", &path).because(e);
+            return Err(cleanup_error(error, identity.remove(&part)));
+        }
+        let result = self.associate(&mut db, &owner, &mut item, identity);
+        let cleanup = identity.remove(&part);
+        if let Err(error) = result {
+            return Err(cleanup_error(
+                cleanup_error(error, cleanup),
+                identity.remove(&path),
+            ));
+        }
+        Ok(Report {
+            value: item,
+            warnings: cleanup.err().into_iter().collect(),
+        })
+    }
+
+    fn associate(
+        &self,
+        db: &mut Connection,
+        owner: &File,
+        item: &mut Material,
+        identity: Identity,
+    ) -> Result<()> {
+        let paper_id = item.paper_id;
+        let kind = item.kind;
+        let dir = self.documents(paper_id)?;
+        let failure = |e| {
+            Error::new(
+                ErrorKind::MaterialAssociationFailed,
+                "无法提交原件关联",
+                &self.path,
+            )
+            .because(e)
+        };
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(failure)?;
+        self.check_target(&tx, paper_id, kind)?;
+        let current = open_directory(&dir)
+            .and_then(|d| d.metadata())
+            .map_err(|e| Error::io(&dir, e))?;
+        if Identity::of(&current)
+            != Identity::of(&owner.metadata().map_err(|e| Error::io(&dir, e))?)
+        {
+            return Err(Error::new(
+                ErrorKind::MaterialAssociationFailed,
+                "原件目录已改变",
+                &dir,
+            ));
+        }
+        item.observe(&dir, identity);
+        if item.path.is_none() {
+            return Err(Error::new(
+                ErrorKind::MaterialAssociationFailed,
+                "无法核实已发布的原件",
+                &dir,
+            ));
+        }
+        tx.execute(
+            "UPDATE papers SET revision=?1 WHERE paper_id=?2",
+            params![Uuid::new_v4(), paper_id],
+        )
+        .map_err(failure)?;
+        tx.execute(
+            "INSERT INTO materials (paper_id, material_id, original_id, body, filename,
+                                   version, is_pdf, device, inode)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                paper_id,
+                item.material_id,
+                item.original_id,
+                kind == Kind::Body,
+                item.filename,
+                item.version,
+                item.is_pdf,
+                identity.device,
+                identity.inode
+            ],
+        )
+        .map_err(failure)?;
+        tx.commit().map_err(failure)
+    }
+}
+
+fn ensure_directory(path: &Path) -> Result<File> {
+    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(path)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(Error::io(path, e));
+    }
+    open_directory(path).map_err(|e| Error::io(path, e))
+}
+
+fn open_directory(path: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
+        .open(path)
+}
+
+impl Identity {
+    fn publish(self, owner: &File, part: &Path, path: &Path) -> io::Result<()> {
+        use std::{ffi::CString, os::fd::AsRawFd};
+        let parent = part.parent().unwrap();
+        if Identity::of(&open_directory(parent)?.metadata()?) != Identity::of(&owner.metadata()?)
+            || self.check(part) != Availability::Available
+        {
+            return Err(io::Error::other("临时文件或原件目录发生变化"));
+        }
+        let directory = path.parent().unwrap();
+        fs::DirBuilder::new().mode(0o700).create(directory)?;
+        let target = open_directory(directory)?;
+        let from = CString::new(part.file_name().unwrap().as_encoded_bytes())?;
+        let to = CString::new(path.file_name().unwrap().as_encoded_bytes())?;
+        // SAFETY: both descriptors remain open and the NUL-terminated names
+        // are relative to those pinned directories. No overwrite.
+        if unsafe {
+            libc::linkat(
+                owner.as_raw_fd(),
+                from.as_ptr(),
+                target.as_raw_fd(),
+                to.as_ptr(),
+                0,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    // Move to a fresh name before unlinking. If another object arrived after
+    // the initial observation, restore that entry without overwriting anything.
+    fn remove(self, path: &Path) -> Result<()> {
+        use std::{
+            ffi::CString,
+            os::fd::{AsRawFd, FromRawFd},
+        };
+        let failure = |e| {
+            Error::new(
+                ErrorKind::MaterialCleanupFailed,
+                "未能安全清理原件或临时输出",
+                path,
+            )
+            .because(e)
+        };
+        match self.check(path) {
+            Availability::Missing => return Ok(()),
+            Availability::Available => {}
+            _ => {
+                return Err(failure(io::Error::other(
+                    "文件身份已改变或无法核实，保留现场",
+                )));
+            }
+        }
+        let dir = open_directory(path.parent().unwrap()).map_err(failure)?;
+        let fd = dir.as_raw_fd();
+        let name = CString::new(path.file_name().unwrap().as_encoded_bytes()).unwrap();
+        let trash = CString::new(format!(".retire-{}", Uuid::new_v4())).unwrap();
+        let rename = |from: &CString, to: &CString| {
+            // SAFETY: both names are NUL-terminated components of the open directory.
+            if unsafe { libc::renameatx_np(fd, from.as_ptr(), fd, to.as_ptr(), libc::RENAME_EXCL) }
+                == 0
+            {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        };
+        rename(&name, &trash).map_err(failure)?;
+        // SAFETY: the directory is pinned, and the returned descriptor is owned here.
+        let moved = unsafe {
+            libc::openat(
+                fd,
+                trash.as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            )
+        };
+        if moved >= 0 {
+            // SAFETY: openat succeeded and no other owner holds this descriptor.
+            let pinned = unsafe { File::from_raw_fd(moved) };
+            if pinned
+                .metadata()
+                .is_ok_and(|m| m.is_file() && Self::of(&m) == self)
+            {
+                // SAFETY: trash is the private name in the same pinned directory.
+                if unsafe { libc::unlinkat(fd, trash.as_ptr(), 0) } == 0 {
+                    return Ok(());
+                }
+            }
+        }
+        if let Err(e) = rename(&trash, &name) {
+            return Err(Error::new(
+                ErrorKind::MaterialCleanupFailed,
+                "清理失败且无法原位恢复，已保留文件",
+                &path.with_file_name(trash.to_str().unwrap()),
+            )
+            .because(e));
+        }
+        Err(failure(io::Error::other(
+            "清理时无法核实或移除原件，已恢复原路径",
+        )))
+    }
+
+    pub(super) fn retire(self, item: Material) -> Result<()> {
+        match item.path {
+            Some(path) => self.remove(&path),
+            None if item.availability == Availability::Missing => Ok(()),
+            None => Err(Error::new(
+                ErrorKind::MaterialCleanupFailed,
+                "原件已改变或无法访问，保留现场",
+                Path::new(&item.filename),
+            )
+            .because(item.original_id)),
+        }
+    }
+}
+
+fn copy_file(
+    mut input: File,
+    mut writer: File,
+    prefix: &[u8],
+    total: u64,
+    mut progress: impl FnMut(u64, u64),
+) -> io::Result<()> {
+    use std::{io::Write, os::fd::IntoRawFd};
+    writer.write_all(prefix)?;
+    let mut written = prefix.len() as u64;
+    progress(written, total);
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buffer[..n])?;
+        written += n as u64;
+        progress(written, total);
+    }
+    if written != total {
+        return Err(io::Error::other("复制期间源文件长度发生变化"));
+    }
+    writer.sync_all()?;
+    // SAFETY: into_raw_fd transfers sole ownership. Do not retry a failed close.
+    if unsafe { libc::close(writer.into_raw_fd()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn cleanup_error(mut error: Error, cleanup: Result<()>) -> Error {
+    if let Err(warning) = cleanup {
+        error.message.push_str(&format!(
+            "。{}，请检查 {}",
+            warning.message,
+            warning.path.unwrap().display()
+        ));
+    }
+    error
+}

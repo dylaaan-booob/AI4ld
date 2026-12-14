@@ -15,6 +15,7 @@ mod connection_tests;
 mod session;
 pub use session::SearchSession;
 mod deletion;
+pub mod material;
 pub use deletion::*;
 mod publication_source;
 pub use publication_source::*;
@@ -400,6 +401,8 @@ impl Library {
             );",
         )
         .map_err(|e| self.problem(e))?;
+        tx.execute_batch(material::SCHEMA)
+            .map_err(|e| self.problem(e))?;
         tx.execute_batch(search::SCHEMA)
             .map_err(|e| self.problem(e))?;
         Ok(tx)
