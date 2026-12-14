@@ -76,6 +76,9 @@ fn blocked(
     if !main.committed || !main.loaded || main.error.is_some() || main.status.is_none() {
         return Err("未确认目标主文档".into());
     }
+    if observed.value == "institutional_sign_in_error" {
+        return Err("机构登录请求出错，未确认服务访问权限".into());
+    }
     if observed.value == "authentication" || observed.value == "challenge" {
         return Ok(true);
     }

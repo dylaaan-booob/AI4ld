@@ -37,6 +37,10 @@ class Site(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html")
         self.end_headers()
+        if path == "/results" and self.server.mode == "institution-error":
+            # Real Clarivate response was HTTP 200 with an error in the h1.
+            self.wfile.write(b"<title>Web of Science</title><div><h1>An error has occurred with this Institutional Sign In request.</h1></div>")
+            return
         if path == "/results" and self.server.mode == "redirect":
             self.wfile.write(b"""<script>addEventListener('load', () => setTimeout(
                 () => location.replace('/verification'), 0))</script>""")
@@ -81,6 +85,14 @@ def visit(home, server):
             "&target=https%253A%252F%252Fwww.webofknowledge.com%252F%253FDestApp%253DUA"
             "&ShibFederation=ChineseFederation&DestApp=UA", "/federation", "/results"]
         wait_for(lambda: ui.view()["tabs"] == ["Citation index"])
+        server.mode = "institution-error"
+        before = len(server.paths)
+        failure = access("prepare", sid)
+        assert "/results" in server.paths[before:]
+        assert failure["latest"]["outcome"] == "Failed", failure
+        assert "机构登录请求出错" in failure["latest"]["error"]
+        assert failure["page"] == opened["page"]
+        assert "/resource/resource.php" not in server.paths[before:]
         nature = access("add", "--carsi", "NATURE")["services"][-1]["id"]
         server.mode = "initiator"
         stuck = access("prepare", nature)["latest"]

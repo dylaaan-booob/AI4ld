@@ -33,3 +33,19 @@ Wiley 和 Europe PMC 的最小结构见 [web.py](../../desktop/tests/web.py)。�
 | 09:37 | Web of Science，厦大 WAYFless，一次 | 保持独立数据目录，恢复应用凭据功能，AI4ld 报告可用。当前文档核验失败。基线的 dispatched 只表示入口派发，学校表单提交次数不明，暂停进一步认证。 |
 
 两次 WoS 均未确认进入数据库。未确认 hCaptcha、厦大认证、Prepare 成功、会话复用、受阻恢复及真实检索导出。不能用 GALE 的门户尝试代替 WoS 入口。后续按 [ADR 0024](../adr/0024-service-preparation-ownership.md) 复核记录后继续，不为复现故障反复登录。实际出现阻断验证时，由研究者在原页或弹窗处理，再由同一任务复核。
+
+## 直接操作复查
+
+2026-12-14，北京时间。使用 #158 的 `1880e41` 归档调试包，独立数据目录和文献 Profile，沿用应用的凭据功能。验收副本只改数据根目录、记录主文档阶段和响应类别，并在普通 Prepare 失败结算前临时提供原页观察机会。未改变认证选择、提交或是否成功的判定。上次任务页已关闭，以下是新观察，无法据此反推 09:30 或 09:37 的实际页面。
+
+- 10:16，通过桌面机构访问界面为 Web of Science 点一次准备。WAYFless 发起页返回 200，经厦大身份提供方到学校登录页。原任务进入待介入，应用报告凭据已配置且可用。直接打开原页可见企业微信扫码和账号登录选项，此时没有观察到学校登录 POST，也没有 WoS 验证码。
+- 在原页切到账号登录后，出现学号或工号、密码和登录按钮。只读检查确认当前地址符合学校 CAS 登录路径，产品表单识别返回 login。该结果只适用于切换后的页面。进入介入状态后，复核不会再代替用户提交密码。
+- 10:19，研究者操作后观察到学校登录 POST 一次，随后跳到身份提供方，界面显示“关于身份认证与隐私的声明”。该页面的确认需由研究者决定。到达此处仍不能认定 WoS 订阅访问成功。
+- 10:20，研究者确认声明后，学校身份提供方继续跳转，回到 www.webofknowledge.com。主文档返回 200，应用将其报告为 Opened。直接观察原服务页，Clarivate 明确报告机构登录请求出错，建议联系图书馆或管理员。只读核对同一主文档的可见 h1 与提示一致。未见 Core Collection 或 hCaptcha。响应成功和允许的主机名掩盖了实际错误，[wayfless 样本](../../desktop/tests/wayfless.py)重放该结构，排除误报。
+- 10:22–10:23，保留错误页，在同一 Profile 的普通标签打开 CARSI 通用资源页。手动选厦门大学后直接进入资源列表，没有再次要求学校登录。学校可用资源中有唯一的 Web of Science，标有“校购”。点击卡片标题和图标未见新页。普通标签没有执行 Prepare 的资源匹配、官方详情页和 Visit 流程，不能据此判断门户能否进入数据库。按研究者要求暂停实站操作。
+
+### 对照 Allfold 固定提交 336f47f2
+
+[入口构造](https://github.com/dylaaan-booob/allfold/blob/336f47f2/src/allfold/application/carsi_entry.py#L55-L71)分别生成产品 WAYFless 和可选的门户预选机构地址。[门户操作](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/workflows/browser-operations.cjs#L73-L108)在启用预选时携带学校标识进入 Shibboleth，回到 wxds 后再进入目录。AI4ld 保留了产品 WAYFless、[门户内选校](../../crates/ai4ld-core/src/access/prepare/institution.js)和 wxds 回跳，但[入口构造](../../crates/ai4ld-core/src/access/prepare/carsi.rs)没有对应的预选分支。预选学校与指定某个产品优先走门户是两个不同决定。
+
+[Allfold 的认证协调](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/browser/browser-runtime.cjs#L367-L451)按文档记录已尝试的步骤，确认条款时用原表单及提交控件构造同源导航。AI4ld 在单次准备内按步骤去重，识别适用条款后勾选并点击页面提交控件。此次没有取得声明页消失前的结构、识别分支或操作回执，无法判定具体卡在哪一步。未为复现重放认证。

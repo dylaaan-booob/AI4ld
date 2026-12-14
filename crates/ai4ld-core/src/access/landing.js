@@ -6,6 +6,10 @@
   const title = document.title.trim();
   // A challenge can itself be the main content, including explanatory paragraphs.
   const accessHeading = /^(?:sign in|log in|login|authentication required|verify (?:your identity|you are human)|are you a robot|安全验证|登录|统一身份认证)[.!?？…\s]*$/i;
+  // Clarivate also serves its institutional sign-in error as a normal HTTP 200.
+  if (any("h1", el => visible(el) &&
+      /^An error has occurred with this Institutional Sign In request\.?$/i.test(el.innerText.trim())))
+    return "institutional_sign_in_error";
   const content = any('article,main,[role=main]', el => {
     if (!visible(el) || accessHeading.test(el.querySelector('h1,h2,[role=heading]')?.innerText.trim() ?? "")) return false;
     const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
