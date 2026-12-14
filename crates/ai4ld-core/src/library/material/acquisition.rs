@@ -346,7 +346,9 @@ impl Library {
         match &result {
             Ok(report) => task.warnings = report.warnings.clone(),
             Err(error) => {
-                task.state = if error.kind == ErrorKind::MaterialCancelled {
+                task.state = if task.transfer == Transfer::Unconfirmed {
+                    State::Unconfirmed
+                } else if error.kind == ErrorKind::MaterialCancelled {
                     State::Cancelled
                 } else {
                     State::Failed
