@@ -164,9 +164,10 @@ pub fn drive(app: &AppHandle) {
                 }"#.into(),
                 "prepare-paper-service" => "document.querySelector('#paper-services .prepare-service')?.click()".into(),
                 "choose-existing" => "{const box = document.getElementById('mapping-service'); box.value=box.querySelector('option[value]:not([value=\"\"])').value; box.dispatchEvent(new Event('change'));}".into(),
-                "find-school" | "find-product" | "enter-journal" | "enter-paper" | "shared-paper" => {
+                "find-school" | "find-product" | "find-wos" | "enter-journal" | "enter-paper" | "shared-paper" => {
                     let (id, query) = match step.as_str() {
                         "find-school" => ("school-search", "Xiamen University"),
+                        "find-wos" => ("product-search", "Web of Science"),
                         "find-product" => ("product-search", "VIP-CSTJ"),
                         "enter-journal" => ("mapping-issn", "0028-0836"),
                         "shared-paper" => ("lookup-paper", "10.1234/shared"),
