@@ -19,6 +19,7 @@ from pathlib import Path
 
 # Exact libtest invocations per Python scenario, including separate callers.
 BACKGROUND = {
+    "body_access": ["body_native::body_access"] * 17,
     "body_native": ["body_native::original_action"] + ["body_native::in_progress"] * 8,
     "web": ["web_completion_article", "article_pdf_only"],
     "wos": [],
@@ -41,6 +42,7 @@ BACKGROUND = {
     "reset": ["session_research", "capacity::reset_profile"],
 }
 FOREGROUND = {
+    "body_access": ["body_native::body_access"],
     "wos": [],
     "downloads": [],
     "web": ["web_completion_article", "article_pdf_only"],

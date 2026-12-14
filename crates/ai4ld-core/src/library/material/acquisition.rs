@@ -35,6 +35,8 @@ pub struct Acquisition {
     pub state: State,
     pub delivery: Delivery,
     pub transfer: Transfer,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intervention: Option<crate::access::prepare::Pending>,
     pub bytes: u64,
     pub total: Option<u64>,
     pub writer_closed: bool,
@@ -66,6 +68,7 @@ impl Acquisition {
             state: State::Running,
             delivery: Delivery::Accepted,
             transfer: Transfer::Running,
+            intervention: None,
             bytes: 0,
             total: None,
             writer_closed: false,
@@ -114,6 +117,7 @@ impl Library {
             .map_err(|e| self.problem(e))?;
         let mut task = self.read_task(&tx, id)?;
         if !task.settled {
+            task.intervention = None;
             if task.state != State::Succeeded {
                 task.state = State::Unconfirmed;
                 if task.transfer == Transfer::Running {
@@ -343,6 +347,7 @@ impl Library {
         tx.commit().map_err(|e| self.problem(e))?;
         accepted();
         let result = acquire(&mut db, &mut task);
+        task.intervention = None;
         match &result {
             Ok(report) => task.warnings = report.warnings.clone(),
             Err(error) => {

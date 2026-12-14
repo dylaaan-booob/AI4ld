@@ -267,3 +267,55 @@ async fn in_progress() {
         client.wait_task_end(task).await.unwrap();
     }
 }
+
+#[tokio::test]
+#[ignore = "isolated desktop material recovery"]
+async fn body_access() {
+    assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
+    let paper = super::admit_recovery_record();
+    let origin = env::var("AI4LD_TEST_URL").unwrap();
+    assert!(origin.starts_with("http://127.0.0.1:"));
+    let client = BrowserClient::existing().await.unwrap();
+    let mut owner = None;
+    let source = if env::var_os("NATIVE_FORM").is_some() {
+        let task = client.begin_task().await.unwrap();
+        owner = Some(task);
+        let page = client.new_task_page(task).await.unwrap();
+        let nav = client
+            .start_page_action(page, TaskAction::Navigate(format!("{origin}/article")))
+            .await
+            .unwrap();
+        let doc = client.wait_page_action(nav).await.unwrap();
+        Source::Native(Native {
+            page,
+            document: doc.document,
+            selector: "#pdf".into(),
+            url: format!("{origin}/form"),
+            method: "POST".into(),
+            target: "_self".into(),
+        })
+    } else {
+        Source::Get(Get {
+            url: format!("{origin}/pdf"),
+            ..Default::default()
+        })
+    };
+    let id = Uuid::new_v4();
+    let request = BodyDownload {
+        article: Article::current(&paper),
+        paper_id: paper.paper_id,
+        version: None,
+        source,
+    };
+    let mut service = runtime();
+    tokio::task::spawn_blocking(move || run::submit_body(id, request).unwrap())
+        .await
+        .unwrap();
+    println!("submitted {id} {}", paper.paper_id);
+    assert!(service.wait().unwrap().success());
+    if let Some(owner) = owner {
+        assert!(client.interventions(owner).await.unwrap().is_empty());
+        client.finish_task(owner).await.unwrap();
+        client.wait_task_end(owner).await.unwrap();
+    }
+}

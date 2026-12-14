@@ -1124,8 +1124,10 @@ Commands:
   download  匿名下载公网 HTTP(S) 附件，默认返回 acquisition_id。需要登录时在普通用户页下载后显式导入
   repair    用本地文件修复已确认缺失的原件，保留材料标识，默认等待关联
   replace   用本地文件明确替换当前原件，默认等待关联，关联成功后才退役旧件
-  status    查看材料获取进度、传输终态、原件关联及清理结果
-  wait      等待材料获取结算，中断等待不取消任务
+  present   研究者选择处理后，呈现这次正文获取等待验证的原页或弹窗
+  review    请求复核当前页面，验证未通过时继续等待
+  status    查看材料获取进度、待介入请求、传输终态、原件关联及清理结果
+  wait      等待材料获取结算，待介入时在 stderr 提示，中断等待不取消任务
   cancel    请求停止尚未完成的传输。受理后请用 wait 核对实际结果
   list      查看笔记是否有内容、各份材料与原件身份、版本、可用性和可读路径
   open      重新核实原件后，请求 macOS 用默认应用打开
@@ -1283,10 +1285,64 @@ Options:
           Print help
 ```
 
+## `ai4ld material present`
+
+```text
+研究者选择处理后，呈现这次正文获取等待验证的原页或弹窗
+
+Usage: ai4ld material present [OPTIONS] <ACQUISITION_ID> <REQUEST_ID> <REVISION>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+  <REQUEST_ID>
+          status 的 intervention.id
+
+  <REVISION>
+          status 的 intervention.revision
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material review`
+
+```text
+请求复核当前页面，验证未通过时继续等待
+
+Usage: ai4ld material review [OPTIONS] <ACQUISITION_ID> <REQUEST_ID> <REVISION>
+
+Arguments:
+  <ACQUISITION_ID>
+
+
+  <REQUEST_ID>
+          status 的 intervention.id
+
+  <REVISION>
+          status 的 intervention.revision
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+  -h, --help
+          Print help
+```
+
 ## `ai4ld material status`
 
 ```text
-查看材料获取进度、传输终态、原件关联及清理结果
+查看材料获取进度、待介入请求、传输终态、原件关联及清理结果
 
 Usage: ai4ld material status [OPTIONS] <ACQUISITION_ID>
 
@@ -1307,7 +1363,7 @@ Options:
 ## `ai4ld material wait`
 
 ```text
-等待材料获取结算，中断等待不取消任务
+等待材料获取结算，待介入时在 stderr 提示，中断等待不取消任务
 
 Usage: ai4ld material wait [OPTIONS] <ACQUISITION_ID>
 

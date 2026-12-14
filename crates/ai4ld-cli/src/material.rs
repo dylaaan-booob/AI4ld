@@ -1,5 +1,6 @@
 use crate::{print_result, print_value};
 use ai4ld_core::{
+    browser::task::{InterventionAction, InterventionId, InterventionRevision},
     library::{
         Library,
         material::{Access, Import, Kind, Original, Target as Destination},
@@ -50,9 +51,13 @@ pub enum Material {
     Repair(Change),
     /// 用本地文件明确替换当前原件，默认等待关联，关联成功后才退役旧件
     Replace(Change),
-    /// 查看材料获取进度、传输终态、原件关联及清理结果
+    /// 研究者选择处理后，呈现这次正文获取等待验证的原页或弹窗
+    Present(Intervention),
+    /// 请求复核当前页面，验证未通过时继续等待
+    Review(Intervention),
+    /// 查看材料获取进度、待介入请求、传输终态、原件关联及清理结果
     Status { acquisition_id: Uuid },
-    /// 等待材料获取结算，中断等待不取消任务
+    /// 等待材料获取结算，待介入时在 stderr 提示，中断等待不取消任务
     Wait {
         acquisition_id: Uuid,
         /// 在 stderr 逐行报告任务 ID、已收字节和已知总量
@@ -69,6 +74,23 @@ pub enum Material {
     Locate(Target),
     /// 移除指定材料，保留 Paper、笔记和其他材料。写入期间须等待或取消并等待结算
     Remove(Target),
+}
+
+#[derive(clap::Args)]
+pub struct Intervention {
+    acquisition_id: Uuid,
+    /// status 的 intervention.id
+    request_id: InterventionId,
+    /// status 的 intervention.revision
+    revision: InterventionRevision,
+}
+
+impl Intervention {
+    fn respond(self, action: InterventionAction) -> ExitCode {
+        print_value(Library::local().and_then(|lib| {
+            lib.respond_material(self.acquisition_id, self.request_id, self.revision, action)
+        }))
+    }
 }
 
 #[derive(clap::Args)]
@@ -169,6 +191,8 @@ impl Material {
             }
             Self::Replace(change) => change.execute(&dir, Destination::Replace),
             Self::Repair(change) => change.execute(&dir, Destination::Repair),
+            Self::Present(input) => input.respond(InterventionAction::Present),
+            Self::Review(input) => input.respond(InterventionAction::Review),
             Self::Status { acquisition_id } => {
                 print_value(Library::local().and_then(|lib| lib.acquisition_status(acquisition_id)))
             }
@@ -184,7 +208,9 @@ impl Material {
                 progress,
             } => {
                 let mut last = None;
+                let mut notify = crate::intervention_progress("acquisition_id");
                 let task = run::wait_material_with_progress(acquisition_id, |task| {
+                    notify(acquisition_id, task.intervention.as_ref());
                     let current = (task.bytes, task.total, task.transfer, task.writer_closed);
                     if progress && last != Some(current) {
                         last = Some(current);

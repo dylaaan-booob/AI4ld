@@ -1087,6 +1087,23 @@ ai4ld material wait "$acquisition_id"
 | `state`、`material` | `running` 表示尚未关联。`succeeded` 和 `material` 同时记录成功关联及当时的原件。当前可用性请重新查看 `material list`。失败、取消和失联未确认分别为 `failed`、`cancelled`、`unconfirmed`。 |
 | `settled`、`error`、`warnings` | 结算后等待结束，检查失败原因及清理警告。执行器失联后保留已提交结果，无法确认的清理会报告并保留现场。系统不自动重放。 |
 
+### 正文获取受阻时
+
+正文请求由文献业务提交，当前没有手填正文网址的命令。`material download` 只接受公开附件，不使用文献登录态，也不会准备机构服务。
+
+正文获取先检查共享文献 Profile 下的实际响应或原文档。明确需要登录时，按目标出版记录查找默认服务，最多准备一次。单独的 403、可选登录和不明响应不会触发准备。没有默认服务或存在冲突时，用 `access resolve "$paper_id"` 核对对应记录。确认 CARSI 资源访问会话失效后停止恢复。
+
+`material wait` 在等待期间通过 stderr 提示 `intervention_required`。`material status` 返回的 `intervention` 包含当前请求的 `id`、`revision`、原因及复核反馈。征得研究者同意后，使用这两个标识呈现任务原页或弹窗。切换或隐藏窗口时任务继续等待。验证完成后通常会自动继续，仍需复核时从最新状态重新取得标识。
+
+```sh
+ai4ld material present "$acquisition_id" "$request_id" "$revision"
+ai4ld material status "$acquisition_id"
+ai4ld material review "$acquisition_id" "$request_id" "$revision"
+ai4ld material wait "$acquisition_id"
+```
+
+准备成功后仍要复核目标和访问结果。可重复的 GET 会重新请求，`bytes` 和 `total` 对应当前一次传输。原文档中的动作只在派发前恢复，已派发的一次性请求或 POST 不自动重放。等待中可用 `material cancel` 撤回这项材料需求，其他任务仍需要的服务准备继续执行。
+
 ### 操作一份原件
 
 从 `material list` 的同一项取出 `paper_id`、`material_id` 和 `original_id`，再按需选择一条命令。每次都重新核实当前关联和文件身份。材料已移除或原件已更新时报告 `stale_original`，请重新列举并核对目标。

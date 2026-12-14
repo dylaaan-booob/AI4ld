@@ -79,7 +79,7 @@ fn global_v4(ip: Ipv4Addr) -> bool {
         )
 }
 
-fn sensitive(raw: &str) -> bool {
+pub(crate) fn sensitive(raw: &str) -> bool {
     static SECRET: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
         concat!(

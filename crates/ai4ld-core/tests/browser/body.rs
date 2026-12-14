@@ -7,19 +7,36 @@ use uuid::Uuid;
 
 #[test]
 fn downloaded_body_keeps_the_known_version_and_source_without_an_abstract() {
-    super::isolated(|| download_response(200, None, true));
+    super::isolated(|| download_response(b"%PDF-data", 200, None, true));
 }
 
 #[test]
 fn strict_subranges_are_not_complete_bodies() {
     super::isolated(|| {
-        download_response(206, Some("bytes 0-8/100"), false);
-        download_response(206, Some("bytes 2-10/11"), false);
-        download_response(206, Some("bytes 0-8/9"), true);
+        download_response(b"%PDF-data", 206, Some("bytes 0-8/100"), false);
+        download_response(b"%PDF-data", 206, Some("bytes 2-10/11"), false);
+        download_response(b"%PDF-data", 206, Some("bytes 0-8/9"), true);
     });
 }
 
-fn download_response(status: i32, range: Option<&'static str>, accepted: bool) {
+#[test]
+fn expired_signed_request_returns_the_response_to_discovery_without_preparation() {
+    super::isolated(|| {
+        download_response(
+            b"<title>Sign in</title><form><input type=password></form><p>Signature expired</p>",
+            403,
+            None,
+            false,
+        )
+    });
+}
+
+fn download_response(
+    data: &'static [u8],
+    status: i32,
+    range: Option<&'static str>,
+    accepted: bool,
+) {
     let host = DesktopHost::claim().unwrap();
     let lib = Library::local().unwrap();
     let Admission::Created(paper) = lib
@@ -46,9 +63,9 @@ fn download_response(status: i32, range: Option<&'static str>, accepted: bool) {
                     };
                     let mut reply = Snapshot::default();
                     if let Command::Start(TransferRequest { path, .. }) = command {
-                        fs::write(&path, b"%PDF-data").unwrap();
+                        fs::write(&path, data).unwrap();
                         let metadata = path.metadata().unwrap();
-                        reply.bytes = 9;
+                        reply.bytes = data.len() as u64;
                         reply.outcome = Some(Outcome {
                             status: Status::Completed,
                             file: Some((metadata.dev(), metadata.ino())),
@@ -70,7 +87,8 @@ fn download_response(status: i32, range: Option<&'static str>, accepted: bool) {
             let paper_id = paper.paper_id;
             let id = Uuid::new_v4();
             let result = tokio::task::spawn_blocking(move || {
-                lib.download_body(
+                let mut seen = vec![];
+                let result = lib.download_body(
                     id,
                     BodyDownload {
                         paper_id,
@@ -81,8 +99,15 @@ fn download_response(status: i32, range: Option<&'static str>, accepted: bool) {
                         }),
                         version: Some("published".into()),
                     },
-                    |_| {},
-                )
+                    |current| {
+                        use std::io::Read;
+                        current.file.read_to_end(&mut seen).unwrap();
+                    },
+                );
+                if status == 403 {
+                    assert_eq!(seen, data);
+                }
+                result
             })
             .await
             .unwrap();
@@ -91,7 +116,9 @@ fn download_response(status: i32, range: Option<&'static str>, accepted: bool) {
                 assert_eq!(result.unwrap_err().kind, ai4ld_core::ErrorKind::InvalidBody);
                 let task = lib.acquisition_status(id).unwrap();
                 assert!(
-                    task.writer_closed && task.bytes == 9 && task.transfer == Transfer::Completed
+                    task.writer_closed
+                        && task.bytes == data.len() as u64
+                        && task.transfer == Transfer::Completed
                 );
                 assert!(lib.materials(paper_id).unwrap().items.is_empty());
                 service.abort();
