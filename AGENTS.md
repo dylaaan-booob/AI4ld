@@ -6,7 +6,7 @@
 
 ### 验证
 
-分阶段选测、独立审查、成熟功能迁移与真实平台验收见[测试与隔离验收](docs/agents/cli-review.md)。
+按业务找样本、分阶段选测、指定提交隔离审查、成熟功能迁移与联网及真实平台验收见[测试与隔离验收](docs/agents/cli-review.md)。
 
 ### Triage labels
 
