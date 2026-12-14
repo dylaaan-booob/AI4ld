@@ -42,7 +42,7 @@ class Site(BaseHTTPRequestHandler):
                 () => location.replace('/verification'), 0))</script>""")
             return
         if path == "/verification" or path == "/results" and self.server.mode == "captcha":
-            self.wfile.write(b"""<title>Verify you are human</title>
+            self.wfile.write(b"""<title>Web of Science</title>
               <main><p>Complete the verification below.</p><div class="h-captcha">Verification required</div></main>
               <script>fetch('/release').then(() => location.replace('/verified'))</script>""")
             return

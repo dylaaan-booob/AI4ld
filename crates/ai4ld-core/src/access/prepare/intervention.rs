@@ -76,7 +76,7 @@ fn blocked(
     if !main.committed || !main.loaded || main.error.is_some() || main.status.is_none() {
         return Err("未确认目标主文档".into());
     }
-    if observed.value == "authentication" {
+    if observed.value == "authentication" || observed.value == "challenge" {
         return Ok(true);
     }
     if let Some(reason) = http_error(main) {
@@ -167,6 +167,31 @@ pub(super) async fn replacement(
     }
 }
 
+async fn landing(
+    client: &BrowserClient,
+    page: TaskPage,
+    result: PageResult,
+    service: &AccessService,
+    route: Option<&Route>,
+    flow: &mut super::auth::Flow<'_>,
+) -> Result<PageResult, VisitError> {
+    let mut result = result;
+    loop {
+        if let Some(route) = route {
+            result = flow
+                .advance(client, page, result, service, &route.idp)
+                .await?;
+        }
+        match observe(client, page, &result.document).await {
+            Ok(observed) => return Ok(observed),
+            Err(_) if route.is_some() => {
+                result = replacement(client, page, Some(&result.document)).await?;
+            }
+            Err(_) => return Err("无法核实当前文档".into()),
+        }
+    }
+}
+
 pub(super) async fn verify(
     client: &BrowserClient,
     page: TaskPage,
@@ -175,21 +200,7 @@ pub(super) async fn verify(
     route: Option<&Route>,
     flow: &mut super::auth::Flow<'_>,
 ) -> Result<(TaskPage, String), VisitError> {
-    let mut result = result;
-    let mut observed = loop {
-        if let Some(route) = route {
-            result = flow
-                .advance(client, page, result, service, &route.idp)
-                .await?;
-        }
-        match observe(client, page, &result.document).await {
-            Ok(observed) => break observed,
-            Err(_) if route.is_some() => {
-                result = replacement(client, page, Some(&result.document)).await?;
-            }
-            Err(_) => return Err("无法核实当前文档".into()),
-        }
-    };
+    let mut observed = landing(client, page, result, service, route, flow).await?;
     if !blocked(&observed, route, !flow.dispatched)? {
         return Ok((page, observed.document));
     }
@@ -239,7 +250,16 @@ pub(super) async fn verify(
             }
             applicable(service)?;
             if let Some(route) = route {
-                let step = super::auth::inspect(client, page, &latest, &route.idp).await?;
+                let step = match super::auth::inspect(client, page, &latest, &route.idp).await {
+                    Ok(step) => step,
+                    Err(error @ VisitError::Failed(_)) => {
+                        replacement(client, page, Some(&document))
+                            .await
+                            .map_err(|_| error)?;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 if matches!(step.as_str(), "terms" | "release") && observed.document != document {
                     // A manual login reached consent. End input on this exact
                     // request before automating the newly committed page.
@@ -253,12 +273,7 @@ pub(super) async fn verify(
                             .await
                             .map_err(|_| "介入请求已撤回")?;
                     }
-                    let next = flow
-                        .advance(client, page, latest, service, &route.idp)
-                        .await?;
-                    observed = observe(client, page, &next.document)
-                        .await
-                        .map_err(|_| "无法核实当前文档")?;
+                    observed = landing(client, page, latest, service, Some(route), flow).await?;
                     if !blocked(&observed, Some(route), false)? {
                         return Ok((page, observed.document));
                     }

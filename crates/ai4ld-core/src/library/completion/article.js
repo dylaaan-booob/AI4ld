@@ -6,7 +6,7 @@
   const archive = (location.hostname === "europepmc.org" && location.pathname.startsWith("/article/")) ||
     (!document.querySelector("main,article") &&
       [...document.querySelectorAll("li > a.abstract")].some(a => a.innerText.trim() === "Abstract"));
-  if (!pdfOnly && archive && classify() !== "authentication") {
+  if (!pdfOnly && archive && !["authentication", "challenge"].includes(classify())) {
     const deadline = performance.now() + 5000;
     while (!document.querySelector("div#abstract > div.abstract")?.innerText.trim() && performance.now() < deadline)
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -70,7 +70,7 @@
     } catch { dates = null; }
   }
   // A personal account form in site navigation is not a prerequisite for reading.
-  let state = landing;
+  let state = landing === "challenge" ? "authentication" : landing;
   if (landing === "authentication") {
     const passwords = [...document.querySelectorAll("form input[type=password]")].filter(visible);
     const optional = el => !!el.closest("aside,nav,header,footer") && !el.closest("dialog[open],[aria-modal=true]");

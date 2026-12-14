@@ -18,12 +18,15 @@
   });
   const blocking = el => visible(el) && (!content || !!el.closest('[aria-modal=true],dialog[open]'));
   if (document.readyState !== "complete") return "loading";
-  if (accessHeading.test(title) && any('.h-captcha,iframe[src*="hcaptcha.com/"]'))
-    return "authentication";
+  // A visible challenge in the main content can include explanatory text.
+  // Keep it distinct from an optional account form on the same page.
+  if (any('.h-captcha,iframe[src*="hcaptcha.com/"]', el =>
+      blocking(el) || (visible(el) && !el.closest("aside,nav,header,footer"))))
+    return "challenge";
   if (any('input[type=password],input[autocomplete=one-time-code]', blocking) ||
-      any('iframe[src*="challenges.cloudflare.com/"],iframe[src*="hcaptcha.com/"],iframe[src*="/recaptcha/"]', blocking) ||
+      any('iframe[src*="challenges.cloudflare.com/"],iframe[src*="/recaptcha/"]', blocking) ||
       (!content && (/^(sign in|log in|login|authentication required|verify you are human|just a moment|安全验证|登录|统一身份认证)/i.test(title) ||
-        any('#challenge-form,.g-recaptcha,.h-captcha', blocking)))) return "authentication";
+        any('#challenge-form,.g-recaptcha', blocking)))) return "authentication";
   if (!content && /^(access denied|forbidden|unusual traffic detected|internal server error|访问被拒绝)/i.test(title))
     return "error";
   if (!document.body || !(document.body.innerText.trim() || any('iframe,img,embed,video,canvas')))

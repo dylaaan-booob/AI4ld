@@ -43,7 +43,9 @@ class Journal(BaseHTTPRequestHandler):
                 self.server.mode="open"
             body = "<title>Journal</title><main>Research archive</main>"
         elif mode=="challenge":
-            body = """<title>Verify you are human</title>
+            body = """<title>Journal</title><meta name="citation_doi" content="10.1234/recovery">
+                <aside><form><input type="password"></form></aside>
+                <div class="h-captcha">Complete verification</div>
                 <main style="padding-top:70px"><h1>Verify you are human</h1><p>Confirm access to this article.</p>
                 <form id="challenge-form"><button type="button" style="position:absolute;left:0;top:0;width:180px;height:70px"
                 onclick="window.open('/confirm')">Verify</button></form></main>""" + paint_signal(button=True).decode()

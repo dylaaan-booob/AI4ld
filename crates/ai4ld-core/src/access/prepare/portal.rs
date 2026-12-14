@@ -236,10 +236,7 @@ async fn login(
         )
         .await
         .map_err(|_| "无法返回门户")?;
-    let next = client
-        .wait_managed_page_action(op)
-        .await
-        .map_err(|_| "门户导航失败")?;
+    let next = arrival(client, op, "门户导航失败").await?;
     Ok((page, next))
 }
 
