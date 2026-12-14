@@ -151,8 +151,7 @@ def clear(home, env, ui, server, caller, users):
                 work.kill()
 
 
-@contextmanager
-def research(home, env, caller):
+def offline_cli(home, env):
     # Keep the CLI and its execution service under the ordinary offline IP policy.
     import sys
     sys.path.insert(0, str(DESKTOP.parent / "scripts"))
@@ -166,8 +165,10 @@ def research(home, env, caller):
     def query(*args):
         return json.loads(read(*args))
 
-    (home / ".gitconfig").write_text("[user]\n  name = Research\n  email = reader@example.org\n")
-    query("project", "create", "study")
+    return read, query
+
+
+def select_paper(home, env, caller, query):
     session = query("search", "session", "create")["session_id"]
     subprocess.run([caller, "--ignored", "--exact", "session_research"], cwd=home,
                    env={**env, "AI4LD_SAMPLE_SESSION": session}, check=True, timeout=15)
@@ -183,6 +184,15 @@ def research(home, env, caller):
         assert done["web"]["problem"] == "host_unavailable"
     finally:
         guard.rmdir()
+    return session, candidate, paper
+
+
+@contextmanager
+def research(home, env, caller):
+    read, query = offline_cli(home, env)
+    (home / ".gitconfig").write_text("[user]\n  name = Research\n  email = reader@example.org\n")
+    query("project", "create", "study")
+    session, candidate, paper = select_paper(home, env, caller, query)
     start = ["-C", "Research/study/main", "run", "start", "--"]
     saved = query(*start, "/bin/echo", "saved")["run_id"]
     query("run", "wait", saved)

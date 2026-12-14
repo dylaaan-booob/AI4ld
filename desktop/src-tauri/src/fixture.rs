@@ -61,6 +61,30 @@ pub fn drive(app: &AppHandle) {
                     .unwrap();
                 continue;
             }
+            if let Some(id) = step.strip_prefix("block_downloads ") {
+                let id = id.parse().unwrap();
+                window
+                    .run_on_main_thread(move || {
+                        use cef::*;
+                        let page = browser_host_get_browser_by_identifier(id).unwrap();
+                        let site = CefString::from(&page.main_frame().unwrap().url());
+                        let context = page.host().unwrap().request_context().unwrap();
+                        let setting = ContentSettingTypes::AUTOMATIC_DOWNLOADS;
+                        context.set_content_setting(
+                            Some(&site),
+                            Some(&site),
+                            setting,
+                            ContentSettingValues::BLOCK,
+                        );
+                        assert_eq!(
+                            context.content_setting(Some(&site), Some(&site), setting),
+                            ContentSettingValues::BLOCK
+                        );
+                        println!("blocked {id}");
+                    })
+                    .unwrap();
+                continue;
+            }
             if let Some(id) = step.strip_prefix("article ") {
                 let id = id.parse().unwrap();
                 window
@@ -130,6 +154,8 @@ pub fn drive(app: &AppHandle) {
                     }),
                     available: innerHeight - Math.ceil(document.body.getBoundingClientRect().height),
                     address: document.querySelector('input').value,
+                    cancellation: window.cancelSteps,
+                    downloads: [...document.querySelectorAll('#downloads > div')].map(r=>r.innerText),
                     requests: [...document.querySelectorAll('#requests > div')].map(r=>r.textContent),
                     prompt: document.querySelector('#session:not([hidden])')?.innerText ?? "",
                     reason: document.querySelector('output').value,
@@ -137,6 +163,7 @@ pub fn drive(app: &AppHandle) {
                     back: document.querySelector('#back')?.matches(':enabled'),
                     forward: document.querySelector('#forward')?.matches(':enabled'),
                     reload: document.querySelector('#reload')?.matches(':enabled'),
+                    closing: [...document.querySelectorAll('.tab .title:disabled')].map(t => t.textContent),
                     tabs: [...document.querySelectorAll('.tab .title')].map(t => t.textContent),
                     selected: document.querySelector('.selected .title')?.textContent,
                 }})"#.into(),
@@ -175,6 +202,18 @@ pub fn drive(app: &AppHandle) {
                     };
                     format!("{{const input = document.getElementById('{id}');input.value='{query}';input.dispatchEvent(new Event('input'));}}")
                 }
+                "cancel_download" => r#"{
+                    const button = document.querySelector('#downloads .cancel');
+                    const row = button.parentElement;
+                    window.cancelSteps = [];
+                    const watch = new MutationObserver(() => {
+                        window.cancelSteps.push(row.innerText);
+                        if (!row.querySelector('.cancel')) watch.disconnect();
+                    });
+                    watch.observe(row, {childList:true, subtree:true});
+                    button.click();
+                }"#.into(),
+                "dismiss_download" => "document.querySelector('#downloads .dismiss')?.click()".into(),
                 "cancel_request" => "document.querySelector('.cancel-request')?.click()".into(),
                 "review" => "document.querySelector('.review')?.click()".into(),
                 "present" => "document.querySelector('.present')?.click()".into(),
