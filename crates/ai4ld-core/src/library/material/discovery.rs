@@ -58,7 +58,23 @@ impl Library {
     ) -> Result<Report<Material>> {
         let mut paper =
             crate::library::read_paper(db, task.paper_id).map_err(|e| self.problem(e))?;
-        let article = task.article.as_deref().unwrap().clone();
+        let mut article = task.article.as_deref().unwrap().clone();
+        if article.preprint
+            && let Some(Identifier::Doi(doi)) = &article.identity
+        {
+            // A DOI prefix shared by the two servers cannot choose the host.
+            // Use the same record-specific evidence as native API completion.
+            use crate::provider::rxiv;
+            if let Some(server) = paper
+                .preprint_of(&article.version)
+                .and_then(|p| rxiv::platform(p, doi))
+            {
+                article.identity = Some(match server {
+                    rxiv::Server::Biorxiv => Identifier::Biorxiv(doi.clone()),
+                    rxiv::Server::Medrxiv => Identifier::Medrxiv(doi.clone()),
+                });
+            }
+        }
         let mut candidates = if article.preprint {
             preprint::candidates(&paper, &article)
         } else {

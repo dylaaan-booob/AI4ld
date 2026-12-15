@@ -58,10 +58,31 @@ def exercise(home, site):
                   locations=[primary, stable], locations_count=2, best_oa_location=best)
     stored = observe(dict(kind="openalex_exact", work_id=["W989"], doi=[]),
                      dict(meta=dict(count=1), results=[source]))
+    pre = "10.1101/2024.03.02.123456"
+    preprint = dict(id="doi:" + pre, doi=pre, version="submittedVersion", pdf_url=None,
+                    source=dict(type="repository", display_name="bioRxiv"))
+    rxiv = observe(dict(kind="openalex_exact", work_id=["W912"], doi=[]),
+                   dict(meta=dict(count=1), results=[dict(source, id="W912", type="preprint", doi=pre,
+                        primary_location=preprint, locations=[preprint], locations_count=1, best_oa_location=None)]))
     subprocess.run([CALLER, "--ignored", "--exact", "session_research"], cwd=home,
                    env={**env, "AI4LD_SAMPLE_SESSION": pubmed,
                         "AI4LD_SAMPLE_OBSERVATIONS": json.dumps(samples)}, check=True, timeout=15)
     with desktop(home, env) as ui:
+        paper = select(rxiv)
+        current = "/https/www.biorxiv.org/content/" + pre + ".full.pdf"
+        site.routes = {current: b"%PDF-native"}
+        done = download(paper)
+        assert site.paths == [current]
+        assert done["material"]["version"] is None
+        primary_id = query("library", "show", paper)["primary_identity"]
+        assert primary_id == {"doi": pre}
+        site.routes[current] = 403
+        site.paths.clear()
+        original = done["material"]
+        denied = download(paper, "--replace", original["material_id"], original["original_id"])
+        assert site.paths == [current] and denied["state"] == "failed"
+        assert query("material", "list", paper)["items"] == [original]
+
         paper = select(stored)
         assert "signature=old" not in str(query("library", "show", paper))
         lookup = "/https/api.openalex.org/works/doi:10.1234%2Ffallback"

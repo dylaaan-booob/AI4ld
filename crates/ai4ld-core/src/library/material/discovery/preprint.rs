@@ -89,7 +89,7 @@ pub(super) fn candidates(paper: &Paper, article: &Article) -> Vec<Candidate> {
     std::iter::once(candidate(
         current,
         source.map_or(0, |s| s.observed_at),
-        provider,
+        source.map_or(provider, |s| &s.provider),
         "native_id",
         0,
     ))
