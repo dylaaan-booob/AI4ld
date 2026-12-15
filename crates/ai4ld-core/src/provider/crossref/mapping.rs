@@ -299,13 +299,18 @@ fn discovery(item: &Value, doi: &str) -> Discovery {
         }
     };
     for (index, entry) in array(&item["link"]).enumerate() {
+        // A dedicated text-mining or similarity-checking endpoint is not
+        // a reader link, even if its negotiated representation is a PDF.
+        let general = entry.get("intended-application").is_none_or(|v| {
+            text(v).is_some_and(|v| v.eq_ignore_ascii_case("unspecified"))
+        });
         let kind = match text(&entry["content-type"])
             .and_then(|s| s.split(';').next())
             .map(|s| s.trim().to_ascii_lowercase())
             .as_deref()
         {
-            Some("application/pdf") => LinkKind::Pdf,
-            Some("text/html") => LinkKind::Landing,
+            Some("application/pdf") if general => LinkKind::Pdf,
+            Some("text/html") if general => LinkKind::Landing,
             _ => LinkKind::Other,
         };
         save(

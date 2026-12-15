@@ -545,7 +545,9 @@ async fn pdf_facts_filter_signed_links_versions_supplements_and_foreign_dois() {
                 {"URL":"https://example.org/x.pdf;jsessionid=temporary","content-type":"application/pdf"},
                 {"URL":"https://example.org/doi/pdf/10.1234/another","content-type":"application/pdf"},
                 {"URL":"https://example.org/supplement.pdf","content-type":"application/pdf"},
-                {"URL":"https://example.org/pre.pdf","content-type":"application/pdf","content-version":"am"}],
+                {"URL":"https://example.org/pre.pdf","content-type":"application/pdf","content-version":"am","intended-application":"unspecified"},
+                {"URL":"https://example.org/tdm.pdf","content-type":"application/pdf","intended-application":"text-mining"},
+                {"URL":"https://example.org/draft.pdf","content-type":"application/pdf","content-version":"sm"}],
         "resource":{"primary":{"URL":"https://example.org/article"}}
     }}"#).await;
     record.with_publication(|r| library.admit(r)).unwrap();
@@ -553,9 +555,11 @@ async fn pdf_facts_filter_signed_links_versions_supplements_and_foreign_dois() {
     assert!(!serde_json::to_string(&book).unwrap().contains("temporary"));
     let facts = book.discovery[0].pdf_discovery().unwrap();
     assert_eq!(facts.target, Identifier::Doi("10.1234/a".into()));
-    assert_eq!(facts.locations.len(), 2);
+    assert_eq!(facts.locations.len(), 3);
     assert_eq!(facts.locations[0].version.as_deref(), Some("vor"));
-    assert_eq!(facts.locations[1].kind, LinkKind::Landing);
+    assert_eq!(facts.locations[1].version.as_deref(), Some("am"));
+    assert_eq!(facts.locations[1].index, 5);
+    assert_eq!(facts.locations[2].kind, LinkKind::Landing);
     assert_eq!(facts.source, record.source);
     assert_eq!(serde_json::to_value(&facts).unwrap()["coverage"], "partial");
     assert!(facts.limitations.contains(&"link".to_string()));

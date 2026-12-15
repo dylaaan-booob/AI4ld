@@ -118,7 +118,7 @@ impl Fact<Discovery> {
             .filter(|l| l.target.as_ref() == Some(&target) && l.kind != LinkKind::Other)
             .filter(|l| {
                 let version = match l.version.as_deref() {
-                    Some("vor" | "publishedVersion") => !draft,
+                    Some("vor" | "publishedVersion" | "am" | "acceptedVersion") => !draft,
                     Some("submittedVersion" | "sm") => draft,
                     None | Some("unspecified" | "unknown") => true,
                     _ => false,
