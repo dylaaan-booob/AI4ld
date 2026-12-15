@@ -44,7 +44,7 @@ async fn original_action() {
         source: Source::Native(Native {
             page,
             document: doc.document.clone(),
-            selector: format!("form[target=\"{target}\"] button"),
+            selector: format!("form[method=post][target=\"{target}\"] button"),
             url: format!("{origin}/deliver/fulltext/micro/issue/body.pdf"),
             method: "POST".into(),
             target: target.into(),
@@ -77,6 +77,18 @@ async fn original_action() {
     };
     popup.paper_id = record.paper_id;
     popup.article = Article::current(&record);
+    let mut conflict = request("other");
+    conflict.paper_id = record.paper_id;
+    conflict.article = Article::current(&record);
+    tokio::task::spawn_blocking(move || {
+        let lib = ai4ld_core::library::Library::local().unwrap();
+        assert!(
+            lib.download_body(Uuid::new_v4(), conflict, |_| panic!())
+                .is_err()
+        );
+    })
+    .await
+    .unwrap();
     let candidate = |case: &str, doc: &str| BodyDownload {
         article: Article::current(&record),
         paper_id: record.paper_id,
@@ -143,7 +155,12 @@ async fn original_action() {
     })
     .await
     .unwrap();
-    let collision = candidate("collision", &fresh.document);
+    // GET replaces both layout-specific action queries with the same successful controls.
+    let mut collision = candidate("collision?id=1", &fresh.document);
+    let Source::Native(ref mut native) = collision.source else {
+        unreachable!()
+    };
+    native.selector = ".collision".into();
     tokio::task::spawn_blocking(move || {
         let lib = ai4ld_core::library::Library::local().unwrap();
         let result = lib.download_body(Uuid::new_v4(), collision, |_| panic!());

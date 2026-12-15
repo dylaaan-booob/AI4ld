@@ -1,116 +1,235 @@
+mod html;
+
 use super::Kind;
-use scraper::{ElementRef, Html, Selector};
-use std::sync::LazyLock;
+use std::{
+    fs::File,
+    io::{self, BufRead, BufReader, Read, Seek},
+    os::unix::fs::FileExt,
+    sync::LazyLock,
+};
+use struson::reader::{
+    JsonReader, JsonStreamReader, ReaderError, ReaderErrorKind, ReaderSettings, ValueType,
+};
 
-fn is_login(text: &str) -> bool {
-    static LOGIN: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"^(?:(?:sign in|log in|login)(?: to (?:access|view|download) this (?:file|article))?|",
-            r"authentication required|登录|统一身份认证)[.!?？… ]*$"
-        ))
-        .unwrap()
-    });
-    LOGIN.is_match(&text.trim().to_lowercase())
-}
+use regex_automata::{
+    Input,
+    dfa::{Automaton, dense::DFA},
+    util::primitives::StateID,
+};
 
-// Follow access/landing.js for static HTML. Controls and navigation can
-// contain text even when the entire page is a sign-in prompt.
-fn has_text(area: ElementRef<'_>, matches: impl Fn(&str) -> bool) -> bool {
-    static CONTROLS: LazyLock<Selector> = LazyLock::new(|| {
-        Selector::parse(
-            "form, aside, nav, dialog, [aria-modal=true], button, label, h1, h2, header, footer, script, style",
-        ).unwrap()
-    });
-    area.descendants().any(|node| {
-        node.value()
-            .as_text()
-            .is_some_and(|text| matches(text.trim()))
-            && !node
-                .ancestors()
-                .filter_map(ElementRef::wrap)
-                .any(|e| CONTROLS.matches(&e))
-    })
-}
-
-fn has_content(html: &Html, obstacle: impl Fn(&str) -> bool) -> bool {
-    let content = Selector::parse("article, main, [role=main]").unwrap();
-    let heading = Selector::parse("h1, h2, [role=heading]").unwrap();
-    html.select(&content).any(|area| {
-        !area
-            .select(&heading)
-            .any(|e| obstacle(&e.text().collect::<String>()))
-            && has_text(area, |text| !text.is_empty() && !is_login(text))
-    })
-}
-
-// Only an explicit login can prompt Body recovery. Anonymous Supplement
-// downloads also reject verification and error pages, without recovery.
-pub(super) fn blocked(prefix: &[u8], kind: Kind) -> bool {
-    static OBSTACLE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"^(?:(?:error )?[45][0-9]{2}[ :-]*)?(?:sign in|log in|login|authentication required|",
+// One streaming matcher for short prompts in JSON messages and HTML. A
+// partial match at the end of a chunk never decides the result.
+static PROMPTS: LazyLock<DFA<Vec<u32>>> = LazyLock::new(|| {
+    DFA::new_many(&[
+        concat!(
+            r"^\s*(?:(?:sign in|log in|login)(?: to (?:access|view|download) this (?:file|article))?|",
+            r"authentication required|登录|统一身份认证)[.!?？… ]*\s*$"
+        ),
+        concat!(
+            r"^\s*(?:(?:error )?[45][0-9]{2}[ :-]*)?(?:sign in|log in|login|authentication required|",
             r"verify (?:your identity|you are human|that you are human)|are you a robot|just a moment|",
             r"access denied|forbidden|unauthorized|(?:page )?not found|internal server error|service unavailable|",
-            r"安全验证|登录|统一身份认证|访问被拒绝|人机验证)[.!?？… ]*(?:[|-] .+)?$"
-        )).unwrap()
-    });
-    let obstacle = |text: &str| is_login(text) || OBSTACLE.is_match(&text.trim().to_lowercase());
-    let prefix = prefix
-        .strip_prefix(b"\xef\xbb\xbf")
-        .unwrap_or(prefix)
-        .trim_ascii_start();
-    if prefix.starts_with(b"{") {
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(prefix) else {
-            return false;
-        };
-        let failed = matches!(value["status"].as_u64(), Some(400..=599));
-        let error = &value["error"];
-        if kind == Kind::Body {
-            let message = error.as_str().or_else(|| error["message"].as_str());
-            return value["status"] == 401 && message.is_some_and(is_login);
+            r"安全验证|登录|统一身份认证|访问被拒绝|人机验证)[.!?？… ]*(?:[|-] .+)?\s*$"
+        ),
+        r"^\s*$",
+        r"^\s*welcome back[!. ]*\s*$",
+    ]).unwrap()
+});
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Text {
+    Login,
+    Obstacle,
+    Empty,
+    Welcome,
+    Other,
+}
+
+impl Text {
+    fn blocked(self) -> bool {
+        matches!(self, Self::Login | Self::Obstacle)
+    }
+}
+
+struct Label(StateID);
+impl Default for Label {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Label {
+    fn new() -> Self {
+        Self(PROMPTS.start_state_forward(&Input::new(b"")).unwrap())
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            if PROMPTS.is_dead_state(self.0) {
+                break;
+            }
+            self.0 = PROMPTS.next_state(self.0, byte.to_ascii_lowercase());
         }
-        return error.as_str().is_some_and(|message| {
-            failed
-                || (value.as_object().is_some_and(|fields| fields.len() == 1) && obstacle(message))
-        }) || (failed && error["message"].as_str().is_some_and(obstacle));
     }
-    if !prefix.starts_with(b"<") {
-        return false;
+
+    fn finish(&mut self) -> Text {
+        let end = PROMPTS.next_eoi_state(self.0);
+        *self = Self::new();
+        if !PROMPTS.is_match_state(end) {
+            return Text::Other;
+        }
+        match PROMPTS.match_pattern(end, 0).as_usize() {
+            0 => Text::Login,
+            1 => Text::Obstacle,
+            2 => Text::Empty,
+            _ => Text::Welcome,
+        }
     }
-    let html = Html::parse_document(&String::from_utf8_lossy(prefix));
-    let headings = Selector::parse("title, h1").unwrap();
-    if kind == Kind::Supplement
-        && html
-            .select(&headings)
-            .any(|e| obstacle(&e.text().collect::<String>()))
+}
+
+// Inspect the completed output. The caller can still parse the same response
+// from byte zero without issuing a second request.
+pub(super) fn blocked(file: &mut File, kind: Kind, path: &std::path::Path) -> crate::Result<bool> {
+    let read_error = |err| crate::Error::io(path, err);
+    let mut reader = BufReader::new(&*file);
+    if reader
+        .fill_buf()
+        .map_err(read_error)?
+        .starts_with(b"\xef\xbb\xbf")
     {
-        return true;
+        reader.consume(3);
     }
-    let forms =
-        Selector::parse("form:not(nav form, aside form, header form, footer form)").unwrap();
-    let password = Selector::parse("input[type=password]").unwrap();
-    let mut sign_ins = html
-        .select(&forms)
-        .filter(|form| form.select(&password).next().is_some())
-        .peekable();
-    if sign_ins.peek().is_none() || has_content(&html, obstacle) {
-        return false;
+    let result = loop {
+        let bytes = reader.fill_buf().map_err(read_error)?;
+        let skip = bytes.len() - bytes.trim_ascii_start().len();
+        if skip == 0 {
+            break match bytes.first() {
+                Some(b'{') => {
+                    match json(reader.stream_position().map_err(read_error)?, reader, kind) {
+                        Ok(denied) => denied,
+                        Err(e) if e.is_io() => return Err(read_error(io::Error::other(e))),
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                ReaderErrorKind::MaxNestingDepthExceeded { .. }
+                            ) =>
+                        {
+                            return Err(crate::Error::new(
+                                crate::ErrorKind::MaterialDownloadFailed,
+                                "JSON 嵌套超出解析内存预算，无法核实响应",
+                                path,
+                            ));
+                        }
+                        Err(_) => false, // e.g. JSON Lines is not a single error envelope
+                    }
+                }
+                Some(b'<') => html::blocked(reader, kind).map_err(read_error)?,
+                _ => false,
+            };
+        }
+        reader.consume(skip);
+    };
+    file.rewind().map_err(read_error)?;
+    Ok(result)
+}
+
+fn message(r: &mut impl JsonReader) -> Result<Text, ReaderError> {
+    let position = r.current_position(false);
+    let mut value = r.next_string_reader()?;
+    let mut label = Label::new();
+    let mut buf = [0; 8192];
+    loop {
+        let n = value
+            .read(&mut buf)
+            .map_err(|e| ReaderError::new(ReaderErrorKind::IoError(e), position.clone()))?;
+        if n == 0 {
+            return Ok(label.finish());
+        }
+        label.push(&buf[..n]);
     }
-    if html
-        .select(&headings)
-        .any(|e| is_login(&e.text().collect::<String>()))
-        || has_text(html.root_element(), is_login)
-    {
-        return true;
+}
+
+// Inspect only the error envelope. Skip datasets and descriptions in place,
+// including values that precede the fields we need.
+fn json(base: u64, input: BufReader<&File>, kind: Kind) -> Result<bool, ReaderError> {
+    let file = *input.get_ref();
+
+    // Only the ASCII names below can affect the decision. Skip even
+    // very large keys without allocating them, then decode plausible names
+    // from their exact byte range (including JSON Unicode escapes).
+    let name = |r: &mut JsonStreamReader<BufReader<&File>>| -> Result<String, ReaderError> {
+        let start = r.current_position(false);
+        let offset = start.data_pos.unwrap();
+        r.skip_name()?;
+        let len = (r.current_position(false).data_pos.unwrap() - offset) as usize;
+        let mut raw = [0; 2 + 6 * "message".len()];
+        if len > raw.len() {
+            return Ok(String::new());
+        }
+        file.read_exact_at(&mut raw[..len], base + offset)
+            .map_err(|e| ReaderError::new(ReaderErrorKind::IoError(e), start))?;
+        Ok(serde_json::from_slice(&raw[..len]).unwrap_or_default())
+    };
+
+    let mut r = JsonStreamReader::new_custom(
+        input,
+        ReaderSettings {
+            track_path: false,
+            // Iterative parser, one stack entry per container. Bound
+            // pathological nesting separately from file and field sizes.
+            max_nesting_depth: Some(1024 * 1024),
+            ..Default::default()
+        },
+    );
+    let mut status = None;
+    let mut error = None;
+    let mut nested = false;
+    let mut only_error = true;
+    let mut dataset = false;
+    r.begin_object()?;
+    while r.has_next()? {
+        let key = name(&mut r)?;
+        only_error &= key == "error";
+        match key.as_str() {
+            "status" => status = Some(r.next_number_int::<u16>()?),
+            "rows" | "data" if r.peek()? == ValueType::Array => {
+                r.begin_array()?;
+                dataset |= r.has_next()?;
+                while r.has_next()? {
+                    r.skip_value()?;
+                }
+                r.end_array()?;
+            }
+            "error" => {
+                error = None;
+                nested = r.peek()? == ValueType::Object;
+                if nested {
+                    r.begin_object()?;
+                    while r.has_next()? {
+                        if name(&mut r)? == "message" {
+                            error = Some(message(&mut r)?);
+                        } else {
+                            r.skip_value()?;
+                        }
+                    }
+                    r.end_object()?;
+                } else {
+                    error = Some(message(&mut r)?);
+                }
+            }
+            _ => r.skip_value()?,
+        }
     }
-    if kind == Kind::Body {
-        return false;
-    }
-    let submit = Selector::parse("button, input[type=submit]").unwrap();
-    sign_ins.any(|form| {
-        form.select(&submit).any(|button| {
-            button.attr("value").is_some_and(obstacle)
-                || obstacle(&button.text().collect::<String>())
-        })
+    r.end_object()?;
+    r.consume_trailing_whitespace()?;
+    let Some(message) = error else {
+        return Ok(false);
+    };
+    let failed = matches!(status, Some(400..=599));
+    Ok(match kind {
+        Kind::Body => status == Some(401) && message == Text::Login,
+        // A dataset can include a measured error and a numeric status.
+        Kind::Supplement if nested || dataset => failed && message.blocked(),
+        Kind::Supplement => failed || (only_error && message.blocked()),
     })
 }

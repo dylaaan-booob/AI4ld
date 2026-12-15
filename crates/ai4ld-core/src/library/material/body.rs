@@ -171,28 +171,14 @@ impl Library {
                     let (Some(identity), Some(response)) = (identity, outcome.response) else {
                         return Err(failed(ErrorKind::InvalidBody, "缺少正文响应或文件归属"));
                     };
-                    let mut file = File::options()
-                        .read(true)
-                        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
-                        .open(&output.path)
-                        .map_err(|e| Error::io(&output.path, e))?;
-                    let meta = file.metadata().map_err(|e| Error::io(&output.path, e))?;
-                    if !meta.is_file()
-                        || Identity::of(&meta) != identity
-                        || meta.len() != task.bytes
-                    {
-                        return Err(failed(
-                            ErrorKind::MaterialPublicationFailed,
-                            "正文输出身份或长度已改变",
-                        ));
-                    }
+                    let mut file = output.open_verified(identity, task.bytes)?;
                     use std::os::unix::fs::FileExt;
                     let mut prefix = [0; 5];
                     if !(200..300).contains(&response.status)
                         || file.read_exact_at(&mut prefix, 0).is_err()
                         || &prefix != b"%PDF-"
                     {
-                        let login = blocking_login(&file);
+                        let login = page::blocked(&mut file, Kind::Body, &output.path)?;
                         inspect(CurrentResponse {
                             response: &response,
                             redirects: &redirects,
@@ -519,13 +505,4 @@ fn strict_subrange(value: &str) -> Option<bool> {
     }
     let total = number(total)?;
     Some(end < total && (start > 0 || end + 1 < total))
-}
-
-fn blocking_login(file: &File) -> bool {
-    use std::os::unix::fs::FileExt;
-    let mut prefix = vec![0; 64 * 1024];
-    let Ok(len) = file.read_at(&mut prefix, 0) else {
-        return false;
-    };
-    page::blocked(&prefix[..len], Kind::Body)
 }

@@ -35,9 +35,6 @@ fn transport() -> Error {
 }
 
 fn checked(raw: &str) -> Result<Url> {
-    if raw.len() > 8192 {
-        return Err(invalid());
-    }
     let mut url = public_http(raw, false).ok_or_else(invalid)?;
     url.set_fragment(None);
     Ok(url)
@@ -102,17 +99,26 @@ impl Library {
         });
         let closed = close_writer(writer).map_err(write_error);
         task.writer_closed = closed.is_ok();
-        let (url, prefix) = closed
+        let url = closed
             .and(received)
             .map_err(|error| cleanup_error(error, output.clean(identity)))?;
-        if page::blocked(&prefix, Kind::Supplement) {
-            let problem = failure(
-                ErrorKind::MaterialDownloadFailed,
-                "收到登录、验证或错误页面，未关联附件",
-            );
-            return Err(cleanup_error(problem, output.clean(identity)));
-        }
-        let is_pdf = prefix.starts_with(b"%PDF-");
+        let is_pdf = (|| {
+            use std::os::unix::fs::FileExt;
+            let mut file = output.open_verified(identity, task.bytes)?;
+            let mut prefix = [0; 5];
+            if task.bytes >= 5 {
+                file.read_exact_at(&mut prefix, 0)
+                    .map_err(|e| Error::io(&output.path, e))?;
+            }
+            if page::blocked(&mut file, Kind::Supplement, &output.path)? {
+                return Err(failure(
+                    ErrorKind::MaterialDownloadFailed,
+                    "收到登录、验证或错误页面，未关联附件",
+                ));
+            }
+            Ok(&prefix == b"%PDF-")
+        })()
+        .map_err(|error| cleanup_error(error, output.clean(identity)))?;
         let metadata = OriginalMetadata {
             filename: filename(&url, is_pdf),
             version: None,
@@ -165,7 +171,10 @@ async fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
 
 async fn request(url: Url) -> Result<Response> {
     let host = url.host_str().ok_or_else(invalid)?;
-    let addrs = addresses(host, url.port_or_known_default().ok_or_else(invalid)?).await?;
+    let port = url.port_or_known_default().ok_or_else(invalid)?;
+    let addrs = tokio::time::timeout(TIMEOUT, addresses(host, port))
+        .await
+        .map_err(|_| transport())??;
     if addrs.is_empty() || !addrs.iter().all(|addr| public_ip(addr.ip())) {
         return Err(invalid());
     }
@@ -204,9 +213,9 @@ async fn follow(mut url: Url) -> Result<Response> {
         if !seen.insert(url.clone()) {
             return Err(transport());
         }
-        let response = tokio::time::timeout(TIMEOUT, request(url.clone()))
-            .await
-            .map_err(|_| transport())??;
+        // reqwest bounds the wait for headers and each subsequent read.
+        // DNS has its own wait above. Neither caps the whole transfer.
+        let response = request(url.clone()).await?;
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok(response);
         }
@@ -235,7 +244,7 @@ async fn receive(
     task: &mut Acquisition,
     writer: &mut File,
     progress: impl Fn(&Acquisition) -> Result<()>,
-) -> Result<(Url, Vec<u8>)> {
+) -> Result<Url> {
     let mut response = follow(url).await?;
     if response.status() != reqwest::StatusCode::OK
         || response
@@ -252,10 +261,8 @@ async fn receive(
         return Err(transport());
     }
     task.total = response.content_length();
-    let mut prefix = vec![];
     let mut last = None;
     while let Some(bytes) = response.chunk().await.map_err(|_| transport())? {
-        prefix.extend_from_slice(&bytes[..bytes.len().min(64 * 1024 - prefix.len())]);
         writer
             .write_all(&bytes)
             .map_err(|e| failure(ErrorKind::MaterialCopyFailed, "无法写入附件").because(e))?;
@@ -268,7 +275,7 @@ async fn receive(
     if task.bytes == 0 || task.total.is_some_and(|n| n != task.bytes) {
         return Err(transport());
     }
-    Ok((response.url().clone(), prefix))
+    Ok(response.url().clone())
 }
 
 #[cfg(feature = "test-support")]

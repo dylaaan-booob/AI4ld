@@ -80,6 +80,48 @@ class Release(unittest.TestCase):
         self.check()
         self.assertTrue(self.file.exists())
 
+    def npm_link(self):
+        modules = self.folder / 'review-desktop/src/desktop/node_modules'
+        command = modules / '.bin/esbuild'
+        binary = modules / 'esbuild/bin/esbuild'
+        for path in (binary, command):
+            path.parent.mkdir(parents=True)
+        binary.write_text('esbuild')
+        command.symlink_to('../esbuild/bin/esbuild')
+        return command
+
+    def test_npm_link_is_a_leaf_and_replacement_requires_a_new_preview(self):
+        link = self.npm_link()
+        token = self.check(ok=True, reason='../esbuild/bin/esbuild')
+        link.unlink()
+        link.symlink_to('../../../../../artifact')
+        self.check('--release', token, reason='Preview or handoff changed')
+        self.assertTrue(self.file.exists())
+        self.check('--release', self.check(ok=True), ok=True)
+        self.assertFalse(self.folder.exists())
+
+    def test_escaping_link_after_preview_preserves_external_file(self):
+        outside = self.tree.parent / 'evidence'
+        outside.write_text('keep')
+        link = self.npm_link()
+        token = self.check(ok=True)
+        link.unlink()
+        link.symlink_to(os.path.relpath(outside, link.parent))
+        self.check('--release', token, reason='Link or special file')
+        self.assertTrue(self.file.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(outside.read_text(), 'keep')
+
+    def test_link_must_name_a_regular_file_without_crossing_another_link(self):
+        alias = self.folder / 'alias'
+        link = self.folder / 'link'
+        alias.symlink_to('artifact')
+        for name in ('artifact/', 'artifact/.', 'alias', 'alias/../artifact'):
+            link.symlink_to(name)
+            self.check(reason='Link or special file')
+            link.unlink()
+        self.assertTrue(self.file.exists())
+
     def test_links_and_special_files(self):
         alias = self.base.parent / 'alias'
         alias.symlink_to(self.tree)

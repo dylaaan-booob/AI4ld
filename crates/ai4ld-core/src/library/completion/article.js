@@ -101,13 +101,27 @@
   let pdf = null;
   try {
     const clues = {meta:[], links:[], truncated:false, dynamic:false};
-    const add = (list, value) => {
-      if (!value || value.length > 4096 || list.length >= 64) { clues.truncated = true; return; }
-      try { list.push(new URL(value, document.baseURI).href); }
-      catch { clues.truncated = true; }
+    // Budget each evidence list for IPC, including space for the location
+    // metadata added by Core. Keep scanning after an oversized entry.
+    const collector = list => {
+      const seen = new Set();
+      let remaining = 256 * 1024;
+      return value => {
+        if (!value) { clues.truncated = true; return; }
+        try {
+          const url = new URL(value, document.baseURI).href;
+          if (seen.has(url)) return;
+          const cost = new TextEncoder().encode(url).length + 128;
+          if (cost > remaining) { clues.truncated = true; return; }
+          remaining -= cost;
+          seen.add(url);
+          list.push(url);
+        } catch { clues.truncated = true; }
+      };
     };
+    const meta = collector(clues.meta), link = collector(clues.links);
     for (const el of document.head.querySelectorAll('meta[name="citation_pdf_url" i]'))
-      add(clues.meta, el.content.trim());
+      meta(el.content.trim());
     if (roots.length === 1) {
       for (const el of roots[0].querySelectorAll("a[href],button,input[type=submit]")) {
         if (!visible(el) || el.closest(related+",.supplement,.supplementary,.appendix,[role=doc-endnotes]")) continue;
@@ -115,7 +129,7 @@
         if (!/^(?:(?:download|view|full text)\s+)?pdf(?:\s*\([\d. ]+[km]b\))?$/i.test(label)) continue;
         if (el.tagName !== "A" || el.closest("form") || !/^https?:/i.test(el.href)
             || el.getAttribute("href").trim().startsWith("#")) clues.dynamic = true;
-        else add(clues.links, el.href);
+        else link(el.href);
       }
     }
     pdf = clues;

@@ -46,6 +46,9 @@ IEEE = """<title>Journal article</title><main>
 <button class="xpl-btn-pdf">PDF</button></main>"""
 
 
+LONG_PDF = "https://journal.example/" + "a" * 4096 + ".pdf"
+
+
 class Journal(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.paths.append(self.path)
@@ -116,6 +119,11 @@ class Journal(BaseHTTPRequestHandler):
               <h2>Abstract</h2><p>The visible abstract of the current article.</p></section>
               <p>Accepted <time datetime="2024-02-03">3 February 2024</time></p>
               <aside><div class="abstract">Another article</div></aside></article>"""
+        elif mode == "long":
+            # Same article, including repeated desktop/mobile links and an independent late PDF.
+            body = ARTICLE.replace("Evidence from the current publication.", "摘要。" * 8000).replace(
+                "</article>", '<a download href="/copy.pdf">Download PDF</a>' * 65
+                + f'<a target="_blank" href="{LONG_PDF}">PDF</a></article>')
         elif mode=="pdf":
             body = ARTICLE.replace("body.pdf", "private.pdf?X-Amz-Signature=temporary").replace("</article>", """
               <a href="https://journal.example/usable.pdf">Download PDF</a>
@@ -287,6 +295,11 @@ def visit(home, site):
         assert visible["pdf"]["coverage"] == "missing"
         assert visible["abstract_result"]=="already_present"
         assert visible["dates"][0]["kind"]=="accepted" and visible["dates"][0]["date"]=={"day":[2024,2,3]}
+        site.mode = "long"
+        long_page = complete()
+        assert long_page["abstract_result"] == "already_present"
+        urls = [link["url"] for link in long_page["pdf"]["locations"]]
+        assert LONG_PDF in urls and sum(url.endswith("/copy.pdf") for url in urls) == 1
         site.mode="pdf"
         saved=complete()
         assert saved["pdf"]["coverage"]=="partial" and saved["dates"]

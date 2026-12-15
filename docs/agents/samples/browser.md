@@ -278,6 +278,8 @@ scripts/test-offline -p ai4ld-cli --test runtime
 
 ## 通过文献 Profile 获取正文
 
+先查 [#175 实站样本和证据边界](../../research/verification-web.md#材料传输与正文发现的接入依据)。`web` 在同一篇文章中放入重复的 download 链接、后置长 PDF 地址和多字节摘要，检查去重、回读及未发起下载。`body_access` 把登录表单置于长样式后，另以长 JSON 验证仍受一次恢复预算约束，核对可选登录、普通 403 和已发 POST 均不触发重放。
+
 ```sh
 scripts/test-offline -p ai4ld-core --test browser -- body::
 scripts/review-desktop --worktree --case body_get --case get
@@ -321,7 +323,7 @@ scripts/review-desktop --worktree --case body_get --case get
 
 `scripts/review-desktop --worktree --case body_native` 在隐藏宿主运行。涉及下载回调、页面占用或弹窗分派时，另选 `--case wos --case popup`。通过现有任务页使用权和当前文档确定已选中的控件、方法、实际请求地址和 HTML 目标。将 `Source::Native` 和目标出版记录交给 `run::submit_body`。调用方保留页面，完成后可继续使用。测试使用隔离的本机文献库和环回 HTTP，没有接入正文自动发现或实站登录。
 
-- `body_native::original_action` 采用 [Allfold 的 R059 表单结构和重定向样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/body-native.fixture.cjs#L60-L128)。核对原始 POST 的成功控件和 Cookie、303 后的实际 GET、子 Frame 的附件及弹窗返回的 JSON。对照服务端请求次数和 CLI 回读的正文、版本与文件字节。另由 `Library::download_body` 读取同一次传输的当前响应和重定向，检查同 URL 新文档、重复输出和新建具名子 Frame 内的内联 PDF。调试包扣留页面脚本回执，按实际导航和下载证据结算。网络请求到达后，在交接位置放入第三方文件，检查原件关联失败且原文件不变。
+- `body_native::original_action` 采用 [Allfold 的 R059 表单结构和重定向样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/body-native.fixture.cjs#L60-L128)。重复布局的等价表单只提交一次，隐藏字段不同的同址表单不发请求。核对原始 POST 的成功控件和 Cookie、303 后的实际 GET、子 Frame 的附件及弹窗返回的 JSON。对照服务端请求次数和 CLI 回读的正文、版本与文件字节。另由 `Library::download_body` 读取同一次传输的当前响应和重定向，检查同 URL 新文档、重复输出和新建具名子 Frame 内的内联 PDF。调试包只扣留动作已派发的页面回执，按实际导航和下载证据结算。冲突表单保留拒绝回执，无需等候不会发出的请求。网络请求到达后，在交接位置放入第三方文件，检查原件关联失败且原文件不变。
 - `body_native::in_progress` 在已收到部分字节时尝试结束任务和关闭页面，再分别经 CLI 取消、确认清理会话、终止执行服务、确认退出和强制结束宿主。核对服务器侧断开、一次性 POST 次数、文献库终态、已收进度和清理结果。实测取消时 CEF 可先将原生项的字节数归零，后报告网络失败。完成时也可能先收到网络成功，再创建原生项。按两个终态和实际文件核对。
 - 对照完整传输、单个严格子范围 206、声明长度大于实收长度的 POST。实测截断后，若等待下一轮检查才取消，CEF 可能在同一下载项上另发 GET。收到网络失败就取消原生项，核实该环回样本只收到一次 POST，正常 303 的 GET 仍可完成。用调试包在原生项正常完成后暂缓交接，再由 CLI 取消，检查原件仍成功关联。这里只能证明所测故障条件下的实收次数。
 

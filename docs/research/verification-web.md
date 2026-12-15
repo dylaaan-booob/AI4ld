@@ -158,3 +158,28 @@ Prepare 返回 Opened，检索接管同一服务页，提交一次。研究者�
 - 16:56 在同一宿主重新发起一次 Wiley 准备。首个文档仍为 403，这次识别出验证页并进入待介入状态。无需手动处理，原任务在同一页继续，后续主文档返回 200，Prepare 为 Opened。用 `access open` 呈现原服务页，Wiley Online Library 页头可见厦门大学校徽。两次 Wiley 准备均未再提交厦大登录表单。
 
 最后通过 `access status` 回读，两项均为 Prepared，服务页仍在，original_document 均为 true。以上验证了本次成功落点及机构访问复用。Wiley 首次 403 的分类差异仍有不确定性，未增加自动重试。未做文章受阻后的实站恢复。
+
+## 材料传输与正文发现的接入依据
+
+2026-12-15，Apple Silicon macOS。[#175](https://github.com/dylaaan-booob/AI4ld/pull/175) 合入 [5007f81](https://github.com/dylaaan-booob/AI4ld/commit/5007f81d591276573417c389c073e693fb0860de) 且 [main CI 通过](https://github.com/dylaaan-booob/AI4ld/actions/runs/49424511972)后，用该提交的配套隔离制品验收。正式 CLI 经 PMLR 和 Crossref 选入五篇 Paper。北京时间 08:06–08:13 沿用上次隔离 Profile，Nature 页面显示厦门大学提供完整访问。未发起 Prepare 或新登录，日志未见学校登录 POST。
+
+| 实际入口 | 操作及原件字节数 |
+| --- | --- |
+| 正式 CLI | [Guo](https://proceedings.mlr.press/v70/guo17a.html) 指定公开 HTTPS 附件 574,190，任务 ID 经 wait、status 和 list 核对。[Koh](https://proceedings.mlr.press/v70/koh17a.html) 单独取得公开 HTTPS 文件后本地导入正文 4,815,350。 |
+| 普通用户页 → CLI | [AlphaFold](https://www.nature.com/articles/s41586-021-03819-2) 的公开 Supplementary Video 1 保存到下载目录。导入前列表为空，显式导入后两个独立文件均为 4,057,322 字节，版本未知。 |
+| 共享 Core → CEF 流式 GET | Guo 正文 828,420，[Nature NSMB](https://www.nature.com/articles/nsmb.1371) 998,824，AlphaFold 3,651,992。旧卷 Guo 页给出 HTTP 地址，人工核实相同主机和路径后选用 HTTPS，未验证通用升级规则。 |
+| 共享 Core → 原页动作 | [Hirose](https://proceedings.mlr.press/v300/hirose26a.html) 的 HTTPS 链接以 `target="_blank"` 打开跨站弹窗，取得 530,018 字节正文。 |
+
+退出宿主后从另一目录启动新 CLI，七份原件均可用，标识、关联和 SHA-256 与退出前一致。两次本地导入均保留源文件。共享接口由外部 Rust 探针提供已核实的出版记录和动作，经 `Article::current`、`run::submit_body`、执行服务、真实 CEF 和正式 CLI 读回。尚未接入自动发现、候选回退和晋升后换版。站点实收请求数未知。
+
+### 原页失败及结构对照
+
+- AlphaFold 同站链接 `<a download href="/article.pdf">PDF</a>` 在原生动作中为 0 字节、`InvalidBody`，未关联。独立提交已确认的可重复 GET 后成功。以同一基线做 CEF 环回，分别返回 attachment 和 inline。去掉 download、改用普通弹窗或弹窗经 301 跳转均取得文件，带 download 的请求均未到服务器。第二轮观察到 CanDownload 时尚无请求与响应归属证据，宿主拒绝交付。此对照只解释环回中的失败。
+- Koh 旧卷 `<a href="http://publisher.example/article.pdf" target="_blank">PDF</a>` 建立弹窗，观察到两次文档请求事件，0 字节、`InvalidBody`，未关联。没有可核实的最终响应，原因未定。单独导入成功不证明该动作可用。
+- NSMB 的 Supplementary Text and Figures 在普通页内联显示，未形成下载。未验证必须登录的附件、实站受阻后的机构恢复和一次性 POST 交付。
+
+### 后续取用
+
+按 [ADR 0029](../adr/0029-material-download-context.md) 区分可重复 GET 与依赖文档的实际动作。即使有签名或 download 属性，已确认可安全独立请求的 GET 仍优先走流式传输。解析首次非 PDF 响应时读取同一文件。依赖页面的表单（含 GET）、POST 和一次性动作在原页派发，核对请求、响应和输出，不能因失败自动重放。参见 [Allfold 传输依据](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/body-downloads.md#L347-L377)及[等价表单修复](https://github.com/dylaaan-booob/allfold/commit/331e0aa8d2570b0660a5f7226df6f63857b025f1)。等价的多个提交控件可表示一个动作，字段不同则不能任选。
+
+`BrowserClient::start_get` 只回传小响应，512 KiB 为 JSON 字节数组和元数据在 4 MiB IPC 帧内留出空间。材料文件不走此接口。Web Completion 的 `Partial` 或 `truncated` 只说明线索不完整，不能据此判定无正文。

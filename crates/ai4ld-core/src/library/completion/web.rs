@@ -230,17 +230,13 @@ impl Report {
                 });
                 None
             }
-            [value] if value.len() <= 65536 => {
+            [value] => {
                 self.abstract_result = Some(if paper.bibliography.abstract_text.is_some() {
                     Field::AlreadyPresent
                 } else {
                     Field::Collected
                 });
                 Some(value.as_str())
-            }
-            [_] => {
-                self.abstract_result = Some(Field::Invalid);
-                None
             }
             _ => {
                 self.abstract_result = Some(Field::Ambiguous);
