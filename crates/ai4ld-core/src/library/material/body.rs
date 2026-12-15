@@ -110,6 +110,7 @@ pub struct CurrentResponse<'a> {
 }
 
 pub(super) struct BodySession<'a> {
+    pub(super) record_ids: Vec<crate::library::Identifier>,
     pub(super) refresh_web: bool,
     pub(super) excluded: std::collections::HashSet<String>,
     pub(super) article_task: Option<crate::browser::task::TaskId>,
@@ -119,6 +120,7 @@ pub(super) struct BodySession<'a> {
 }
 
 struct Inspection<'a> {
+    record_ids: &'a [crate::library::Identifier],
     output: &'a PrivateOutput,
     identity: Option<Identity>,
     redirects: &'a [Response],
@@ -237,6 +239,7 @@ impl Library {
             .map_err(|_| Error::new(ErrorKind::Runtime, "桌面宿主不可用", &self.path))?;
         let mut session = BodySession {
             article_task: None,
+            record_ids: vec![],
             refresh_web: false,
             excluded: Default::default(),
             runtime,
@@ -261,11 +264,7 @@ impl Library {
                     continue;
                 };
                 if let Source::Get(get) = &step.request.source {
-                    let key = (
-                        get.url.split('#').next().unwrap().to_string(),
-                        get.referer.clone(),
-                        get.headers.clone(),
-                    );
+                    let key = get.request_key();
                     if session.excluded.contains(&key.0)
                         || (!seen.insert(key) && step.attempt.is_none())
                     {
@@ -452,6 +451,7 @@ impl Library {
             task,
             outcome,
             Inspection {
+                record_ids: &session.record_ids,
                 output: &output,
                 identity,
                 redirects: &redirects,
@@ -467,6 +467,7 @@ impl Library {
             Ok(CheckedBody::Continue(id, next)) => {
                 output.clean(id)?;
                 let mut steps = Vec::new();
+                let verified_origin = history.verified_origin.clone();
                 for link in next {
                     let mut evidence = request.evidence.clone().unwrap();
                     let mut version = request.version.clone();
@@ -488,6 +489,8 @@ impl Library {
                         next.scope = scope.clone();
                         next.attempt = Some(index);
                         next.history = std::mem::take(&mut history);
+                    } else {
+                        next.history.verified_origin = verified_origin.clone();
                     }
                     steps.push(next);
                 }
@@ -559,6 +562,7 @@ impl Library {
         inspect: &mut impl FnMut(CurrentResponse<'_>),
     ) -> Result<CheckedBody> {
         let Inspection {
+            record_ids,
             output,
             identity,
             redirects,
@@ -598,8 +602,10 @@ impl Library {
         if let Some(attempt) = task.attempts.get(index) {
             let evidence = &attempt.evidence;
             for step in redirects.iter().chain([&response]) {
-                if excluded.contains(step.url.split('#').next().unwrap())
+                if excluded.contains(&discovery::resource_key(&step.url))
                     || !history.record(&step.url)
+                    || (evidence.rule == "OPENALEX"
+                        && !discovery::openalex::same_record(record_ids.iter(), &step.url))
                     || !(evidence.accepts(&step.url)
                         || discovery::preprint::article_matches(&evidence.target, &step.url))
                 {

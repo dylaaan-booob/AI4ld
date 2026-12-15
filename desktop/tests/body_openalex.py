@@ -3,23 +3,13 @@ import json
 from pathlib import Path
 import subprocess
 
+from session import loopback_cli
 from browser import DESKTOP, CALLER, desktop, wait_for
 from body_fallback import run
 
 
 def exercise(home, site):
-    (home / "AI4LD_DESKTOP_SAMPLE").touch()
-    (home / "AI4LD_TEST_PROVIDER_PORT").write_text(str(site.server_port))
-    env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
-               AI4LD_TEST_URL=f"http://127.0.0.1:{site.server_port}/unused",
-               AI4LD_TEST_PDF_PORT=str(site.server_port))
-    cli = DESKTOP.parent / "target/debug/ai4ld-loopback"
-    profile = ('(version 1)(allow default)(deny network-outbound (remote ip "*:*"))'
-               f'(allow network-outbound (remote ip "localhost:{site.server_port}"))')
-
-    def query(*args):
-        return json.loads(subprocess.check_output(
-            ["/usr/bin/sandbox-exec", "-p", profile, cli, *args], cwd=home, env=env, timeout=25))
+    env, _, query = loopback_cli(home, site.server_port, timeout=25)
 
     def observe(request, record):
         session = query("search", "session", "create")["session_id"]
@@ -44,6 +34,10 @@ def exercise(home, site):
     files = DESKTOP.parent / "crates/ai4ld-core/src/provider/samples"
     xml = "\n".join(line for line in (files / "pubmed.xml").read_text().splitlines() if "ELocationID" not in line)
     pubmed = observe(dict(kind="pubmed_exact", pmid=["123"], doi=[]), xml)
+    pmc = observe(dict(kind="europe_pmc_exact", key=["PMC:PMC777"]),
+                  dict(hitCount=1, resultList=dict(result=[dict(
+                      source="PMC", id="PMC777", title="Another record",
+                      journalTitle="Journal", abstractText="Abstract", pubTypeList=dict(pubType=["journal article"]))])))
     atom = (files / "hirose.xml").read_text().replace(
         "<ax:comment>AISTATS 2026</ax:comment>",
         "<summary>Abstract</summary><ax:doi>10.48550/arxiv.2604.07191</ax:doi>")
@@ -126,6 +120,19 @@ def exercise(home, site):
         done = download(paper, "--replace", old["material_id"], old["original_id"])
         assert p5() == [lookup, fallback] and not done["fallback"]
         assert Path(done["material"]["path"]).read_bytes() == b"%PDF-stable"
+        paper = select(pmc)
+        assert query("library", "show", paper)["primary_identity"] == {"pmcid": "PMC777"}
+        lookup = "/https/api.openalex.org/works/pmcid:PMC777"
+        accepted = dict(version="acceptedVersion", source=dict(type="repository"),
+                        pdf_url="https://repository.test/accepted.pdf")
+        work = dict(id="W777", type="article", ids=dict(pmcid="PMC777"),
+                    best_oa_location=accepted, locations=[])
+        site.routes = {lookup: json.dumps(work).encode(), "/https/repository.test/accepted.pdf": b"%PDF-accepted"}
+        done = download(paper)
+        assert site.paths == ["/https/pmc.ncbi.nlm.nih.gov/articles/PMC777/", *site.routes]
+        assert done["material"]["version"] == "acceptedVersion"
+        assert Path(done["material"]["path"]).read_bytes() == b"%PDF-accepted"
+
         paper = select(pubmed)
         assert query("library", "show", paper)["primary_identity"] == {"pmid": "123"}
         lookup = "/https/api.openalex.org/works/pmid:123"
@@ -142,16 +149,52 @@ def exercise(home, site):
         assert Path(done["material"]["path"]).read_bytes() == b"%PDF-accepted"
         assert "transient-value" not in str(done) + str(query("library", "show", paper))
 
+        # Work identity is exact, but the same file can be disqualified by
+        # another position even when the best location omits those fields.
+        wrong_pmc = "https://pmc.ncbi.nlm.nih.gov/articles/PMC888/pdf/article.pdf"
+        conflicts = [
+            dict(best, version="submittedVersion"),
+            dict(best, raw_type="supplementary-material"),
+            dict(best, doi="10.1234/other", id="doi:10.1234/different"),
+            dict(best, landing_page_url=wrong_pmc),
+            dict(best, raw_type="preprint", pdf_url=best["pdf_url"].replace("repository.test", "REPOSITORY.TEST:443")),
+        ]
         for wrong in [dict(work, ids={}), dict(work, ids=dict(pmid="234")),
                       dict(work, ids=dict(pmid="123", pmcid="PMC888")), dict(work, type="preprint"),
                       dict(work, primary_location=dict(source=dict(type="conference"))),
-                      dict(work, best_oa_location=None, locations=[dict(best, raw_type="proceedings-article")])]:
+                      dict(work, best_oa_location=None, locations=[dict(best, raw_type="proceedings-article")]),
+                      *(dict(work, locations=[conflict]) for conflict in conflicts)]:
             original = done["material"]
             site.paths.clear()
             site.routes[lookup] = json.dumps(wrong).encode()
             denied = download(paper, "--replace", original["material_id"], original["original_id"])
             assert site.paths == ["/https/pubmed.ncbi.nlm.nih.gov/123/", lookup] and not denied["attempts"]
             assert query("material", "list", paper)["items"] == [original]
+
+        original = done["material"]
+        site.paths.clear()
+        wrong_pmlr = "https://proceedings.mlr.press/v10/other/other.pdf"
+        wrong_ppr = "https://europepmc.org/articles/PPR123?pdf=render"
+        redirects = {f"/https/repository.test/{i}": url
+                     for i, url in enumerate([wrong_pmc, wrong_pmlr, wrong_ppr])}
+        # Distinct addresses ensure a blacklist from the Work cannot hide a
+        # missing identity check at the final redirect.
+        locations = [dict(best, pdf_url=url + ("&" if "?" in url else "?") + "direct=1")
+                     for url in redirects.values()]
+        locations += [dict(best, pdf_url="https://" + p[7:]) for p in redirects]
+        correct = "https://pmc.ncbi.nlm.nih.gov/articles/PMC567/pdf/article.pdf"
+        locations.append(dict(best, pdf_url=correct))
+        site.routes = {lookup: json.dumps(dict(work, best_oa_location=None, locations=locations)).encode()}
+        for path, wrong in redirects.items():
+            site.routes[path] = wrong
+            site.routes["/https/" + wrong[8:]] = b"%PDF-wrong"
+        site.routes["/https/" + correct[8:]] = b"%PDF-correct"
+        done = download(paper, "--replace", original["material_id"], original["original_id"])
+        assert site.paths == ["/https/pubmed.ncbi.nlm.nih.gov/123/", *site.routes]
+        assert len(done["attempts"]) == 4 and done["fallback"]
+        assert all(a["failure"]["kind"] == "invalid_body" for a in done["attempts"][:-1])
+        assert Path(done["material"]["path"]).read_bytes() == b"%PDF-correct"
+        assert query("material", "list", paper)["items"] == [done["material"]]
 
         paper = select(arxiv)
         current = "/https/arxiv.org/pdf/2604.07191"

@@ -22,6 +22,47 @@ def cases(work):
     def frame(path):
         return f'<iframe src="{url(path)}"></iframe>'.encode()
 
+    for key, versions in [("accepted", ["am"]), ("uncertain", ["vor", "am"])]:
+        path = sage + key
+        links = [{**link(path), "content-version": version} for version in versions]
+        yield work(key, "https://journals.sagepub.com/article", link=links), "API02", [(path, None)]
+
+    # Allfold test_pdf_discovery.py 1800–1816 and 1888–1900.
+    acs = "/https/pubs.acs.org"
+    yield work("labels", link=[link(acs + "/start")]), "API02", [
+        (acs + "/start", b"""<meta name="citation_doi" content="10.1234/labels">
+         <meta name="citation_pdf_url" content="/supp"><meta name="citation_pdf_url" content="/material">
+         <meta name="citation_pdf_url" content="/support"><meta name="citation_pdf_url" content="/file?role=dataset">
+         <meta name="citation_pdf_url" content="/main"><article>
+         <a href="/main"><span hidden>Supporting Information</span></a>
+         <a href="/supp">Supporting
+            Information<span aria-hidden="true">open in new tab</span></a>
+         <a href="/material" aria-label="Supporting   Material">Read</a>
+         <a href="/support" title="Supporting PDF">Read</a>
+         <a class="article-pdfLink" href="/body">Article PDF<span style="display:none">Supplement</span></a>
+         </article>"""),
+        (acs + "/main", b"unavailable"),
+        (acs + "/body", None),
+    ]
+    yield work("chain", link=[link(acs + "/article")]), "API02", [
+        (acs + "/article", b"""<meta name="citation_doi" content="10.1234/chain">
+         <article><a href="/data#role">Supporting Material</a>
+         <a class="article-pdfLink" href="/next">Read</a></article>"""),
+        (acs + "/next", b"""<meta name="citation_pdf_url" content="/data#page=2">
+         <article><a href="/full">Article PDF</a></article>"""),
+        (acs + "/full", None),
+    ]
+    yield work("roles", link=[link(acs + path) for path in ("/draft", "/other", "/correct")]), "API02", [
+        (acs + "/draft", b"""<meta name="citation_doi" content="10.1234/roles">
+         <meta name="dc.type" content="info:eu-repo/semantics/preprint">
+         <meta name="citation_pdf_url" content="/file">"""),
+        (acs + "/other", b"""<meta name="citation_doi" content="10.1234/roles">
+         <article><a class="article-pdfLink" href="/conflict">Read</a></article>"""),
+        (acs + "/conflict", b"""<meta name="citation_doi" content="10.1234/unrelated">
+         <article><a href="/file">Article PDF</a></article>"""),
+        (acs + "/correct", None),
+    ]
+
     siam = "/https/epubs.siam.org/doi/"
     yield work("atypon","https://epubs.siam.org/doi/10.1234/atypon"), "R039", [
         (siam+"pdf/10.1234/atypon", b'<a href="/doi/epdf/10.1234/other">Read</a>'

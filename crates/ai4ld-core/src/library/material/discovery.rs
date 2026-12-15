@@ -1,6 +1,6 @@
 //! Source eligibility is decided from observations of the selected record.
 //! Only the provenance below is durable. The request remains in memory.
-mod openalex;
+pub(super) mod openalex;
 pub(super) mod preprint;
 mod publisher;
 use super::*;
@@ -129,7 +129,7 @@ impl Library {
                         Err(error) => return Err(error),
                     }
                 }
-                let batch = fallback.next(self, db, task, &paper, &article)?;
+                let batch = fallback.next(self, db, task, &paper, &article, session)?;
                 if batch.is_empty()
                     && let Some(error) = obstacle.take()
                 {
@@ -228,6 +228,23 @@ fn pmlr(paper: &Paper, article: &Article) -> Vec<Candidate> {
     candidates
 }
 
+// Compare the resource the browser will fetch, without rewriting the
+// request or rebuilding signed query parameters.
+pub(super) fn resource_key(raw: &str) -> String {
+    let raw = raw.split('#').next().unwrap();
+    reqwest::Url::parse(raw).map_or_else(|_| raw.to_owned(), Into::into)
+}
+
+impl Get {
+    pub(super) fn request_key(&self) -> (String, Option<String>, Vec<(String, String)>) {
+        (
+            resource_key(&self.url),
+            self.referer.clone(),
+            self.headers.clone(),
+        )
+    }
+}
+
 // Preserve source order within the direct and deferred groups. A stamp
 // link from Meta is still a reader. getPDF.jsp can itself deliver a PDF.
 pub(super) fn ordered(mut batch: Vec<Candidate>) -> std::vec::IntoIter<Candidate> {
@@ -242,6 +259,40 @@ pub(super) fn ordered(mut batch: Vec<Candidate>) -> std::vec::IntoIter<Candidate
         };
         allowed(&url, &evidence.rule)
     });
+    // A matching Crossref manuscript registration outranks a template's
+    // inferred version. Conflicting explicit registrations prove neither.
+    let mut accepted = std::collections::HashMap::new();
+    let mut published = std::collections::HashSet::new();
+    for candidate in &batch {
+        if let (Source::Get(get), Some(evidence)) = (&candidate.source, &candidate.evidence)
+            && evidence.rule == "API02"
+        {
+            let key = (evidence.target.clone(), get.request_key());
+            if matches!(candidate.version.as_deref(), Some("am" | "acceptedVersion")) {
+                accepted
+                    .entry(key)
+                    .or_insert_with(|| (evidence.clone(), candidate.version.clone()));
+            } else if evidence.version_of_record {
+                published.insert(key);
+            }
+        }
+    }
+    if !accepted.is_empty() {
+        for candidate in &mut batch {
+            if let (Source::Get(get), Some(evidence)) = (&candidate.source, &mut candidate.evidence)
+            {
+                let key = (evidence.target.clone(), get.request_key());
+                if let Some((registration, version)) = accepted.get(&key) {
+                    *evidence = registration.clone();
+                    candidate.version = if published.contains(&key) {
+                        None
+                    } else {
+                        version.clone()
+                    };
+                }
+            }
+        }
+    }
     batch.sort_by_key(deferred);
     batch.into_iter()
 }

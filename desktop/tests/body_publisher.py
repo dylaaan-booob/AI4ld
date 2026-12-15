@@ -7,7 +7,8 @@ import tempfile
 import threading
 
 import body_response
-from browser import DESKTOP, CALLER, EVIDENCE, TEMP_ROOT, desktop
+from session import loopback_cli
+from browser import CALLER, EVIDENCE, TEMP_ROOT, desktop
 
 PDF = b"%PDF-body"
 SAGE = "/https/journals.sagepub.com/doi/pdf/10.1234/example"
@@ -164,20 +165,8 @@ class Site(BaseHTTPRequestHandler):
 
 
 def exercise(home, site):
-    (home / "AI4LD_DESKTOP_SAMPLE").touch()
-    (home / "AI4LD_TEST_PROVIDER_PORT").write_text(str(site.server_port))
-    env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
-               AI4LD_TEST_URL=f"http://127.0.0.1:{site.server_port}/unused",
-               AI4LD_TEST_PDF_PORT=str(site.server_port))
-    cli = DESKTOP.parent / "target/debug/ai4ld-loopback"
-    profile = ('(version 1)(allow default)(deny network-outbound (remote ip "*:*"))'
-               f'(allow network-outbound (remote ip "localhost:{site.server_port}"))')
-
-    def query(*args):
-        return json.loads(subprocess.check_output(
-            ["/usr/bin/sandbox-exec", "-p", profile, cli, *args], cwd=home, env=env, timeout=20))
-
-    subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, cli, "config", "provider", "set", "crossref-key"],
+    env, command, query = loopback_cli(home, site.server_port, timeout=20)
+    subprocess.run([*command, "config", "provider", "set", "crossref-key"],
                    input=b"synthetic\n", cwd=home, env=env, check=True, timeout=10)
     responses = list(body_response.cases(work))
     rows = [*(row for row, _, _ in responses), work("example"), work("cancel"), *(r for r, _, _ in DIRECT)]
@@ -239,11 +228,14 @@ def exercise(home, site):
             task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
             print(key, task, site.paths)
             assert site.paths == [p for p, _ in route]
-            assert task["fallback"] == (key in ("stamp","loop","validation"))
+            assert task["fallback"] == (key in ("stamp","loop","validation","roles","labels"))
             material = task["material"]
             assert material["version_evidence"]["rule"] == rule
             assert query("material", "list", paper)["items"] == [material]
             assert Path(material["path"]).read_bytes() == b"%PDF-reader"
+            if key in ("accepted", "uncertain"):
+                assert not material["version_evidence"]["version_of_record"]
+                assert material["version"] == ("am" if key == "accepted" else None)
             if key in ("intermediary","redirects"):
                 assert material["version_evidence"]["version_of_record"] == (key == "redirects")
                 assert material["version"] == ("publishedVersion" if key == "redirects" else None)

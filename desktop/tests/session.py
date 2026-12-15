@@ -151,6 +151,25 @@ def clear(home, env, ui, server, caller, users):
                 work.kill()
 
 
+def loopback_cli(home, port, *, timeout):
+    (home / "AI4LD_DESKTOP_SAMPLE").touch()
+    (home / "AI4LD_TEST_PROVIDER_PORT").write_text(str(port))
+    env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
+               AI4LD_TEST_URL=f"http://127.0.0.1:{port}/unused",
+               AI4LD_TEST_PDF_PORT=str(port))
+    cli = DESKTOP.parent / "target/debug/ai4ld-loopback"
+    profile = ('(version 1)(allow default)(deny network-outbound (remote ip "*:*"))'
+               f'(allow network-outbound (remote ip "localhost:{port}"))')
+
+    command = ["/usr/bin/sandbox-exec", "-p", profile, cli]
+
+    def query(*args):
+        return json.loads(subprocess.check_output(
+            [*command, *args], cwd=home, env=env, timeout=timeout))
+
+    return env, command, query
+
+
 def offline_cli(home, env):
     # Keep the CLI and its execution service under the ordinary offline IP policy.
     import sys

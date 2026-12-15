@@ -242,14 +242,25 @@ pub(super) fn suitable(target: &Identifier, raw: &str, draft: bool) -> bool {
 }
 
 pub(crate) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if let Identifier::Pmcid(id) = target
+        && (url.host_str() != Some("pmc.ncbi.nlm.nih.gov")
+            || !url.path().starts_with(&format!("/articles/{id}/")))
+    {
+        return false;
+    }
+    eligible_copy(target, &url, draft)
+}
+
+// A repository copy with independent record evidence need not be hosted by PMC.
+pub(super) fn eligible_copy(target: &Identifier, url: &reqwest::Url, draft: bool) -> bool {
     static DOI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"10\.[0-9]{4,9}/").unwrap());
     static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(suppl|appendix|supporting|additional[-_ ]?file|/issue/(complete|full)[._/-]|[._/-](esm|mmc|moesm)\d*)")
             .unwrap()
     });
-    let Ok(url) = reqwest::Url::parse(raw) else {
-        return false;
-    };
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
@@ -257,12 +268,6 @@ pub(crate) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
         return false;
     };
     let host = url.host_str().unwrap_or_default();
-    if let Identifier::Pmcid(id) = target {
-        let prefix = format!("/articles/{id}/");
-        if host != "pmc.ncbi.nlm.nih.gov" || !url.path().starts_with(&prefix) {
-            return false;
-        }
-    }
     if host == "arxiv.org" || host.ends_with(".arxiv.org") {
         let path = url.path();
         let Some(key) = path
@@ -303,16 +308,18 @@ pub(crate) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
         }
     };
     for (key, value) in url.query_pairs() {
-        if matches!(key.to_ascii_lowercase().as_str(), "doi" | "id" | "urlid")
+        let key = key.to_ascii_lowercase();
+        if matches!(key.as_str(), "doi" | "id" | "urlid")
             && DOI.is_match(&value)
             && !matches_id(value.as_bytes())
         {
             return false;
         }
         if matches!(
-            key.to_ascii_lowercase().as_str(),
+            key.as_str(),
             "type" | "file" | "filename" | "attachment" | "role"
         ) && (EXTRA.is_match(&value.to_ascii_lowercase())
+            || (matches!(key.as_str(), "type" | "role") && value.eq_ignore_ascii_case("dataset"))
             || (host == "journals.plos.org" && value == "manuscript"))
         {
             return false;
@@ -333,7 +340,7 @@ pub(crate) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
     }
     match host {
         "academic.oup.com" if url.path().contains("/advance-article") => {
-            let Some(PdfPlatform::Resource(resource)) = PdfPlatform::from_url(raw) else {
+            let Some(PdfPlatform::Resource(resource)) = PdfPlatform::from_url(url.as_str()) else {
                 return false;
             };
             id.strip_suffix(format!("/{resource}").as_bytes())

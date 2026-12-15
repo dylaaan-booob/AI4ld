@@ -15,6 +15,7 @@ use std::{collections::HashSet, sync::LazyLock};
 pub(super) struct History {
     observed: HashSet<[u8; 32]>,
     pub access_context: Option<u64>,
+    pub(super) verified_origin: Option<String>,
     platform: Option<PdfPlatform>,
     uri: Option<String>,
 }
@@ -231,7 +232,9 @@ pub(super) fn next(
             return Ok(links);
         }
     }
-    let mut own = article == Some(base.as_str())
+    let origin = base.origin().ascii_serialization();
+    let mut own = history.verified_origin.as_ref() == Some(&origin)
+        || article == Some(base.as_str())
         || doi_path(&base, &evidence.target).is_some()
         || discovery::preprint::article_matches(&evidence.target, base.as_str());
     let mut meta = [vec![], vec![]];
@@ -251,17 +254,32 @@ pub(super) fn next(
             | "dcterms.identifier" => {
                 if let Some(doi) = normalize_doi(value) {
                     if !matches_doi(&evidence.target, &doi) {
+                        excluded.insert(base.to_string());
                         return Ok(links);
                     }
                     own = true;
                 }
             }
             "citation_type" | "dc.type" => {
-                let lower = value.to_ascii_lowercase();
+                let lower = normalized(value);
+                let role = lower
+                    .strip_prefix("info:eu-repo/semantics/")
+                    .unwrap_or(&lower);
                 if negative(&lower)
-                    || (matches!(evidence.target, Identifier::Doi(_))
-                        && matches!(lower.as_str(), "preprint" | "pre-print" | "posted-content"))
+                    || (!matches!(
+                        evidence.target,
+                        Identifier::Arxiv(_) | Identifier::Biorxiv(_) | Identifier::Medrxiv(_)
+                    ) && matches!(
+                        role,
+                        "preprint"
+                            | "pre-print"
+                            | "pre print"
+                            | "posted-content"
+                            | "posted content"
+                            | "postedcontent"
+                    ))
                 {
+                    excluded.insert(base.to_string());
                     return Ok(links);
                 }
             }
@@ -276,10 +294,14 @@ pub(super) fn next(
     for node in html.select(&select("article a[href], main a[href]")) {
         if permitted(node, &evidence.target, true)
             && (negative(&label(node))
-                || node
-                    .ancestors()
-                    .filter_map(ElementRef::wrap)
-                    .any(|a| a.attr("class").is_some_and(negative)))
+                || std::iter::once(node)
+                    .chain(node.ancestors().filter_map(ElementRef::wrap))
+                    .any(|a| {
+                        [a.attr("class"), a.attr("id")]
+                            .into_iter()
+                            .flatten()
+                            .any(|value| negative(&normalized(value)))
+                    }))
             && let Ok(mut url) = base.join(node.attr("href").unwrap())
         {
             url.set_fragment(None);
@@ -333,6 +355,9 @@ pub(super) fn next(
         }
         article_links(&html, &base, &evidence.target, &mut add);
     }
+    // An article can hand off to a same-origin download page without
+    // repeating its DOI. New document evidence is still checked above.
+    history.verified_origin = own.then_some(origin);
     links.retain(|link| !excluded.contains(&link.get.url));
     Ok(links)
 }
@@ -351,6 +376,8 @@ fn negative(text: &str) -> bool {
         "supporting information",
         "supporting-information",
         "supporting data",
+        "supporting material",
+        "supporting pdf",
         "appendix",
         "whole issue",
         "entire issue",
@@ -360,15 +387,48 @@ fn negative(text: &str) -> bool {
     .iter()
     .any(|s| text.contains(s))
 }
+
+fn hidden(node: ElementRef<'_>) -> bool {
+    static STYLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i-u)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(hidden|collapse))\b")
+            .unwrap()
+    });
+    node.attr("hidden").is_some()
+        || node
+            .attr("aria-hidden")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+        || node
+            .attr("style")
+            .is_some_and(|style| STYLE.is_match(style))
+}
+
+fn normalized(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
 fn label(node: ElementRef<'_>) -> String {
-    format!(
+    let mut visible = String::new();
+    for child in node.descendants() {
+        if let Some(text) = child.value().as_text()
+            && !child.ancestors().filter_map(ElementRef::wrap).any(|a| {
+                matches!(
+                    a.value().name(),
+                    "script" | "style" | "template" | "noscript"
+                ) || hidden(a)
+            })
+        {
+            visible.push_str(text);
+        }
+    }
+    normalized(&format!(
         "{} {} {}",
-        node.text().collect::<String>(),
+        visible,
         node.attr("title").unwrap_or_default(),
         node.attr("aria-label").unwrap_or_default()
-    )
-    .trim()
-    .to_ascii_lowercase()
+    ))
 }
 
 fn permitted(node: ElementRef<'_>, target: &Identifier, role: bool) -> bool {
@@ -389,8 +449,7 @@ fn permitted(node: ElementRef<'_>, target: &Identifier, role: bool) -> bool {
                 a.value().name(),
                 "nav" | "aside" | "footer" | "template" | "noscript"
             ) && !matches!(a.attr("role"), Some("doc-bibliography" | "doc-endnotes"))
-                && a.attr("hidden").is_none()
-                && a.attr("aria-hidden") != Some("true")
+                && !hidden(a)
                 && a.attr("data-related").is_none()
                 && !["references", "related", "recommend"]
                     .iter()

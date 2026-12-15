@@ -66,7 +66,7 @@ scripts/review-cli "$sha" --case lost_receipt_uses_the_committed_owner_instead_o
 scripts/test-offline -p ai4ld-core --lib -- exact_consumers_cancel retry_after_seconds
 ```
 
-核对丢失回执时的责任归属和同一 DOI 不同用途的实际目标。按每个目标检查交付、结算和失败原因。取消时用短冷却维持等待，验证限流时用超过执行预算的冷却。不可读的私有配置可能先触发 `no_access`，公共服务仍可到达 `service_limit`。意外的 `network` 不能证明两者。新增服务同步[冷却清单](../../../crates/ai4ld-cli/tests/common/providers.rs)。
+核对丢失回执时的责任归属和同一 DOI 不同用途的实际目标。按每个目标检查交付、结算和失败原因。取消时用短冷却维持等待，验证限流时用超过执行预算的冷却。不可读的私有配置可能先触发 `no_access`，公共服务仍可到达 `service_limit`。意外的 `network` 不能证明两者。正文补查的 `doi-handle`、`springer-metadata`、`ieee-metadata` 各自独立冷却。新增服务同步[冷却清单](../../../crates/ai4ld-cli/tests/common/providers.rs)。
 
 Core 的受控对照验证共享请求中单个订阅者退出和跨重启冷却。验证 Provider 接入还要核对该服务的原生请求、回复及其在调查或补全中的去向。
 

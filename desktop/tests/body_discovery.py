@@ -280,8 +280,27 @@ def exercise(home, server):
         assert lost["attempts"][0]["transfer"] == "unconfirmed"
         assert not query("material", "list", new["paper_id"])["items"]
         assert server.requests == [("GET", VOLUME)]
-        ui.step("exit")
-        assert ui.app.wait(timeout=10) == 0
+        server.mode = "normal"
+        server.requests.clear()
+        gate.with_suffix(".paused").unlink(missing_ok=True)
+        gate.touch()
+        try:
+            task = query("material", "body", new["paper_id"])["acquisition_id"]
+            wait_for(lambda: gate.with_suffix(".paused").is_file())
+            wait_for(lambda: query("material", "status", task)["bytes"] == len(PDF))
+            ui.app.kill()
+            ui.app.wait(timeout=5)
+        finally:
+            gate.unlink()
+        lost = query("material", "wait", task)
+        print("host loss", lost)
+        attempt, = lost["attempts"]
+        assert lost["state"] == lost["transfer"] == "unconfirmed"
+        assert attempt["transfer"] == "unconfirmed"
+        assert attempt["bytes"] == lost["bytes"] == len(PDF)
+        assert not attempt["writer_closed"] and not lost["writer_closed"]
+        assert not query("material", "list", new["paper_id"])["items"]
+        assert server.requests == [("GET", VOLUME)]
     assert query("material", "status", receipt["acquisition_id"]) == result
 
 

@@ -6,6 +6,7 @@ use crate::library::{
 };
 use crate::provider::{Request, openalex};
 use serde_json::Value;
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct Fallback {
@@ -22,6 +23,7 @@ impl Fallback {
         task: &Acquisition,
         paper: &Paper,
         article: &Article,
+        session: &mut body::BodySession<'_>,
     ) -> Result<Vec<Candidate>> {
         let Some(target) = article.identity.as_ref() else {
             return Ok(vec![]);
@@ -41,6 +43,9 @@ impl Fallback {
         let mut result = vec![];
         if !self.loaded {
             self.loaded = true;
+            if !article.preprint {
+                session.record_ids = formal_ids(paper).cloned().collect();
+            }
             let mut complete = paper.bibliography.coverage.iter().any(|c| {
                 c.source.provider == "openalex"
                     && c.lookup.status == LookupStatus::Empty
@@ -57,7 +62,15 @@ impl Fallback {
                 {
                     continue;
                 }
-                let index = Self::collect(paper, target, source, &fact.value, None, &mut result);
+                let index = Self::collect(
+                    paper,
+                    target,
+                    source,
+                    &fact.value,
+                    None,
+                    &mut result,
+                    &mut session.excluded,
+                );
                 refresh_at = refresh_at.or(index);
                 complete |= !work.partial_pdf;
             }
@@ -94,6 +107,7 @@ impl Fallback {
                     &observed.discovery,
                     Some(item),
                     &mut result,
+                    &mut session.excluded,
                 );
                 if !article.preprint {
                     let value = Discovery {
@@ -125,6 +139,7 @@ impl Fallback {
         discovery: &Discovery,
         raw: Option<&Value>,
         result: &mut Vec<Candidate>,
+        excluded: &mut HashSet<String>,
     ) -> Option<usize> {
         let work = discovery.openalex.as_ref()?;
         let mut refresh_at = None;
@@ -141,13 +156,33 @@ impl Fallback {
             .positions
             .iter()
             .any(|p| p.doi.as_ref().is_some_and(|d| Some(d) != doi) && !draft(p));
-        // A Work-level match only admits an unattributed repository copy when
-        // no other publication position could own it.
-        let mut add = |pos: &PublicationPosition,
-                       landing: Option<&str>,
-                       raw: Option<&str>,
-                       field: &str,
-                       index| {
+        let agrees = |url: &str| formal(target, url) && same_record(formal_ids(paper), url);
+        let mut positions = Vec::new();
+        if let Some(best) = &work.best_oa_location {
+            positions.push((
+                &best.position,
+                raw.and_then(|item| item["best_oa_location"]["landing_page_url"].as_str())
+                    .or(best.landing_page_url.as_deref()),
+                raw.and_then(|item| item["best_oa_location"]["pdf_url"].as_str())
+                    .or(best.pdf_url.as_deref()),
+                "best_oa_location.pdf_url",
+                0,
+            ));
+        }
+        for (index, pos) in work.positions.iter().enumerate() {
+            positions.push((
+                pos,
+                raw.and_then(|item| item["locations"][index]["landing_page_url"].as_str())
+                    .or_else(|| location(discovery, index, LinkKind::Landing)),
+                raw.and_then(|item| item["locations"][index]["pdf_url"].as_str())
+                    .or_else(|| location(discovery, index, LinkKind::Pdf)),
+                "locations.pdf_url",
+                index,
+            ));
+        }
+        // A second description of a file can disqualify even the best
+        // location. Evaluate explicit contradictions before choosing a URL.
+        let eligible = |pos: &PublicationPosition, landing: Option<&str>, raw: Option<&str>| {
             if pos.invalid_doi
                 || !pos.conflicting_dois.is_empty()
                 || matches!(
@@ -155,7 +190,7 @@ impl Fallback {
                     Some("dataset" | "book" | "supplementary-material")
                 )
             {
-                return;
+                return false;
             }
             if paper.is_preprint() {
                 if pos.doi.as_ref().is_some_and(|d| !native_doi(target, d))
@@ -170,24 +205,43 @@ impl Fallback {
                     )
                     || raw.is_some_and(|url| preprint::endpoint(target, url).is_none())
                 {
-                    return;
+                    return false;
                 }
             } else if draft(pos)
-                || (competing && pos.doi.is_none())
-                || landing.is_some_and(|url| !formal(target, url))
+                || landing.is_some_and(|url| !agrees(url))
                 || pos.doi.as_ref().is_some_and(|d| Some(d) != doi)
                 || role_conflict(kind, pos.source_type.as_deref())
                 || role_conflict(kind, pos.raw_type.as_deref())
-                || raw.is_some_and(|url| !formal(target, url))
+                || raw.is_some_and(|url| !agrees(url))
             {
-                return;
+                return false;
+            }
+            true
+        };
+        positions.retain(|&(pos, landing, raw, _, _)| {
+            if eligible(pos, landing, raw) {
+                return true;
+            }
+            if let Some(url) = raw {
+                excluded.insert(resource_key(url));
+            }
+            false
+        });
+        // A Work-level match only admits an unattributed repository copy when
+        // no other publication position could own it.
+        for (pos, _, raw, field, index) in positions {
+            if !paper.is_preprint() && competing && pos.doi.is_none() {
+                continue;
             }
             let Some(url) = raw else {
                 if pos.refresh_pdf {
                     refresh_at.get_or_insert(result.len());
                 }
-                return;
+                continue;
             };
+            if excluded.contains(&resource_key(url)) {
+                continue;
+            }
             let published = pos.version.as_deref() == Some("publishedVersion")
                 && pos.doi.is_some()
                 && pos.doi.as_ref() == doi
@@ -213,26 +267,6 @@ impl Fallback {
                     version_of_record: published,
                 }),
             });
-        };
-        if let Some(best) = &work.best_oa_location {
-            add(
-                &best.position,
-                best.landing_page_url.as_deref(),
-                raw.and_then(|item| item["best_oa_location"]["pdf_url"].as_str())
-                    .or(best.pdf_url.as_deref()),
-                "best_oa_location.pdf_url",
-                0,
-            );
-        }
-        for (index, pos) in work.positions.iter().enumerate() {
-            add(
-                pos,
-                location(discovery, index, LinkKind::Landing),
-                raw.and_then(|item| item["locations"][index]["pdf_url"].as_str())
-                    .or_else(|| location(discovery, index, LinkKind::Pdf)),
-                "locations.pdf_url",
-                index,
-            );
         }
         refresh_at
     }
@@ -259,6 +293,13 @@ fn role_conflict(kind: Option<PublicationType>, role: Option<&str>) -> bool {
             Some("journal" | "journal-article")
         )
     )
+}
+
+fn formal_ids(paper: &Paper) -> impl Iterator<Item = &Identifier> {
+    paper
+        .direct_identifiers
+        .iter()
+        .filter(|id| paper.preprint_of(id).is_none())
 }
 
 fn matches_work(
@@ -297,11 +338,7 @@ fn matches_work(
         return false;
     }
     let mut matched = false;
-    for id in paper
-        .direct_identifiers
-        .iter()
-        .filter(|id| paper.preprint_of(id).is_none())
-    {
+    for id in formal_ids(paper) {
         let (expected, reported) = match id {
             Identifier::Doi(id) => (id, work.top_doi.as_ref()),
             Identifier::Pmid(id) => (id, work.pmid.as_ref()),
@@ -348,11 +385,46 @@ pub(super) fn formal(target: &Identifier, raw: &str) -> bool {
     if host == "openalex.org"
         || host.ends_with(".openalex.org")
         || matches!(host, "europepmc.org" | "www.europepmc.org")
-            && url.path().to_ascii_uppercase().starts_with("/ARTICLE/PPR")
+            && url.path().to_ascii_uppercase().starts_with("/ARTICLE")
+            && url
+                .path()
+                .split('/')
+                .nth(2)
+                .is_some_and(|id| id.to_ascii_uppercase().starts_with("PPR"))
+        || !matches!(target, Identifier::Pmlr(_))
+            && (host == "proceedings.mlr.press"
+                || host == "raw.githubusercontent.com" && url.path().starts_with("/mlresearch/"))
     {
         return false;
     }
-    pdf::eligible(target, raw, false)
+    pdf::eligible_copy(target, &url, false)
+}
+
+pub(in crate::library::material) fn same_record<'a>(
+    mut ids: impl Iterator<Item = &'a Identifier>,
+    raw: &str,
+) -> bool {
+    use crate::library::{normalize_pmcid, normalize_pmid};
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    let path = url.path().to_ascii_uppercase();
+    let parts: Vec<_> = path.trim_matches('/').split('/').collect();
+    let identity = match (url.host_str(), parts.as_slice()) {
+        (Some("pmc.ncbi.nlm.nih.gov"), ["ARTICLES", id, ..])
+        | (Some("www.ncbi.nlm.nih.gov" | "ncbi.nlm.nih.gov"), ["PMC", "ARTICLES", id, ..])
+        | (
+            Some("europepmc.org" | "www.europepmc.org"),
+            ["ARTICLES", id, ..] | ["ARTICLE", "PMC", id, ..],
+        ) => normalize_pmcid(id),
+        (Some("pubmed.ncbi.nlm.nih.gov"), [id, ..])
+        | (Some("www.ncbi.nlm.nih.gov" | "ncbi.nlm.nih.gov"), ["PUBMED", id, ..])
+        | (Some("europepmc.org" | "www.europepmc.org"), ["ARTICLE", "MED", id, ..]) => {
+            normalize_pmid(id)
+        }
+        _ => None,
+    };
+    identity.is_none_or(|observed| !ids.any(|id| crate::library::incompatible(id, &observed)))
 }
 
 fn native_doi(target: &Identifier, doi: &str) -> bool {

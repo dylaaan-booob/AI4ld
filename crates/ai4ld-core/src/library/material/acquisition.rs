@@ -86,6 +86,18 @@ impl Acquisition {
         }
     }
 
+    fn settle_attempt(&mut self) {
+        if let Some(attempt) = self
+            .attempts
+            .iter_mut()
+            .find(|a| a.transfer == Transfer::Running)
+        {
+            attempt.transfer = self.transfer;
+            attempt.bytes = self.bytes;
+            attempt.writer_closed = self.writer_closed;
+        }
+    }
+
     pub fn result(self) -> Result<Report<Material>> {
         if let Some(error) = self.error {
             return Err(error);
@@ -129,15 +141,7 @@ impl Library {
                 if task.transfer == Transfer::Running {
                     task.transfer = Transfer::Unconfirmed;
                 }
-                if let Some(attempt) = task
-                    .attempts
-                    .iter_mut()
-                    .find(|a| a.transfer == Transfer::Running)
-                {
-                    attempt.transfer = task.transfer;
-                    attempt.bytes = task.bytes;
-                    attempt.writer_closed = task.writer_closed;
-                }
+                task.settle_attempt();
                 task.error = Some(Error::new(
                     ErrorKind::Runtime,
                     "材料执行器失联，未确认原件关联，不会重新执行",
@@ -472,6 +476,7 @@ impl Library {
                 if task.transfer == Transfer::Running {
                     task.transfer = Transfer::Failed;
                 }
+                task.settle_attempt();
                 task.error = Some(error.clone());
             }
         }
