@@ -1,3 +1,4 @@
+pub mod editing;
 // Only the isolated desktop acceptance build reads these steps.
 use std::io::BufRead;
 use tauri::{AppHandle, Manager};
@@ -33,6 +34,13 @@ pub fn drive(app: &AppHandle) {
     let window = app.get_webview_window("browser").unwrap();
     std::thread::spawn(move || {
         for step in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Some(command) = step.strip_prefix("edit ") {
+                let command = command.to_owned();
+                window
+                    .run_on_main_thread(move || editing::send(&command))
+                    .unwrap();
+                continue;
+            }
             if let Some(id) = step.strip_prefix("swap ") {
                 let id = id.parse().unwrap();
                 window
