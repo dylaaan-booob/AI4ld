@@ -1,11 +1,12 @@
 """Official material commands and article discovery in the isolated browser."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import json
 import subprocess
 import tempfile
 import threading
 
-from browser import CALLER, EVIDENCE, TEMP_ROOT, desktop, access_cli, wait_for
+from browser import CALLER, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, access_cli, wait_for
 from session import offline_cli
 
 ARTICLE = """<title>Article</title><meta name="citation_doi" content="10.1234/recovery">
@@ -22,6 +23,12 @@ class Journal(BaseHTTPRequestHandler):
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
         self.server.forms.append((self.command, self.path, data, self.headers.get("Referer")))
+        if self.path == "/denied":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b'<title>Sign in</title><form><input type=password></form>')
+            return
         self.serve_file()
 
     def serve_file(self):
@@ -211,6 +218,43 @@ def visit(home, site):
                 assert done["state"] == "succeeded" and not done.get("intervention")
                 body = done["material"]
                 assert site.paths[-3:] == ["/article", "/article", site.valid]
+            stale = subprocess.run([DESKTOP.parent / "target/debug/ai4ld", "material", "review",
+                                    task, request["id"], request["revision"]],
+                                   cwd=home, env=env, text=True, capture_output=True, timeout=5)
+            assert stale.returncode == 1 and json.loads(stale.stderr)["code"] == "access_conflict"
+
+        # A login response after a POST is not a reason to replay that action.
+        site.paths.clear()
+        site.forms.clear()
+        header = '<title>Article</title><meta name=citation_doi content="10.1234/recovery"><article>Article'
+        site.article = header + form.format(url="/denied", target="_self", method="POST") + '</article>'
+        blocked = replace(body)
+        assert blocked["state"] == "failed" and len(site.forms) == 1
+        assert site.forms[0][:2] == ("POST", "/denied") and "/entry" not in site.paths
+        site.paths.clear()
+        site.forms.clear()
+        site.article = header + form.format(url="/submit", target="_self", method="POST") + '</article>'
+        gate = home / "hold-native"
+        gate.touch()
+        try:
+            task = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])["acquisition_id"]
+            wait_for(lambda: (home / "native-completed").is_file())
+            assert cli("material", "cancel", task)["accepted"]
+            late = cli("material", "wait", task)
+            assert late["cancel_requested"] and late["state"] == "succeeded" and len(site.forms) == 1
+            body = late["material"]
+            assert Path(body["path"]).read_bytes() == b"%PDF-native"
+        finally:
+            gate.unlink()
+
+        other = access("add", "--direct", f"http://entry.test:{port}/alternate-service")["services"][-1]["id"]
+        access("map", other, "--issn", "0036-8075")
+        site.article = login
+        site.paths.clear()
+        conflict = replace(body)
+        assert conflict["error"]["kind"] == "access_conflict" and "多个" in conflict["error"]["message"]
+        assert "/entry" not in site.paths and "/alternate-service" not in site.paths
+        assert cli("material", "list", paper)["items"] == [body]
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 
