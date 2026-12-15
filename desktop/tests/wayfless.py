@@ -23,13 +23,15 @@ class Site(Portal):
             return super().do_GET()
         self.server.paths.append(self.path)
         mode = self.server.mode
+        omit_heading = mode.startswith("unheaded-")
+        mode = mode.removeprefix("unheaded-")
         if (path == "/" and mode in ("login403", "verify403") or
                 path == "/results" and mode in ("verify200", "denied200", "optional200")):
             self.send_response(403 if path == "/" else 200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
             if mode == "optional200":
-                self.wfile.write(b"""<title>Journal</title><main><p>Article</p>
+                self.wfile.write(b"""<title>Sign in to your institution</title><main><p>Article</p>
                     <aside><input type="password"></aside><div hidden class="g-recaptcha">Check</div></main>""")
                 return
             if mode == "login403":
@@ -41,7 +43,8 @@ class Site(Portal):
             else:
                 heading = "Verify that you are human"
                 form = '<form id="challenge-form"><div class="g-recaptcha">Check</div><button>Verify</button></form>'
-            self.wfile.write(f"""<title>{heading}</title><main><h1>{heading}</h1>
+            h1 = "" if omit_heading else f"<h1>{heading}</h1>"
+            self.wfile.write(f"""<title>{heading}</title><main>{h1}
                 <p>Access to this resource is restricted.</p>{form}</main>""".encode())
             return
         if path == "/" and mode == "processing":
@@ -303,7 +306,8 @@ def visit(home, server):
                 assert observed.count(f"access.challenge_header status={code}") == 1, observed
                 assert not any(s in observed for s in ("http:", "entityID", "127.0.0.1", "进一步检查", "请稍候"))
             for mode, evidence in [("verify403", "challenge_page"), ("login403", "authentication"),
-                                   ("verify200", "challenge_page")]:
+                                   ("unheaded-verify403", "challenge_page"), ("unheaded-login403", "authentication"),
+                                   ("verify200", "challenge_page"), ("unheaded-verify200", "challenge_page")]:
                 server.mode = mode
                 before = len(server.paths)
                 attempt = access("prepare", sid, "--background")["latest"]["id"]

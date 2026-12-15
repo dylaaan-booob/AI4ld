@@ -403,7 +403,7 @@ def visit(home, site):
         assert "temporary" not in str(done)
         assert "dropped native receipt" in list(ui.events.queue)
         challenge = '<title>Verify you are human</title><main><h1>Verify you are human</h1></main>'
-        for cancel in (True, False):
+        for outcome in ("cancel", "processing", "login"):
             site.article = challenge
             site.paths.clear()
             task = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])["acquisition_id"]
@@ -414,19 +414,23 @@ def visit(home, site):
             wait_for(pending)
             request = pending()
             assert not request["presented"] and "/entry" not in site.paths
-            if cancel:
+            if outcome == "cancel":
                 assert cli("material", "cancel", task)["accepted"]
                 assert cli("material", "wait", task)["state"] == "cancelled"
                 assert cli("material", "list", paper)["items"] == [body]
             else:
-                # The replacement can still be processing before the article is ready.
-                site.article = site.unlocked
-                site.processing = True
+                site.article = login if outcome == "login" else site.unlocked
+                site.processing = outcome == "processing"
                 ui.step(f"swap {request['page']['id']}")
                 done = cli("material", "wait", task)
                 assert done["state"] == "succeeded" and not done.get("intervention")
                 body = done["material"]
-                assert site.paths[-4:] == ["/article", "/article", "/article", site.valid]
+                expected = ["/article", "/article"]
+                if outcome == "login":
+                    expected.append("/entry")
+                assert site.paths.count("/entry") == (outcome == "login")
+                expected.extend(["/article", site.valid])
+                assert site.paths[-len(expected):] == expected, site.paths
             stale = subprocess.run([DESKTOP.parent / "target/debug/ai4ld", "material", "review",
                                     task, request["id"], request["revision"]],
                                    cwd=home, env=env, text=True, capture_output=True, timeout=5)

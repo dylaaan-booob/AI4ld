@@ -21,12 +21,16 @@
     }
     return false;
   });
-  const blocking = el => visible(el) && (!content || !!el.closest('[aria-modal=true],dialog[open]'));
+  // A login or challenge may have a title and instructions but no repeated
+  // heading. Require a visible control outside peripheral account widgets.
+  const primary = el => !el.closest("aside,nav,header,footer");
+  const blocking = el => visible(el) && (!content || !!el.closest('[aria-modal=true],dialog[open]') ||
+    accessHeading.test(title) && primary(el));
   if (document.readyState !== "complete") return "loading";
   // A visible challenge in the main content can include explanatory text.
   // Keep it distinct from an optional account form on the same page.
   if (any('.h-captcha,iframe[src*="hcaptcha.com/"]', el =>
-      blocking(el) || (visible(el) && !el.closest("aside,nav,header,footer"))))
+      blocking(el) || (visible(el) && primary(el))))
     return "challenge";
   if (any('#challenge-form,.g-recaptcha,iframe[src*="/recaptcha/"]', blocking))
     return "challenge";
