@@ -32,6 +32,9 @@ pub struct Acquisition {
     pub target: Target,
     #[serde(skip)]
     pub(super) article: Option<Box<crate::library::completion::web::Article>>,
+    pub reused: bool,
+    pub attempts: Vec<Attempt>,
+    pub fallback: bool,
     pub state: State,
     pub delivery: Delivery,
     pub transfer: Transfer,
@@ -60,6 +63,9 @@ impl Acquisition {
             paper_id: target.paper_id(),
             target,
             article: None,
+            reused: false,
+            attempts: Vec::new(),
+            fallback: false,
             material_id: match target {
                 Target::New { .. } => Uuid::new_v4(),
                 Target::Repair(old) | Target::Replace(old) => old.material_id,
@@ -122,6 +128,11 @@ impl Library {
                 task.state = State::Unconfirmed;
                 if task.transfer == Transfer::Running {
                     task.transfer = Transfer::Unconfirmed;
+                }
+                if let Some(attempt) = task.attempts.last_mut() {
+                    attempt.transfer = task.transfer;
+                    attempt.bytes = task.bytes;
+                    attempt.writer_closed = task.writer_closed;
                 }
                 task.error = Some(Error::new(
                     ErrorKind::Runtime,
@@ -321,31 +332,107 @@ impl Library {
         accepted: impl FnOnce(),
         acquire: impl FnOnce(&mut Connection, &mut Acquisition) -> Result<Report<Material>>,
     ) -> Result<Report<Material>> {
+        self.with_acquisition(
+            id,
+            accepted,
+            |tx| {
+                let (kind, _) = self.check_target(tx, target)?;
+                Ok(Acquisition::new(id, target, kind))
+            },
+            acquire,
+        )
+    }
+
+    pub(crate) fn acquire_body(
+        &self,
+        id: Uuid,
+        target: Target,
+        accepted: impl FnOnce(),
+    ) -> Result<Report<Material>> {
+        self.with_acquisition(
+            id,
+            accepted,
+            |tx| {
+                let mut task = Acquisition::new(id, target, Kind::Body);
+                task.transfer = Transfer::NotStarted;
+                if let Target::New {
+                    paper_id,
+                    kind: Kind::Body,
+                } = target
+                    && let Some((body, _)) = self
+                        .originals(tx, paper_id)?
+                        .into_iter()
+                        .find(|(m, _)| m.kind == Kind::Body)
+                {
+                    let original = Original {
+                        paper_id,
+                        material_id: body.material_id,
+                        original_id: body.original_id,
+                    };
+                    self.check_target(tx, Target::Replace(original))?;
+                    task.material_id = body.material_id;
+                    task.material = Some(body);
+                    task.state = State::Succeeded;
+                    task.settled = true;
+                    task.reused = true;
+                    return Ok(task);
+                }
+                if self.check_target(tx, target)?.0 != Kind::Body {
+                    return Err(Error::new(
+                        ErrorKind::StaleOriginal,
+                        "请选择对应 Paper 的正文",
+                        &self.path,
+                    ));
+                }
+                let paper =
+                    crate::library::read_paper(tx, task.paper_id).map_err(|e| self.problem(e))?;
+                task.article = Some(Box::new(crate::library::completion::web::Article::current(
+                    &paper,
+                )));
+                Ok(task)
+            },
+            |db, task| self.discover_body(db, task),
+        )
+    }
+
+    fn with_acquisition(
+        &self,
+        id: Uuid,
+        accepted: impl FnOnce(),
+        prepare: impl FnOnce(&Connection) -> Result<Acquisition>,
+        acquire: impl FnOnce(&mut Connection, &mut Acquisition) -> Result<Report<Material>>,
+    ) -> Result<Report<Material>> {
         let mut db = self.acquisition_db()?;
         let _owner = self.claim_owner(self.acquisition_owner(id))?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| self.problem(e))?;
-        let (kind, _) = self.check_target(&tx, target)?;
-        let mut task = Acquisition::new(id, target, kind);
-        self.check_idle(&tx, task.paper_id, task.material_id, task.kind)?;
-        tx.execute(
-            "UPDATE papers SET revision=?1 WHERE paper_id=?2",
-            params![Uuid::new_v4(), task.paper_id],
-        )
-        .map_err(|e| self.problem(e))?;
+        let mut task = prepare(&tx)?;
+
+        if !task.reused {
+            self.check_idle(&tx, task.paper_id, task.material_id, task.kind)?;
+            tx.execute(
+                "UPDATE papers SET revision=?1 WHERE paper_id=?2",
+                params![Uuid::new_v4(), task.paper_id],
+            )
+            .map_err(|e| self.problem(e))?;
+        }
         tx.execute(
             "INSERT INTO material_acquisitions(acquisition_id,paper_id,summary,active)
-             VALUES(?1,?2,?3,1)",
+             VALUES(?1,?2,?3,?4)",
             params![
                 id,
                 task.paper_id,
-                encode(&task).map_err(|e| self.problem(e))?
+                encode(&task).map_err(|e| self.problem(e))?,
+                !task.settled
             ],
         )
         .map_err(|e| self.problem(e))?;
         tx.commit().map_err(|e| self.problem(e))?;
         accepted();
+        if task.reused {
+            return task.result();
+        }
         let result = acquire(&mut db, &mut task);
         task.intervention = None;
         match &result {

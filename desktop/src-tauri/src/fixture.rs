@@ -277,6 +277,9 @@ mod popup {
 pub use popup::hold_chooser;
 
 pub fn loopback_entry(mut url: tauri::Url) -> tauri::Url {
+    if let Some(mapped) = pdf_fixture(&url) {
+        return mapped;
+    }
     if url.as_str() == "https://doi.org/10.1234/recovery"
         && let Ok(port) = std::env::var("AI4LD_TEST_ARTICLE_PORT")
         && let Ok(port) = port.parse::<u16>()
@@ -287,4 +290,22 @@ pub fn loopback_entry(mut url: tauri::Url) -> tauri::Url {
         url.set_host(Some("127.0.0.1")).unwrap();
     }
     url
+}
+
+// Only the desktop-test package has this route. Keep publication identities
+// in Core and map the actual CEF request at the transport boundary.
+pub fn pdf_fixture(url: &tauri::Url) -> Option<tauri::Url> {
+    let port = std::env::var("AI4LD_TEST_PDF_PORT")
+        .ok()?
+        .parse::<u16>()
+        .ok()?;
+    let mut mapped = tauri::Url::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+    mapped.set_path(&format!(
+        "/{}/{}{}",
+        url.scheme(),
+        url.host_str()?,
+        url.path()
+    ));
+    mapped.set_query(url.query());
+    Some(mapped)
 }

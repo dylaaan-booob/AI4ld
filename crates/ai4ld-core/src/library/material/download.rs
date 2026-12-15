@@ -122,6 +122,7 @@ impl Library {
         let metadata = OriginalMetadata {
             filename: filename(&url, is_pdf),
             version: None,
+            version_evidence: None,
             is_pdf,
             acquisition: AcquisitionMethod::Download,
             source: Some(format!("{}/", url.origin().ascii_serialization())),

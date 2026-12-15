@@ -1121,6 +1121,7 @@ Usage: ai4ld material [OPTIONS] <COMMAND>
 
 Commands:
   import    复制本地普通文件，保留源文件，默认等待执行服务关联原件。无需摘要或浏览器
+  body      按当前出版记录获取正文，已有可用原件时直接复用。默认返回 acquisition_id，无需摘要
   download  匿名下载公网 HTTP(S) 附件，默认返回 acquisition_id。需要登录时在普通用户页下载后显式导入
   repair    用本地文件修复已确认缺失的原件，保留材料标识，默认等待关联
   replace   用本地文件明确替换当前原件，默认等待关联，关联成功后才退役旧件
@@ -1175,6 +1176,36 @@ Options:
 
       --background
           执行服务接管后即返回 acquisition_id
+
+  -h, --help
+          Print help
+```
+
+## `ai4ld material body`
+
+```text
+按当前出版记录获取正文，已有可用原件时直接复用。默认返回 acquisition_id，无需摘要
+
+Usage: ai4ld material body [OPTIONS] <PAPER_ID>
+
+Arguments:
+  <PAPER_ID>
+          选入后取得的 Paper UUID
+
+Options:
+  -C, --directory <DIR>
+          本次调用的工作目录，默认为进程当前目录
+
+          [default: .]
+
+      --repair <MATERIAL_ID> <ORIGINAL_ID>
+          修复已确认缺失的正文
+
+      --replace <MATERIAL_ID> <ORIGINAL_ID>
+          明确替换当前正文，可能改变版本。关联成功后才退役旧件
+
+      --wait
+          等到任务完成并返回材料详情
 
   -h, --help
           Print help

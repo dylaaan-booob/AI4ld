@@ -128,6 +128,8 @@ impl Hop {
     fn request(&mut self) -> Option<Request> {
         let url = address(&self.get.url)?;
         let request = request_create()?;
+        #[cfg(feature = "desktop-test")]
+        let url = crate::fixture::pdf_fixture(&url).unwrap_or(url);
         request.set_url(Some(&url.as_str().into()));
         request.set_method(Some(&"GET".into()));
         request.set_flags(
@@ -248,8 +250,14 @@ wrap_urlrequest_client! {
                 let response = r.response()?;
                 let mut headers = CefStringMultimap::new();
                 response.header_map(Some(&mut headers));
+                let url = CefString::from(&response.url()).to_string();
+                #[cfg(feature = "desktop-test")]
+                let url = match address(&self.hop.get.url).and_then(|u|crate::fixture::pdf_fixture(&u)) {
+                    Some(mapped) if mapped.as_str() == url => self.hop.get.url.clone(),
+                    _ => url,
+                };
                 Some(Head {
-                    url: CefString::from(&response.url()).to_string(),
+                    url,
                     status: response.status(),
                     headers: headers
                         .into_iter()

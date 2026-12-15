@@ -1874,6 +1874,23 @@ fn session_research() {
     assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
     let session = env::var("AI4LD_SAMPLE_SESSION").unwrap().parse().unwrap();
     let app = ai4ld_core::app_dir().unwrap();
+    if env::var_os("AI4LD_SAMPLE_PMLR").is_some() {
+        use ai4ld_core::{library::search::Query, provider::delayed_sample};
+        let body = include_str!("../src/provider/samples/article.html")
+            .replace("Testing &amp; estimation", "");
+        let publisher = body.replace(
+            "https://raw.githubusercontent.com/mlresearch/v300/main/assets/",
+            "https://proceedings.mlr.press/v300/",
+        );
+        for record in [body, publisher] {
+            let query = Query::PmlrExact {
+                article: vec!["pmlr-v300-hirose26a".into()],
+            };
+            let result = delayed_sample(&app, session, query, record.as_bytes(), || {}).unwrap();
+            assert_eq!(result.valid, 1);
+        }
+        return;
+    }
     ai4ld_core::provider::crossref_sample(&app, session);
     if env::var_os("AI4LD_SAMPLE_SHARED_JOURNAL").is_some() {
         use ai4ld_core::library::{

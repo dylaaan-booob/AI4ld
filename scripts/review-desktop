@@ -34,6 +34,7 @@ BACKGROUND = {
     "access": ["session_research"],
     "host": ["desktop_caller"] * 8,
     "get": ["native_get"],
+    "body_discovery": ["session_research"],
     "body_get": ["body::profile_get"] * 8 + ["body::response_reuse"],
     "task": ["immediate_task_navigation", "task_interrupt", "task_interrupt"],
     "popup": ["cancel_during_popup_creation"],

@@ -66,6 +66,7 @@ pub enum ErrorKind {
     InvalidSupplementTarget,
     MaterialDownloadFailed,
     InvalidBody,
+    NoBodySource,
     BodyExists,
     MaterialBusy,
     OriginalPresent,

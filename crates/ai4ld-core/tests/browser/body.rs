@@ -267,6 +267,7 @@ fn later_revision_rejects_the_original_but_same_revision_and_notes_do_not() {
         let lib = Library::local().unwrap();
         let draft = |version| Publication {
             title: Some("Reefs"),
+            published_dois: &["10.1234/reefs"],
             preprint: Some(NativePreprint::Arxiv(version)),
             ..Default::default()
         };
@@ -305,6 +306,22 @@ fn later_revision_rejects_the_original_but_same_revision_and_notes_do_not() {
                                     },
                                 )
                                 .unwrap();
+                            // Promotion happens while the third transfer owns its private file.
+                            if note.markdown == "!!" {
+                                let formal = Publication {
+                                    title: Some("Published reefs"),
+                                    doi: Some("10.1234/reefs"),
+                                    metadata: Metadata {
+                                        publication_type: Some(PublicationType::Journal),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                };
+                                assert!(matches!(
+                                    library.complete(paper_id, formal).unwrap(),
+                                    Admission::Promoted { .. }
+                                ));
+                            }
                             fs::write(&path, b"%PDF-v").unwrap();
                             let meta = path.metadata().unwrap();
                             reply.bytes = 6;
@@ -347,8 +364,20 @@ fn later_revision_rejects_the_original_but_same_revision_and_notes_do_not() {
                         ai4ld_core::ErrorKind::MaterialAssociationFailed
                     );
                     assert!(lib.materials(paper_id).unwrap().items.is_empty());
-                    download(&current).unwrap();
-                    assert_eq!(lib.read_note(paper_id).unwrap().markdown, "!!");
+                    let body = download(&current).unwrap().value;
+                    lib.remove_material(Original {
+                        paper_id,
+                        material_id: body.material_id,
+                        original_id: body.original_id,
+                    })
+                    .unwrap();
+                    assert_eq!(
+                        download(&current).unwrap_err().kind,
+                        ErrorKind::MaterialAssociationFailed
+                    );
+                    assert_eq!(lib.get("10.1234/reefs").unwrap().paper_id, paper_id);
+                    assert!(lib.materials(paper_id).unwrap().items.is_empty());
+                    assert_eq!(lib.read_note(paper_id).unwrap().markdown, "!!!");
                 })
                 .await
                 .unwrap();

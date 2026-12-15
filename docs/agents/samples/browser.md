@@ -71,6 +71,7 @@ scripts/review-desktop HEAD --all
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
 | body_access | 正文 GET 和原生表单受阻、介入与共享恢复 | 呈现原页、复核与弹窗验证 |
+| body_discovery | CLI 选入、PMLR 来源回退、换件、取消及故障结算 | 仅后台 |
 | body_get | 正文流式传输、原响应、取消、失联和正式 CLI 回读 | 仅后台 |
 | body_native | 原始文档表单、子 Frame、弹窗原响应、真实原生下载与执行服务结算 | 仅后台 |
 | task | 连续建页、等待中断和取消 | 用户页焦点、任务占用、隐藏后继续 |
@@ -282,10 +283,16 @@ scripts/test-offline -p ai4ld-cli --test runtime
 
 ```sh
 scripts/test-offline -p ai4ld-core --test browser -- body::
-scripts/review-desktop --worktree --case body_get --case get
+scripts/review-desktop --worktree --case body_discovery --case body_get --case get
 ```
 
-[Core 样本](../../../crates/ai4ld-core/tests/browser/body.rs)通过真实桌面 IPC 提供受控响应。检查缺摘要时下载、来源与版本、完整和部分 206，下载期间改变预印本修订、同版补全和笔记。受控宿主只用于稳定安排提交顺序。
+[Core 样本](../../../crates/ai4ld-core/tests/browser/body.rs)通过真实桌面 IPC 提供受控响应。检查缺摘要时下载、来源与版本、完整和部分 206，下载期间改变预印本修订、晋升、同版补全和笔记。受控宿主只用于稳定安排提交顺序。
+
+[body_discovery](../../../desktop/tests/body_discovery.py) 由 `session_research` 提供两次受控 PMLR 观测，正式 CLI 选入并执行 `material body`。在网页补全仍等待文章时取得正文。沿用 [Hirose 的文章结构](../../../crates/ai4ld-core/src/provider/samples/article.html)，移除摘要，用第二次观测补充另一个官方 PDF 地址。[R036](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/src/allfold/providers/pmlr.py#L83-L94) 使用已核实记录实际提供的地址。仅测试包将 CEF 请求映射到环回站点，不能据此推断实站可用性。
+
+- 对照首项成功、首项 403 后回退、严格子范围 206、完整 206 和截断。核对同一任务中的实际请求、传输终态、关闭、版本依据和原件关联，排除跳转至错卷、其他论文、附件和预印本的 PDF。
+- 替换时暂缓第二来源，核对旧件可读、竞争写入及移除被拒、附件和笔记仍可更新。中断等待后继续，检查替换与修复后的标识、路径和字节。
+- 测试包在 CEF 输出处注入写入与关闭错误。暂缓关闭后分别占用发布目录、换入外来文件、阻止临时目录清理、取消、删除重收录或结束执行器。核对关联与清理的不同结果，后续来源未经派发。打开和定位见[集中前台验收](library.md#单件操作和-macos-验收)。
 
 [body_get](../../../desktop/tests/body_get.py) 使用隔离的后台 CEF 包和环回站点。内部入口 `run::submit_body` 接收已确认的 Paper、`Article::current`、请求和有依据的版本，实际执行服务接管任务。保留未知版本时传入 `None`。正文没有手填网址命令。
 

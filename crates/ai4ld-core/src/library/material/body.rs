@@ -27,6 +27,12 @@ pub struct CurrentResponse<'a> {
     pub file: &'a mut File,
 }
 
+struct BodySession<'a> {
+    runtime: tokio::runtime::Runtime,
+    host: &'a BrowserClient,
+    recovery: RecordRecovery<'a>,
+}
+
 enum CheckedBody {
     Pdf(Identity, Option<String>),
     Login(Identity),
@@ -95,163 +101,291 @@ impl Library {
         id: Uuid,
         request: BodyDownload,
         accepted: impl FnOnce(),
-        mut inspect: impl FnMut(CurrentResponse<'_>),
+        inspect: impl FnMut(CurrentResponse<'_>),
     ) -> Result<Report<Material>> {
         self.execute_acquisition(id, request.target(), accepted, |db, task| {
-            let version = request.article.version.clone();
             task.article = Some(Box::new(request.article));
+            self.transfer_body(
+                db,
+                task,
+                vec![discovery::Candidate {
+                    source: request.source,
+                    version: request.version,
+                    evidence: None,
+                }],
+                inspect,
+            )
+        })
+    }
+
+    pub(super) fn transfer_body(
+        &self,
+        db: &mut Connection,
+        task: &mut Acquisition,
+        requests: Vec<discovery::Candidate>,
+        mut inspect: impl FnMut(CurrentResponse<'_>),
+    ) -> Result<Report<Material>> {
+        let version = task.article.as_ref().unwrap().version.clone();
+        self.check_body_access(db, task)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| Error::io(&self.path, e))?;
+        let host = runtime
+            .block_on(BrowserClient::connect())
+            .map_err(|_| Error::new(ErrorKind::Runtime, "桌面宿主不可用", &self.path))?;
+        let mut session = BodySession {
+            runtime,
+            host: &host,
+            recovery: RecordRecovery::new(&host, task.paper_id, &version),
+        };
+        let mut requests = requests.into_iter().peekable();
+        loop {
+            let request = requests.next().expect("at least one eligible source");
             self.check_body_access(db, task)?;
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| Error::io(&self.path, e))?;
-            let host = runtime
-                .block_on(BrowserClient::connect())
-                .map_err(|_| Error::new(ErrorKind::Runtime, "桌面宿主不可用", &self.path))?;
-            let mut recovery = RecordRecovery::new(&host, task.paper_id, &version);
-            if let Source::Native(action) = &request.source {
-                task.transfer = Transfer::NotStarted;
-                self.save_acquisition(db, task)?;
-                runtime.block_on(self.before_action(db, task, &host, action, &mut recovery))?;
-                self.check_body_access(db, task)?;
-                task.transfer = Transfer::Running;
-                self.save_acquisition(db, task)?;
+            let index = task.attempts.len();
+            let result = self.try_source(db, task, &mut session, request, &mut inspect);
+
+            let Err(error) = &result else {
+                return result;
+            };
+            let Some(last) = task.attempts.get_mut(index) else {
+                return result;
+            };
+            if last.pdf_accepted {
+                return result;
             }
-            let mut source = request.source;
-            loop {
-                let repeatable = match &source {
-                    Source::Get(get) => Some(get.clone()),
-                    Source::Native(_) => None,
-                };
-                let output = self.private_output(task.paper_id)?;
-                // The host can distinguish a slow owner from a dead one even
-                // when the owner never acknowledges the terminal result.
-                output.staging.try_lock().map_err(|e| {
-                    cleanup_error(Error::io(&output.path, e.into()), output.clean_directory())
-                })?;
-                let result = runtime.block_on(self.receive_body(db, task, &host, &output, source));
-                let (outcome, redirects) = match result {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
-                        task.transfer = Transfer::Unconfirmed;
-                        return Err(error);
-                    }
-                };
-                task.writer_closed = outcome.writer_closed;
-                task.transfer = match outcome.status {
-                    Status::Completed => Transfer::Completed,
-                    Status::Cancelled => Transfer::Cancelled,
-                    Status::Failed | Status::WriteFailed => Transfer::Failed,
-                    Status::Unconfirmed => Transfer::Unconfirmed,
-                };
-                let identity = outcome.file.map(|(device, inode)| Identity {
-                    device: device as i64,
-                    inode: inode as i64,
+            last.failure = Some(error.clone());
+            last.transfer = task.transfer;
+            last.bytes = task.bytes;
+            if !matches!(
+                error.kind,
+                ErrorKind::InvalidBody
+                    | ErrorKind::MaterialDownloadFailed
+                    | ErrorKind::AccessConflict
+            ) || !last.writer_closed
+                || task
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.kind == ErrorKind::MaterialCleanupFailed)
+                || requests.peek().is_none()
+            {
+                return result;
+            }
+            self.save_acquisition(db, task)?;
+        }
+    }
+
+    fn try_source(
+        &self,
+        db: &mut Connection,
+        task: &mut Acquisition,
+        session: &mut BodySession<'_>,
+        request: discovery::Candidate,
+        inspect: &mut impl FnMut(CurrentResponse<'_>),
+    ) -> Result<Report<Material>> {
+        let BodySession {
+            host,
+            runtime,
+            recovery,
+        } = session;
+        if let Source::Native(action) = &request.source {
+            task.transfer = Transfer::NotStarted;
+            self.save_acquisition(db, task)?;
+            runtime.block_on(self.before_action(db, task, host, action, recovery))?;
+            self.check_body_access(db, task)?;
+            task.transfer = Transfer::Running;
+            self.save_acquisition(db, task)?;
+        }
+        let mut first_request = true;
+        let mut source = request.source;
+        loop {
+            let repeatable = match &source {
+                Source::Get(get) => Some(get.clone()),
+                Source::Native(_) => None,
+            };
+            let output = self.private_output(task.paper_id)?;
+            // The host can distinguish a slow owner from a dead one even
+            // when the owner never acknowledges the terminal result.
+            output.staging.try_lock().map_err(|e| {
+                cleanup_error(Error::io(&output.path, e.into()), output.clean_directory())
+            })?;
+            if first_request
+                && let (Some(evidence), Source::Get(get)) = (&request.evidence, &source)
+            {
+                task.attempts.push(Attempt {
+                    evidence: evidence.clone(),
+                    origin: reqwest::Url::parse(&get.url)
+                        .unwrap()
+                        .origin()
+                        .ascii_serialization(),
+                    status: None,
+                    pdf_accepted: false,
+                    failure: None,
+                    bytes: 0,
+                    transfer: Transfer::Running,
+                    writer_closed: false,
                 });
-                let verified = (|| {
-                    let failed = |kind, message| Error::new(kind, message, &self.path);
-                    match outcome.status {
-                        Status::Completed if outcome.writer_closed => {}
-                        Status::Cancelled => {
-                            return Err(failed(ErrorKind::MaterialCancelled, "材料获取已取消"));
-                        }
-                        Status::Failed => {
-                            return Err(failed(ErrorKind::InvalidBody, "正文传输失败"));
-                        }
-                        Status::Unconfirmed => {
-                            return Err(failed(ErrorKind::Runtime, "无法确认正文传输终态"));
-                        }
-                        _ => {
-                            return Err(failed(
-                                ErrorKind::MaterialCopyFailed,
-                                "正文写入或关闭失败",
-                            ));
-                        }
-                    }
-                    let (Some(identity), Some(response)) = (identity, outcome.response) else {
-                        return Err(failed(ErrorKind::InvalidBody, "缺少正文响应或文件归属"));
+                task.fallback = task.attempts.len() > 1;
+                first_request = false;
+                task.bytes = 0;
+                task.total = None;
+                task.writer_closed = false;
+                task.transfer = Transfer::Running;
+                self.save_acquisition(db, task)
+                    .map_err(|e| cleanup_error(e, output.clean_directory()))?;
+            }
+            let result = runtime.block_on(self.receive_body(db, task, host, &output, source));
+            let (outcome, redirects) = match result {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    task.transfer = Transfer::Unconfirmed;
+                    return Err(error);
+                }
+            };
+            task.writer_closed = outcome.writer_closed;
+            task.transfer = match outcome.status {
+                Status::Completed => Transfer::Completed,
+                Status::Cancelled => Transfer::Cancelled,
+                Status::Failed | Status::WriteFailed => Transfer::Failed,
+                Status::Unconfirmed => Transfer::Unconfirmed,
+            };
+            if let Some(attempt) = task.attempts.last_mut() {
+                attempt.status = outcome.response.as_ref().map(|r| r.status);
+                attempt.transfer = task.transfer;
+                attempt.writer_closed = task.writer_closed;
+                attempt.bytes = task.bytes;
+            }
+            let identity = outcome.file.map(|(device, inode)| Identity {
+                device: device as i64,
+                inode: inode as i64,
+            });
+            let verified =
+                self.check_body_response(&output, task, identity, outcome, &redirects, inspect);
+
+            let (identity, source) = match verified {
+                Ok(CheckedBody::Pdf(id, origin)) => (id, origin),
+                Ok(CheckedBody::Login(id)) => {
+                    output.clean(id)?;
+                    let Some(get) = repeatable else {
+                        return Err(Error::new(
+                            ErrorKind::AccessConflict,
+                            "正文动作已派发，响应要求认证，未重放",
+                            &self.path,
+                        ));
                     };
-                    let mut file = output.open_verified(identity, task.bytes)?;
-                    use std::os::unix::fs::FileExt;
-                    let mut prefix = [0; 5];
-                    if !(200..300).contains(&response.status)
-                        || file.read_exact_at(&mut prefix, 0).is_err()
-                        || &prefix != b"%PDF-"
-                    {
-                        let login = page::blocked(&mut file, Kind::Body, &output.path)?;
-                        inspect(CurrentResponse {
-                            response: &response,
-                            redirects: &redirects,
-                            file: &mut file,
-                        });
-                        if login {
-                            return Ok(CheckedBody::Login(identity));
-                        }
-                        return Err(failed(ErrorKind::InvalidBody, "响应不是可用的正文 PDF"));
-                    }
-                    if response.status == 206
-                        && response.headers.iter().any(|(name, value)| {
-                            name.eq_ignore_ascii_case("content-range")
-                                && strict_subrange(value) == Some(true)
-                        })
-                    {
-                        return Err(failed(ErrorKind::InvalidBody, "仅收到正文的一部分"));
-                    }
-                    let source = reqwest::Url::parse(&response.url)
-                        .ok()
-                        .filter(|u| matches!(u.scheme(), "http" | "https"))
-                        .map(|u| u.origin().ascii_serialization());
-                    Ok(CheckedBody::Pdf(identity, source))
-                })();
-                let (identity, source) = match verified {
-                    Ok(CheckedBody::Pdf(id, origin)) => (id, origin),
-                    Ok(CheckedBody::Login(id)) => {
-                        output.clean(id)?;
-                        let Some(get) = repeatable else {
-                            return Err(Error::new(
-                                ErrorKind::AccessConflict,
-                                "正文动作已派发，响应要求认证，未重放",
-                                &self.path,
-                            ));
-                        };
-                        // Temporary grants go back to discovery for a fresh entry.
-                        if crate::access::url::sensitive(&get.url) {
-                            return Err(Error::new(
-                                ErrorKind::InvalidBody,
-                                "临时正文入口需要更新",
-                                &self.path,
-                            ));
-                        }
-                        runtime.block_on(self.recover_body(db, task, &mut recovery))?;
-                        task.bytes = 0;
-                        task.total = None;
-                        task.writer_closed = false;
-                        task.transfer = Transfer::Running;
-                        self.save_acquisition(db, task)?;
-                        source = Source::Get(get);
-                        continue;
-                    }
-                    Err(error) if task.transfer == Transfer::Unconfirmed => return Err(error),
-                    Err(error) => {
-                        return Err(cleanup_error(
-                            error,
-                            match identity {
-                                Some(id) => output.clean(id),
-                                None => output.clean_directory(),
-                            },
+                    // Temporary grants go back to discovery for a fresh entry.
+                    if crate::access::url::sensitive(&get.url) {
+                        return Err(Error::new(
+                            ErrorKind::InvalidBody,
+                            "临时正文入口需要更新",
+                            &self.path,
                         ));
                     }
-                };
-                let metadata = OriginalMetadata {
-                    filename: "body.pdf".into(),
-                    version: request.version,
-                    is_pdf: true,
-                    acquisition: AcquisitionMethod::Download,
-                    source,
-                };
-                return self.publish_original(db, task, output, identity, metadata);
+                    runtime.block_on(self.recover_body(db, task, recovery))?;
+                    task.bytes = 0;
+                    task.total = None;
+                    task.writer_closed = false;
+                    task.transfer = Transfer::Running;
+                    self.save_acquisition(db, task)?;
+                    source = Source::Get(get);
+                    continue;
+                }
+                Err(error) if task.transfer == Transfer::Unconfirmed => return Err(error),
+                Err(error) => {
+                    let cleanup = match identity {
+                        Some(id) => output.clean(id),
+                        None => output.clean_directory(),
+                    };
+                    if let Err(warning) = cleanup {
+                        task.warnings.push(warning.clone());
+                        return Err(cleanup_error(error, Err(warning)));
+                    }
+                    return Err(error);
+                }
+            };
+            if let Some(attempt) = task.attempts.last_mut() {
+                attempt.pdf_accepted = true;
             }
-        })
+            let metadata = OriginalMetadata {
+                version_evidence: request.evidence,
+                filename: "body.pdf".into(),
+                version: request.version,
+                is_pdf: true,
+                acquisition: AcquisitionMethod::Download,
+                source,
+            };
+            return self.publish_original(db, task, output, identity, metadata);
+        }
+    }
+
+    fn check_body_response(
+        &self,
+        output: &PrivateOutput,
+        task: &Acquisition,
+        identity: Option<Identity>,
+        outcome: Outcome,
+        redirects: &[Response],
+        inspect: &mut impl FnMut(CurrentResponse<'_>),
+    ) -> Result<CheckedBody> {
+        let failed = |kind, message| Error::new(kind, message, &self.path);
+        match outcome.status {
+            Status::Completed if outcome.writer_closed => {}
+            Status::Cancelled => {
+                return Err(failed(ErrorKind::MaterialCancelled, "材料获取已取消"));
+            }
+            Status::Failed => {
+                return Err(failed(ErrorKind::MaterialDownloadFailed, "正文传输失败"));
+            }
+            Status::Unconfirmed => {
+                return Err(failed(ErrorKind::Runtime, "无法确认正文传输终态"));
+            }
+            _ => {
+                return Err(failed(ErrorKind::MaterialCopyFailed, "正文写入或关闭失败"));
+            }
+        }
+        let (Some(identity), Some(response)) = (identity, outcome.response) else {
+            return Err(failed(
+                ErrorKind::MaterialPublicationFailed,
+                "缺少正文响应或文件归属",
+            ));
+        };
+        let mut file = output.open_verified(identity, task.bytes)?;
+        use std::os::unix::fs::FileExt;
+        let mut prefix = [0; 5];
+        if task.bytes >= 5 {
+            file.read_exact_at(&mut prefix, 0)
+                .map_err(|e| Error::io(&output.path, e))?;
+        }
+        if !(200..300).contains(&response.status) || &prefix != b"%PDF-" {
+            let login = page::blocked(&mut file, Kind::Body, &output.path)?;
+            inspect(CurrentResponse {
+                response: &response,
+                redirects,
+                file: &mut file,
+            });
+            if login {
+                return Ok(CheckedBody::Login(identity));
+            }
+            return Err(failed(ErrorKind::InvalidBody, "响应不是可用的正文 PDF"));
+        }
+        if response.status == 206
+            && response.headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("content-range") && strict_subrange(value) == Some(true)
+            })
+        {
+            return Err(failed(ErrorKind::InvalidBody, "仅收到正文的一部分"));
+        }
+        if let Some(attempt) = task.attempts.last()
+            && !attempt.evidence.accepts(&response.url)
+        {
+            return Err(failed(ErrorKind::InvalidBody, "正文响应与目标出版记录不符"));
+        }
+        let source = reqwest::Url::parse(&response.url)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .map(|u| u.origin().ascii_serialization());
+        Ok(CheckedBody::Pdf(identity, source))
     }
 
     async fn before_action(
@@ -389,6 +523,13 @@ impl Library {
             Recovery::Resume(_) => return Ok(()),
             Recovery::NoDefault(ids) if ids.is_empty() => "目标出版记录没有默认访问服务",
             Recovery::NoDefault(_) => "目标出版记录匹配多个访问服务，请先核对来源映射",
+            Recovery::NotResumed(status) if status.latest.as_ref().is_some_and(|a| !a.settled) => {
+                return Err(Error::new(
+                    ErrorKind::Runtime,
+                    "尚未确认访问恢复任务结束",
+                    &self.path,
+                ));
+            }
             Recovery::NotResumed(status) => match status.latest.map(|a| a.result) {
                 Some(prepare::Outcome::Failed {
                     reason: Some(prepare::SchoolStop::CarsiSessionExpired),
@@ -463,6 +604,11 @@ impl Library {
             })?;
             if (task.bytes, task.total) != (snapshot.bytes, snapshot.total) {
                 task.bytes = snapshot.bytes;
+                if let Some(attempt) = task.attempts.last_mut() {
+                    attempt.bytes = snapshot.bytes;
+                    attempt.transfer = Transfer::Running;
+                    attempt.writer_closed = false;
+                }
                 task.total = snapshot.total;
                 self.save_acquisition(db, task)?;
             }

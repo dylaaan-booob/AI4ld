@@ -29,6 +29,8 @@ scripts/review-cli "$sha" --case local_body_survives_source_move_and_restart_acr
 
 [Core 样本](../../../crates/ai4ld-core/tests/material.rs)在真实复制进度回调中截短源文件、换入其他输出或删除后重收录同一 DOI。用隔离目录的 macOS ACL 单独阻止临时文件清理，核对关联成功、可读路径、跨进程可查的警告及另一传输不受影响。预览后新增任务、传输中授权删除、最后一块写完才删除分别检查旧授权失效、停止及关联失败。`promotion_and_note_save_during_local_import_preserve_each_original` 在已有正文和附件时，于另一附件复制期间完成晋升和笔记编辑。
 
+`local_body_survives_source_move_and_restart_across_projects` 同时核对手动导入正文的普通获取复用。`body_requires_the_observed_original_and_never_repairs_implicitly` 对照错误材料、过期标识、缺失、不可访问及换件。`missing_body_receipt_returns_the_accepted_reuse_by_id` 截断执行服务回执，按 ID 读回复用结果。下载、换源和结算见[真实 CEF 环回](browser.md#通过文献-profile-获取正文)。
+
 ### 公开附件下载
 
 ```sh
@@ -46,6 +48,15 @@ scripts/test-offline -p ai4ld-cli --test material download
 `replace_a_body_at_a_fresh_path_and_reject_old_requests` 使用[可打开的单页 PDF](../../../crates/ai4ld-cli/tests/material/manuscript.pdf)核实新旧字节、过期请求及旧删除授权。`while_replacing_one_supplement_keep_it_readable_and_block_only_its_writers_until_settled` 在 Core 复制期间从另一个 CLI 进程尝试替换、移除及取消，确认仅阻止同一目标的写入。Core 的 `replacement_preserves_the_previous_original_on_copy_publication_or_association_failure` 分别在复制、发布和 SQLite 关联时注入故障，并检查同路径换件。
 
 离线样本只对缺失、无法访问、换件及过期原件调用打开和定位。集中前台验收时，使用隔离 HOME 和该提交的 CLI，选入测试文献，导入上述 PDF。在同一条 `material list` 记录中取得三个标识，执行 [open 和 locate](../../cli/README.md#操作一份原件)。核对返回路径和字节、默认应用中实际显示的页文、Finder 所选文件与目录，留存截图。关闭本次打开的文档与 Finder 窗口，确认执行服务已退出。
+
+要核对实际获取后的文件，可在指定提交的隔离验收副本中，仅为本次前台取证修改 [body_discovery.py](../../../desktop/tests/body_discovery.py)。在核对 `Path(replacement["path"]).read_bytes() == MANUSCRIPT` 和 `material list` 后、循环尝试错误终点前插入下列调用，运行 `scripts/review-desktop --worktree --case body_discovery`。宿主仍隐藏，默认应用和 Finder 会在前台打开。分别核对页文、文件和截图后关闭本次窗口。记录临时样本差异，日常后台样本不调用这两个操作。
+
+```python
+        for action in ("open", "locate"):
+            opened = query("material", action, paper, replacement["material_id"], replacement["original_id"])
+            assert opened == replacement and Path(opened["path"]).read_bytes() == MANUSCRIPT
+            time.sleep(25)
+```
 
 ## 执行责任与访问失败
 
