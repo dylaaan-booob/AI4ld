@@ -263,6 +263,12 @@ AI4ld 为某个 **Research Project** 新建关联工作树时默认使用的父�
 **CARSI Resource**（CARSI 资源产品）
 CARSI 目录中单独列出的数据库、期刊平台或其他资源产品。同一平台可以有多个资源产品。
 
+**WAYFless**（机构直达入口）
+为已选**机构**构造的资源入口，可直接发起对应 **CARSI Resource** 的机构访问。
+
+**Portal**（CARSI 门户）
+研究者经机构认证后查找并进入 **CARSI Resource** 的统一门户。
+
 **CARSI 资源访问会话**
 研究者完成机构认证后，CARSI 门户为访问资源提供的登录状态。它可以在同一 **Browser Session** 内失效，失效时已经打开的出版平台页面可能仍然可用。
 
