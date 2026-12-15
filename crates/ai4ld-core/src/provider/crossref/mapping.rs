@@ -275,6 +275,13 @@ fn discovery(item: &Value, doi: &str) -> Discovery {
             .collect(),
         ..Default::default()
     };
+    result.alternative_ids = array(&item["alternative-id"])
+        .enumerate()
+        .filter_map(|(index, value)| Some((index, PdfPlatform::pii(text(value)?)?)))
+        .collect();
+    if item.get("alternative-id").is_some_and(|v| !v.is_array()) {
+        result.gaps.push("alternative-id".into());
+    }
     if item.get("link").is_some_and(|v| !v.is_array()) {
         result.gaps.push("link".into());
     }
@@ -301,9 +308,9 @@ fn discovery(item: &Value, doi: &str) -> Discovery {
     for (index, entry) in array(&item["link"]).enumerate() {
         // A dedicated text-mining or similarity-checking endpoint is not
         // a reader link, even if its negotiated representation is a PDF.
-        let general = entry.get("intended-application").is_none_or(|v| {
-            text(v).is_some_and(|v| v.eq_ignore_ascii_case("unspecified"))
-        });
+        let general = entry
+            .get("intended-application")
+            .is_none_or(|v| text(v).is_some_and(|v| v.eq_ignore_ascii_case("unspecified")));
         let kind = match text(&entry["content-type"])
             .and_then(|s| s.split(';').next())
             .map(|s| s.trim().to_ascii_lowercase())

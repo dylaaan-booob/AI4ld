@@ -212,6 +212,9 @@ pub struct RxivEntry {
 /// Ordered evidence from a single source record. Gaps identify partial fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
+    /// Qualified Crossref alternative-id entries, with their original positions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternative_ids: Vec<(usize, super::PdfPlatform)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf: Option<Box<super::PdfDiscoveryFacts>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

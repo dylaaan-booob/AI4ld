@@ -17,6 +17,12 @@ pub enum PdfPlatform {
 }
 
 impl PdfPlatform {
+    pub(crate) fn pii(id: &str) -> Option<Self> {
+        static PII: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^[SB][0-9]{7}[0-9X][0-9]{7}[0-9X]$").unwrap());
+        PII.is_match(id).then(|| Self::Pii(id.to_owned()))
+    }
+
     pub(super) fn from_url(raw: &str) -> Option<Self> {
         let url = reqwest::Url::parse(raw).ok()?;
         let path = url.path();
@@ -26,10 +32,7 @@ impl PdfPlatform {
                     .strip_prefix("/science/article/pii/")?
                     .split('/')
                     .next()?;
-                (id.len() == 17
-                    && id.starts_with('S')
-                    && id[1..].bytes().all(|b| b.is_ascii_digit() || b == b'X'))
-                .then(|| Self::Pii(id.to_owned()))
+                Self::pii(id)
             }
             "ieeexplore.ieee.org" => {
                 let id = path
@@ -89,6 +92,7 @@ impl Fact<Discovery> {
                         | "location_doi"
                         | "landing_page_url"
                         | "pdf_url"
+                        | "alternative-id"
                         | "link"
                         | "resource.primary.URL"
                         | "URL"
@@ -106,7 +110,8 @@ impl Fact<Discovery> {
                     && l.kind == LinkKind::Landing
                     && suitable(&target, &l.url, false)
             })
-            .find_map(|l| PdfPlatform::from_url(&l.url));
+            .find_map(|l| PdfPlatform::from_url(&l.url))
+            .or_else(|| self.value.alternative_ids.first().map(|(_, id)| id.clone()));
         let draft = matches!(
             self.value.raw_type.as_deref(),
             Some("preprint" | "posted-content")
