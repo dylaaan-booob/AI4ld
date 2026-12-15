@@ -36,6 +36,7 @@ BACKGROUND = {
     "get": ["native_get"],
     "body_publisher": ["session_research"],
     "body_discovery": ["session_research"],
+    "body_article": ["web_completion_article"],
     "body_get": ["body::profile_get"] * 8 + ["body::response_reuse"],
     "task": ["immediate_task_navigation", "task_interrupt", "task_interrupt"],
     "popup": ["cancel_during_popup_creation"],
