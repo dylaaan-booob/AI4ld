@@ -1,7 +1,6 @@
 //! P5 consumes OpenAlex observations of this publication record only.
 use super::*;
 use crate::library::{Discovery, PublicationPosition, PublicationType, pdf};
-use std::collections::HashSet;
 
 use crate::library::{LookupStatus, LookupTarget, Observation, WorkAssociation};
 use crate::provider::{Request, openalex};
@@ -11,7 +10,6 @@ use serde_json::Value;
 pub(super) struct Fallback {
     loaded: bool,
     refresh: Option<String>,
-    seen: HashSet<String>,
 }
 
 impl Fallback {
@@ -26,9 +24,18 @@ impl Fallback {
         let Some(target) = article.identity.as_ref() else {
             return Ok(vec![]);
         };
-        if article.preprint {
-            return Ok(vec![]);
-        }
+        let key = if article.preprint {
+            let Some(id) = paper.preprint_of(&article.version).and_then(|p| {
+                p.direct_identifiers
+                    .iter()
+                    .find(|id| matches!(id,Identifier::Doi(d) if native_doi(target,d)))
+            }) else {
+                return Ok(vec![]);
+            };
+            id
+        } else {
+            target
+        };
         let mut result = vec![];
         if !self.loaded {
             self.loaded = true;
@@ -36,13 +43,13 @@ impl Fallback {
                 c.source.provider == "openalex"
                     && c.lookup.status == LookupStatus::Empty
                     && c.lookup.purpose == "exact"
-                    && c.lookup.target == LookupTarget::Direct(target.clone())
+                    && c.lookup.target == LookupTarget::Direct(key.clone())
             });
             for fact in paper.bibliography.discovery.iter().rev() {
                 let (Some(source), Some(work)) = (&fact.source, &fact.value.openalex) else {
                     continue;
                 };
-                if source.provider != "openalex" || !matches_work(paper, target, work) {
+                if source.provider != "openalex" || !matches_work(paper, key, work) {
                     continue;
                 }
                 self.collect(paper, target, source, &fact.value, None, &mut result);
@@ -53,7 +60,7 @@ impl Fallback {
                     .any(|g| matches!(g.as_str(), "locations" | "pdf_url" | "location_doi"));
             }
             if !complete {
-                self.refresh = match target {
+                self.refresh = match key {
                     Identifier::Doi(d) => Some(format!("doi:{d}")),
                     Identifier::Pmid(id) => Some(format!("pmid:{id}")),
                     Identifier::Pmcid(id) => Some(format!("pmcid:{id}")),
@@ -64,8 +71,8 @@ impl Fallback {
                 return Ok(result);
             }
         }
-        if let Some(key) = self.refresh.take()
-            && let Some(reply) = library.lookup_body(db, task, Request::OpenAlexWork(key))?
+        if let Some(query) = self.refresh.take()
+            && let Some(reply) = library.lookup_body(db, task, Request::OpenAlexWork(query))?
             && let Ok(parsed) = openalex::parse(reply, true)
             && let Some(item) = parsed.items.first()
             && let Some(id) = item["id"].as_str().and_then(openalex::work_id)
@@ -75,7 +82,7 @@ impl Fallback {
                 .discovery
                 .openalex
                 .as_ref()
-                .is_some_and(|work| matches_work(paper, target, work))
+                .is_some_and(|work| matches_work(paper, key, work))
             {
                 self.collect(
                     paper,
@@ -121,23 +128,36 @@ impl Fallback {
                        field: &str,
                        index| {
             let Some(url) = raw else { return };
-            if draft(pos)
-                || pos.invalid_doi
-                || (competing && pos.doi.is_none())
+            if pos.invalid_doi
+                || !pos.conflicting_dois.is_empty()
                 || matches!(
                     pos.raw_type.as_deref(),
                     Some("dataset" | "book" | "supplementary-material")
                 )
+            {
+                return;
+            }
+            if paper.is_preprint() {
+                if pos.doi.as_ref().is_some_and(|d| !native_doi(target, d))
+                    || matches!(pos.source_type.as_deref(), Some("conference" | "journal"))
+                    || matches!(
+                        pos.version.as_deref(),
+                        Some("acceptedVersion" | "publishedVersion")
+                    )
+                    || preprint::endpoint(target, url).is_none()
+                {
+                    return;
+                }
+            } else if draft(pos)
+                || (competing && pos.doi.is_none())
                 || landing.is_some_and(|url| !formal(target, url))
                 || pos.doi.as_ref().is_some_and(|d| Some(d) != doi)
-                || !pos.conflicting_dois.is_empty()
                 || matches!(
                     (kind, pos.source_type.as_deref()),
                     (Some(PublicationType::Journal), Some("conference"))
                         | (Some(PublicationType::Conference), Some("journal"))
                 )
                 || !formal(target, url)
-                || !self.seen.insert(url.to_owned())
             {
                 return;
             }
@@ -191,6 +211,11 @@ impl Fallback {
 }
 
 fn matches_work(paper: &Paper, target: &Identifier, work: &WorkAssociation) -> bool {
+    if let Some(record) = paper.preprint_of(target) {
+        return record.primary_identity == paper.primary_identity
+            && matches!(target,Identifier::Doi(doi) if work.top_doi.as_ref()==Some(doi)
+            || work.positions.iter().any(|p|p.doi.as_ref()==Some(doi) && p.conflicting_dois.is_empty() && draft(p)));
+    }
     let mut matched = false;
     for id in paper
         .direct_identifiers
@@ -248,4 +273,14 @@ pub(super) fn formal(target: &Identifier, raw: &str) -> bool {
         return false;
     }
     pdf::eligible(target, raw, false)
+}
+
+fn native_doi(target: &Identifier, doi: &str) -> bool {
+    match target {
+        Identifier::Arxiv(id) => doi
+            .strip_prefix("10.48550/arxiv.")
+            .is_some_and(|d| d.eq_ignore_ascii_case(id)),
+        Identifier::Biorxiv(id) | Identifier::Medrxiv(id) => id == doi,
+        _ => false,
+    }
 }
