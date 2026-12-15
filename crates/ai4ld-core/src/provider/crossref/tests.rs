@@ -547,7 +547,8 @@ async fn pdf_facts_filter_signed_links_versions_supplements_and_foreign_dois() {
                 {"URL":"https://example.org/supplement.pdf","content-type":"application/pdf"},
                 {"URL":"https://example.org/pre.pdf","content-type":"application/pdf","content-version":"am","intended-application":"unspecified"},
                 {"URL":"https://example.org/tdm.pdf","content-type":"application/pdf","intended-application":"text-mining"},
-                {"URL":"https://example.org/draft.pdf","content-type":"application/pdf","content-version":"sm"}],
+                {"URL":"https://example.org/draft.pdf","content-type":"application/pdf","content-version":"sm"},
+                {"URL":"https://example.org/x.pdf?nonce=temporary","content-type":"application/pdf"}],
         "resource":{"primary":{"URL":"https://example.org/article"}}
     }}"#).await;
     record.with_publication(|r| library.admit(r)).unwrap();

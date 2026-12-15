@@ -651,6 +651,11 @@ mod tests;
 pub mod wos;
 
 pub(crate) fn stable_url(raw: &str) -> Option<reqwest::Url> {
+    // The browser and API paths must exclude the same one-time parameters,
+    // including encoded values nested in a redirect.
+    if crate::access::url::sensitive(raw) {
+        return None;
+    }
     let url = reqwest::Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()

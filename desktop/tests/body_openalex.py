@@ -51,7 +51,7 @@ def exercise(home, site):
     doi = "10.1234/fallback"
     primary = dict(id="doi:" + doi, doi=doi, version="publishedVersion", source=dict(type="journal"))
     stable = dict(source=dict(type="repository"), pdf_url="https://repository.test/stable")
-    best = dict(stable, pdf_url="https://repository.test/file?signature=old")
+    best = dict(stable, pdf_url="https://repository.test/file?nonce=old")
     source = dict(id="W989", type="article", title="A record", doi=doi,
                   authorships=[dict(author=dict(display_name="Ada"))], is_authors_truncated=False,
                   abstract_inverted_index={"Example": [0]}, primary_location=primary,
@@ -84,17 +84,17 @@ def exercise(home, site):
         assert query("material", "list", paper)["items"] == [original]
 
         paper = select(stored)
-        assert "signature=old" not in str(query("library", "show", paper))
+        assert "nonce=old" not in str(query("library", "show", paper))
         lookup = "/https/api.openalex.org/works/doi:10.1234%2Ffallback"
-        refreshed = "/https/repository.test/file?signature=new"
+        refreshed = "/https/repository.test/file?nonce=new"
         fallback = "/https/repository.test/stable"
-        updated = dict(source, best_oa_location=dict(best, pdf_url="https://repository.test/file?signature=new"))
+        updated = dict(source, best_oa_location=dict(best, pdf_url="https://repository.test/file?nonce=new"))
         site.routes = {lookup: json.dumps(updated).encode(), refreshed: b"%PDF-new", fallback: b"%PDF-stable"}
         done = download(paper)
         def p5():
             return [p for p in site.paths if p.startswith(("/https/api.openalex.org/works", "/https/repository.test/"))]
         assert p5() == [lookup, refreshed]
-        assert "signature=" not in str(done) + str(query("library", "show", paper))
+        assert "nonce=" not in str(done) + str(query("library", "show", paper))
         assert Path(done["material"]["path"]).read_bytes() == b"%PDF-new"
         site.paths.clear()
         site.routes[lookup] = 404
