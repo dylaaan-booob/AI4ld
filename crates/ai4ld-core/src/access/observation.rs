@@ -46,6 +46,7 @@ impl Evidence {
             "error" => Error,
             "processing" => Processing,
             _ if matches!(main.status, Some(403 | 404 | 410 | 503)) => Http,
+            "denied" => Error,
             _ if !matches!(main.status, Some(200..=299)) => Error,
             "empty" | "loading" | "wos_shell" => Empty,
             "target" => Target,

@@ -122,6 +122,8 @@ class Site(BaseHTTPRequestHandler):
             assert self.server.finish_login.wait(15)
         if self.server.mode == "reject":
             return self.redirect("/authserver/login?again")
+        if self.server.mode == "wrong-after-login":
+            return self.redirect("/landing")
         self.redirect(f"http://localhost:{self.server.server_port}/landing")
 
 
@@ -224,6 +226,15 @@ def visit(home, server):
         result = access("prepare", sid, "--timeout", "5")
         assert server.posts == [True] and result["latest"]["outcome"] == "Opened"
         assert result["latest"]["automatic_login_authorized"]
+        if BACKGROUND and not keychain:
+            server.mode = "wrong-after-login"
+            server.posts.clear()
+            start = trace.stat().st_size
+            failed = access("prepare", sid, "--timeout", "8")
+            events = trace.read_text()[start:]
+            assert server.posts == [True] and events.count("auth.login_dispatched") == 1
+            assert failed["latest"]["outcome"] == "Failed" and "目标主机" in failed["latest"]["error"], failed
+            assert failed["page"] == result["page"] and "entry.portal" not in events
         server.mode = "delayed"
         server.posts.clear()
         start = trace.stat().st_size

@@ -574,6 +574,24 @@ fn detached_preparation_never_relaunches_a_missing_host() {
 }
 
 #[test]
+fn portal_is_only_for_one_carsi_service() {
+    let s = Sandbox::new();
+    let saved = s.json(
+        ".",
+        &["access", "add", "--direct", "https://library.example/books"],
+    );
+    let id = saved["services"][0]["id"].as_str().unwrap();
+    for args in [
+        vec!["access", "prepare", id, "--portal"],
+        vec!["access", "prepare", id, id, "--portal", "--background"],
+    ] {
+        let diagnostic = s.failure(".", &args, "config_error");
+        assert!(diagnostic["message"].as_str().unwrap().contains("--portal"));
+    }
+    assert_eq!(s.json(".", SHOW), saved);
+}
+
+#[test]
 fn prepare_checks_the_whole_selection_before_starting_the_desktop() {
     let s = Sandbox::new();
     let saved = s.json(

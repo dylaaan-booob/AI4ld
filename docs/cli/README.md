@@ -66,6 +66,7 @@ ai4ld access status "$ID"
 ai4ld access open "$ID"
 
 ai4ld access prepare "$ID" --background --timeout 120
+ai4ld access prepare "$CARSI_ID" --portal
 ai4ld access progress "$ATTEMPT"
 ai4ld access cancel "$ATTEMPT"
 ai4ld access wait "$ATTEMPT"
@@ -77,7 +78,13 @@ ai4ld access wait "$ATTEMPT"
 
 `challenge_header` 表示当前主响应明确要求站点验证，`challenge_page` 表示页面出现可见验证控件，`processing` 表示站点仍在处理，`http` 表示仅凭错误状态还不足以判定障碍。任务会在原页复核，等待期间可取消。只有出现介入请求时才需要研究者接手。页面访问进展不保证检索、文章核实或正文获取成功。
 
-Web of Science 默认通过 CARSI Portal 进入，目录中保留的 WAYFless 模板仅作来源记录。其他 CARSI 服务按当前机构优先使用 WAYFless 入口。仅当目标主机能由目录、模板或适用的机构资源网址核实，且主文档已加载、HTTP 为 2xx 并已离开认证页面，才返回 `Opened`。同名页面和仍停留在 IdP 的页面不足以证明成功。缺模板或缺少必需参数时直接进入 CARSI Portal。明确落错平台，或尚未派发认证动作且同源入口返回 404 或 410 时，先关闭原入口，再从新页面进入 Portal。断连、认证失败或回执不明时不会自动重放入口。
+将 `CARSI_ID` 换成单个 CARSI 服务的 UUID。`--portal` 仅为本次准备指定 Portal，可配合 `--background` 和 `--timeout` 使用。Direct 和多服务批次不接受该选项。下次未指定时，仍沿用原服务配置。已有同服务准备时，默认调用共享该任务。`--portal` 可以加入从 Portal 开始的任务。任务已选择 WAYFless 时，指定 Portal 会收到 `access_conflict`，原任务继续。
+
+Web of Science 始终通过 CARSI Portal 进入，目录中保留的 WAYFless 模板仅作来源记录。其他 CARSI 服务按当前机构优先使用 WAYFless 入口。仅当目标主机能由目录、模板或适用的机构资源网址核实，且主文档已加载、HTTP 为 2xx 并已离开认证页面，才返回 `Opened`。同名页面和仍停留在 IdP 的页面不足以证明成功。缺模板或缺少必需参数时直接进入 CARSI Portal。
+
+原始 WAYFless 入口持续返回 403、同源入口返回 404 或 410、明确落错平台或停留在发起页时，任务先核实仍处于认证前的入口请求链。确认可切换后，等待原页关闭，在同一准备和原期限内从新页面进入 Portal 一次。若已进入认证、提交表单、遇到一次性回调或明确限流，或发生断连、回执不明、取消，任务不会据此重启认证。
+
+核对 `entry.route` 的顺序可区分 `direct`、`wayfless` 和 `portal`。从 Portal 开始时，`entry.reason` 为 `explicit`、`wos`、`no_template` 或 `missing_parameter`。从 WAYFless 切换后，第二个入口事件的 `reason` 为 `wrong_host`、`initiator` 或含状态码的拒绝记录，如 `{"refused":403}`。
 
 进入 Portal 时，AI4ld 通过 Shibboleth 预选当前机构。若门户仍显示选校页，应用尝试按机构名称和 IdP 匹配。完成认证后返回资源目录。进入资源阶段后，程序按完整的 `production` 核对筛选和搜索结果。请区分门户尚未初始化、请求未完成、响应损坏、未找到产品和多个资源 ID 匹配。出现 `carsi_session_expired` 表示本次门户页、详情页或对应资源请求回到了官方登录入口，本次准备停止。点击“访问资源”前，应用检查门户和已知目标站点的限流等待期。目标以本次浏览器会话中该详情页已核实的落点为准，首次访问时参考目录中的完整网址。等待计入执行期限，可以取消。访问资源时可能沿用详情页或打开新窗口。无法确认唯一目标时不会再次点击。成功后仅保留实际到达的服务页。
 

@@ -1,5 +1,5 @@
 use super::{
-    AccessService,
+    AccessEvent, AccessService, EntryRoute,
     carsi::{self, Route, VisitError},
     intervention::{self, Goal},
 };
@@ -58,18 +58,6 @@ pub(super) async fn visit(
             other => return other,
         };
         // Retain only the task and its service reservation across entry changes.
-        for old in client
-            .task_pages(page.task)
-            .await
-            .map_err(|_| "无法确认入口页面")?
-        {
-            if !old.closing {
-                client
-                    .close_task_page(old.page)
-                    .await
-                    .map_err(|_| "无法关闭原入口")?;
-            }
-        }
         while !client
             .task_pages(page.task)
             .await
@@ -87,10 +75,28 @@ pub(super) async fn visit(
             .new_task_page(page.task)
             .await
             .map_err(|e| e.to_string())?;
-        let op = client
-            .start_page_action(page, TaskAction::Navigate(route.address.to_string()))
+        let action = TaskAction::Navigate(route.address.to_string());
+        let op = match client
+            .task(TaskCommand::StartCarsi(
+                page,
+                action,
+                deadline,
+                Box::new(CarsiEntry::Fallback),
+            ))
             .await
-            .map_err(|_| "无法访问 Portal")?;
+        {
+            Ok(TaskReply::Accepted(op)) => op,
+            Ok(TaskReply::CoolingUntil(_)) => return Err("站点冷却中，未切换到 Portal".into()),
+            _ => return Err("无法确认 Portal 入口派发".into()),
+        };
+        crate::review::task(page.task, page.id, "entry.portal");
+        flow.session.record(
+            service.id,
+            AccessEvent::Entry {
+                route: EntryRoute::Portal,
+                reason: Some(reason),
+            },
+        );
         result = arrival(client, op, "Portal 导航失败").await?;
         reason
     };
@@ -558,6 +564,7 @@ async fn enter(
             _ => return Err("无法确认资源访问操作".into()),
         }
     };
+    flow.dispatched = true;
     // OpenPopup reserves one child and binds it to this operation before the
     // gesture. A same-page navigation can destroy the JS receipt immediately.
     // Only page identities, never the receipt or a URL match, can select it.

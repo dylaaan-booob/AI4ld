@@ -1,24 +1,78 @@
 """Exercise CARSI configuration and preparation using loopback documents only."""
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 import tempfile
 import threading
 from urllib.parse import urlsplit
 
-from portal import PRESELECT
+from portal import PRESELECT, DETAIL, Site as Portal
 from browser import BACKGROUND, wait_for_button, access_cli, EVIDENCE, TEMP_ROOT, desktop, wait_for, paint_signal
 
 SCHOOL = "https://idp.xmu.edu.cn/idp/shibboleth"
 
 
-class Site(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
+class Site(Portal):
+    product = "INCITES 数据库"
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if self.server.mode == "popup" and self.path == PRESELECT:
+            self.server.pending.set()
+            assert self.server.release.wait(20)
+        if self.server.mode in ("popup", "same") and path != "/":
+            return super().do_GET()
         self.server.paths.append(self.path)
-        if self.path == PRESELECT:
+        mode = self.server.mode
+        if path == "/" and mode == "disconnected":
+            self.send_response(200)
+            self.send_header("Content-Length", "1")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            return
+        if path == "/" and mode == "other-path":
+            self.send_response(302)
+            self.send_header("Location", "/another")
+            self.end_headers()
+            return
+        if path == "/another":
+            self.send_response(403)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            # A same-document URL change cannot move the 403 back to the entry.
+            self.wfile.write(f"""<main>Forbidden</main>
+                <script>history.replaceState(null, "", "{self.server.entry}")</script>""".encode())
+            return
+        if path == "/" and mode in ("same", "self", "limited", "empty"):
+            self.send_response(403)
+            self.send_header("Content-Type", "text/html")
+            if mode == "limited":
+                self.send_header("Retry-After", "10")
+            self.end_headers()
+            if mode == "empty":
+                self.wfile.write(b"<html><body><main></main></body></html>")
+            else:
+                self.wfile.write(b"<title>Forbidden</title>Access denied")
+            if mode == "self":
+                self.wfile.write(f"""<script>setTimeout(()=>location.href='http://localhost:{self.server.server_port}/verified',600)</script>""".encode())
+            return
+        if path == "/" and mode in ("idp", "ticket", "post", "post-fetch"):
+            if mode in ("idp", "ticket"):
+                self.send_response(302)
+                self.send_header("Location", "/idp/profile/redirect" if mode == "idp" else "/return?ticket=once")
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            if mode == "post":
+                self.wfile.write(b'<form action="/once" method="post"></form><script>document.forms[0].submit()</script>')
+            else:
+                self.wfile.write(b'<main>Not found</main><script>fetch("/once",{method:"POST"})</script>')
+            return
+        if path in ("/idp/profile/redirect", "/return"):
+            self.send_response(302)
+            self.send_header("Location", "/results")
+        elif self.path == PRESELECT:
             self.send_response(302)
             self.send_header("Location", "/resource/resource.php")
         elif path == "/resource/resource.php":
@@ -80,7 +134,14 @@ class Site(BaseHTTPRequestHandler):
 
 
     def do_POST(self):
-        assert self.path == "/verified"
+        if self.path == "/once":
+            self.server.paths.append(self.path)
+            self.send_response(303 if self.server.mode == "post" else 204)
+            self.send_header("Location", "/results")
+            self.end_headers()
+            return
+        if self.path != "/verified":
+            return super().do_POST()
         self.do_GET()
 
 
@@ -107,6 +168,85 @@ def visit(home, server):
             "&ShibFederation=ChineseFederation", "/federation", "/results"]
         wait_for(lambda: ui.view()["tabs"] == ["Citation index"])
         if BACKGROUND:
+            server.entry = server.paths[0]
+            for mode in ("empty", "other-path", "disconnected"):
+                server.mode = mode
+                before = len(server.paths)
+                result = access("prepare", sid)
+                paths = server.paths[before:]
+                assert paths.count(server.entry) == 1 and paths.count("/another") == (mode == "other-path"), paths
+                assert result["latest"]["outcome"] == "Failed" and result["page"] == opened["page"], result
+                assert PRESELECT not in paths, (mode, paths, result)
+            server.mode = "same"
+            before = len(server.paths)
+            pending = access("prepare", sid, "--background")["latest"]["id"]
+            wait_for(lambda: {"stage":"waiting", "evidence":"http", "status":403} in
+                     access("progress", pending)["latest"].get("access", []))
+            access("cancel", pending)
+            assert access("wait", pending)["latest"]["outcome"] == "Cancelled"
+            assert PRESELECT not in server.paths[before:]
+            before = len(server.paths)
+            start = trace.stat().st_size
+            opened = access("prepare", sid)
+            paths = server.paths[before:]
+            assert opened["latest"]["outcome"] == "Opened", (paths, opened)
+            assert paths.count(PRESELECT) == paths.count(DETAIL) == paths.count("/click/17") == 1
+            assert paths.count("/articles") == sum(p.startswith("/?") for p in paths) == 1
+            assert opened["latest"]["target_page_id"] == opened["page"]["id"]
+            assert opened["latest"] == access("status", sid)["last_success"]
+            events = opened["latest"]["access"]
+            assert events[0] == {"stage":"entry", "route":"wayfless"}
+            assert {"stage":"waiting", "evidence":"http", "status":403} in events
+            assert {"stage":"entry", "route":"portal", "reason":{"refused":403}} in events
+            logs = [line.split() for line in trace.read_text()[start:].splitlines()]
+            old, portal = [row for row in logs if row[3] in ("entry.wayfless", "entry.portal")]
+            assert old[4] == portal[4] and old[2] != portal[2]
+            assert any(row[2:4] == [old[2], "page.closed"] for row in logs[:logs.index(portal)])
+            for mode in ("self", "limited"):
+                server.mode = mode
+                before = len(server.paths)
+                result = access("prepare", sid)
+                paths = server.paths[before:]
+                assert PRESELECT not in paths and paths.count("/verified") == (mode == "self"), paths
+                assert result["latest"]["outcome"] == ("Opened" if mode == "self" else "Failed"), result
+                if mode == "self":
+                    opened = result
+            # Only the final GET is visible at landing, even after an IdP
+            # redirect, one-use callback, or automatic form submission.
+            for mode, expected in [("idp", "/idp/profile/redirect"), ("ticket", "/return?ticket=once"),
+                                   ("post", "/once"), ("post-fetch", "/once")]:
+                server.mode = mode
+                before = len(server.paths)
+                start = trace.stat().st_size
+                failure = access("prepare", sid)
+                paths = server.paths[before:]
+                assert paths.count(expected) == 1, paths
+                assert paths.count("/results") == (mode != "post-fetch"), paths
+                assert trace.read_text()[start:].count("document.post") == (mode == "post")
+                assert failure["latest"]["outcome"] == "Failed" and failure["page"] == opened["page"]
+                assert PRESELECT not in paths, (mode, paths, failure["latest"])
+                assert "once" not in str(failure)
+            server.mode = "popup"
+            start = len(server.paths)
+            config = access("show")
+            first = access("prepare", sid, "--portal", "--background")["latest"]["id"]
+            assert server.pending.wait(10)
+            shared = access("prepare", sid, "--background")["latest"]["id"]
+            other = access("prepare", sid, "--portal", "--background")["latest"]["id"]
+            access("cancel", first)
+            assert access("wait", first)["latest"]["outcome"] == "Cancelled"
+            server.release.set()
+            opened = access("wait", other)
+            server.release.clear()
+            assert access("wait", shared)["page"] == opened["page"]
+            paths = server.paths[start:]
+            assert opened["latest"]["outcome"] == "Opened", (opened, paths)
+            assert paths.count(PRESELECT) == paths.count(DETAIL) == paths.count("/click/17") == 1, paths
+            assert paths.count("/articles") == 1 and not any(p.startswith("/?") for p in paths)
+            assert opened["latest"]["access"][0] == {"stage":"entry", "route":"portal", "reason":"explicit"}
+            assert opened["latest"]["target_page_id"] == opened["page"]["id"]
+            assert opened["latest"] == access("status", sid)["last_success"]
+            assert config == access("show")
             for code in (403, 200, 503):
                 server.mode = f"dynamic{code}"
                 start = len(server.paths)
@@ -150,8 +290,12 @@ def visit(home, server):
             assert failed["latest"]["outcome"] == "Failed", failed
             assert failed["page"] == opened["page"]
             diagnostic = failed["latest"]["error"]
-            assert reason in diagnostic and ("Portal" in diagnostic) == (mode != "403"), diagnostic
-            assert server.paths[before:].count("/resource/resource.php") == (mode != "403"), mode
+            assert reason in diagnostic and "Portal" in diagnostic, diagnostic
+            routes = [e for e in failed["latest"]["access"] if e["stage"] == "entry"]
+            cause = {"wrong":"wrong_host", "initiator":"initiator"}.get(mode) or {"refused":int(mode)}
+            assert routes == [{"stage":"entry", "route":"wayfless"},
+                              {"stage":"entry", "route":"portal", "reason":cause}], routes
+            assert server.paths[before:].count("/resource/resource.php") == 1, mode
             assert sum(path.startswith("/?") for path in server.paths[before:]) == 1
         server.mode = "normal"
         server.mode = "intervention"
@@ -168,6 +312,11 @@ def visit(home, server):
         conflict = access(*switch, failure="access_conflict")
         assert sid in conflict["message"] and pending["latest"]["id"] in conflict["message"]
         assert access("show")["idp_entity_id"] == SCHOOL
+        if BACKGROUND:
+            issue = access("prepare", sid, "--portal", "--background", failure="access_conflict")
+            assert "WAYFless" in issue["message"] and "Portal" in issue["message"]
+            assert access("status", sid)["latest"]["id"] == pending["latest"]["id"]
+            assert PRESELECT not in server.paths[before:]
         original = request["page"]["id"]
         if BACKGROUND:
             server.release.set()
@@ -220,6 +369,9 @@ def visit(home, server):
             assert failure["outcome"] == "Failed" and reason in failure["error"], failure
             paths = [p for p in server.paths[before:] if p != "/favicon.ico"]
             assert paths == ([] if "停止运行" in reason else [PRESELECT, "/resource/resource.php"]), paths
+            if paths:
+                category = "missing_parameter" if product == "GALE数据库" else "no_template"
+                assert failure["access"][0] == {"stage":"entry", "route":"portal", "reason":category}
         for product, params, expected in [
             ("GALE数据库", ["--gale-location-id", "A/B +中"], "/apps/menu?u=A%2FB%20%2B%E4%B8%AD"),
             ("智通达纸电全链一体化平台", ["--product-tenant-id", "A/B +"],
@@ -252,6 +404,7 @@ def visit(home, server):
 
 with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as folder:
     site.paths = []
+    site.pending = threading.Event()
     site.release = threading.Event()
     site.mode = "normal"
     threading.Thread(target=site.serve_forever, daemon=True).start()

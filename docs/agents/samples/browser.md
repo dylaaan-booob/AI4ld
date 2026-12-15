@@ -194,7 +194,12 @@ scripts/review-desktop HEAD --all
 
 同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。两个 CLI 调用共享一次介入时，第一次点击取消必须说明会影响所有等待方，确认后两次调用均应收到实际取消结果。前台对照 `prepare-cancel-all.png`。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
 
-`scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 INCITES 跳转、GALE 缺参转入门户后在原服务补参、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。检查错误主机、未跳离的发起页、入口 404、410 和 403，缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
+`scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 INCITES 跳转、GALE 缺参转入门户后在原服务补参、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
+
+后台 `wayfless` 通过正式 CLI 在有直达模板的产品上指定一次 `--portal`。让门户预选保持在途，加入默认和显式调用，再撤回首项。核对弹窗目标、配置与下一次默认入口。对照直达已在途时显式调用的 `access_conflict`。检查 `prepare`、`wos` 和 `wayfless` 的 `latest.access` 区分 Direct、WoS、缺参、缺模板及显式选择。
+
+- 让原入口持续拒绝 403，复用 `portal` 的门户目录、资源详情及访问控件。用同一任务的 `entry.wayfless`、`page.closed` 和 `entry.portal` 记录核对先后和页面编号，分别检查应用派发与站点实收。核对 `Opened`、保留页和 `last_success.access`。另让门户失败，核对错误主机、未离开发起页、403、404 和 410 的不同转入原因及原保留页。
+- 对照同样的 Forbidden 页面自行完成、带 Retry-After、原页复核中取消、空壳和断连。让其他路径返回 403，再经 `history.replaceState` 改回入口地址。另让主文档经 IdP、一次性票据或自动 POST 后落错主机，并在 404 原页发出 Fetch POST。检查没有新的门户请求。`authentication` 用合成账号提交后落错主机，结合丢弃页面回执、凭据拒绝和服务端 POST 次数检查没有重复认证。
 
 `scripts/review-desktop HEAD --case portal` 使用隐藏宿主、桌面设置和 CLI。合成门户通过原生 XHR 模拟页面自身的筛选和查询，检查延迟控件、遮罩、隐藏模板、误回 HTML 的脚本、无关请求、混合数组、缺少 res、尾随空格、多 ID、资源与详情 ID 不一致及详情重定向。让已访问的目标返回带等待期的 429，并在详情页加载后由另一项访问触发门户的 503。按服务器时间和点击次数核对等待、超时、取消、等待中回到登录页和到期后只点击一次。核对预选学校的完整编码、从 wxds 返回目录且不重发登录、门户仍要求选校时的匹配及介入后接续、查询期间原页重新加载、迟到登录跳转、相似地址、详情页失效、原页换文档、空白弹窗后跳转、即时竞争、验证期间原页后到的竞争目标和未抵达目标。用站点收到的点击信号和最终服务页编号核实结果。后台目录和详情页在 body 淡入期间各记录一次实际点击。WoS 样本让 body 始终透明，保留正常脚本，核对从 CLI 发起到读回记录。对照脚本误回 HTML 的透明空白页，确认没有发出资源请求。测试包将控件等待缩至 3 秒。配合 `wayfless` 核对转入门户前的入口次数。两个样本均只访问环回站点。
 

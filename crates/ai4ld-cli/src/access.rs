@@ -1,5 +1,5 @@
 use crate::print_value;
-use ai4ld_core::access::prepare::{self, Action, batch::Command};
+use ai4ld_core::access::prepare::{self, Action, Request, batch::Command};
 use ai4ld_core::access::{self, Change, Entry, MappingTarget};
 use ai4ld_core::browser::task::{InterventionAction, InterventionId, InterventionRevision};
 use clap::Subcommand;
@@ -16,6 +16,9 @@ pub enum Access {
     Prepare {
         #[arg(required=true, num_args=1..)]
         id: Vec<Uuid>,
+        /// 仅本次通过 Portal 准备单个 CARSI 服务，跳过 WAYFless
+        #[arg(long)]
+        portal: bool,
         /// 提交后立即返回，用 latest.id 或 batch_id 查询、等待或取消
         #[arg(long)]
         background: bool,
@@ -225,26 +228,36 @@ impl Access {
             Self::Progress { attempt } => batch(Ok(Command::Progress { id: attempt }), false),
             Self::Wait { attempt } => batch(Ok(Command::Progress { id: attempt }), true),
             Self::Cancel { attempt } => batch(Ok(Command::Cancel { id: attempt }), false),
-            Self::Status { id } => service(id, Action::Status, None),
+            Self::Status { id } => service(Request::new(id, Action::Status), None),
+            Self::Prepare {
+                id,
+                portal: true,
+                background,
+                timeout,
+            } => service(Request::portal(&id, background), timeout),
             Self::Prepare {
                 id,
                 background,
                 timeout,
+                ..
             } if id.len() != 1 => batch(Command::submit(id, timeout), !background),
             Self::Prepare {
                 id,
                 background,
                 timeout,
+                ..
             } => service(
-                id[0],
-                if background {
-                    Action::Submit
-                } else {
-                    Action::Prepare
-                },
+                Request::new(
+                    id[0],
+                    if background {
+                        Action::Submit
+                    } else {
+                        Action::Prepare
+                    },
+                ),
                 timeout,
             ),
-            Self::Open { id } => service(id, Action::Open, None),
+            Self::Open { id } => service(Request::new(id, Action::Open), None),
             Self::Present(input) => input.respond(InterventionAction::Present),
             Self::Review(input) => input.respond(InterventionAction::Review),
             Self::Unmap { revision } => print_value(access::change(Change::Unmap { revision })),
@@ -316,11 +329,10 @@ impl Access {
     }
 }
 
-fn service(id: Uuid, action: Action, timeout: Option<u64>) -> ExitCode {
-    let result = prepare::execute_with_timeout(id, action, timeout, |state| progress(None, state));
-    if !matches!(action, Action::Status)
-        && let Ok(state) = &result
-    {
+fn service(request: ai4ld_core::Result<Request>, timeout: Option<u64>) -> ExitCode {
+    let status = matches!(&request, Ok(r) if matches!(r.action, Action::Status));
+    let result = prepare::execute_with_timeout(request, timeout, |state| progress(None, state));
+    if !status && let Ok(state) = &result {
         report_failure(state);
     }
     print_value(result)

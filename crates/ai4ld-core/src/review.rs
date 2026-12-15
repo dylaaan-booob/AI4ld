@@ -112,7 +112,7 @@ pub fn landing(page: i32, value: &str) {
             "processing" => "landing.processing",
             "authentication" => "landing.authentication",
             "institutional_sign_in_error" => "landing.institutional_error",
-            "error" => "landing.error",
+            "error" | "denied" => "landing.error",
             "loading" => "landing.loading",
             "empty" => "landing.empty",
             "wos_shell" => "landing.shell",

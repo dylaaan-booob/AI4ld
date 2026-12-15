@@ -2,7 +2,7 @@ pub(super) mod download;
 pub(super) mod limits;
 pub(super) mod native;
 use super::BrowserSession;
-use ai4ld_core::{browser::task::*, review};
+use ai4ld_core::{access::prepare::CarsiAction, browser::task::*, review};
 use cef::*;
 use serde_json::{Value, json};
 use std::{
@@ -270,16 +270,43 @@ impl BrowserSession {
                 .visit_details
                 .insert(page.task, visit.detail_url.clone());
         }
+        let mut wayfless = None;
         let entry = match &command {
-            TaskCommand::VisitCarsi(_, _, visit) => Some((visit.deadline, true)),
-            TaskCommand::StartCarsi(page, _, deadline) => {
+            TaskCommand::VisitCarsi(_, _, visit) => Some((visit.deadline, CarsiAction::Visit)),
+            TaskCommand::StartCarsi(page, action, deadline, route) => {
                 if session.tasks.status(page.task)? != TaskStatus::Active {
                     return Err("准备任务已结束".into());
                 }
-                Some((*deadline, false))
+                let TaskAction::Navigate(url) = action else {
+                    return Err("无效的入口访问操作".into());
+                };
+                let phase = match route.as_ref() {
+                    CarsiEntry::Wayfless { idp } => {
+                        wayfless = Some(Wayfless {
+                            idp: idp.clone(),
+                            entry: url.clone(),
+                            request: None,
+                        });
+                        CarsiAction::Start
+                    }
+                    CarsiEntry::Portal => CarsiAction::Start,
+                    CarsiEntry::Fallback => CarsiAction::Fallback,
+                };
+                Some((*deadline, phase))
             }
             _ => None,
         };
+        if let TaskCommand::RetireWayfless(page, document, address) = &command {
+            let (_, control) = session.held(*page)?;
+            if !control.current_document(document, address)
+                || !control
+                    .wayfless
+                    .as_ref()
+                    .is_some_and(|chain| chain.confirmed(control))
+            {
+                return Err("入口已变化或无法确认认证状态".into());
+            }
+        }
         match command {
             TaskCommand::RequestIntervention(page, document, step, reason) => {
                 let (_, control) = session.held(page)?;
@@ -692,7 +719,7 @@ impl BrowserSession {
                     .collect();
                 Ok(TaskReply::Pages(pages))
             }
-            TaskCommand::Close(page) => {
+            TaskCommand::Close(page) | TaskCommand::RetireWayfless(page, _, _) => {
                 if session.has_intervention(page) {
                     return Err("正在等待人工介入".into());
                 }
@@ -714,7 +741,7 @@ impl BrowserSession {
                 Ok(TaskReply::Closing)
             }
             TaskCommand::Start(page, action)
-            | TaskCommand::StartCarsi(page, action, _)
+            | TaskCommand::StartCarsi(page, action, _, _)
             | TaskCommand::VisitCarsi(page, action, _) => {
                 if session.has_intervention(page) && !matches!(action, TaskAction::Evaluate { .. })
                 {
@@ -748,6 +775,9 @@ impl BrowserSession {
                 let download =
                     matches!(action, TaskAction::Download { .. }).then(|| browser.clone());
                 let (sequence, message) = control.start(action, false)?;
+                if wayfless.is_some() {
+                    control.wayfless = wayfless;
+                }
                 let operation = PageOperation { page, sequence };
                 if let Some(recovery) = &control.recovery {
                     let remaining = recovery
@@ -798,9 +828,9 @@ impl BrowserSession {
                 }
                 let send = || host.send_dev_tools_message(Some(&message)) != 0;
                 let sent = match entry {
-                    Some((deadline, visit)) => app
+                    Some((deadline, phase)) => app
                         .state::<ai4ld_core::access::prepare::Session>()
-                        .dispatch_carsi(page.task, deadline, visit, send),
+                        .dispatch_carsi(page.task, deadline, phase, send),
                     None => send(),
                 };
                 if !sent {
@@ -1140,6 +1170,7 @@ impl BrowserSession {
             target: None,
             navigation_replaced: false,
             navigation: Navigation::default(),
+            wayfless: None,
             early: HashMap::new(),
             #[cfg(feature = "desktop-test")]
             held_events: Vec::new(),
@@ -1217,6 +1248,7 @@ pub(super) struct Control {
     target: Option<String>,
     navigation_replaced: bool,
     navigation: Navigation,
+    wayfless: Option<Wayfless>,
     // A popup can already have child frames before getFrameTree identifies its root.
     early: HashMap<String, Navigation>,
     #[cfg(feature = "desktop-test")]
@@ -1522,6 +1554,13 @@ impl Control {
                 self.result = Some(Err("导航已被替换".into()));
             }
         }
+        if message["method"] == "Network.requestWillBeSent"
+            && params["frameId"] == self.frame["id"]
+            && let Some(chain) = &mut self.wayfless
+            && !chain.observe(params)
+        {
+            self.wayfless = None;
+        }
         match message["method"].as_str() {
             Some("Network.requestWillBeSent" | "Network.responseReceived")
                 if params["type"] == "Document"
@@ -1578,6 +1617,22 @@ impl Control {
                         .as_u64()
                         .filter(|code| (100..600).contains(code))
                         .map(|code| code as u16);
+                    // Same-document changes can make the displayed URL
+                    // look like the original entry after another page refused.
+                    if let Some(chain) = &self.wayfless
+                        && (nav.evidence.challenge
+                            || (nav.evidence.status == Some(403)
+                                && params["response"]["url"] != chain.entry)
+                            || params["response"]["headers"]
+                                .as_object()
+                                .is_some_and(|headers| {
+                                    headers
+                                        .keys()
+                                        .any(|key| key.eq_ignore_ascii_case("retry-after"))
+                                }))
+                    {
+                        self.wayfless = None;
+                    }
                     if let Some(page) = page {
                         review::record(page.id, "document.response", nav.evidence.status);
                         if nav.evidence.challenge {
@@ -1626,6 +1681,9 @@ impl Control {
                 self.context = self.navigation.pending_context.take();
             }
             Some("Page.navigatedWithinDocument") if params["frameId"] == self.frame["id"] => {
+                if self.frame["url"] != params["url"] {
+                    self.wayfless = None;
+                }
                 self.frame["url"] = params["url"].clone();
             }
             Some("Page.lifecycleEvent")
@@ -1936,6 +1994,45 @@ fn reusable(address: &str) -> bool {
                 "code" | "ticket" | "samlrequest" | "samlresponse" | "relaystate" | "execution"
             )
         })
+}
+
+// Keep only the configured entry and its first GET request identity.
+// Chromium reuses that identity for server redirects, but not for a form
+// submission or a new document started by a script.
+struct Wayfless {
+    idp: String,
+    entry: String,
+    request: Option<String>,
+}
+
+impl Wayfless {
+    fn observe(&mut self, params: &Value) -> bool {
+        let request = &params["request"];
+        if params["type"] != "Document" {
+            return !matches!(params["type"].as_str(), Some("XHR" | "Fetch"))
+                || matches!(request["method"].as_str(), Some("GET" | "HEAD" | "OPTIONS"));
+        }
+        let (Some(id), Some(url)) = (params["requestId"].as_str(), request["url"].as_str()) else {
+            return false;
+        };
+        if request["method"] != "GET" || request["hasPostData"] == true || !reusable(url) {
+            return false;
+        }
+        if let Some(original) = &self.request {
+            return id == original
+                && !params["redirectResponse"].is_null()
+                && url != self.entry
+                && tauri::Url::parse(url).is_ok_and(|url| {
+                    !ai4ld_core::access::prepare::authentication_redirect(&self.idp, &url)
+                });
+        }
+        self.request = Some(id.to_owned());
+        params["redirectResponse"].is_null() && url == self.entry
+    }
+
+    fn confirmed(&self, control: &Control) -> bool {
+        self.request.is_some() && self.request == control.navigation.request
+    }
 }
 
 struct Recovery {
