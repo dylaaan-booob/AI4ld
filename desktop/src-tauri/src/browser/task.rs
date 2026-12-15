@@ -1462,9 +1462,12 @@ impl Control {
             }
             return;
         }
+        // Simulate losing the receipt after dispatch. A declined action
+        // has no request to observe and must deliver its negative reply.
         #[cfg(feature = "desktop-test")]
         if self.native.is_some()
             && message["id"] == self.sequence
+            && message["result"]["result"]["value"] == true
             && std::env::var_os("AI4LD_TEST_DROP_NATIVE_RECEIPT").is_some()
         {
             println!("dropped native receipt");
