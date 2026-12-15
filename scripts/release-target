@@ -56,22 +56,43 @@ def inventory(args):
     digest = hashlib.sha256(str((tree, args.integration, args.branch, args.commit, args.target)).encode())
     total = 0
 
+    def internal_binary(path):
+        # npm .bin entries are relative links to regular files. Check each
+        # component with lstat, never resolve or descend through a link.
+        raw = os.readlink(path)
+        parts = Path(raw)
+        reason = f'Link or special file: {path}'
+        require(not parts.is_absolute(), reason)
+        current = path.parent
+        for part in parts.parts:
+            require(stat.S_ISDIR(current.lstat().st_mode), reason)
+            if part == '..':
+                require(current != target, reason)
+                current = current.parent
+            else:
+                current = current / part
+        require(stat.S_ISREG(current.lstat().st_mode), reason)
+        return raw
+
     def inspect(path, descend):
         nonlocal total
         info = path.lstat()
         mode = info.st_mode
         require(info.st_dev == device and path.name != '.git', f'Unexpected boundary: {path}')
-        if stat.S_ISDIR(mode):
+        link = None
+        if descend and path != target and stat.S_ISLNK(mode):
+            link = internal_binary(path)
+        elif stat.S_ISDIR(mode):
             require(not path.is_mount(), f'Mounted directory: {path}')
         else:
             require(descend and stat.S_ISREG(mode), f'Link or special file: {path}')
         relative = str(path.relative_to(tree))
         digest.update(repr((relative, info.st_ino, mode, info.st_size,
-                            info.st_mtime_ns, info.st_ctime_ns)).encode())
+                            info.st_mtime_ns, info.st_ctime_ns, link)).encode())
         if descend:
             total += info.st_blocks * 512
             if not args.release:
-                print(info.st_size, repr(relative))
+                print(info.st_size, repr(relative), '-> ' + repr(link) if link else '')
             if stat.S_ISDIR(mode):
                 for entry in sorted(path.iterdir()):
                     inspect(entry, True)
