@@ -57,14 +57,18 @@ impl Library {
         candidates.extend(publisher::known(&paper, &article));
         candidates.extend(article::stored(&paper, &article));
         let mut queries = publisher::Queries::default();
+        let mut refresh = true;
         self.transfer_body(
             db,
             task,
             candidates,
-            |db, task, _session| {
+            |db, task, session| {
                 let batch = queries.next(self, db, task, &mut paper, &article)?;
                 if !batch.is_empty() {
                     return Ok(batch);
+                }
+                if std::mem::take(&mut refresh) {
+                    return article::refresh(self, db, task, session);
                 }
                 Ok(Vec::new())
             },

@@ -25,7 +25,7 @@ class Journal(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html" if article else "application/pdf")
         self.end_headers()
         self.wfile.write(self.server.article.encode() if article else
-                         b"%PDF-paper" if self.path.endswith("/full") else b"missing")
+                         b"%PDF-paper" if self.path == self.server.valid else b"missing")
 
 
 def visit(home, site):
@@ -52,6 +52,30 @@ def visit(home, site):
         body = done["material"]
         assert cli("material", "list", paper)["items"] == [body]
         assert Path(body["path"]).read_bytes() == b"%PDF-paper"
+        def replace(body):
+            receipt = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])
+            return cli("material", "wait", receipt["acquisition_id"])
+
+        site.paths.clear()
+        site.valid = "/stable"
+        site.article = """<title>Article</title><meta name=citation_doi content="10.1234/recovery">
+        <meta name=citation_pdf_url content="/download"><meta name=citation_pdf_url content="/10.1234/another">
+        <meta name=citation_abstract content="Do not collect"><meta name=citation_date content="2026">
+        <article>Article <a href="/download">Supplementary information</a>
+        <section class="related-articles"><a href="/other">PDF</a></section>
+        <div data-doi="10.1234/other"><a href="/foreign">Download PDF</a></div>
+        <a title="Download PDF" href="./stable" download>Get file</a></article>"""
+        done = replace(body)
+        print("refresh", done, site.paths)
+        assert site.paths == ["/first", "/second", "/full", "/article", "/stable"]
+        body = done["material"]
+        assert body["version_evidence"]["rule"] == "P4"
+        book = cli("library", "show", paper, "--abstract")["bibliography"]
+        assert not book.get("abstract_text") and not book["dates"]
+        assert book["discovery"][-1]["value"]["pdf"]["locations"][-1]["url"].endswith("/stable")
+        site.paths.clear()
+        body = replace(body)["material"]
+        assert site.paths == ["/first", "/second", "/full", "/stable"]
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 
@@ -59,6 +83,7 @@ def visit(home, site):
 with ThreadingHTTPServer(("127.0.0.1", 0), Journal) as server, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as root:
     server.paths = []
     server.article = ARTICLE
+    server.valid = "/full"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         (Path(root) / "home").mkdir()

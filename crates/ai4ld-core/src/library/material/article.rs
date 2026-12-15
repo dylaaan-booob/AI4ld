@@ -71,3 +71,102 @@ pub(super) fn stored(paper: &Paper, article: &Article) -> Vec<Candidate> {
     );
     out
 }
+
+pub(super) fn refresh(
+    lib: &Library,
+    db: &mut Connection,
+    task: &mut Acquisition,
+    session: &mut body::BodySession<'_>,
+) -> Result<Vec<Candidate>> {
+    use crate::library::{Discovery, Fact, read_paper};
+    let article = task.article.as_ref().unwrap();
+    if article.preprint || article.address.is_none() {
+        return Ok(vec![]);
+    }
+    lib.check_body_access(db, task)?;
+    let host = session.host;
+    let facts = session.runtime.block_on(async {
+        let id = host
+            .begin_task()
+            .await
+            .map_err(|e| Error::io(&lib.path, e))?;
+        let result = async {
+            let page = host.new_task_page(id).await?;
+            article.visit_pdf(host, page).await
+        }
+        .await;
+        if result.is_err() || host.finish_task(id).await.is_err() {
+            let _ = host.cancel_task(id).await;
+        }
+        host.wait_task_end(id)
+            .await
+            .map_err(|_| Error::new(ErrorKind::Runtime, "无法确认正文页面已关闭", &lib.path))?;
+        Ok(result)
+    })?;
+    let Ok(facts) = facts else { return Ok(vec![]) };
+    let fact = Fact {
+        source: Some(facts.source.clone()),
+        value: Discovery {
+            pdf: Some(Box::new(facts)),
+            ..Default::default()
+        },
+    };
+    lib.save_body_facts(db, task, fact.clone())?;
+    let mut paper = read_paper(db, task.paper_id).map_err(|e| lib.problem(e))?;
+    paper.bibliography.discovery = vec![fact];
+    Ok(stored(&paper, article))
+}
+
+impl Library {
+    /// Discovery forwards observations only. Re-read inside the write
+    /// transaction so a stale request cannot update a promoted record.
+    pub(super) fn save_body_facts(
+        &self,
+        db: &mut Connection,
+        task: &Acquisition,
+        fact: crate::library::Fact<crate::library::Discovery>,
+    ) -> Result<()> {
+        use crate::library::{Metadata, Publication, metadata, read_paper};
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        self.check_body_access(&tx, task)?;
+        let mut paper = read_paper(&tx, task.paper_id).map_err(|e| self.problem(e))?;
+        let record = Publication {
+            source: fact.source.as_ref(),
+            metadata: Metadata {
+                discovery: Some(&fact.value),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let changed = if let Some(draft) = paper
+            .preprints
+            .iter_mut()
+            .find(|p| p.primary_identity == paper.primary_identity)
+        {
+            let book = draft.bibliography.clone();
+            draft
+                .bibliography
+                .merge_observation(&paper.primary_identity, record);
+            if draft.bibliography != book {
+                draft
+                    .save(&tx, task.paper_id)
+                    .map_err(|e| self.problem(e))?;
+                true
+            } else {
+                false
+            }
+        } else {
+            metadata::supplement(&tx, &mut paper, record, None).map_err(|e| self.problem(e))?
+        };
+        if changed {
+            tx.execute(
+                "UPDATE papers SET revision=?1 WHERE paper_id=?2",
+                params![Uuid::new_v4(), task.paper_id],
+            )
+            .map_err(|e| self.problem(e))?;
+        }
+        tx.commit().map_err(|e| self.problem(e))
+    }
+}

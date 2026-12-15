@@ -100,6 +100,31 @@
   }
   let pdf = null;
   try {
+    const excluded = /supplement|supporting (?:information|material|data|pdf)|appendix|entire issue|whole issue|issue pdf|other article/i;
+    const labels = el => [el.innerText, el.value, el.title, el.getAttribute("aria-label")]
+      .filter(Boolean).map(s => s.trim().replace(/\s+/g, " "));
+    const peripheral = el => {
+      for (let node=el; node; node=node.parentElement) {
+        if (node.matches('footer,aside,[role=doc-bibliography],[role=doc-endnotes],[data-related],[aria-hidden=true]') ||
+            /reference|related|recommend/i.test([node.id,node.className,node.title].join(" "))) return true;
+        const owner = node.getAttribute("data-doi")?.replace(/^(doi:|https?:\/\/doi.org\/)/i,"").toLowerCase();
+        if (owner && !dois.some(d => d.replace(/^(doi:|https?:\/\/doi.org\/)/i,"").toLowerCase() === owner)) return true;
+      }
+      return false;
+    };
+    const extra = el => !!el.closest('[class*=supplement i],[id*=supplement i],.supporting-information,.appendix') ||
+      labels(el).some(s => excluded.test(s));
+    const resolve = value => {
+      const url = new URL(value, location.href);
+      url.hash = "";
+      return url.href;
+    };
+    const forbidden = new Set();
+    for (const a of document.querySelectorAll("main a[href],article a[href]")) {
+      if (visible(a) && !peripheral(a) && extra(a)) {
+        try { forbidden.add(resolve(a.getAttribute("href"))); } catch {}
+      }
+    }
     const clues = {meta:[], fulltext:[], links:[], truncated:false, dynamic:false};
     // Budget each evidence list for IPC, including space for the location
     // metadata added by Core. Keep scanning after an oversized entry.
@@ -109,7 +134,8 @@
       return value => {
         if (!value) { clues.truncated = true; return; }
         try {
-          const url = new URL(value, location.href).href;
+          const url = resolve(value);
+          if (forbidden.has(url)) return;
           if (seen.has(url)) return;
           const cost = new TextEncoder().encode(url).length + 128;
           if (cost > remaining) { clues.truncated = true; return; }
@@ -127,12 +153,12 @@
     }
     if (roots.length === 1) {
       for (const el of roots[0].querySelectorAll("a[href],button,input[type=submit]")) {
-        if (!visible(el) || el.closest(related+",.supplement,.supplementary,.appendix,[role=doc-endnotes]")) continue;
-        const label = (el.getAttribute("aria-label") || el.innerText || el.value || "").trim();
-        if (!/^(?:(?:download|view|full text)\s+)?pdf(?:\s*\([\d. ]+[km]b\))?$/i.test(label)) continue;
+        if (!visible(el) || peripheral(el) || extra(el) || el.closest("nav")) continue;
+        if (el.type !== "application/pdf" && !labels(el).some(label =>
+            /^(?:(?:download|view)\s+)?(?:(?:full[ -]?text|article)\s+)?pdf(?: download|\s*\([\d. ]+[km]b\))?$/i.test(label))) continue;
         if (el.tagName !== "A" || el.closest("form") || !/^https?:/i.test(el.href)
             || el.getAttribute("href").trim().startsWith("#")) clues.dynamic = true;
-        else link(el.href);
+        else link(el.getAttribute("href"));
       }
     }
     pdf = clues;
