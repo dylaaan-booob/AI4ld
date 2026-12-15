@@ -75,6 +75,12 @@ class Journal(BaseHTTPRequestHandler):
                   document.title='Just a moment...'; fetch('/processing')
                 },950);
                 setTimeout(()=>location.replace('/resolved'),2150)</script>"""
+        elif mode=="inline-login" and self.path=="/article":
+            body = """<title>Journal</title><div class="h-captcha">Verify</div>
+                <script>fetch('/approval').then(() => {
+                  document.title = 'Sign in';
+                  document.body.innerHTML = '<form><input type=password><button>Log in</button></form>';
+                })</script>"""
         elif mode=="challenge":
             body = """<title>Journal</title><meta name="citation_doi" content="10.1234/recovery">
                 <aside><form><input type="password"></form></aside>
@@ -243,9 +249,31 @@ def visit(home, site):
         def complete():
             return cli("library", "web-complete", paper, "--wait")["web"]
         assert complete()["problem"] == "no_default_service"
+        if BACKGROUND:
+            # A verified challenge can expose a login in the original document.
+            site.mode = "inline-login"
+            cid = cli("library", "web-complete", paper)["completion_id"]
+            wait_for(lambda: cli("completion", "status", cid)["web"].get("intervention"))
+            site.approved.set()
+            assert cli("completion", "wait", cid)["web"]["problem"] == "no_default_service"
+            assert site.paths.count("/article") == 2 and "/entry" not in site.paths
         service, = access("add", "--direct", f"http://entry.test:{port}/entry")["services"]
         sid=service["id"]
         access("map",sid,"--issn","0028-0836")
+        if BACKGROUND:
+            # A replacement login must use the same single service recovery as a direct login.
+            site.mode = "challenge"
+            start = len(site.paths)
+            cid = cli("library", "web-complete", paper)["completion_id"]
+            wait_for(lambda: cli("completion", "status", cid)["web"].get("intervention"))
+            request = cli("completion", "status", cid)["web"]["intervention"]
+            site.mode = "login"
+            ui.step(f"swap {request['page']['id']}")
+            resumed = cli("completion", "wait", cid)["web"]
+            assert resumed["problem"] is None and resumed["abstract_result"] == "already_present", resumed
+            assert [p for p in site.paths[start:] if p in ("/article", "/entry", "/resolved")] == [
+                "/article", "/article", "/entry", "/article", "/resolved"]
+        site.paths.clear()
         site.mode="forbidden"
         assert complete()["problem"] == {"http":403}
         assert "/entry" not in site.paths
@@ -253,7 +281,7 @@ def visit(home, site):
         result=complete()
         assert result["problem"] is None and result["abstract_result"]=="already_present"
         assert [p for p in site.paths if p in ("/article","/entry","/resolved")] == [
-            "/article", "/article", "/article", "/entry", "/article", "/resolved"]
+            "/article", "/article", "/entry", "/article", "/resolved"]
         assert access("status",sid)["page"]["original_document"]
         assert len(ui.view()["tabs"]) == 1
         site.mode="wrong"

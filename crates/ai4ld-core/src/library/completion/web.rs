@@ -1091,8 +1091,13 @@ impl Article {
                 let Ok((latest, evidence)) = observe(client, page, doc, pdf_only).await else {
                     continue;
                 };
-                let waiting = Evidence::classify(&latest.main_document, &evidence.landing)
-                    .requires_intervention();
+                // A challenge may give way to an explicit login. Only the
+                // article callers own a service recovery budget for that page.
+                let recover_login =
+                    evidence.landing == "login" && matches!(goal, Goal::Web | Goal::Discovery);
+                let waiting = !recover_login
+                    && Evidence::classify(&latest.main_document, &evidence.landing)
+                        .requires_intervention();
                 if *doc != active.document {
                     if active.presented {
                         continue;
@@ -1106,14 +1111,15 @@ impl Article {
                     if waiting && !active.review_requested {
                         continue;
                     }
-                    let passed = !waiting
-                        && latest
-                            .main_document
-                            .status
-                            .is_some_and(|s| (200..300).contains(&s))
-                        && evidence.landing == "target"
-                        && (matches!(goal, Goal::Verification)
-                            || self.verify(&evidence, &latest.address).is_ok());
+                    let passed = recover_login
+                        || !waiting
+                            && latest
+                                .main_document
+                                .status
+                                .is_some_and(|s| (200..300).contains(&s))
+                            && evidence.landing == "target"
+                            && (matches!(goal, Goal::Verification)
+                                || self.verify(&evidence, &latest.address).is_ok());
                     if client.resolve_intervention(&active, passed).await.is_err() || waiting {
                         continue;
                     }
