@@ -34,7 +34,10 @@ struct Page {
     appendix: bool,
     ignored: usize,
     form: Option<Form>,
-    area: Option<Area>,
+    // An article can be nested inside main. Closing one must not discard
+    // the other's text or apply its heading to the next section.
+    main: Option<Area>,
+    article: Option<Area>,
     content: bool,
     login: bool,
     password: bool,
@@ -47,7 +50,10 @@ pub(super) fn blocked(input: impl Read, kind: Kind) -> io::Result<bool> {
     Tokenizer::new_with_emitter(IoReader::new(input), &mut page).finish()?;
     page.finish_text();
     page.finish_form();
-    page.finish_area();
+    let main = page.main.take();
+    let article = page.article.take();
+    page.finish_area(main);
+    page.finish_area(article);
     Ok(match kind {
         Kind::Body => page.password && page.login && !page.content,
         Kind::Supplement => {
@@ -71,18 +77,19 @@ impl Page {
             if self.heading {
                 self.denied |= text.blocked();
             }
-            if let Some(area) = &mut self.area {
+            for area in [&mut self.main, &mut self.article].into_iter().flatten() {
                 area.heading_blocked |= self.heading && text.blocked();
                 area.heading |= self.heading && text == Text::Other;
                 area.text |= !self.heading && text == Text::Other;
-            } else if self.cell && text == Text::Other {
+            }
+            if self.cell && self.main.is_none() && self.article.is_none() && text == Text::Other {
                 self.appendix = true;
             }
         }
     }
 
-    fn finish_area(&mut self) {
-        if let Some(area) = self.area.take()
+    fn finish_area(&mut self, area: Option<Area>) {
+        if let Some(area) = area
             && !area.heading_blocked
         {
             self.content |= area.text;
@@ -132,10 +139,16 @@ impl Page {
                 };
             }
             b"main" | b"article" => {
-                self.finish_area();
+                let slot = if self.tag.name == b"article" {
+                    &mut self.article
+                } else {
+                    &mut self.main
+                };
+                let previous = slot.take();
                 if !end {
-                    self.area = Some(Area::default());
+                    *slot = Some(Area::default());
                 }
+                self.finish_area(previous);
             }
             b"form" if !self.header => {
                 self.finish_form();
@@ -152,11 +165,11 @@ impl Page {
             }
             b"td" | b"th" => self.cell = !end,
             b"img" | b"figure" if !end && self.form.is_none() => {
-                if let Some(area) = &mut self.area {
+                for area in [&mut self.main, &mut self.article].into_iter().flatten() {
                     area.figure = true;
                 }
             }
-            _ if self.tag.main => self.area = Some(Area::default()),
+            _ if self.tag.main => self.main = Some(Area::default()),
             _ => {}
         }
     }

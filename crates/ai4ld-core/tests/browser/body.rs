@@ -41,6 +41,12 @@ fn only_blocking_login_requires_a_body_access_service() {
         let check = |status, data, error| {
             download_from("https://paper.example/doc", data, status, None, Some(error))
         };
+        check(
+            200,
+            b"<main><h1>Sign in</h1><form><input type=password></form></main>
+              <main><article></article><p>Article text</p></main>",
+            InvalidBody,
+        );
         check(200, b"<title>Sign in</title><main><img src='logo.png'><form><label>Password <input type=password></label></form></main>", AccessConflict);
         check(200, b"<main><h1>Sign <b>in</b></h1><p>Please use your institution</p><form><input type=password></form></main>", AccessConflict);
         check(
