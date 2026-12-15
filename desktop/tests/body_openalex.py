@@ -48,16 +48,45 @@ def exercise(home, site):
         "<ax:comment>AISTATS 2026</ax:comment>",
         "<summary>Abstract</summary><ax:doi>10.48550/arxiv.2604.07191</ax:doi>")
     arxiv = observe(dict(kind="arxiv_exact", id=["2604.07191"]), atom)
+    doi = "10.1234/fallback"
+    primary = dict(id="doi:" + doi, doi=doi, version="publishedVersion", source=dict(type="journal"))
+    stable = dict(source=dict(type="repository"), pdf_url="https://repository.test/stable")
+    best = dict(stable, pdf_url="https://repository.test/file?signature=old")
+    source = dict(id="W989", type="article", title="A record", doi=doi,
+                  authorships=[dict(author=dict(display_name="Ada"))], is_authors_truncated=False,
+                  abstract_inverted_index={"Example": [0]}, primary_location=primary,
+                  locations=[primary, stable], locations_count=2, best_oa_location=best)
+    stored = observe(dict(kind="openalex_exact", work_id=["W989"], doi=[]),
+                     dict(meta=dict(count=1), results=[source]))
     subprocess.run([CALLER, "--ignored", "--exact", "session_research"], cwd=home,
                    env={**env, "AI4LD_SAMPLE_SESSION": pubmed,
                         "AI4LD_SAMPLE_OBSERVATIONS": json.dumps(samples)}, check=True, timeout=15)
     with desktop(home, env) as ui:
+        paper = select(stored)
+        assert "signature=old" not in str(query("library", "show", paper))
+        lookup = "/https/api.openalex.org/works/doi:10.1234%2Ffallback"
+        refreshed = "/https/repository.test/file?signature=new"
+        fallback = "/https/repository.test/stable"
+        updated = dict(source, best_oa_location=dict(best, pdf_url="https://repository.test/file?signature=new"))
+        site.routes = {lookup: json.dumps(updated).encode(), refreshed: b"%PDF-new", fallback: b"%PDF-stable"}
+        done = download(paper)
+        def p5():
+            return [p for p in site.paths if p.startswith(("/https/api.openalex.org/works", "/https/repository.test/"))]
+        assert p5() == [lookup, refreshed]
+        assert "signature=" not in str(done) + str(query("library", "show", paper))
+        assert Path(done["material"]["path"]).read_bytes() == b"%PDF-new"
+        site.paths.clear()
+        site.routes[lookup] = 404
+        old = done["material"]
+        done = download(paper, "--replace", old["material_id"], old["original_id"])
+        assert p5() == [lookup, fallback] and not done["fallback"]
+        assert Path(done["material"]["path"]).read_bytes() == b"%PDF-stable"
         paper = select(pubmed)
         assert query("library", "show", paper)["primary_identity"] == {"pmid": "123"}
         lookup = "/https/api.openalex.org/works/pmid:123"
-        copy = "/https/repository.test/file?signature=fresh"
+        copy = "/https/repository.test/file?signature=transient-value"
         best = dict(version="acceptedVersion", source=dict(type="repository"),
-                    pdf_url="https://repository.test/file?signature=fresh")
+                    pdf_url="https://repository.test/file?signature=transient-value")
         work = dict(id="W889", type="article", ids=dict(pmid="https://pubmed.ncbi.nlm.nih.gov/123"),
                     best_oa_location=best, locations=[best])
         site.routes = {lookup: json.dumps(work).encode(), copy: b"%PDF-accepted"}
@@ -66,7 +95,7 @@ def exercise(home, site):
         assert done["material"]["version"] == "acceptedVersion"
         assert done["attempts"][0]["target"] == {"pmid": "123"}
         assert Path(done["material"]["path"]).read_bytes() == b"%PDF-accepted"
-        assert "fresh" not in str(done) + str(query("library", "show", paper))
+        assert "transient-value" not in str(done) + str(query("library", "show", paper))
 
         for ids in [{}, dict(pmid="234"), dict(pmid="123", pmcid="PMC888")]:
             original = done["material"]

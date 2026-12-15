@@ -10,13 +10,14 @@ use serde_json::Value;
 pub(super) struct Fallback {
     loaded: bool,
     refresh: Option<String>,
+    after_refresh: Vec<Candidate>,
 }
 
 impl Fallback {
     pub(super) fn next(
         &mut self,
         library: &Library,
-        db: &Connection,
+        db: &mut Connection,
         task: &Acquisition,
         paper: &Paper,
         article: &Article,
@@ -45,6 +46,7 @@ impl Fallback {
                     && c.lookup.purpose == "exact"
                     && c.lookup.target == LookupTarget::Direct(key.clone())
             });
+            let mut refresh_at = None;
             for fact in paper.bibliography.discovery.iter().rev() {
                 let (Some(source), Some(work)) = (&fact.source, &fact.value.openalex) else {
                     continue;
@@ -52,12 +54,13 @@ impl Fallback {
                 if source.provider != "openalex" || !matches_work(paper, key, work) {
                     continue;
                 }
-                self.collect(paper, target, source, &fact.value, None, &mut result);
-                complete |= !fact
-                    .value
-                    .gaps
-                    .iter()
-                    .any(|g| matches!(g.as_str(), "locations" | "pdf_url" | "location_doi"));
+                let index = Self::collect(paper, target, source, &fact.value, None, &mut result);
+                refresh_at = refresh_at.or(index);
+                complete |= !work.partial_pdf;
+            }
+            if let Some(index) = refresh_at {
+                self.after_refresh = result.split_off(index);
+                complete = false;
             }
             if !complete {
                 self.refresh = match key {
@@ -84,7 +87,7 @@ impl Fallback {
                 .as_ref()
                 .is_some_and(|work| matches_work(paper, key, work))
             {
-                self.collect(
+                Self::collect(
                     paper,
                     target,
                     &observed.source,
@@ -92,23 +95,39 @@ impl Fallback {
                     Some(item),
                     &mut result,
                 );
+                if !article.preprint {
+                    let value = Discovery {
+                        locations: observed.discovery.locations,
+                        openalex: observed.discovery.openalex,
+                        raw_type: observed.discovery.raw_type,
+                        gaps: observed.discovery.gaps,
+                        ..Default::default()
+                    };
+                    library.save_body_facts(
+                        db,
+                        task,
+                        crate::library::Fact {
+                            source: Some(observed.source),
+                            value,
+                        },
+                    )?;
+                }
             }
         }
+        result.append(&mut self.after_refresh);
         Ok(result)
     }
 
     fn collect(
-        &mut self,
         paper: &Paper,
         target: &Identifier,
         source: &Observation,
         discovery: &Discovery,
         raw: Option<&Value>,
         result: &mut Vec<Candidate>,
-    ) {
-        let Some(work) = &discovery.openalex else {
-            return;
-        };
+    ) -> Option<usize> {
+        let work = discovery.openalex.as_ref()?;
+        let mut refresh_at = None;
         let kind = paper
             .bibliography
             .publication_type
@@ -127,7 +146,6 @@ impl Fallback {
                        raw: Option<&str>,
                        field: &str,
                        index| {
-            let Some(url) = raw else { return };
             if pos.invalid_doi
                 || !pos.conflicting_dois.is_empty()
                 || matches!(
@@ -144,7 +162,7 @@ impl Fallback {
                         pos.version.as_deref(),
                         Some("acceptedVersion" | "publishedVersion")
                     )
-                    || preprint::endpoint(target, url).is_none()
+                    || raw.is_some_and(|url| preprint::endpoint(target, url).is_none())
                 {
                     return;
                 }
@@ -157,10 +175,16 @@ impl Fallback {
                     (Some(PublicationType::Journal), Some("conference"))
                         | (Some(PublicationType::Conference), Some("journal"))
                 )
-                || !formal(target, url)
+                || raw.is_some_and(|url| !formal(target, url))
             {
                 return;
             }
+            let Some(url) = raw else {
+                if pos.refresh_pdf {
+                    refresh_at.get_or_insert(result.len());
+                }
+                return;
+            };
             let published = pos.version.as_deref() == Some("publishedVersion")
                 && pos.doi.is_some()
                 && pos.doi.as_ref() == doi
@@ -207,6 +231,7 @@ impl Fallback {
                 index,
             );
         }
+        refresh_at
     }
 }
 

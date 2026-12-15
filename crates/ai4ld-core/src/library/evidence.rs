@@ -302,6 +302,8 @@ pub struct WorkAssociation {
     /// A separate upstream field, not necessarily a member of locations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub best_oa_location: Option<Box<BestLocation>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_pdf: bool,
     pub locations_count: Option<u64>,
 }
 
@@ -320,6 +322,9 @@ pub struct PublicationPosition {
     pub invalid_doi: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub preprint_repository: bool,
+    /// The provider returned a temporary URL. Keep its place, not the request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refresh_pdf: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicting_dois: Vec<String>,
     pub id: Option<String>,
