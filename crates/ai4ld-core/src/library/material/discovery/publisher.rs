@@ -120,11 +120,53 @@ impl<'a> Publisher<'a> {
         }
     }
 
+    // An unrecognised registration may be an old forwarding service.
+    // Never let it displace an observed live article.
+    fn unresolved(&self) -> bool {
+        let Some((source, _, article)) = &self.landing else {
+            return true;
+        };
+        source.provider != "web"
+            && !self
+                .doi
+                .is_some_and(|doi| routes::template(article, doi, true).is_some())
+            && !matches!(
+                self.host(),
+                Some(
+                    "www.sciencedirect.com"
+                        | "sciencedirect.com"
+                        | "www.cell.com"
+                        | "ieeexplore.ieee.org"
+                        | "academic.oup.com"
+                        | "www.jstor.org"
+                        | "www.clinicalkey.com"
+                        | "www.nature.com"
+                        | "www.palgrave-journals.com"
+                        | "iopscience.iop.org"
+                        | "journals.aps.org"
+                        | "ascopubs.org"
+                        | "www.ahajournals.org"
+                        | "ahajournals.org"
+                        | "journals.healio.com"
+                        | "journals.uchicago.edu"
+                        | "jmlr.org"
+                        | "www.jmlr.org"
+                        | "proceedings.mlr.press"
+                        | "pubs.acs.org"
+                        | "www.mdpi.com"
+                        | "journals.plos.org"
+                )
+            )
+            && !(self.host() == Some("linkinghub.elsevier.com")
+                && PdfPlatform::from_url(article.as_str()).is_some())
+    }
+
     fn crossref_helps(&self) -> bool {
-        matches!(
-            self.host(),
-            None | Some("www.sciencedirect.com" | "sciencedirect.com" | "www.cell.com")
-        )
+        self.unresolved()
+            || matches!(
+                self.host(),
+                None | Some("www.sciencedirect.com" | "sciencedirect.com" | "www.cell.com")
+            )
     }
 
     fn host(&self) -> Option<&str> {
@@ -146,7 +188,7 @@ impl<'a> Publisher<'a> {
             ) => self
                 .platform()
                 .is_none_or(|id| routes::identified(article, &id).is_empty()),
-            _ => false,
+            _ => self.unresolved(),
         }
     }
 

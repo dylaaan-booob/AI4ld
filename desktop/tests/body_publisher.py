@@ -38,6 +38,8 @@ REGISTERED = "/https/www.sciencedirect.com/science/article/pii/B014067362400123X
 SIGNED = "/https/repo.example/live?sig=temporary&b=2&a=1"
 LINK = {"content-type": "application/pdf"}
 DIRECT = [
+    (work("moved", "https://legacy.example/article/10.1234/moved"),
+     ["/https/doi.org/api/handles/10.1234/moved", "/https/www.science.org/doi/pdf/10.1234/moved"], "R014"),
     (work("foreign", "https://www.sciencedirect.com/science/article/pii/S014067362500123X"),
      [SD.replace("24", "25") + "?download=true", SD.replace("24", "26"), SD.replace("24", "25")], "R024"),
     (work("registered", "https://www.sciencedirect.com/search/12345",
@@ -87,7 +89,16 @@ class Site(BaseHTTPRequestHandler):
             self.send_header("Location","https://" + SD.replace("24", "26").removeprefix("/https/"))
             self.end_headers()
             return
-        if self.path.endswith("/handles/10.1234/registered"):
+        if self.path.endswith("/handles/10.1234/cancel"):
+            self.server.held.set()
+            self.connection.settimeout(10)
+            if self.connection.recv(1) == b"":
+                self.server.closed.set()
+            return
+        if self.path.endswith("/handles/10.1234/moved"):
+            data = json.dumps({"values":[{"type":"URL","data":{"value":
+                "https://www.science.org/doi/10.1234/moved"}}]}).encode()
+        elif self.path.endswith("/handles/10.1234/registered"):
             data = json.dumps({"values":[{"type":"URL","data":{"value":
                 "https://linkinghub.elsevier.com/retrieve/pii/B014067362400123X"}}]}).encode()
         elif self.path.endswith("/handles/10.1234/query"):
@@ -142,7 +153,7 @@ def exercise(home, site):
 
     subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, cli, "config", "provider", "set", "crossref-key"],
                    input=b"synthetic\n", cwd=home, env=env, check=True, timeout=10)
-    rows = [work("example"), *(r for r, _, _ in DIRECT)]
+    rows = [work("example"), work("cancel"), *(r for r, _, _ in DIRECT)]
     for key, host, path, rule in TEMPLATES:
         rows.append(work(key, f"https://{host}/article/10.1234/{key}",
                          type="proceedings-article" if rule == "R013" else "journal-article",
@@ -217,6 +228,13 @@ def exercise(home, site):
                 assert paths[0].endswith("broken") == task["fallback"]
             assert task["material"]["version_evidence"]["rule"] == rule
             assert Path(task["material"]["path"]).read_bytes() == PDF
+        site.paths.clear()
+        task = query("material", "body", papers["cancel"])["acquisition_id"]
+        assert site.held.wait(5)
+        query("material", "cancel", task)
+        cancelled = query("material", "wait", task)
+        assert cancelled["state"] == "cancelled" and not cancelled["attempts"]
+        assert site.closed.wait(5) and site.paths == ["/https/doi.org/api/handles/10.1234/cancel"]
         assert not site.bad_scope, site.bad_scope
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
@@ -228,6 +246,8 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
     site.files = {paths[-1] for _, paths, _ in DIRECT}
     site.files.add(SD.replace("24", "26"))
     site.bad_scope = []
+    site.held = threading.Event()
+    site.closed = threading.Event()
     site.referers = {}
     site.paths = []
     threading.Thread(target=site.serve_forever, daemon=True).start()
