@@ -240,15 +240,7 @@ pub(super) fn ordered(mut batch: Vec<Candidate>) -> std::vec::IntoIter<Candidate
         let Ok(url) = reqwest::Url::parse(&get.url) else {
             return false;
         };
-        match url.host_str() {
-            Some("api.elsevier.com") => evidence.rule == "API06",
-            Some("api.wiley.com") => evidence.rule == "API07",
-            Some("harvest.aps.org") => evidence.rule == "API08",
-            Some("www.clinicalkey.com") if url.path().starts_with("/service/content/pdf/") => {
-                evidence.rule == "R026"
-            }
-            _ => true,
-        }
+        allowed(&url, &evidence.rule)
     });
     batch.sort_by_key(deferred);
     batch.into_iter()
@@ -264,5 +256,17 @@ pub(super) fn deferred(candidate: &Candidate) -> bool {
                     | (Some("academic.oup.com"), "/Citation/Download")
             )
         }),
+    }
+}
+
+pub(super) fn allowed(url: &reqwest::Url, rule: &str) -> bool {
+    match url.host_str() {
+        Some("api.elsevier.com") => rule == "API06",
+        Some("api.wiley.com") => rule == "API07",
+        Some("harvest.aps.org") => rule == "API08",
+        Some("www.clinicalkey.com") if url.path().starts_with("/service/content/pdf/") => {
+            rule == "R026"
+        }
+        _ => true,
     }
 }

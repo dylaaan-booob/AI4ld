@@ -1,11 +1,83 @@
 //! Deterministic continuations of the current response. See Allfold
 //! 336f47f2, pdf_responses.py and pdf-source-discovery.md F7.
 use super::*;
-use crate::{browser::transfer::Get, library::PdfPlatform};
+use crate::{
+    browser::transfer::Get,
+    library::{Identifier, PdfPlatform, normalize_doi},
+};
 use regex::Regex;
 use reqwest::Url;
-use scraper::{Html, Selector};
-use std::sync::LazyLock;
+use scraper::{ElementRef, Html, Selector};
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, sync::LazyLock};
+
+#[derive(Default)]
+pub(super) struct History {
+    observed: HashSet<[u8; 32]>,
+    platform: Option<PdfPlatform>,
+    uri: Option<String>,
+}
+
+fn optica(url: &Url) -> bool {
+    matches!(
+        url.host_str(),
+        Some("opg.optica.org" | "osapublishing.org" | "www.osapublishing.org")
+    )
+}
+fn field(url: &Url, name: &str) -> Option<String> {
+    let mut pairs = url.query_pairs().filter(|(key, _)| key == name);
+    let value = pairs.next()?.1.into_owned();
+    (!value.is_empty() && pairs.next().is_none()).then_some(value)
+}
+
+impl History {
+    pub fn record(&mut self, raw: &str) -> bool {
+        if let Some(id) = PdfPlatform::from_url(raw) {
+            return self.platform.get_or_insert(id.clone()) == &id;
+        }
+        let Ok(url) = Url::parse(raw) else {
+            return false;
+        };
+        if optica(&url)
+            && let Some(uri) = field(&url, "uri")
+        {
+            return self.uri.get_or_insert(uri.clone()) == &uri;
+        }
+        !matches!(url.host_str(),Some("ieeexplore.ieee.org") if matches!(url.path(),"/stamp/stamp.jsp"|"/stampPDF/getPDF.jsp") || url.query_pairs().any(|(key,_)|key=="arnumber"))
+    }
+
+    fn allows(&self, url: &Url) -> bool {
+        if let Some(first) = &self.platform
+            && let Some(id) = PdfPlatform::from_url(url.as_str())
+        {
+            return *first == id;
+        }
+        if let Some(uri) = &self.uri
+            && optica(url)
+            && url.query_pairs().any(|(key, _)| key == "uri")
+        {
+            return field(url, "uri").as_ref() == Some(uri);
+        }
+        true
+    }
+
+    // Identical responses at the same address are a loop. A changed reader
+    // document or new access grant may legitimately send us back there.
+    fn observe(&mut self, response: &Response, bytes: &[u8]) -> bool {
+        let mut digest = Sha256::new();
+        digest.update(response.url.as_bytes());
+        digest.update([0]);
+        for (name, value) in &response.headers {
+            if name.eq_ignore_ascii_case("set-cookie") || name.eq_ignore_ascii_case("content-type")
+            {
+                digest.update(value.as_bytes());
+                digest.update([0]);
+            }
+        }
+        digest.update(bytes);
+        self.observed.insert(digest.finalize().into())
+    }
+}
 
 pub(super) struct Next {
     pub get: Get,
@@ -14,63 +86,394 @@ pub(super) struct Next {
 
 pub(super) fn next(
     evidence: &BodyEvidence,
-    response: &Response,
-    file: &mut File,
-) -> io::Result<Option<Next>> {
-    if response.status != 200 || !evidence.accepts(&response.url) {
-        return Ok(None);
+    current: CurrentResponse<'_>,
+    history: &mut History,
+    excluded: &mut HashSet<String>,
+    article: Option<&str>,
+) -> io::Result<Vec<Next>> {
+    let response = current.response;
+    let mut links = vec![];
+    if response.status != 200 {
+        return Ok(links);
     }
-    let base = Url::parse(&response.url).unwrap();
-    let Some(PdfPlatform::Pii(id)) = PdfPlatform::from_url(base.as_str()) else {
-        return Ok(None);
+    let Ok(base) = Url::parse(&response.url) else {
+        return Ok(links);
     };
-    if !matches!(
-        base.path()
-            .strip_prefix(&format!("/science/article/pii/{id}/")),
-        Some("pdfft" | "pdf")
-    ) {
-        return Ok(None);
-    }
+    let citation =
+        base.host_str() == Some("academic.oup.com") && base.path() == "/Citation/Download";
+    // Avoid buffering an unrecognised binary response as an HTML document.
     let mut bytes = vec![];
-    file.read_to_end(&mut bytes)?;
-    let html = Html::parse_document(&String::from_utf8_lossy(&bytes));
-    static REFRESH: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"^\s*[0-9]+(?:\.[0-9]+)?\s*;\s*[Uu][Rr][Ll]\s*=\s*['"]?([^'"]+)['"]?\s*$"#)
-            .unwrap()
-    });
-    let selectors = Selector::parse(
-        "meta[http-equiv=refresh i], .PdfEmbed > object[data], script[type='application/json']",
-    )
-    .unwrap();
-    Ok(html.select(&selectors).find_map(|node| {
-        let (value, reader) = match node.value().name() {
-            "meta" => (
-                REFRESH.captures(node.attr("content")?)?[1]
-                    .trim()
-                    .to_owned(),
-                false,
-            ),
-            "object" => (node.attr("data")?.to_owned(), true),
-            _ => {
-                use struson::{
-                    json_path,
-                    reader::{JsonReader, JsonStreamReader},
-                };
-                let text = node.text().collect::<String>();
-                let mut json = JsonStreamReader::new(text.as_bytes());
-                json.seek_to(&json_path!["article", "pdfDownload", "urlMetadata"])
-                    .ok()?;
-                (json.next_string().ok()?, false)
+    let mut input = std::io::BufReader::new(current.file);
+    use std::io::BufRead;
+    if !citation {
+        loop {
+            let available = input.fill_buf()?;
+            if available.is_empty() {
+                return Ok(links);
             }
+            let skip = available.len() - available.trim_ascii_start().len();
+            if skip == 0 {
+                if !available.starts_with(b"<")
+                    && !available.starts_with(b"\xef\xbb\xbf")
+                    && !available.starts_with(b"{")
+                {
+                    return Ok(links);
+                }
+                break;
+            }
+            input.consume(skip);
+        }
+    }
+    input.read_to_end(&mut bytes)?;
+    if !history.observe(response, &bytes) {
+        return Ok(links);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut add = |raw: &str, reader: bool| {
+        if raw.trim().is_empty() {
+            return;
+        }
+        let Ok(mut url) = base.join(raw.trim()) else {
+            return;
         };
-        let url = base.join(&value).ok()?;
-        (evidence.accepts(url.as_str()) && url != base).then(|| Next {
-            get: Get {
-                url: url.into(),
-                referer: Some(base.to_string()),
-                ..Default::default()
-            },
-            reader,
+        url.set_fragment(None);
+        if !history.allows(&url)
+            || !evidence.accepts(url.as_str())
+            || !discovery::allowed(&url, "")
+            || links.iter().any(|item| item.get.url == url.as_str())
+        {
+            return;
+        }
+        let get = Get {
+            url: url.into(),
+            referer: Some(base.to_string()),
+            ..Default::default()
+        };
+        links.push(Next { get, reader });
+    };
+    if citation {
+        if matches!(
+            PdfPlatform::from_url(base.as_str()),
+            Some(PdfPlatform::Resource(_))
+        ) && let Some(url) = eprint(&text, &evidence.target, &base)
+        {
+            add(&url, false);
+        }
+        return Ok(links);
+    }
+    let sd = matches!(&history.platform,Some(PdfPlatform::Pii(id)) if matches!(base.host_str(),Some("www.sciencedirect.com"|"sciencedirect.com"))
+        && matches!(base.path().strip_prefix(&format!("/science/article/pii/{id}/")),Some("pdfft"|"pdf")));
+    let ieee = matches!(
+        PdfPlatform::from_url(base.as_str()),
+        Some(PdfPlatform::Ieee(_))
+    ) && matches!(base.path(), "/stamp/stamp.jsp" | "/stampPDF/getPDF.jsp");
+    static VIEW: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^/(?:[a-zA-Z0-9_-]+/)?viewmedia\.cfm$").unwrap());
+    let osa = optica(&base) && VIEW.is_match(base.path()) && field(&base, "uri").is_some();
+    if text.starts_with('{') {
+        if sd && let Some(url) = download_json(&text) {
+            add(&url, false);
+        }
+        return Ok(links);
+    }
+    let html = Html::parse_document(&text);
+    let select = |selector| Selector::parse(selector).unwrap();
+    for title in html.select(&select("title,h1")) {
+        let label = title.text().collect::<String>().to_ascii_lowercase();
+        if [
+            "verify you are human",
+            "verify that you are human",
+            "just a moment",
+            "access denied",
+            "are you a robot",
+        ]
+        .iter()
+        .any(|p| label.contains(p))
+        {
+            return Ok(links);
+        }
+    }
+    let mut own = article == Some(base.as_str())
+        || discovery::preprint::article_matches(&evidence.target, base.as_str());
+    let mut meta = [vec![], vec![]];
+    for node in html.select(&select("head meta[content]")) {
+        let name = node
+            .attr("name")
+            .or_else(|| node.attr("property"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let value = node.attr("content").unwrap().trim();
+        match name.as_str() {
+            "citation_doi"
+            | "bepress_citation_doi"
+            | "prism.doi"
+            | "dc.identifier"
+            | "dc.identifier.doi"
+            | "dcterms.identifier" => {
+                if let Some(doi) = normalize_doi(value) {
+                    if !matches_doi(&evidence.target, &doi) {
+                        return Ok(links);
+                    }
+                    own = true;
+                }
+            }
+            "citation_type" | "dc.type" => {
+                let lower = value.to_ascii_lowercase();
+                if negative(&lower)
+                    || (matches!(evidence.target, Identifier::Doi(_))
+                        && matches!(lower.as_str(), "preprint" | "pre-print" | "posted-content"))
+                {
+                    return Ok(links);
+                }
+            }
+            "citation_pdf_url" => meta[0].push(value),
+            "fulltext_pdf_url" => meta[1].push(value),
+            _ => {}
+        }
+    }
+    if !(own || sd || ieee || osa) {
+        return Ok(links);
+    }
+    for node in html.select(&select("article a[href], main a[href]")) {
+        if permitted(node, &evidence.target, true)
+            && (negative(&label(node))
+                || node
+                    .ancestors()
+                    .filter_map(ElementRef::wrap)
+                    .any(|a| a.attr("class").is_some_and(negative)))
+            && let Ok(mut url) = base.join(node.attr("href").unwrap())
+        {
+            url.set_fragment(None);
+            excluded.insert(url.into());
+        }
+    }
+    if sd || ieee || osa {
+        static REFRESH: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r#"^\s*[0-9]+(?:\.[0-9]+)?\s*;\s*[Uu][Rr][Ll]\s*=\s*['"]?([^'"]+)['"]?\s*$"#)
+                .unwrap()
+        });
+        let selector = select(
+            "meta[http-equiv=refresh i], #redirect-message a[href], .PdfEmbed > object[data], script[type='application/json'], frame[src], iframe[src]",
+        );
+        for node in html.select(&selector) {
+            if !permitted(node, &evidence.target, false) {
+                continue;
+            }
+            match node.value().name() {
+                "meta" if sd || ieee => {
+                    if let Some(value) = node.attr("content").and_then(|v| REFRESH.captures(v)) {
+                        add(&value[1], false);
+                    }
+                }
+                "a" if sd => add(node.attr("href").unwrap(), false),
+                "object" if sd => add(node.attr("data").unwrap(), true),
+                "script" if sd => {
+                    if let Some(value) = download_json(&node.text().collect::<String>()) {
+                        add(&value, false);
+                    }
+                }
+                "frame" | "iframe" if ieee => add(node.attr("src").unwrap(), true),
+                "frame"
+                    if osa
+                        && node
+                            .prev_siblings()
+                            .filter_map(ElementRef::wrap)
+                            .any(|n| n.value().name() == "frame") =>
+                {
+                    add(node.attr("src").unwrap(), true)
+                }
+                _ => {}
+            }
+        }
+        if osa && let Some(value) = field(&base, "gotourl") {
+            add(&value, false);
+        }
+    } else {
+        for url in meta.into_iter().flatten() {
+            add(url, false);
+        }
+        article_links(&html, &base, &evidence.target, &mut add);
+    }
+    links.retain(|link| !excluded.contains(&link.get.url));
+    Ok(links)
+}
+
+fn matches_doi(target: &Identifier, id: &Identifier) -> bool {
+    match (target, id) {
+        (Identifier::Biorxiv(a) | Identifier::Medrxiv(a), Identifier::Doi(b)) => a == b,
+        (Identifier::Arxiv(a), Identifier::Doi(b)) => b == &format!("10.48550/arxiv.{a}"),
+        _ => target == id,
+    }
+}
+
+fn negative(text: &str) -> bool {
+    [
+        "supplement",
+        "supporting information",
+        "supporting-information",
+        "supporting data",
+        "appendix",
+        "whole issue",
+        "entire issue",
+        "issue pdf",
+        "other article",
+    ]
+    .iter()
+    .any(|s| text.contains(s))
+}
+fn label(node: ElementRef<'_>) -> String {
+    format!(
+        "{} {} {}",
+        node.text().collect::<String>(),
+        node.attr("title").unwrap_or_default(),
+        node.attr("aria-label").unwrap_or_default()
+    )
+    .trim()
+    .to_ascii_lowercase()
+}
+
+fn permitted(node: ElementRef<'_>, target: &Identifier, role: bool) -> bool {
+    if !role && node.value().name() == "a" && negative(&label(node)) {
+        return false;
+    }
+    std::iter::once(node)
+        .chain(node.ancestors().filter_map(ElementRef::wrap))
+        .all(|a| {
+            let hints = format!(
+                "{} {} {}",
+                a.attr("class").unwrap_or_default(),
+                a.attr("id").unwrap_or_default(),
+                a.attr("title").unwrap_or_default()
+            )
+            .to_ascii_lowercase();
+            !matches!(
+                a.value().name(),
+                "nav" | "aside" | "footer" | "template" | "noscript"
+            ) && !matches!(a.attr("role"), Some("doc-bibliography" | "doc-endnotes"))
+                && a.attr("hidden").is_none()
+                && a.attr("aria-hidden") != Some("true")
+                && a.attr("data-related").is_none()
+                && !["references", "related", "recommend"]
+                    .iter()
+                    .any(|s| hints.contains(s))
+                && (role || !negative(&hints))
+                && a.attr("data-doi")
+                    .is_none_or(|raw| normalize_doi(raw).is_some_and(|id| matches_doi(target, &id)))
         })
-    }))
+}
+
+fn download_json(text: &str) -> Option<String> {
+    use struson::{
+        json_path,
+        reader::{JsonReader, JsonStreamReader},
+    };
+    let mut json = JsonStreamReader::new(text.as_bytes());
+    json.seek_to(&json_path!["article", "pdfDownload", "urlMetadata"])
+        .ok()?;
+    json.next_string().ok()
+}
+
+fn eprint(text: &str, target: &Identifier, base: &Url) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Citation {
+        fields: Vec<(String, String)>,
+    }
+    let mut entries =
+        serde_bibtex::de::Deserializer::from_str(text).into_iter_regular_entry::<Citation>();
+    let fields = entries.next()?.ok()?.fields;
+    if entries.next().is_some() {
+        return None;
+    }
+    let mut result = None;
+    for (name, value) in fields {
+        if name.eq_ignore_ascii_case("doi") && normalize_doi(&value).as_ref() != Some(target) {
+            return None;
+        }
+        if name.eq_ignore_ascii_case("eprint") {
+            let path = base.join(&value).ok()?.path().to_ascii_lowercase();
+            if result.is_some()
+                || !(path.ends_with(".pdf")
+                    || path.contains("/article-pdf/")
+                    || path.contains("/doi/pdf/")
+                    || path.contains("/doi/epdf/"))
+            {
+                return None;
+            }
+            result = Some(value);
+        }
+    }
+    result
+}
+
+fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl FnMut(&str, bool)) {
+    let host = base.host_str().unwrap_or_default();
+    let subdomain = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    let silver = matches!(
+        host,
+        "pubs.acs.org"
+            | "pubs.aip.org"
+            | "jamanetwork.com"
+            | "pubs.geoscienceworld.org"
+            | "academic.oup.com"
+    ) || ["rupress.org", "ashpublications.org", "arvojournals.org"]
+        .into_iter()
+        .any(subdomain);
+    let mut generic = HashSet::new();
+    for node in html.select(&Selector::parse("a").unwrap()) {
+        if !permitted(node, target, false) {
+            continue;
+        }
+        let id = node.attr("id");
+        if host == "jamanetwork.com"
+            && id == Some("pdf-link")
+            && let Some(url) = node.attr("data-article-url")
+        {
+            add(url, false);
+        }
+        let Some(href) = node.attr("href") else {
+            continue;
+        };
+        let class = |name| {
+            node.attr("class")
+                .unwrap_or_default()
+                .split_ascii_whitespace()
+                .any(|c| c == name)
+        };
+        if silver && class("article-pdfLink")
+            || subdomain("nature.com") && node.attr("data-track-action") == Some("download pdf")
+            || matches!(host, "degruyterbrill.com" | "www.degruyterbrill.com")
+                && class("downloadPdf")
+            || matches!(host, "emerald.com" | "www.emerald.com") && class("intent_pdf_link")
+            || optica(base) && id == Some("link-pdf")
+            || subdomain("elifesciences.org")
+                && label(node).contains("pdf")
+                && node.ancestors().filter_map(ElementRef::wrap).any(|a| {
+                    a.attr("class")
+                        .unwrap_or_default()
+                        .split_ascii_whitespace()
+                        .any(|c| c == "article-download-list")
+                })
+        {
+            add(href, false);
+        }
+        if node
+            .ancestors()
+            .filter_map(ElementRef::wrap)
+            .any(|a| matches!(a.value().name(), "main" | "article"))
+            && (node.attr("type") == Some("application/pdf")
+                || matches!(
+                    label(node).as_str(),
+                    "pdf"
+                        | "download pdf"
+                        | "article pdf"
+                        | "full text pdf"
+                        | "download full text pdf"
+                ))
+        {
+            generic.insert(href);
+        }
+    }
+    if generic.len() == 1 {
+        add(generic.into_iter().next().unwrap(), false);
+    }
 }

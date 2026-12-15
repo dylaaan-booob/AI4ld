@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import threading
 
+import body_response
 from browser import DESKTOP, CALLER, EVIDENCE, TEMP_ROOT, desktop
 
 PDF = b"%PDF-body"
@@ -95,6 +96,8 @@ class Site(BaseHTTPRequestHandler):
             return
         self.server.paths.append(self.path)
         self.server.referers[self.path]=self.headers.get("Referer")
+        if self.path in self.server.replies:
+            return body_response.reply(self)
         if self.path == ENTRY + "?download=true":
             self.send_response(302)
             self.send_header("Location", "https://" + ENTRY.removeprefix("/https/") + "?reader")
@@ -176,7 +179,8 @@ def exercise(home, site):
 
     subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, cli, "config", "provider", "set", "crossref-key"],
                    input=b"synthetic\n", cwd=home, env=env, check=True, timeout=10)
-    rows = [work("example"), work("cancel"), *(r for r, _, _ in DIRECT)]
+    responses = list(body_response.cases(work))
+    rows = [*(row for row, _, _ in responses), work("example"), work("cancel"), *(r for r, _, _ in DIRECT)]
     for key, host, path, rule in TEMPLATES:
         rows.append(work(key, f"https://{host}/article/10.1234/{key}",
                          type="proceedings-article" if rule == "R013" else "journal-article",
@@ -225,6 +229,25 @@ def exercise(home, site):
         assert material["source"] == "https://repository.example"
         assert query("material", "list", paper)["items"] == [material]
         assert Path(material["path"]).read_bytes() == MANUSCRIPT
+        for row, rule, route in responses:
+            key = row["title"][0]
+            site.paths.clear()
+            site.replies.clear()
+            for path, data in route:
+                site.replies.setdefault(path, []).append(data)
+            paper = papers[key]
+            task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
+            print(key, task, site.paths)
+            assert site.paths == [p for p, _ in route]
+            assert task["fallback"] == (key in ("stamp","loop"))
+            material = task["material"]
+            assert material["version_evidence"]["rule"] == rule
+            assert query("material", "list", paper)["items"] == [material]
+            assert Path(material["path"]).read_bytes() == b"%PDF-reader"
+            if key in ("intermediary","redirects"):
+                assert material["version_evidence"]["version_of_record"] == (key == "redirects")
+                assert material["version"] == ("publishedVersion" if key == "redirects" else None)
+        site.replies.clear()
         for row, paths, rule in DIRECT:
             site.paths.clear()
             paper = papers[row["title"][0]]
@@ -280,6 +303,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
     site.bad_scope = []
     site.held = threading.Event()
     site.closed = threading.Event()
+    site.replies = {}
     site.referers = {}
     site.paths = []
     threading.Thread(target=site.serve_forever, daemon=True).start()

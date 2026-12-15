@@ -1,0 +1,80 @@
+"""Fixed response structures from Allfold 336f47f2 test_pdf_discovery and test_pdf_http."""
+import json
+
+
+def cases(work):
+    ieee = "/https/ieeexplore.ieee.org"
+    get = ieee + "/stampPDF/getPDF.jsp?tp=&arnumber=123&ref="
+    stamp = ieee + "/stamp/stamp.jsp?tp=&arnumber=123"
+    article = "https://ieeexplore.ieee.org/document/123"
+    oup = "/https/academic.oup.com"
+    cite = oup + "/Citation/Download?resourceId=123&resourceType=3&citationFormat=2"
+    optica = "/https/opg.optica.org"
+    media = optica + "/viewmedia.cfm?uri=ol-1-2-3"
+    sage = "/https/journals.sagepub.com/doi/pdf/10.1234/"
+    cdn = "/https/cdn.example.org"
+
+    def url(path):
+        return "https://" + path[7:]
+
+    def link(path):
+        return {"URL":url(path), "content-type":"application/pdf"}
+
+    def frame(path):
+        return f'<iframe src="{url(path)}"></iframe>'.encode()
+
+    # A verification iframe must never be chosen. Within Stamp only the target is legal.
+    yield work("stamp", article), "R025", [
+        (get, b"<title>Verify you are human</title>" + frame(cdn + "/security")),
+        (stamp, frame(stamp.replace("123","987")) + frame(cdn + "/supplement.pdf") + frame(stamp + "&ok")),
+        (stamp + "&ok", b'<frameset><frame src="/file.pdf"></frameset>'),
+        (ieee + "/file.pdf", None),
+    ]
+    # The URL is stable across different documents. Each carries the updated access context.
+    chain = [(get, frame(stamp))]
+    for i in range(23):
+        chain.append((stamp, f'<!-- {i} -->'.encode() + frame(stamp)))
+    chain.append((stamp, None))
+    yield work("long-reader", article), "R025", chain
+    yield work("loop", article), "R025", [
+        (get, frame(get)), (get, frame(get)), (stamp, None),
+    ]
+    yield work("oxford","https://academic.oup.com/abc/article/1/2/3/123"), "R020", [
+        (cite, b'% header\n@article{example, doi={10.1234/oxford},url={/article},eprint={/article-pdf/target}}'),
+        (oup + "/article-pdf/target",None),
+    ]
+    yield work("optica","https://opg.optica.org/abstract.cfm?uri=ol-1-2-3",link=[link(media)]), "API02", [
+        (media,b'<frameset><frame src="menu.html"><frame src="Files/Body.PDF?sig=Keep"></frameset>'),
+        (optica + "/Files/Body.PDF?sig=Keep", None),
+    ]
+    hops = [sage + "redirects"] + [cdn + f"/hop/{i}" for i in range(20)]
+    yield work("redirects","https://journals.sagepub.com/article"), "R005", [
+        (start,url(end)) for start,end in zip(hops,hops[1:])] + [(hops[-1],None)]
+    # The initial publisher registration cannot prove a new link from another site.
+    yield work("intermediary","https://journals.sagepub.com/article"), "R005", [
+        (sage + "intermediary", url(cdn + "/page")),
+        (cdn + "/page", b'<meta name="citation_doi" content="10.1234/intermediary">'
+         b'<meta name="fulltext_pdf_url" content="/later">'
+         b'<meta name="citation_pdf_url" content="/attachment">'
+         b'<meta name="citation_pdf_url" content="/current">'
+         b'<article><a href="/attachment">Supplementary information</a></article>'),
+        (cdn + "/current", None),
+    ]
+
+
+def reply(site):
+    path = site.path
+    seq = site.server.replies[path]
+    if not seq:
+        site.send_error(404)
+        return
+    data = seq.pop(0)
+    site.send_response(302 if isinstance(data,str) else 200)
+    site.send_header("Cache-Control", "no-store")
+    if isinstance(data,str):
+        site.send_header("Location", data)
+    site.end_headers()
+    if isinstance(data,bytes):
+        site.wfile.write(data)
+    if data is None:
+        site.wfile.write(b"%PDF-reader")

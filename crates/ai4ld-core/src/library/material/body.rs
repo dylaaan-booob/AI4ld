@@ -15,7 +15,7 @@ use std::{collections::VecDeque, time::Duration};
 
 enum Progress {
     Published(Report<Material>),
-    Deferred(Step),
+    Next(Vec<Step>),
 }
 
 struct Step {
@@ -23,6 +23,8 @@ struct Step {
     attempt: Option<usize>,
     scope: (String, String),
     recover: bool,
+    defer: bool,
+    history: response::History,
 }
 
 impl Step {
@@ -33,7 +35,14 @@ impl Step {
         };
         // A Crossref or Meta link can also be the very publisher endpoint
         // that a template later generates.
-        let rule = match crate::library::PdfPlatform::from_url(&endpoint) {
+        let mut history = response::History::default();
+        let raw = match &request.source {
+            Source::Get(get) => &get.url,
+            Source::Native(action) => &action.url,
+        };
+        history.record(raw);
+        let rule = match crate::library::PdfPlatform::from_url(raw) {
+            Some(crate::library::PdfPlatform::Ieee(_)) => "R025".into(),
             Some(crate::library::PdfPlatform::Pii(_)) => "R024".into(),
             _ => request
                 .evidence
@@ -46,24 +55,31 @@ impl Step {
             attempt: None,
             scope: (rule, endpoint),
             recover: false,
+            defer: false,
+            history,
         }
     }
 }
 
 struct Batch {
     entries: VecDeque<Step>,
+    ready: Vec<Step>,
     paused: VecDeque<Step>,
 }
 
 impl Batch {
     fn new(candidates: Vec<Candidate>) -> Self {
         Self {
+            ready: vec![],
             entries: discovery::ordered(candidates).map(Step::start).collect(),
             paused: VecDeque::new(),
         }
     }
 
     fn next(&mut self) -> Option<Step> {
+        if let Some(step) = self.ready.pop() {
+            return Some(step);
+        }
         if self.paused.is_empty() {
             return self.entries.pop_front();
         }
@@ -105,7 +121,7 @@ pub(super) struct BodySession<'a> {
 enum CheckedBody {
     Pdf(Identity, Option<String>),
     Login(Identity),
-    Continue(Identity, response::Next),
+    Continue(Identity, Vec<response::Next>),
 }
 
 impl BodyDownload {
@@ -241,7 +257,8 @@ impl Library {
                         get.referer.clone(),
                         get.headers.clone(),
                     );
-                    if session.excluded.contains(&key.0) || (!seen.insert(key) && !request.recover)
+                    if session.excluded.contains(&key.0)
+                        || (!seen.insert(key) && request.attempt.is_none() && !request.recover)
                     {
                         continue;
                     }
@@ -249,9 +266,15 @@ impl Library {
                 let index = request.attempt.unwrap_or(task.attempts.len());
                 let error = match self.try_source(db, task, &mut session, request, &mut inspect) {
                     Ok(Progress::Published(report)) => return Ok(report),
-                    Ok(Progress::Deferred(step)) => {
+                    Ok(Progress::Next(steps)) => {
                         self.save_acquisition(db, task)?;
-                        requests.paused.push_back(step);
+                        for step in steps.into_iter().rev() {
+                            if step.defer {
+                                requests.paused.push_front(step);
+                            } else {
+                                requests.ready.push(step);
+                            }
+                        }
                         continue;
                     }
                     Err(error) => error,
@@ -303,6 +326,8 @@ impl Library {
             attempt,
             scope,
             recover,
+            mut history,
+            ..
         } = step;
         let index = attempt.unwrap_or(task.attempts.len());
         let BodySession {
@@ -322,205 +347,194 @@ impl Library {
         if recover {
             runtime.block_on(self.recover_body(db, task, recovery))?;
         }
-        let mut first_request = attempt.is_none();
-        let mut source = request.source;
-        let mut followed = std::collections::HashSet::new();
-        loop {
-            let repeatable = match &source {
-                Source::Get(get) => Some(get.clone()),
-                Source::Native(_) => None,
-            };
-            let output = self.private_output(task.paper_id)?;
-            // The host can distinguish a slow owner from a dead one even
-            // when the owner never acknowledges the terminal result.
-            output.staging.try_lock().map_err(|e| {
-                cleanup_error(Error::io(&output.path, e.into()), output.clean_directory())
-            })?;
-            if first_request && let Some(evidence) = &request.evidence {
-                task.attempts.push(Attempt {
-                    evidence: evidence.clone(),
-                    origin: reqwest::Url::parse(match &source {
-                        Source::Get(get) => &get.url,
-                        Source::Native(action) => &action.url,
-                    })
-                    .unwrap()
-                    .origin()
-                    .ascii_serialization(),
-                    status: None,
-                    pdf_accepted: false,
-                    failure: None,
-                    bytes: 0,
-                    transfer: Transfer::Running,
-                    writer_closed: false,
-                });
-                task.fallback = task.attempts.len() > 1;
-                first_request = false;
-            }
-            if let Some(attempt) = task.attempts.get_mut(index) {
-                attempt.status = None;
-                attempt.bytes = 0;
-                attempt.writer_closed = false;
-                attempt.transfer = Transfer::Running;
-                task.bytes = 0;
-                task.total = None;
-                task.writer_closed = false;
-                task.transfer = Transfer::Running;
-                self.save_acquisition(db, task)
-                    .map_err(|e| cleanup_error(e, output.clean_directory()))?;
-            }
-            let result =
-                runtime.block_on(self.receive_body(db, task, host, &output, source, index));
-            let (outcome, redirects) = match result {
-                Ok(outcome) => outcome,
-                Err(error) => {
-                    task.transfer = Transfer::Unconfirmed;
-                    return Err(error);
-                }
-            };
-            task.writer_closed = outcome.writer_closed;
-            task.transfer = match outcome.status {
-                Status::Completed => Transfer::Completed,
-                Status::Cancelled => Transfer::Cancelled,
-                Status::Failed | Status::WriteFailed => Transfer::Failed,
-                Status::Unconfirmed => Transfer::Unconfirmed,
-            };
-            if let Some(attempt) = task.attempts.get_mut(index) {
-                attempt.status = outcome.response.as_ref().map(|r| r.status);
-                attempt.transfer = task.transfer;
-                attempt.writer_closed = task.writer_closed;
-                attempt.bytes = task.bytes;
-            }
-            // A temporary grant may have expired. Resolve it at the issuing
-            // article after the other direct candidates, never replay the URL.
-            if outcome.status == Status::Completed
-                && outcome
-                    .response
-                    .as_ref()
-                    .is_some_and(|r| matches!(r.status, 401 | 403 | 410))
-                && repeatable
-                    .as_ref()
-                    .is_some_and(|get| crate::provider::stable_url(&get.url).is_none())
-                && request
-                    .evidence
-                    .as_ref()
-                    .is_some_and(|e| e.provider == "web")
-            {
-                session.refresh_web = true;
-            }
-            let identity = outcome.file.map(|(device, inode)| Identity {
-                device: device as i64,
-                inode: inode as i64,
+        let source = request.source;
+        let repeatable = match &source {
+            Source::Get(get) => Some(get.clone()),
+            Source::Native(_) => None,
+        };
+        let output = self.private_output(task.paper_id)?;
+        // The host can distinguish a slow owner from a dead one even
+        // when the owner never acknowledges the terminal result.
+        output.staging.try_lock().map_err(|e| {
+            cleanup_error(Error::io(&output.path, e.into()), output.clean_directory())
+        })?;
+        if attempt.is_none()
+            && let Some(evidence) = &request.evidence
+        {
+            task.attempts.push(Attempt {
+                evidence: evidence.clone(),
+                origin: reqwest::Url::parse(match &source {
+                    Source::Get(get) => &get.url,
+                    Source::Native(action) => &action.url,
+                })
+                .unwrap()
+                .origin()
+                .ascii_serialization(),
+                status: None,
+                pdf_accepted: false,
+                failure: None,
+                bytes: 0,
+                transfer: Transfer::Running,
+                writer_closed: false,
             });
-            if let (Some(evidence), Some(response)) = (&request.evidence, &outcome.response)
-                && let Some(version) =
-                    discovery::preprint::endpoint(&evidence.target, &response.url)
-            {
-                request.version = version;
-            }
-            let verified = self.check_body_response(
-                &output,
-                task,
-                identity,
-                outcome,
-                &redirects,
-                &session.excluded,
-                index,
-                inspect,
-            );
-
-            let (identity, source) = match verified {
-                Ok(CheckedBody::Pdf(id, origin)) => (id, origin),
-                Ok(CheckedBody::Continue(id, next)) => {
-                    output.clean(id)?;
-                    let get = next.get;
-                    if next.reader {
-                        request.source = Source::Get(get);
-                        return Ok(Progress::Deferred(Step {
-                            request,
-                            attempt: Some(index),
-                            scope,
-                            recover: false,
-                        }));
-                    }
-                    if !followed.insert(get.url.clone()) {
-                        return Err(Error::new(
-                            ErrorKind::InvalidBody,
-                            "正文响应循环",
-                            &self.path,
-                        ));
-                    }
-                    self.check_body_access(db, task)?;
-                    task.bytes = 0;
-                    task.total = None;
-                    task.writer_closed = false;
-                    task.transfer = Transfer::Running;
-                    self.save_acquisition(db, task)?;
-                    source = Source::Get(get);
-                    continue;
-                }
-                Ok(CheckedBody::Login(id)) => {
-                    output.clean(id)?;
-                    let Some(get) = repeatable else {
-                        return Err(Error::new(
-                            ErrorKind::AccessConflict,
-                            "正文动作已派发，响应要求认证，未重放",
-                            &self.path,
-                        ));
-                    };
-                    // Temporary grants go back to discovery for a fresh entry.
-                    if crate::provider::stable_url(&get.url).is_none() {
-                        return Err(Error::new(
-                            ErrorKind::InvalidBody,
-                            "临时正文入口需要更新",
-                            &self.path,
-                        ));
-                    }
-                    if request.evidence.is_some() {
-                        request.source = Source::Get(get);
-                        return Ok(Progress::Deferred(Step {
-                            request,
-                            attempt: Some(index),
-                            scope,
-                            recover: true,
-                        }));
-                    }
-                    runtime.block_on(self.recover_body(db, task, recovery))?;
-                    task.bytes = 0;
-                    task.total = None;
-                    task.writer_closed = false;
-                    task.transfer = Transfer::Running;
-                    self.save_acquisition(db, task)?;
-                    source = Source::Get(get);
-                    continue;
-                }
-                Err(error) if task.transfer == Transfer::Unconfirmed => return Err(error),
-                Err(error) => {
-                    let cleanup = match identity {
-                        Some(id) => output.clean(id),
-                        None => output.clean_directory(),
-                    };
-                    if let Err(warning) = cleanup {
-                        task.warnings.push(warning.clone());
-                        return Err(cleanup_error(error, Err(warning)));
-                    }
-                    return Err(error);
-                }
-            };
-            if let Some(attempt) = task.attempts.get_mut(index) {
-                attempt.pdf_accepted = true;
-            }
-            let metadata = OriginalMetadata {
-                version_evidence: request.evidence,
-                filename: "body.pdf".into(),
-                version: request.version,
-                is_pdf: true,
-                acquisition: AcquisitionMethod::Download,
-                source,
-            };
-            return self
-                .publish_original(db, task, output, identity, metadata)
-                .map(Progress::Published);
+            task.fallback = task.attempts.len() > 1;
         }
+        if let Some(attempt) = task.attempts.get_mut(index) {
+            attempt.status = None;
+            attempt.bytes = 0;
+            attempt.writer_closed = false;
+            attempt.transfer = Transfer::Running;
+            task.bytes = 0;
+            task.total = None;
+            task.writer_closed = false;
+            task.transfer = Transfer::Running;
+            self.save_acquisition(db, task)
+                .map_err(|e| cleanup_error(e, output.clean_directory()))?;
+        }
+        let result = runtime.block_on(self.receive_body(db, task, host, &output, source, index));
+        let (outcome, redirects) = match result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                task.transfer = Transfer::Unconfirmed;
+                return Err(error);
+            }
+        };
+        task.writer_closed = outcome.writer_closed;
+        task.transfer = match outcome.status {
+            Status::Completed => Transfer::Completed,
+            Status::Cancelled => Transfer::Cancelled,
+            Status::Failed | Status::WriteFailed => Transfer::Failed,
+            Status::Unconfirmed => Transfer::Unconfirmed,
+        };
+        if let Some(attempt) = task.attempts.get_mut(index) {
+            attempt.status = outcome.response.as_ref().map(|r| r.status);
+            attempt.transfer = task.transfer;
+            attempt.writer_closed = task.writer_closed;
+            attempt.bytes = task.bytes;
+        }
+        // A temporary grant may have expired. Resolve it at the issuing
+        // article after the other direct candidates, never replay the URL.
+        if outcome.status == Status::Completed
+            && outcome
+                .response
+                .as_ref()
+                .is_some_and(|r| matches!(r.status, 401 | 403 | 410))
+            && repeatable
+                .as_ref()
+                .is_some_and(|get| crate::provider::stable_url(&get.url).is_none())
+            && request
+                .evidence
+                .as_ref()
+                .is_some_and(|e| e.provider == "web")
+        {
+            session.refresh_web = true;
+        }
+        let identity = outcome.file.map(|(device, inode)| Identity {
+            device: device as i64,
+            inode: inode as i64,
+        });
+        if let (Some(evidence), Some(response)) = (&request.evidence, &outcome.response)
+            && let Some(version) = discovery::preprint::endpoint(&evidence.target, &response.url)
+        {
+            request.version = version;
+        }
+        let verified = self.check_body_response(
+            &output,
+            task,
+            identity,
+            outcome,
+            &redirects,
+            &mut session.excluded,
+            &mut history,
+            index,
+            inspect,
+        );
+
+        let (identity, source) = match verified {
+            Ok(CheckedBody::Pdf(id, origin)) => (id, origin),
+            Ok(CheckedBody::Continue(id, next)) => {
+                output.clean(id)?;
+                let mut steps = Vec::new();
+                for link in next {
+                    let mut evidence = request.evidence.clone().unwrap();
+                    let mut version = request.version.clone();
+                    let page = reqwest::Url::parse(link.get.referer.as_deref().unwrap()).unwrap();
+                    if page.origin().ascii_serialization() != task.attempts[index].origin
+                        || (!evidence.version_of_record && page.as_str() != link.get.url)
+                    {
+                        evidence.version_of_record = false;
+                        version = None;
+                    }
+                    let candidate = Candidate {
+                        source: Source::Get(link.get),
+                        version,
+                        evidence: Some(evidence),
+                    };
+                    let mut next = Step::start(candidate);
+                    next.defer = link.reader || discovery::deferred(&next.request);
+                    if steps.is_empty() {
+                        next.scope = scope.clone();
+                        next.attempt = Some(index);
+                        next.history = std::mem::take(&mut history);
+                    }
+                    steps.push(next);
+                }
+                return Ok(Progress::Next(steps));
+            }
+            Ok(CheckedBody::Login(id)) => {
+                output.clean(id)?;
+                let Some(get) = repeatable else {
+                    return Err(Error::new(
+                        ErrorKind::AccessConflict,
+                        "正文动作已派发，响应要求认证，未重放",
+                        &self.path,
+                    ));
+                };
+                // Temporary grants go back to discovery for a fresh entry.
+                if crate::provider::stable_url(&get.url).is_none() {
+                    return Err(Error::new(
+                        ErrorKind::InvalidBody,
+                        "临时正文入口需要更新",
+                        &self.path,
+                    ));
+                }
+                request.source = Source::Get(get);
+                return Ok(Progress::Next(vec![Step {
+                    request,
+                    attempt: Some(index),
+                    scope,
+                    recover: true,
+                    defer: true,
+                    history,
+                }]));
+            }
+            Err(error) if task.transfer == Transfer::Unconfirmed => return Err(error),
+            Err(error) => {
+                let cleanup = match identity {
+                    Some(id) => output.clean(id),
+                    None => output.clean_directory(),
+                };
+                if let Err(warning) = cleanup {
+                    task.warnings.push(warning.clone());
+                    return Err(cleanup_error(error, Err(warning)));
+                }
+                return Err(error);
+            }
+        };
+        if let Some(attempt) = task.attempts.get_mut(index) {
+            attempt.pdf_accepted = true;
+        }
+        let metadata = OriginalMetadata {
+            version_evidence: request.evidence,
+            filename: "body.pdf".into(),
+            version: request.version,
+            is_pdf: true,
+            acquisition: AcquisitionMethod::Download,
+            source,
+        };
+        return self
+            .publish_original(db, task, output, identity, metadata)
+            .map(Progress::Published);
     }
 
     fn check_body_response(
@@ -530,7 +544,8 @@ impl Library {
         identity: Option<Identity>,
         outcome: Outcome,
         redirects: &[Response],
-        excluded: &std::collections::HashSet<String>,
+        excluded: &mut std::collections::HashSet<String>,
+        history: &mut response::History,
         index: usize,
         inspect: &mut impl FnMut(CurrentResponse<'_>),
     ) -> Result<CheckedBody> {
@@ -563,15 +578,37 @@ impl Library {
             file.read_exact_at(&mut prefix, 0)
                 .map_err(|e| Error::io(&output.path, e))?;
         }
+        if let Some(attempt) = task.attempts.get(index) {
+            let evidence = &attempt.evidence;
+            for step in redirects.iter().chain([&response]) {
+                if excluded.contains(step.url.split('#').next().unwrap())
+                    || !history.record(&step.url)
+                    || !(evidence.accepts(&step.url)
+                        || discovery::preprint::article_matches(&evidence.target, &step.url))
+                {
+                    return Err(failed(ErrorKind::InvalidBody, "正文响应与目标出版记录不符"));
+                }
+            }
+        }
         if !(200..300).contains(&response.status) || &prefix != b"%PDF-" {
             let login = page::blocked(&mut file, Kind::Body, &output.path)?;
-            if !login
-                && let Some(attempt) = task.attempts.get(index)
-                && same_platform_record(redirects, &response.url)
-                && let Some(get) = response::next(&attempt.evidence, &response, &mut file)
-                    .map_err(|e| Error::io(&output.path, e))?
-            {
-                return Ok(CheckedBody::Continue(identity, get));
+            if !login && let Some(attempt) = task.attempts.get(index) {
+                let current = CurrentResponse {
+                    response: &response,
+                    redirects,
+                    file: &mut file,
+                };
+                let links = response::next(
+                    &attempt.evidence,
+                    current,
+                    history,
+                    excluded,
+                    task.article.as_ref().and_then(|a| a.address.as_deref()),
+                )
+                .map_err(|e| Error::io(&output.path, e))?;
+                if !links.is_empty() {
+                    return Ok(CheckedBody::Continue(identity, links));
+                }
             }
             inspect(CurrentResponse {
                 response: &response,
@@ -596,9 +633,7 @@ impl Library {
             return Err(failed(ErrorKind::InvalidBody, "仅收到正文的一部分"));
         }
         if let Some(attempt) = task.attempts.get(index)
-            && (excluded.contains(response.url.split('#').next().unwrap())
-                || !attempt.evidence.accepts(&response.url)
-                || !same_platform_record(redirects, &response.url))
+            && !attempt.evidence.accepts(&response.url)
         {
             return Err(failed(ErrorKind::InvalidBody, "正文响应与目标出版记录不符"));
         }
@@ -873,17 +908,4 @@ fn strict_subrange(value: &str) -> Option<bool> {
     }
     let total = number(total)?;
     Some(end < total && (start > 0 || end + 1 < total))
-}
-
-// An opaque CDN URL is common. A different explicit record on a known
-// platform in the redirect chain is evidence against accepting that file.
-fn same_platform_record(redirects: &[Response], url: &str) -> bool {
-    use crate::library::PdfPlatform;
-    let mut ids = redirects
-        .iter()
-        .map(|r| r.url.as_str())
-        .chain([url])
-        .filter_map(PdfPlatform::from_url);
-    let Some(first) = ids.next() else { return true };
-    ids.all(|id| id == first)
 }
