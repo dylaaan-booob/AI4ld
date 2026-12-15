@@ -23,7 +23,7 @@ pub(super) fn stored(paper: &Paper, article: &Article) -> Vec<Candidate> {
                 && facts.revision == article.revision
         })
     {
-        out.extend(links(article, facts, &facts.locations));
+        out.extend(links(paper, article, facts, &facts.locations));
     }
     out.sort_by_key(
         |candidate| match candidate.evidence.as_ref().unwrap().field.as_str() {
@@ -35,7 +35,67 @@ pub(super) fn stored(paper: &Paper, article: &Article) -> Vec<Candidate> {
     out
 }
 
-fn links(article: &Article, facts: &PdfDiscoveryFacts, locations: &[Location]) -> Vec<Candidate> {
+// A DOI registration and a citation field on the same publisher are
+// independent evidence. A repository or generic download label is not.
+fn registered(paper: &Paper, target: &crate::library::Identifier, landing: &str) -> bool {
+    use crate::library::PublicationType;
+    if !paper
+        .bibliography
+        .publication_type
+        .as_ref()
+        .is_some_and(|v| {
+            matches!(
+                v.value,
+                PublicationType::Journal | PublicationType::Conference
+            )
+        })
+    {
+        return false;
+    }
+    let Ok(page) = reqwest::Url::parse(landing) else {
+        return false;
+    };
+    let entry = paper
+        .bibliography
+        .discovery
+        .iter()
+        .filter_map(|f| f.pdf_discovery())
+        .filter(|f| {
+            matches!(f.source.provider.as_str(), "handle" | "crossref") && f.target == *target
+        })
+        .flat_map(|f| {
+            f.locations
+                .into_iter()
+                .map(move |l| (f.source.observed_at, l))
+        })
+        .filter(|(_, l)| l.kind == LinkKind::Landing && l.target.as_ref() == Some(target))
+        .filter_map(|(observed, l)| {
+            let url = reqwest::Url::parse(&l.url).ok()?;
+            (!matches!(url.host_str()?, "doi.org" | "dx.doi.org")).then_some((
+                observed,
+                l.field == "resource.primary.URL",
+                url,
+            ))
+        })
+        .max_by_key(|(observed, primary, _)| (*observed, *primary));
+    let Some((_, _, url)) = entry else {
+        return false;
+    };
+    let normalized = |url: &reqwest::Url| {
+        url.host_str()
+            .unwrap_or_default()
+            .trim_start_matches("www.")
+            .to_owned()
+    };
+    normalized(&url) == normalized(&page) && (url.scheme() != "https" || page.scheme() == "https")
+}
+
+fn links(
+    paper: &Paper,
+    article: &Article,
+    facts: &PdfDiscoveryFacts,
+    locations: &[Location],
+) -> Vec<Candidate> {
     let mut out = Vec::new();
     let Some(target) = &article.identity else {
         return out;
@@ -45,10 +105,15 @@ fn links(article: &Article, facts: &PdfDiscoveryFacts, locations: &[Location]) -
         .iter()
         .find(|l| l.kind == LinkKind::Landing)
         .map(|l| l.url.clone());
+    let publisher = referer
+        .as_deref()
+        .is_some_and(|landing| registered(paper, target, landing));
     for loc in locations {
         if loc.kind != LinkKind::Pdf || loc.target != article.identity {
             continue;
         }
+        let version_of_record =
+            publisher && matches!(loc.field.as_str(), "citation_pdf_url" | "fulltext_pdf_url");
         let evidence = BodyEvidence {
             rule: match loc.field.as_str() {
                 "citation_pdf_url" | "fulltext_pdf_url" => "P3",
@@ -61,7 +126,7 @@ fn links(article: &Article, facts: &PdfDiscoveryFacts, locations: &[Location]) -
             observed_at: facts.source.observed_at,
             field: loc.field.clone(),
             index: loc.index,
-            version_of_record: false,
+            version_of_record,
         };
         if evidence.accepts(&loc.url) {
             out.push(Candidate {
@@ -70,7 +135,7 @@ fn links(article: &Article, facts: &PdfDiscoveryFacts, locations: &[Location]) -
                     referer: referer.clone(),
                     ..Default::default()
                 }),
-                version: None,
+                version: version_of_record.then(|| "publishedVersion".into()),
                 evidence: Some(evidence),
             });
         }
@@ -173,8 +238,9 @@ pub(super) fn refresh(
             }
         }
     };
+    session.excluded.extend(current.excluded);
     let facts = current.facts;
-    let mut out = links(article, &facts, &current.links);
+    let mut out = links(paper, article, &facts, &current.links);
     if let Some(action) = native {
         out.push(Candidate {
             source: Source::Native(action),

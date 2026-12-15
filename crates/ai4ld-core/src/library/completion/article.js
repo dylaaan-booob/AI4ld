@@ -126,16 +126,21 @@
       }
     }
     const clues = {meta:[], fulltext:[], links:[], truncated:false, dynamic:false};
+    const types = [...document.head.querySelectorAll("meta[content]")].filter(meta =>
+      ["citation_type","dc.type"].includes((meta.name || meta.getAttribute("property") || "").toLowerCase()));
+    clues.unsupported = types.some(meta => excluded.test(meta.content) || /book|chapter/i.test(meta.content)) ||
+      /\/(?:book|books|chapter|chapter-abstract)\//i.test(location.pathname);
+    clues.preprint = types.some(meta => /preprint|posted-content/i.test(meta.content));
     // Budget each evidence list for IPC, including space for the location
     // metadata added by Core. Keep scanning after an oversized entry.
-    const collector = list => {
+    const collector = (list, exclusion = false) => {
       const seen = new Set();
       let remaining = 256 * 1024;
       return value => {
         if (!value) { clues.truncated = true; return; }
         try {
           const url = resolve(value);
-          if (forbidden.has(url)) return;
+          if (!exclusion && forbidden.has(url)) return;
           if (seen.has(url)) return;
           const cost = new TextEncoder().encode(url).length + 128;
           if (cost > remaining) { clues.truncated = true; return; }
@@ -145,6 +150,12 @@
         } catch { clues.truncated = true; }
       };
     };
+    // Never save a negative role as a URL. It can still exclude a later
+    // request in this acquisition, including a newly eligible template.
+    if (pdfOnly) {
+      const exclude = collector(clues.excluded = [], true);
+      for (const url of forbidden) exclude(url);
+    }
     const link = collector(clues.links);
     for (const [field, values] of [["citation_pdf_url", clues.meta], ["fulltext_pdf_url", clues.fulltext]]) {
       const add = collector(values);

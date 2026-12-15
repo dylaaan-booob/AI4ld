@@ -1,6 +1,7 @@
 """Host-specific PDF controls in a real document. Only the address used for discovery is simulated."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import json
 import subprocess
 import tempfile
 import threading
@@ -11,7 +12,7 @@ from session import offline_cli
 
 class Publisher(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/https/doi.org/10.1234/recovery":
+        if self.path.startswith("/https/doi.org/10.1234/"):
             self.send_response(302)
             self.send_header("Location", self.server.destination)
             self.end_headers()
@@ -22,9 +23,9 @@ class Publisher(BaseHTTPRequestHandler):
         self.server.paths.append(self.path)
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Type", "application/pdf" if self.path.endswith(("/body", "/pdfft?download=true")) else "text/html")
+        self.send_header("Content-Type", "application/pdf" if self.path.endswith(("/body", "/pdfft")) else "text/html")
         self.end_headers()
-        self.wfile.write(b"%PDF-test" if self.path.endswith(("/body", "/pdfft?download=true")) else self.server.html.encode())
+        self.wfile.write(b"%PDF-test" if self.path.endswith(("/body", "/pdfft")) else self.server.html.encode())
 
 
 def run(home, site):
@@ -57,13 +58,14 @@ def run(home, site):
         site.paths = []
         site.destination = f"http://127.0.0.1:{port}{article}"
         site.html = ('<title>Article</title><meta name="citation_doi" content="10.1234/recovery">'
-                     '<article>No explicit PDF link</article>')
+                     f'<article>Article<a href="/science/article/pii/{pii}/pdfft?download=true">'
+                     'Supplementary information</a></article>')
         task = cli("material", "body", paper)
         done = cli("material", "wait", task["acquisition_id"])
         print("PII", site.paths, done["state"])
-        assert site.paths == [article, article + "/pdfft?download=true"]
+        assert site.paths == [article, article + "/pdfft"]
         body = done["material"]
-        assert body["version_evidence"]["rule"] == "R024"
+        assert body["version_evidence"]["rule"] == "R024" and len(done["attempts"]) == 1
         cli("material", "remove", paper, body["material_id"], body["original_id"])
         nature = '<a data-track-action="download pdf" href="/body">Read</a>'
         collect("www.nature.com", '<div class="related-articles">' + nature.replace("/body", "/other")
@@ -94,6 +96,33 @@ def run(home, site):
         state = '{"article":{"pdfDownload":{"urlMetadata":"/body"}},"url":"/other"}'
         collect("www.sciencedirect.com", f'<script type="application/json">{state}</script>', path)
         collect("www.sciencedirect.com", f'<script>window.article=({state}).article</script>', path)
+        # A different record registered at the publisher. Only a verified
+        # publisher Meta on this same registered host proves the version.
+        session = cli("search", "session", "create")["session_id"]
+        doi = "10.1234/registered"
+        entry = "https://www.nature.com/articles/registered"
+        row = dict(DOI=doi, type="journal-article", title=["Registered article"],
+                   abstract="<p>Registered</p>", resource={"primary": {"URL":entry}})
+        subprocess.run([CALLER, "--ignored", "--exact", "session_research"], cwd=home,
+                       env={**env, "AI4LD_SAMPLE_SESSION": session, "AI4LD_SAMPLE_CROSSREF": json.dumps([row])},
+                       check=True, timeout=15)
+        candidate = cli("search", "candidates", session)[0]["candidate_id"]
+        selected = cli("search", "select", session, candidate)[0]
+        if selected.get("completion_id"):
+            cli("completion", "wait", selected["completion_id"])
+        paper = selected["paper_id"]
+        site.destination = f"http://127.0.0.1:{port}/https/www.nature.com/articles/registered"
+        header = f'<title>Article</title><meta name="citation_doi" content="{doi}">'
+        meta = '<meta name="citation_pdf_url" content="/body"><article>Article</article>'
+        site.html = header + meta
+        site.paths.clear()
+        body = cli("material", "body", paper, "--wait")
+        assert site.paths == ["/https/www.nature.com/articles/registered", "/https/www.nature.com/body"]
+        assert body["version_evidence"]["version_of_record"] and body["version"] == "publishedVersion"
+        for role in ("supplementary information", "Book Chapter", "preprint", "entire issue"):
+            site.html = header + f'<meta name="citation_type" content="{role}">' + meta
+            web = cli("library", "web-complete", paper, "--wait")["web"]
+            assert not any(l["kind"] == "pdf" for l in web["pdf"]["locations"])
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 

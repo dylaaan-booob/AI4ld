@@ -774,6 +774,12 @@ pub async fn respond(
 
 #[derive(Deserialize)]
 struct Clues {
+    #[serde(default)]
+    unsupported: bool,
+    #[serde(default)]
+    preprint: bool,
+    #[serde(default)]
+    excluded: Vec<String>,
     rule: Option<String>,
     resource: Option<String>,
     #[serde(default)]
@@ -846,8 +852,20 @@ impl Article {
                 facts,
                 links,
                 action: None,
+                excluded: vec![],
             };
         };
+        if clues.unsupported || (clues.preprint && !self.preprint) {
+            facts.platform = None;
+            facts.coverage = PdfCoverage::Failed;
+            facts.limitations.push("publication_role".into());
+            return DocumentPdf {
+                facts,
+                links,
+                action: None,
+                excluded: vec![],
+            };
+        }
         if facts.platform.is_none()
             && let Some(id) = clues.resource
         {
@@ -914,6 +932,7 @@ impl Article {
         DocumentPdf {
             facts,
             links,
+            excluded: clues.excluded,
             action,
         }
     }
@@ -982,6 +1001,7 @@ pub(in crate::library) struct DocumentPdf {
     action: Option<Control>,
     pub facts: PdfDiscoveryFacts,
     pub links: Vec<Location>,
+    pub excluded: Vec<String>,
 }
 
 pub(in crate::library) enum PdfVisit {

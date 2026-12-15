@@ -29,6 +29,7 @@ pub struct CurrentResponse<'a> {
 
 pub(super) struct BodySession<'a> {
     pub(super) refresh_web: bool,
+    pub(super) excluded: std::collections::HashSet<String>,
     pub(super) article_task: Option<crate::browser::task::TaskId>,
     pub(super) runtime: tokio::runtime::Runtime,
     pub(super) host: &'a BrowserClient,
@@ -145,6 +146,7 @@ impl Library {
         let mut session = BodySession {
             article_task: None,
             refresh_web: false,
+            excluded: Default::default(),
             runtime,
             host: &host,
             recovery: RecordRecovery::new(&host, task.paper_id, &version),
@@ -167,7 +169,14 @@ impl Library {
                     continue;
                 };
                 if let Source::Get(get) = &request.source
-                    && !seen.insert((get.url.clone(), get.referer.clone(), get.headers.clone()))
+                    && (session
+                        .excluded
+                        .contains(get.url.split('#').next().unwrap())
+                        || !seen.insert((
+                            get.url.clone(),
+                            get.referer.clone(),
+                            get.headers.clone(),
+                        )))
                 {
                     continue;
                 }
@@ -315,8 +324,15 @@ impl Library {
                 device: device as i64,
                 inode: inode as i64,
             });
-            let verified =
-                self.check_body_response(&output, task, identity, outcome, &redirects, inspect);
+            let verified = self.check_body_response(
+                &output,
+                task,
+                identity,
+                outcome,
+                &redirects,
+                &session.excluded,
+                inspect,
+            );
 
             let (identity, source) = match verified {
                 Ok(CheckedBody::Pdf(id, origin)) => (id, origin),
@@ -383,6 +399,7 @@ impl Library {
         identity: Option<Identity>,
         outcome: Outcome,
         redirects: &[Response],
+        excluded: &std::collections::HashSet<String>,
         inspect: &mut impl FnMut(CurrentResponse<'_>),
     ) -> Result<CheckedBody> {
         let failed = |kind, message| Error::new(kind, message, &self.path);
@@ -434,7 +451,8 @@ impl Library {
             return Err(failed(ErrorKind::InvalidBody, "仅收到正文的一部分"));
         }
         if let Some(attempt) = task.attempts.last()
-            && (!attempt.evidence.accepts(&response.url)
+            && (excluded.contains(response.url.split('#').next().unwrap())
+                || !attempt.evidence.accepts(&response.url)
                 || !same_platform_record(redirects, &response.url))
         {
             return Err(failed(ErrorKind::InvalidBody, "正文响应与目标出版记录不符"));
