@@ -37,7 +37,9 @@ scripts/test-offline -p ai4ld-cli --test material download
 
 [下载样本](../../../crates/ai4ld-cli/tests/material/download.rs)由正式 CLI 提交请求并跨进程核对任务、笔记和重启后实际原件。父测试单独启动 `download::download_worker`，仅为该执行服务提供受控 DNS 答案和 Unix socket 端点。每一跳仍需通过公网检查。检查端点实收 GET、Cookie 和 Referer 缺席、混合公网与私网解析遭拒以及无额外连接。`https_redirect_cannot_continue_over_http` 使用系统 OpenSSL 临时生成证书，仅该样本客户端信任它，Python TLS 端点核对降级遭拒。未访问公网，也未验证实际站点的 DNS 与网络可达性。
 
-`cancel_stalled_replacement_without_blocking_parallel_download_or_promotion` 在传输停顿时并行下载、晋升、写笔记并取消替换。`write_and_association_failures_retire_no_existing_original` 只对测试执行服务限制文件大小，并在隔离库内注入 SQLite 更新故障。另核对跨分块 PDF、正常 HTML 和 JSON、明确错误页、截断响应、修复与替换及临时文件清理。
+`cancel_stalled_replacement_without_blocking_parallel_download_or_promotion` 在传输停顿时并行下载、晋升、写笔记并取消替换。`write_and_association_failures_retire_no_existing_original` 只对测试执行服务限制文件大小，并在隔离库内注入 SQLite 更新故障。另核对跨分块 PDF、截断响应、修复与替换及临时文件清理。
+
+`replace_only_after_complete_attachment_then_repair_by_identity` 仅改变 JSON 说明字段使响应跨过 65,536 字节，另将登录、验证线索放在长脚本和样式之后。每次拒收后核对原件身份、文件字节和关联。`large_datasets_and_appendix_with_an_optional_login_keep_all_bytes` 检查可选登录后的表格、大型 JSON 和二进制附件。`unicode_attachment_url_is_checked_after_normalization_without_a_byte_cutoff` 核对端点实收的多字节路径。
 
 `replace_only_after_complete_attachment_then_repair_by_identity` 对照 HTTP 200 下的嵌套认证错误、登录表单和正常附录，检查失败时旧原件的身份和字节。`appendix_with_an_optional_login_keeps_its_table` 核实页面在账户表单之外提供数据表时，仍可取得完整 HTML。
 

@@ -42,6 +42,23 @@ impl PrivateOutput {
         ))
     }
 
+    pub(super) fn open_verified(&self, identity: Identity, bytes: u64) -> Result<File> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+            .open(&self.path)
+            .map_err(|e| Error::io(&self.path, e))?;
+        let meta = file.metadata().map_err(|e| Error::io(&self.path, e))?;
+        if !meta.is_file() || Identity::of(&meta) != identity || meta.len() != bytes {
+            return Err(Error::new(
+                ErrorKind::MaterialPublicationFailed,
+                "材料输出身份或长度已改变",
+                &self.path,
+            ));
+        }
+        Ok(file)
+    }
+
     pub(crate) fn clean(&self, identity: Identity) -> Result<()> {
         identity.remove(&self.path)?;
         self.clean_directory()

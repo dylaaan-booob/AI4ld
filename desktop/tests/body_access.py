@@ -14,7 +14,7 @@ from session import offline_cli
 import portal
 
 PDF = b"%PDF-journal"
-LOGIN = b'<main><h1>Sign in</h1><p>Sign in to view this article</p><form><input type="password"></form></main>'
+LOGIN = b"<style>" + b" " * 70000 + b"</style>" + b'<main><h1>Sign in</h1><p>Sign in to view this article</p><form><input type="password"></form></main>'
 
 
 class Site(portal.Site):
@@ -79,7 +79,8 @@ class Site(portal.Site):
             body = {
                 "forbidden": b"<title>Forbidden</title>",
                 "expired": b'{"error":"expired signature"}',
-                "optional": b"<title>Sign in</title><main><h1>Journal</h1><p>Article text</p></main>"
+                "persistent": b'{"detail":"' + b"x" * 70000 + b'","status":401,"error":"Authentication required"}',
+                "optional": LOGIN + b"<main><h1>Journal</h1><p>Article text</p></main>"
                             b"<form><input type=password></form>",
                 "open": PDF if "journal=open" in self.headers.get("Cookie", "") else LOGIN,
             }.get(mode, LOGIN)

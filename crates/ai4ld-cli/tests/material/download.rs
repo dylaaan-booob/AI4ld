@@ -173,6 +173,19 @@ fn redirect(mut stream: UnixStream, location: &str) {
 }
 
 #[test]
+fn unicode_attachment_url_is_checked_after_normalization_without_a_byte_cutoff() {
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    let mut endpoint = Endpoint::start(&s);
+    let url = format!("http://papers.example/{}.csv", "测".repeat(2800));
+    let id = submit(&s, &paper, &url);
+    let path = format!("/{}.csv", "%E6%B5%8B".repeat(2800));
+    reply(endpoint.get("papers.example", &path), b"name,value");
+    assert_eq!(wait(&s, &id)["state"], "succeeded");
+    endpoint.finish();
+}
+
+#[test]
 fn each_redirect_is_anonymous_and_rechecked_before_the_next_get() {
     let s = RunSandbox::new();
     let paper = select(&s);
@@ -246,22 +259,30 @@ fn change(s: &RunSandbox, item: &Value, action: &str) -> Process {
 }
 
 #[test]
-fn appendix_with_an_optional_login_keeps_its_table() {
+fn large_datasets_and_appendix_with_an_optional_login_keep_all_bytes() {
     let s = RunSandbox::new();
     let paper = select(&s);
     let mut endpoint = Endpoint::start(&s);
-    let id = submit(&s, &paper, "http://papers.example/appendix.html");
-    let appendix =
-        b"<title>Appendix</title><form><input type=password><button>Sign in</button></form>
-        <main><h1>Appendix A</h1><table><tr><td>42</td></tr></table></main>";
-    reply(endpoint.get("papers.example", "/appendix.html"), appendix);
-    let result = wait(&s, &id);
+    let padding = "x".repeat(1_000_000);
+    for appendix in [
+        format!("<title>Appendix</title><form><input type=password><button>Sign in</button></form>
+                 <script>/*{padding}*/</script><main><h1>Appendix A</h1><table><tr><td>42</td></tr></table></main>").into_bytes(),
+        format!(r#"{{"observations":"{padding}","error":0.03}}"#).into_bytes(),
+        format!(r#"{{"error":"Access denied","results":"{padding}"}}"#).into_bytes(),
+        format!(r#"{{"error":"{padding}","samples":[42]}}"#).into_bytes(),
+        format!("<title>Sign in{padding} statistics</title><main>42</main>").into_bytes(),
+        vec![0xff; 1_000_000],
+    ] {
+        let id = submit(&s, &paper, "http://papers.example/appendix");
+        reply(endpoint.get("papers.example", "/appendix"), &appendix);
+        let result = wait(&s, &id);
+        assert_eq!(result["state"], "succeeded", "{result}");
+        assert_eq!(
+            fs::read(result["material"]["path"].as_str().unwrap()).unwrap(),
+            appendix
+        );
+    }
     endpoint.finish();
-    assert_eq!(result["state"], "succeeded", "{result}");
-    assert_eq!(
-        fs::read(result["material"]["path"].as_str().unwrap()).unwrap(),
-        appendix
-    );
 }
 
 #[test]
@@ -272,7 +293,30 @@ fn replace_only_after_complete_attachment_then_repair_by_identity() {
     let old = s.json(".", &["material", "import", &paper, "supplement", "before"]);
     let mut endpoint = Endpoint::start(&s);
     let get = |ep: &mut Endpoint| ep.get("papers.example", "/download.pdf?sig=transient-grant");
+    let denied = |length: usize| {
+        let mut page = r#"{"status":401,"error":"Authentication required","detail":""#.to_owned();
+        page.push_str(&"x".repeat(length - page.len() - 2));
+        page.push_str(r#""}"#);
+        page
+    };
     for wrong in [
+        &denied(65_535),
+        &denied(65_536),
+        &denied(65_537),
+        &format!("<title>{}Verify you are human</title>", " ".repeat(100_000)),
+        "<main><h1>Access denied</h1><p>Please use your institution.</p></main>",
+        &format!(
+            r#"{{"detail":"{}","status":401,"error":{{"message":"Authentication required"}}}}"#,
+            "x".repeat(100_000)
+        ),
+        &format!(
+            "<script>{}</script><form><input type=password><button>Sign in</button></form>",
+            " ".repeat(100_000)
+        ),
+        &format!(
+            "<style>{}</style><title>Verify you are human</title>",
+            " ".repeat(100_000)
+        ),
         "<html><title>Sign in</title><form><input type=password></form></html>",
         "<form><input type=password><button>Log in</button></form>",
         "<main><div><form><input type=password><button>Sign in</button></form></div></main>",
