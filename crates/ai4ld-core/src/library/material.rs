@@ -4,7 +4,7 @@ mod article;
 mod body;
 mod discovery;
 pub use body::{BodyDownload, CurrentResponse};
-pub use discovery::{Attempt, BodyEvidence};
+pub use discovery::{AccessEvent, AccessReason, AccessResult, Attempt, BodyEvidence};
 mod download;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -595,7 +595,13 @@ impl Library {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(failure)?;
         let (_, previous) = self.check_target(&tx, task.target)?;
-        self.check_article(&tx, task)?;
+        if task.article.is_some() && !self.check_article(&tx, task)?.agrees(&task.observed) {
+            return Err(Error::new(
+                ErrorKind::MaterialAssociationFailed,
+                "正文响应与目标出版记录不符",
+                &self.path,
+            ));
+        }
         let current = open_directory(&dir)
             .and_then(|d| d.metadata())
             .map_err(|e| Error::io(&dir, e))?;

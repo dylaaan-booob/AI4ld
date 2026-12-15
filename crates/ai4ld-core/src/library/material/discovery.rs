@@ -5,7 +5,9 @@ pub(super) mod preprint;
 mod publisher;
 use super::*;
 use crate::browser::transfer::{Get, Source};
-use crate::library::{Identifier, LinkKind, Paper, completion::web::Article};
+use crate::library::{
+    Identifier, LinkKind, Paper, completion::web::Article, normalize_pmcid, normalize_pmid,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BodyEvidence {
@@ -18,17 +20,129 @@ pub struct BodyEvidence {
     pub version_of_record: bool,
 }
 
-impl BodyEvidence {
-    pub(super) fn accepts(&self, url: &str) -> bool {
-        match &self.target {
+#[derive(Debug, Default, Clone)]
+pub(super) struct ObservedIds {
+    pub biomedical: std::collections::HashSet<Identifier>,
+    pub platform: Option<crate::library::PdfPlatform>,
+}
+
+// Every source, including a direct Core transfer without discovery
+// evidence, is scoped to one record. Other records can share its Paper.
+pub(super) struct BodyRecord {
+    pub(super) paper: Paper,
+    pub target: Identifier,
+}
+
+impl BodyRecord {
+    pub(super) fn current(paper: Paper, article: Article) -> Self {
+        let target = article
+            .identity
+            .unwrap_or_else(|| paper.primary_identity.clone());
+        Self { paper, target }
+    }
+
+    pub(super) fn agrees(&self, ids: &ObservedIds) -> bool {
+        ids.biomedical
+            .iter()
+            .all(|id| biomedical_agrees(&self.paper, id))
+            && ids
+                .platform
+                .as_ref()
+                .is_none_or(|id| publisher::agrees(&self.paper, id))
+    }
+
+    pub(super) fn accepts(&self, evidence: Option<&BodyEvidence>, url: &str) -> bool {
+        let target = evidence.map_or(&self.target, |e| &e.target);
+        match target {
             Identifier::Arxiv(_) | Identifier::Biorxiv(_) | Identifier::Medrxiv(_) => {
-                preprint::endpoint(&self.target, url).is_some()
+                preprint::endpoint(target, url).is_some()
             }
             Identifier::Pmlr(key) => crate::provider::pmlr::pdf_matches(key, url),
-            _ if self.rule == "OPENALEX" => openalex::formal(&self.target, url),
-            _ => crate::library::pdf::eligible(&self.target, url, false),
+            _ => formal(&self.paper, target, url),
         }
     }
+}
+
+fn formal(paper: &Paper, target: &Identifier, raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+    if host == "openalex.org"
+        || host.ends_with(".openalex.org")
+        || host == "proceedings.mlr.press"
+        || host == "raw.githubusercontent.com" && url.path().starts_with("/mlresearch/")
+        || !crate::library::pdf::eligible_copy(target, &url, false)
+    {
+        return false;
+    }
+    biomedical_id(&url).is_none_or(|id| biomedical_agrees(paper, &id))
+}
+
+fn biomedical_agrees(paper: &Paper, observed: &Identifier) -> bool {
+    paper.direct_identifiers.iter().all(|id| {
+        // Europe PMC may be the only direct identifier registered for this source.
+        let alias = match id {
+            Identifier::EuropePmc(key) => match key.split_once(':') {
+                Some(("MED", value)) => normalize_pmid(value),
+                Some(("PMC", value)) => normalize_pmcid(value),
+                _ => None,
+            },
+            _ => None,
+        };
+        let known = alias.as_ref().unwrap_or(id);
+        if paper.preprint_of(id).is_some() {
+            known != observed
+        } else {
+            !crate::library::incompatible(known, observed)
+        }
+    })
+}
+
+pub(super) fn biomedical_id(url: &reqwest::Url) -> Option<Identifier> {
+    let host = url.host_str()?.trim_end_matches('.');
+    let path = percent_encoding::percent_decode_str(url.path())
+        .decode_utf8_lossy()
+        .to_ascii_uppercase();
+    let parts: Vec<_> = path.trim_matches('/').split('/').collect();
+    match (host, parts.as_slice()) {
+        ("pmc.ncbi.nlm.nih.gov", ["ARTICLES", id, ..])
+        | ("www.ncbi.nlm.nih.gov" | "ncbi.nlm.nih.gov", ["PMC", "ARTICLES", id, ..]) => {
+            normalize_pmcid(id).or_else(|| normalize_pmcid(&format!("PMC{id}")))
+        }
+        (
+            "europepmc.org" | "www.europepmc.org",
+            ["ARTICLES", id, ..] | ["ARTICLE", "PMC", id, ..],
+        ) => normalize_pmcid(id),
+        ("pubmed.ncbi.nlm.nih.gov", [id, ..])
+        | ("www.ncbi.nlm.nih.gov" | "ncbi.nlm.nih.gov", ["PUBMED", id, ..])
+        | ("europepmc.org" | "www.europepmc.org", ["ARTICLE", "MED", id, ..]) => normalize_pmid(id),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AccessEvent {
+    pub status: i32,
+    pub reason: AccessReason,
+    pub result: AccessResult,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessReason {
+    ChallengeHeader,
+    ChallengePage,
+    Login,
+    Denied,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessResult {
+    Deferred,
+    Resumed,
+    Stopped,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -37,6 +151,8 @@ pub struct Attempt {
     pub evidence: BodyEvidence,
     pub origin: String,
     pub status: Option<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub access: Vec<AccessEvent>,
     pub pdf_accepted: bool,
     pub failure: Option<Error>,
     pub transfer: Transfer,
@@ -245,9 +361,60 @@ impl Get {
     }
 }
 
+// A registration names a file, independent of which article supplied its
+// Referer. Keep it available for redirects and reader links in later batches.
+#[derive(Default)]
+pub(super) struct Registrations {
+    files: std::collections::HashMap<(Identifier, String), (BodyEvidence, Option<String>)>,
+}
+
+impl Registrations {
+    fn observe(&mut self, candidate: &Candidate) {
+        let (Some(evidence), Source::Get(get)) = (&candidate.evidence, &candidate.source) else {
+            return;
+        };
+        if evidence.rule != "API02"
+            || !(evidence.version_of_record
+                || matches!(candidate.version.as_deref(), Some("am" | "acceptedVersion")))
+        {
+            return;
+        }
+        let key = (evidence.target.clone(), resource_key(&get.url));
+        let (known, version) = self
+            .files
+            .entry(key)
+            .or_insert_with(|| (evidence.clone(), candidate.version.clone()));
+        // Conflicting explicit registrations prove neither version.
+        if known.version_of_record != evidence.version_of_record {
+            if !evidence.version_of_record {
+                *known = evidence.clone();
+            }
+            *version = None;
+        }
+    }
+
+    pub(super) fn apply(
+        &self,
+        url: &str,
+        evidence: &mut BodyEvidence,
+        version: &mut Option<String>,
+    ) {
+        if let Some((registration, value)) = self
+            .files
+            .get(&(evidence.target.clone(), resource_key(url)))
+        {
+            *evidence = registration.clone();
+            *version = value.clone();
+        }
+    }
+}
+
 // Preserve source order within the direct and deferred groups. A stamp
 // link from Meta is still a reader. getPDF.jsp can itself deliver a PDF.
-pub(super) fn ordered(mut batch: Vec<Candidate>) -> std::vec::IntoIter<Candidate> {
+pub(super) fn ordered(
+    mut batch: Vec<Candidate>,
+    registrations: &mut Registrations,
+) -> std::vec::IntoIter<Candidate> {
     // A metadata field can also point at a restricted machine interface.
     // The MIME type alone cannot grant access to that service.
     batch.retain(|candidate| {
@@ -259,39 +426,8 @@ pub(super) fn ordered(mut batch: Vec<Candidate>) -> std::vec::IntoIter<Candidate
         };
         allowed(&url, &evidence.rule)
     });
-    // A matching Crossref manuscript registration outranks a template's
-    // inferred version. Conflicting explicit registrations prove neither.
-    let mut accepted = std::collections::HashMap::new();
-    let mut published = std::collections::HashSet::new();
     for candidate in &batch {
-        if let (Source::Get(get), Some(evidence)) = (&candidate.source, &candidate.evidence)
-            && evidence.rule == "API02"
-        {
-            let key = (evidence.target.clone(), get.request_key());
-            if matches!(candidate.version.as_deref(), Some("am" | "acceptedVersion")) {
-                accepted
-                    .entry(key)
-                    .or_insert_with(|| (evidence.clone(), candidate.version.clone()));
-            } else if evidence.version_of_record {
-                published.insert(key);
-            }
-        }
-    }
-    if !accepted.is_empty() {
-        for candidate in &mut batch {
-            if let (Source::Get(get), Some(evidence)) = (&candidate.source, &mut candidate.evidence)
-            {
-                let key = (evidence.target.clone(), get.request_key());
-                if let Some((registration, version)) = accepted.get(&key) {
-                    *evidence = registration.clone();
-                    candidate.version = if published.contains(&key) {
-                        None
-                    } else {
-                        version.clone()
-                    };
-                }
-            }
-        }
+        registrations.observe(candidate);
     }
     batch.sort_by_key(deferred);
     batch.into_iter()

@@ -26,6 +26,15 @@ pub enum Source {
     Native(super::task::Native),
 }
 
+impl Source {
+    pub(crate) fn url(&self) -> &str {
+        match self {
+            Self::Get(get) => &get.url,
+            Self::Native(action) => &action.url,
+        }
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Get {
     pub url: String,
@@ -84,6 +93,15 @@ pub struct Response {
     pub status: i32,
     pub headers: Vec<(String, String)>,
     pub cached: bool,
+}
+
+impl Response {
+    pub fn challenge(&self) -> bool {
+        self.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("cf-mitigated")
+                && value.trim().eq_ignore_ascii_case("challenge")
+        })
+    }
 }
 
 impl BrowserClient {

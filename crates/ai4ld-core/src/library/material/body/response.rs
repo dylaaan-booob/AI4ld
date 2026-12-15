@@ -14,9 +14,12 @@ use std::{collections::HashSet, sync::LazyLock};
 #[derive(Default)]
 pub(super) struct History {
     observed: HashSet<[u8; 32]>,
+    // Tokens and HTML may vary on every challenge. Only a different
+    // request or a change in actual access can justify another visit.
+    pub(super) challenges: HashSet<(String, Option<String>, i32, Option<u64>)>,
     pub access_context: Option<u64>,
-    pub(super) verified_origin: Option<String>,
-    platform: Option<PdfPlatform>,
+    verified_origin: Option<String>,
+    pub(super) ids: discovery::ObservedIds,
     uri: Option<String>,
 }
 
@@ -33,13 +36,36 @@ fn field(url: &Url, name: &str) -> Option<String> {
 }
 
 impl History {
+    pub(super) fn alternative(&self) -> Self {
+        Self {
+            verified_origin: self.verified_origin.clone(),
+            ids: self.ids.clone(),
+            uri: self.uri.clone(),
+            ..Default::default()
+        }
+    }
+
+    fn agrees(&self, id: &Identifier) -> bool {
+        !self
+            .ids
+            .biomedical
+            .iter()
+            .any(|old| crate::library::incompatible(old, id))
+    }
+
     pub fn record(&mut self, raw: &str) -> bool {
         if let Some(id) = PdfPlatform::from_url(raw) {
-            return self.platform.get_or_insert(id.clone()) == &id;
+            return self.ids.platform.get_or_insert(id.clone()) == &id;
         }
         let Ok(url) = Url::parse(raw) else {
             return false;
         };
+        if let Some(id) = discovery::biomedical_id(&url) {
+            if !self.agrees(&id) {
+                return false;
+            }
+            self.ids.biomedical.insert(id);
+        }
         if optica(&url)
             && let Some(uri) = field(&url, "uri")
         {
@@ -51,7 +77,7 @@ impl History {
             if matches!(url.path(), "/stamp/stamp.jsp" | "/stampPDF/getPDF.jsp") {
                 return false;
             }
-            if let Some(PdfPlatform::Ieee(id)) = &self.platform {
+            if let Some(PdfPlatform::Ieee(id)) = &self.ids.platform {
                 return !url.query_pairs().any(|(k, v)| k == "arnumber" && v != *id);
             }
         }
@@ -59,7 +85,10 @@ impl History {
     }
 
     fn allows(&self, url: &Url) -> bool {
-        if let Some(first) = &self.platform
+        if discovery::biomedical_id(url).is_some_and(|id| !self.agrees(&id)) {
+            return false;
+        }
+        if let Some(first) = &self.ids.platform
             && let Some(id) = PdfPlatform::from_url(url.as_str())
         {
             return *first == id;
@@ -93,23 +122,146 @@ impl History {
 
 pub(super) struct Next {
     pub get: Get,
-    pub reader: bool,
+    pub kind: Link,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Link {
+    NewFile,
+    Publisher,
+    Reader,
+}
+
+// Decode the actual response once. Do not let a verification frame become
+// a PDF candidate. Only the live page can establish that access has changed.
+pub(super) struct Content<'a> {
+    response: &'a Response,
+    bytes: Vec<u8>,
+    html: Option<Html>,
+}
+
+impl<'a> Content<'a> {
+    pub(super) fn read(response: &'a Response, file: &mut File) -> io::Result<Self> {
+        use std::io::{BufRead, Seek};
+        let mut input = std::io::BufReader::new(file);
+        let mut bytes = vec![];
+        loop {
+            let available = input.fill_buf()?;
+            let skip = available.len() - available.trim_ascii_start().len();
+            if skip == 0 {
+                if matches!(available.first(), Some(b'<' | b'{' | 0xef))
+                    || response
+                        .url
+                        .starts_with("https://academic.oup.com/Citation/Download")
+                {
+                    input.read_to_end(&mut bytes)?;
+                }
+                break;
+            }
+            input.consume(skip);
+        }
+        input.rewind()?;
+        let text = String::from_utf8_lossy(&bytes);
+        let html = text
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with('<')
+            .then(|| Html::parse_document(&text));
+        Ok(Self {
+            response,
+            bytes,
+            html,
+        })
+    }
+
+    pub(super) fn access(&self, login: bool) -> Option<AccessReason> {
+        use AccessReason::*;
+        let status = self.response.status;
+        if let Some(html) = &self.html {
+            // Allfold 336f47f http_access.py. A background script or an
+            // optional sign-in form does not block the article.
+            let visible = |el: ElementRef<'_>| {
+                std::iter::once(el)
+                    .chain(el.ancestors().filter_map(ElementRef::wrap))
+                    .all(|a| {
+                        !hidden(a)
+                            && !matches!(
+                                a.value().name(),
+                                "template" | "noscript" | "aside" | "nav" | "footer"
+                            )
+                    })
+            };
+            let any = |selector| {
+                html.select(&Selector::parse(selector).unwrap())
+                    .any(visible)
+            };
+            let headings = html
+                .select(&Selector::parse("title,h1,h2").unwrap())
+                .filter(|el| visible(*el))
+                .map(label)
+                .collect::<Vec<_>>();
+            let named = |names: &[&str]| {
+                headings
+                    .iter()
+                    .any(|h| names.iter().any(|name| h.starts_with(name)))
+            };
+            let controls = any("iframe[src],.h-captcha,.g-recaptcha,#challenge-form");
+            let verify = named(&[
+                "verify you are human",
+                "verify that you are human",
+                "are you a robot",
+                "human verification",
+                "security check",
+                "checking your browser",
+                "人机验证",
+                "安全验证",
+            ]);
+            let fixed_reader = matches!(
+                PdfPlatform::from_url(&self.response.url),
+                Some(PdfPlatform::Ieee(_))
+            );
+            if !fixed_reader
+                && ((verify && (controls || status >= 400))
+                    || (named(&["just a moment", "attention required"])
+                        && (status >= 400
+                            || any("#challenge-form,script[src*='orchestrate/chl_page/']"))))
+            {
+                return Some(ChallengePage);
+            }
+            if login && any("form input[type=password i]")
+                || (status == 401 && named(&["authentication required"]))
+            {
+                return Some(Login);
+            }
+        } else if login {
+            return Some(Login);
+        }
+        if status == 401
+            && self.response.headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("www-authenticate") && !value.trim().is_empty()
+            })
+        {
+            return Some(Login);
+        }
+        None
+    }
 }
 
 pub(super) fn next(
+    record: &BodyRecord,
     evidence: &BodyEvidence,
-    current: CurrentResponse<'_>,
+    content: Content<'_>,
     history: &mut History,
     excluded: &mut HashSet<String>,
     article: Option<&str>,
 ) -> io::Result<Vec<Next>> {
-    let response = current.response;
+    let Content {
+        response,
+        bytes,
+        html,
+    } = content;
     let mut links = vec![];
-    if response.status != 200
-        || response.headers.iter().any(|(key, value)| {
-            key.eq_ignore_ascii_case("cf-mitigated") && value.eq_ignore_ascii_case("challenge")
-        })
-    {
+    if response.status != 200 || bytes.is_empty() || !history.observe(response, &bytes) {
         return Ok(links);
     }
     let Ok(base) = Url::parse(&response.url) else {
@@ -117,35 +269,8 @@ pub(super) fn next(
     };
     let citation =
         base.host_str() == Some("academic.oup.com") && base.path() == "/Citation/Download";
-    // Avoid buffering an unrecognised binary response as an HTML document.
-    let mut bytes = vec![];
-    let mut input = std::io::BufReader::new(current.file);
-    use std::io::BufRead;
-    if !citation {
-        loop {
-            let available = input.fill_buf()?;
-            if available.is_empty() {
-                return Ok(links);
-            }
-            let skip = available.len() - available.trim_ascii_start().len();
-            if skip == 0 {
-                if !available.starts_with(b"<")
-                    && !available.starts_with(b"\xef\xbb\xbf")
-                    && !available.starts_with(b"{")
-                {
-                    return Ok(links);
-                }
-                break;
-            }
-            input.consume(skip);
-        }
-    }
-    input.read_to_end(&mut bytes)?;
-    if !history.observe(response, &bytes) {
-        return Ok(links);
-    }
     let text = String::from_utf8_lossy(&bytes);
-    let mut add = |raw: &str, reader: bool| {
+    let mut add = |raw: &str, kind: Link| {
         if raw.trim().is_empty() {
             return;
         }
@@ -157,7 +282,7 @@ pub(super) fn next(
             return;
         }
         if !history.allows(&url)
-            || !evidence.accepts(url.as_str())
+            || !record.accepts(Some(evidence), url.as_str())
             || !discovery::allowed(&url, "")
             || links.iter().any(|item| item.get.url == url.as_str())
         {
@@ -168,7 +293,7 @@ pub(super) fn next(
             referer: Some(base.to_string()),
             ..Default::default()
         };
-        links.push(Next { get, reader });
+        links.push(Next { get, kind });
     };
     if citation {
         if matches!(
@@ -176,11 +301,11 @@ pub(super) fn next(
             Some(PdfPlatform::Resource(_))
         ) && let Some(url) = eprint(&text, &evidence.target, &base)
         {
-            add(&url, false);
+            add(&url, Link::Publisher);
         }
         return Ok(links);
     }
-    let sd = match &history.platform {
+    let sd = match &history.ids.platform {
         Some(PdfPlatform::Pii(id))
             if matches!(
                 base.host_str(),
@@ -207,15 +332,15 @@ pub(super) fn next(
             for url in
                 crate::provider::publisher::elsevier_pdf_links(&evidence.target, &base, &bytes)
             {
-                add(&url, false);
+                add(&url, Link::Publisher);
             }
         }
         if sd && let Some(url) = download_json(&text) {
-            add(&url, false);
+            add(&url, Link::Publisher);
         }
         return Ok(links);
     }
-    let html = Html::parse_document(&text);
+    let Some(html) = html else { return Ok(links) };
     let select = |selector| Selector::parse(selector).unwrap();
     for title in html.select(&select("title,h1")) {
         let label = title.text().collect::<String>().to_ascii_lowercase();
@@ -323,17 +448,17 @@ pub(super) fn next(
             match node.value().name() {
                 "meta" if sd || ieee => {
                     if let Some(value) = node.attr("content").and_then(|v| REFRESH.captures(v)) {
-                        add(&value[1], false);
+                        add(&value[1], Link::Publisher);
                     }
                 }
-                "a" if sd => add(node.attr("href").unwrap(), false),
-                "object" if sd => add(node.attr("data").unwrap(), true),
+                "a" if sd => add(node.attr("href").unwrap(), Link::Publisher),
+                "object" if sd => add(node.attr("data").unwrap(), Link::Reader),
                 "script" if sd => {
                     if let Some(value) = download_json(&node.text().collect::<String>()) {
-                        add(&value, false);
+                        add(&value, Link::Publisher);
                     }
                 }
-                "frame" | "iframe" if ieee => add(node.attr("src").unwrap(), true),
+                "frame" | "iframe" if ieee => add(node.attr("src").unwrap(), Link::Reader),
                 "frame"
                     if osa
                         && node
@@ -341,17 +466,17 @@ pub(super) fn next(
                             .filter_map(ElementRef::wrap)
                             .any(|n| n.value().name() == "frame") =>
                 {
-                    add(node.attr("src").unwrap(), true)
+                    add(node.attr("src").unwrap(), Link::Reader)
                 }
                 _ => {}
             }
         }
         if osa && let Some(value) = field(&base, "gotourl") {
-            add(&value, false);
+            add(&value, Link::Publisher);
         }
     } else {
         for url in meta.into_iter().flatten() {
-            add(url, false);
+            add(url, Link::NewFile);
         }
         article_links(&html, &base, &evidence.target, &mut add);
     }
@@ -390,7 +515,7 @@ fn negative(text: &str) -> bool {
 
 fn hidden(node: ElementRef<'_>) -> bool {
     static STYLE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i-u)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(hidden|collapse))\b")
+        Regex::new(r"(?i-u)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(hidden|collapse)|opacity\s*:\s*0(?:\.0+)?%?)\s*(?:!\s*important\s*)?(?:;|$)")
             .unwrap()
     });
     node.attr("hidden").is_some()
@@ -511,7 +636,7 @@ fn doi_path<'a>(url: &'a Url, target: &Identifier) -> Option<&'a str> {
     (normalize_doi(&decoded).as_ref() == Some(target)).then_some(route)
 }
 
-fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl FnMut(&str, bool)) {
+fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl FnMut(&str, Link)) {
     let host = base.host_str().unwrap_or_default();
     let subdomain = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
     let silver = matches!(
@@ -534,7 +659,7 @@ fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl Fn
             && id == Some("pdf-link")
             && let Some(url) = node.attr("data-article-url")
         {
-            add(url, false);
+            add(url, Link::Publisher);
         }
         let Some(href) = node.attr("href") else {
             continue;
@@ -550,7 +675,7 @@ fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl Fn
             && url.host_str() == Some(host)
             && matches!(doi_path(&url, target), Some("pdf" | "epdf" | "pdfplus"))
         {
-            add(href, false);
+            add(href, Link::Publisher);
         }
         if silver && class("article-pdfLink")
             || subdomain("nature.com") && node.attr("data-track-action") == Some("download pdf")
@@ -567,7 +692,7 @@ fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl Fn
                         .any(|c| c == "article-download-list")
                 })
         {
-            add(href, false);
+            add(href, Link::Publisher);
         }
         if node
             .ancestors()
@@ -587,6 +712,6 @@ fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl Fn
         }
     }
     if generic.len() == 1 {
-        add(generic.into_iter().next().unwrap(), false);
+        add(generic.into_iter().next().unwrap(), Link::NewFile);
     }
 }

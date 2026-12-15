@@ -81,6 +81,30 @@ impl Receiver {
             .cancel = Some(Box::new(f));
     }
 
+    pub(super) fn cooldown(&self, url: &str) -> Option<std::time::SystemTime> {
+        self.app
+            .state::<Mutex<BrowserSession>>()
+            .lock()
+            .unwrap()
+            .tasks
+            .cooldown(url)
+    }
+
+    pub(super) fn observe(&self, url: &str, response: &cef::Response) {
+        use cef::ImplResponse;
+        if !matches!(response.status(), 429 | 503) {
+            return;
+        }
+        if let Some(until) = super::task::limits::retry_header(response) {
+            self.app
+                .state::<Mutex<BrowserSession>>()
+                .lock()
+                .unwrap()
+                .tasks
+                .remember(url, until);
+        }
+    }
+
     pub(super) fn redirect(&self, head: Response) {
         let state = self.app.state::<Mutex<BrowserSession>>();
         let mut session = state.lock().unwrap();

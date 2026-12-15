@@ -69,7 +69,7 @@ pub enum Material {
     Present(Intervention),
     /// 请求复核当前页面，验证未通过时继续等待
     Review(Intervention),
-    /// 查看材料获取进度、待介入请求、传输终态、原件关联及清理结果
+    /// 查看材料获取进度、正文访问障碍与恢复、待介入请求、传输终态、原件关联及清理结果
     Status { acquisition_id: Uuid },
     /// 等待材料获取结算，待介入时在 stderr 提示，中断等待不取消任务
     Wait {

@@ -2,7 +2,7 @@
 use super::*;
 use crate::library::{
     Discovery, LookupStatus, LookupTarget, Observation, PublicationPosition, PublicationType,
-    WorkAssociation, pdf,
+    WorkAssociation,
 };
 use crate::provider::{Request, openalex};
 use serde_json::Value;
@@ -43,9 +43,6 @@ impl Fallback {
         let mut result = vec![];
         if !self.loaded {
             self.loaded = true;
-            if !article.preprint {
-                session.record_ids = formal_ids(paper).cloned().collect();
-            }
             let mut complete = paper.bibliography.coverage.iter().any(|c| {
                 c.source.provider == "openalex"
                     && c.lookup.status == LookupStatus::Empty
@@ -156,7 +153,7 @@ impl Fallback {
             .positions
             .iter()
             .any(|p| p.doi.as_ref().is_some_and(|d| Some(d) != doi) && !draft(p));
-        let agrees = |url: &str| formal(target, url) && same_record(formal_ids(paper), url);
+        let agrees = |url: &str| formal(paper, target, url);
         let mut positions = Vec::new();
         if let Some(best) = &work.best_oa_location {
             positions.push((
@@ -375,56 +372,6 @@ fn draft(position: &PublicationPosition) -> bool {
             .doi
             .as_deref()
             .is_some_and(|d| d.starts_with("10.48550/arxiv."))
-}
-
-pub(super) fn formal(target: &Identifier, raw: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(raw) else {
-        return false;
-    };
-    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
-    if host == "openalex.org"
-        || host.ends_with(".openalex.org")
-        || matches!(host, "europepmc.org" | "www.europepmc.org")
-            && url.path().to_ascii_uppercase().starts_with("/ARTICLE")
-            && url
-                .path()
-                .split('/')
-                .nth(2)
-                .is_some_and(|id| id.to_ascii_uppercase().starts_with("PPR"))
-        || !matches!(target, Identifier::Pmlr(_))
-            && (host == "proceedings.mlr.press"
-                || host == "raw.githubusercontent.com" && url.path().starts_with("/mlresearch/"))
-    {
-        return false;
-    }
-    pdf::eligible_copy(target, &url, false)
-}
-
-pub(in crate::library::material) fn same_record<'a>(
-    mut ids: impl Iterator<Item = &'a Identifier>,
-    raw: &str,
-) -> bool {
-    use crate::library::{normalize_pmcid, normalize_pmid};
-    let Ok(url) = reqwest::Url::parse(raw) else {
-        return false;
-    };
-    let path = url.path().to_ascii_uppercase();
-    let parts: Vec<_> = path.trim_matches('/').split('/').collect();
-    let identity = match (url.host_str(), parts.as_slice()) {
-        (Some("pmc.ncbi.nlm.nih.gov"), ["ARTICLES", id, ..])
-        | (Some("www.ncbi.nlm.nih.gov" | "ncbi.nlm.nih.gov"), ["PMC", "ARTICLES", id, ..])
-        | (
-            Some("europepmc.org" | "www.europepmc.org"),
-            ["ARTICLES", id, ..] | ["ARTICLE", "PMC", id, ..],
-        ) => normalize_pmcid(id),
-        (Some("pubmed.ncbi.nlm.nih.gov"), [id, ..])
-        | (Some("www.ncbi.nlm.nih.gov" | "ncbi.nlm.nih.gov"), ["PUBMED", id, ..])
-        | (Some("europepmc.org" | "www.europepmc.org"), ["ARTICLE", "MED", id, ..]) => {
-            normalize_pmid(id)
-        }
-        _ => None,
-    };
-    identity.is_none_or(|observed| !ids.any(|id| crate::library::incompatible(id, &observed)))
 }
 
 fn native_doi(target: &Identifier, doi: &str) -> bool {

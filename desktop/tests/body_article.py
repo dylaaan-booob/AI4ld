@@ -5,6 +5,7 @@ import json
 import subprocess
 import tempfile
 import threading
+import time
 
 from browser import CALLER, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, access_cli, wait_for
 from session import offline_cli
@@ -23,8 +24,10 @@ class Journal(BaseHTTPRequestHandler):
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
         self.server.forms.append((self.command, self.path, data, self.headers.get("Referer")))
-        if self.path == "/denied":
+        if self.path in ("/denied", "/challenge"):
             self.send_response(200)
+            if self.path == "/challenge":
+                self.send_header("cf-mitigated", "challenge")
             self.send_header("Content-Type", "text/html")
             self.end_headers()
             self.wfile.write(b'<title>Sign in</title><form><input type=password></form>')
@@ -46,6 +49,92 @@ class Journal(BaseHTTPRequestHandler):
             return
         if not self.path.endswith("/favicon.ico"):
             self.server.paths.append(self.path)
+        if self.server.gate == "rotate":
+            if self.path == "/first":
+                n = self.server.paths.count("/first")
+                if n > 2:  # End an erroneous retry loop in the fixture.
+                    self.send_error(403)
+                    return
+                self.send_response(302)
+                self.send_header("Location", f"/verify?token={n}")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            if self.path.startswith("/verify?"):
+                document = self.headers.get("Sec-Fetch-Dest") == "document"
+                self.send_response(200 if document else 403)
+                self.send_header("Content-Type", "text/html")
+                if not document:
+                    self.send_header("cf-mitigated", "challenge")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(b"<main>Access checked</main>" if document else b"<main>Verification</main>")
+                return
+        if self.server.gate == "conflict":
+            if self.path == "/first" and self.server.paths.count("/first") == 1:
+                self.server.restricted = time.monotonic()
+                self.send_response(503)
+                self.send_header("Retry-After", "1")
+                self.send_header("cf-mitigated", "challenge")
+                self.end_headers()
+                return
+            if self.path == "/second":
+                self.server.delay = time.monotonic() - self.server.restricted
+            if self.path == "/first" and self.server.paths.count("/first") == 3:
+                self.send_response(302)
+                self.send_header("Location", "/doi/pdf/10.1234/other")
+                self.end_headers()
+                return
+            if self.path == "/doi/pdf/10.1234/other":
+                self.serve_file()
+                return
+        if self.path == "/second" and self.server.gate and self.server.valid != "/second":
+            self.send_error(403)
+            return
+        if self.path == "/first" and self.server.gate:
+            document = self.headers.get("Sec-Fetch-Dest") == "document"
+            gate = self.server.gate
+            if gate == "attachment" and self.server.paths.count("/first") >= 2:
+                self.serve_file()
+                return
+            if gate in ("loop", "advance", "approved", "conflict") and document:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Cache-Control", "no-store")
+                if gate == "approved":
+                    self.send_header("Set-Cookie", "access=temporary; Path=/first")
+                if gate == "advance":
+                    step = "granted" if "stage=first" in self.headers.get("Cookie", "") else "first"
+                    self.send_header("Set-Cookie", f"stage={step}; Path=/first")
+                self.end_headers()
+                self.wfile.write(b"<main>Access checked</main>")
+                return
+            if gate == "advance" and "stage=granted" in self.headers.get("Cookie", ""):
+                self.serve_file()
+                return
+            if self.server.paths.count("/first") > 4:
+                self.send_error(403)
+                return
+            if gate == "approved" and "access=temporary" in self.headers.get("Cookie", ""):
+                self.serve_file()
+                return
+            self.send_response(200 if document and gate != "verify-that" else 403)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Cache-Control", "no-store")
+            if gate == "verify-that" or (gate not in ("structure", "hidden") and not document):
+                self.send_header("cf-mitigated", "challenge")
+            self.end_headers()
+            if gate == "verify-that":
+                self.wfile.write(b'<title>Verify that you are human</title><main><h1>Verify that you are human</h1>'
+                                 b'<iframe src="about:blank"></iframe></main>')
+                return
+            if gate == "hidden":
+                self.wfile.write(b'<script src="/cdn-cgi/challenge-platform/jsd/main.js"></script>'
+                                 b'<div hidden><iframe src="/captcha"></iframe></div><main>Journal</main>')
+            else:
+                self.wfile.write(b'<title>Verify you are human</title><main><h1>Verify you are human</h1>'
+                                 b'<iframe src="about:blank"></iframe></main>')
+            return
         if self.path == "/signed?sig=expired":
             self.server.article = self.server.article.replace("sig=expired", "sig=renewed")
             self.send_response(403)
@@ -96,6 +185,118 @@ def visit(home, site):
         def replace(body):
             receipt = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])
             return cli("material", "wait", receipt["acquisition_id"])
+
+        site.paths.clear()
+        site.gate = "challenge"
+        site.valid = "/second"
+        alternate = replace(body)
+        assert site.paths == ["/first", "/second"], site.paths
+        assert alternate["attempts"][1]["pdf_accepted"]
+        body = alternate["material"]
+        site.paths.clear()
+        site.valid = "/first"
+        receipt = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])
+        task_id = receipt["acquisition_id"]
+        def waiting():
+            status = cli("material", "status", task_id)
+            assert not status["settled"], (status, site.paths)
+            return status.get("intervention")
+        wait_for(waiting)
+        request = waiting()
+        assert site.paths == ["/first", "/second", "/full", "/first"], site.paths
+        assert cli("material", "cancel", task_id)["accepted"]
+        cancelled = cli("material", "wait", task_id)
+        assert cancelled["state"] == "cancelled" and cancelled["writer_closed"] and cancelled["settled"]
+        assert not cancelled.get("intervention") and not cancelled["warnings"]
+        assert cancelled["attempts"][0]["access"][-1]["result"] == "stopped"
+        assert cli("material", "list", paper)["items"] == [body]
+        assert site.paths == ["/first", "/second", "/full", "/first"]
+        site.paths.clear()
+        task_id = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])["acquisition_id"]
+        wait_for(waiting)
+        request = waiting()
+        site.gate = "approved"
+        ui.step(f"swap {request['page']['id']}")
+        done = cli("material", "wait", task_id)
+        print("GET recovery", done, site.paths)
+        assert done == cli("material", "status", task_id)
+        assert done["attempts"][1]["access"] == [
+            {"status": 403, "reason": "denied", "result": "stopped"}]
+        assert "access" not in done["attempts"][2] and done["attempts"][2]["failure"]["kind"] == "invalid_body"
+        assert done["material"]["version_evidence"]["index"] == 0 and done["fallback"]
+        assert done["attempts"][0]["access"] == [
+            {"status": 403, "reason": "challenge_header", "result": "resumed"}]
+        assert all(secret not in str(done) for secret in ("/first", "temporary", "Verify you are human"))
+        assert done["state"] == "succeeded" and done["attempts"][0]["pdf_accepted"]
+        body = done["material"]
+        assert Path(body["path"]).read_bytes() == b"%PDF-native"
+        assert site.paths == ["/first", "/second", "/full", "/first", "/first", "/first"]
+        site.paths.clear()
+        site.gate = "loop"
+        failed = replace(body)
+        print("same context", failed, site.paths)
+        assert failed["state"] == "failed" and site.paths.count("/first") == 3
+        assert cli("material", "list", paper)["items"] == [body]
+        site.paths.clear()
+        site.gate = "rotate"
+        rotated = replace(body)
+        print("rotating verification address", rotated, site.paths)
+        assert rotated["state"] == "failed" and "token=" not in str(rotated)
+        assert [p for p in site.paths if p.startswith("/verify?")] == [
+            "/verify?token=1", "/verify?token=1", "/verify?token=2"]
+        assert [event["result"] for event in rotated["attempts"][0]["access"]] == ["resumed", "stopped"]
+        site.paths.clear()
+        site.gate = "advance"
+        done = replace(body)
+        print("changed context", done, site.paths)
+        assert done["state"] == "succeeded" and site.paths.count("/first") == 5
+        body = done["material"]
+        assert alternate["attempts"][0]["access"] == [
+            {"status": 403, "reason": "challenge_header", "result": "deferred"}]
+        assert [event["result"] for event in failed["attempts"][0]["access"]] == ["resumed", "stopped"]
+        assert [event["result"] for event in done["attempts"][0]["access"]] == ["resumed", "resumed"]
+        for manual in (False, True):
+            site.paths.clear()
+            site.gate = "structure" if manual else "attachment"
+            task_id = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])["acquisition_id"]
+            if manual:
+                wait_for(waiting)
+                request = waiting()
+                site.gate = "attachment"
+                ui.step(f"swap {request['page']['id']}")
+            done = cli("material", "wait", task_id)
+            print("verification GET attachment", done, site.paths)
+            assert done["state"] == "succeeded" and not done.get("intervention")
+            assert done["attempts"][0]["access"][0]["reason"] == ("challenge_page" if manual else "challenge_header")
+            assert site.paths == ["/first", "/second", "/full"] + ["/first"] * (3 if manual else 2)
+            body = done["material"]
+            assert Path(body["path"]).read_bytes() == b"%PDF-native"
+        site.gate = "verify-that"
+        site.paths.clear()
+        task_id = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])["acquisition_id"]
+        wait_for(waiting)
+        assert site.paths == ["/first", "/second", "/full", "/first"]
+        assert cli("material", "cancel", task_id)["accepted"]
+        assert cli("material", "wait", task_id)["state"] == "cancelled"
+        site.gate = "hidden"
+        site.paths.clear()
+        blocked = replace(body)
+        assert blocked["state"] == "failed" and site.paths.count("/first") == 1
+        assert blocked["attempts"][0]["access"] == [{"status": 403, "reason": "denied", "result": "stopped"}]
+        # The site's limit also covers the alternate and verification.
+        # Access progress cannot turn another DOI into the requested file.
+        site.gate = "conflict"
+        site.paths.clear()
+        blocked = replace(body)
+        print("conflicting recovery", site.delay, blocked, site.paths)
+        assert site.delay >= 1 and site.paths[:6] == [
+            "/first", "/second", "/full", "/first", "/first", "/doi/pdf/10.1234/other"]
+        assert blocked["state"] == "failed" and not blocked["material"]
+        attempt = blocked["attempts"][0]
+        assert attempt["access"] == [{"status": 503, "reason": "challenge_header", "result": "resumed"}]
+        assert attempt["failure"]["kind"] == "invalid_body"
+        assert cli("material", "list", paper)["items"] == [body]
+        site.gate = False
 
         site.paths.clear()
         site.valid = "/stable"
@@ -223,14 +424,16 @@ def visit(home, site):
                                    cwd=home, env=env, text=True, capture_output=True, timeout=5)
             assert stale.returncode == 1 and json.loads(stale.stderr)["code"] == "access_conflict"
 
-        # A login response after a POST is not a reason to replay that action.
-        site.paths.clear()
-        site.forms.clear()
+        # Neither a login nor a verification response can replay a POST.
         header = '<title>Article</title><meta name=citation_doi content="10.1234/recovery"><article>Article'
-        site.article = header + form.format(url="/denied", target="_self", method="POST") + '</article>'
-        blocked = replace(body)
-        assert blocked["state"] == "failed" and len(site.forms) == 1
-        assert site.forms[0][:2] == ("POST", "/denied") and "/entry" not in site.paths
+        for url, reason in [("/denied", "login"), ("/challenge", "challenge_header")]:
+            site.paths.clear()
+            site.forms.clear()
+            site.article = header + form.format(url=url, target="_self", method="POST") + '</article>'
+            blocked = replace(body)
+            assert blocked["state"] == "failed" and len(site.forms) == 1
+            assert site.forms[0][:2] == ("POST", url) and "/entry" not in site.paths and url not in site.paths
+            assert blocked["attempts"][-1]["access"] == [{"status": 200, "reason": reason, "result": "stopped"}]
         site.paths.clear()
         site.forms.clear()
         site.article = header + form.format(url="/submit", target="_self", method="POST") + '</article>'
@@ -263,6 +466,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Journal) as server, tempfile.Temporar
     server.paths = []
     server.article = ARTICLE
     server.valid = "/full"
+    server.gate = False
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         (Path(root) / "home").mkdir()
