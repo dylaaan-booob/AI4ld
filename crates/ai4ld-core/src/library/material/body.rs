@@ -27,10 +27,10 @@ pub struct CurrentResponse<'a> {
     pub file: &'a mut File,
 }
 
-struct BodySession<'a> {
-    runtime: tokio::runtime::Runtime,
-    host: &'a BrowserClient,
-    recovery: RecordRecovery<'a>,
+pub(super) struct BodySession<'a> {
+    pub(super) runtime: tokio::runtime::Runtime,
+    pub(super) host: &'a BrowserClient,
+    pub(super) recovery: RecordRecovery<'a>,
 }
 
 enum CheckedBody {
@@ -113,6 +113,7 @@ impl Library {
                     version: request.version,
                     evidence: None,
                 }],
+                |_, _, _| Ok(Vec::new()),
                 inspect,
             )
         })
@@ -123,6 +124,11 @@ impl Library {
         db: &mut Connection,
         task: &mut Acquisition,
         requests: Vec<discovery::Candidate>,
+        mut more: impl FnMut(
+            &mut Connection,
+            &mut Acquisition,
+            &mut BodySession<'_>,
+        ) -> Result<Vec<discovery::Candidate>>,
         mut inspect: impl FnMut(CurrentResponse<'_>),
     ) -> Result<Report<Material>> {
         let version = task.article.as_ref().unwrap().version.clone();
@@ -139,10 +145,20 @@ impl Library {
             host: &host,
             recovery: RecordRecovery::new(&host, task.paper_id, &version),
         };
-        let mut requests = requests.into_iter().peekable();
+        let mut requests = requests.into_iter();
+        let mut last_error = None;
         loop {
-            let request = requests.next().expect("at least one eligible source");
             self.check_body_access(db, task)?;
+            let Some(request) = requests.next() else {
+                let batch = more(db, task, &mut session)?;
+                if batch.is_empty() {
+                    return Err(last_error.unwrap_or_else(|| {
+                        Error::new(ErrorKind::NoBodySource, "未找到适用的正文来源", &self.path)
+                    }));
+                }
+                requests = batch.into_iter();
+                continue;
+            };
             let index = task.attempts.len();
             let result = self.try_source(db, task, &mut session, request, &mut inspect);
 
@@ -168,10 +184,10 @@ impl Library {
                     .warnings
                     .iter()
                     .any(|warning| warning.kind == ErrorKind::MaterialCleanupFailed)
-                || requests.peek().is_none()
             {
                 return result;
             }
+            last_error = Some(error.clone());
             self.save_acquisition(db, task)?;
         }
     }
@@ -462,7 +478,7 @@ impl Library {
         result
     }
 
-    fn check_body_access(&self, db: &Connection, task: &Acquisition) -> Result<()> {
+    pub(super) fn check_body_access(&self, db: &Connection, task: &Acquisition) -> Result<()> {
         if self.cancel_requested(db, task.acquisition_id)? {
             return Err(Error::new(
                 ErrorKind::MaterialCancelled,

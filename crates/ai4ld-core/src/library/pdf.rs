@@ -70,7 +70,7 @@ impl Fact<Discovery> {
         let target = match source.provider.as_str() {
             "web" => return self.value.pdf.as_deref().cloned(),
             "pmlr" => Identifier::Pmlr(source.record_id.clone()),
-            "crossref" => normalize_doi(&source.record_id)?,
+            "handle" | "crossref" => normalize_doi(&source.record_id)?,
             "openalex" => {
                 let work = self.value.openalex.as_ref()?;
                 let position = work.positions.get(work.selected?)?;
@@ -162,12 +162,22 @@ impl Fact<Discovery> {
 }
 
 pub(super) fn suitable(target: &Identifier, raw: &str, draft: bool) -> bool {
+    crate::provider::stable_url(raw).is_some() && eligible(target, raw, draft)
+}
+
+pub(super) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
     static DOI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"10\.\d{4,9}/[^?#&]+").unwrap());
     static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(suppl|appendix|supporting|additional[-_ ]?file|[._/-](esm|mmc|moesm)\d*)")
             .unwrap()
     });
-    let Some(url) = crate::provider::stable_url(raw) else {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return false;
     };
     let host = url.host_str().unwrap_or_default();
