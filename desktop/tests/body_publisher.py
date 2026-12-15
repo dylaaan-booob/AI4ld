@@ -38,6 +38,8 @@ REGISTERED = "/https/www.sciencedirect.com/science/article/pii/B014067362400123X
 SIGNED = "/https/repo.example/live?sig=temporary&b=2&a=1"
 LINK = {"content-type": "application/pdf"}
 DIRECT = [
+    (work("foreign", "https://www.sciencedirect.com/science/article/pii/S014067362500123X"),
+     [SD.replace("24", "25") + "?download=true", SD.replace("24", "26"), SD.replace("24", "25")], "R024"),
     (work("registered", "https://www.sciencedirect.com/search/12345",
           link=[{**LINK, "URL":"https://repo.example/broken"}]),
      ["/https/repo.example/broken","/https/doi.org/api/handles/10.1234/registered", REGISTERED], "R024"),
@@ -77,6 +79,11 @@ class Site(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.server.paths.append(self.path)
+        if self.path == SD.replace("24", "25") + "?download=true":
+            self.send_response(302)
+            self.send_header("Location","https://" + SD.replace("24", "26").removeprefix("/https/"))
+            self.end_headers()
+            return
         if self.path.endswith("/handles/10.1234/registered"):
             data = json.dumps({"values":[{"type":"URL","data":{"value":
                 "https://linkinghub.elsevier.com/retrieve/pii/B014067362400123X"}}]}).encode()
@@ -187,6 +194,8 @@ def exercise(home, site):
             task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
             print(rule, task, site.paths)
             assert paths == site.paths
+            if row["title"] == ["foreign"]:
+                assert len(task["attempts"]) == 2 and task["attempts"][0]["failure"]["kind"] == "invalid_body"
             assert task["fallback"] == (len(task["attempts"]) > 1)
             detail = query("library", "show", paper, "--abstract")
             if rule == "API02":
@@ -208,6 +217,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
     site.direct = {"/https/" + host + path for _, host, path, _ in TEMPLATES}
     site.measuring = site.replace = False
     site.files = {paths[-1] for _, paths, _ in DIRECT}
+    site.files.add(SD.replace("24", "26"))
     site.bad_scope = []
     site.paths = []
     threading.Thread(target=site.serve_forever, daemon=True).start()
