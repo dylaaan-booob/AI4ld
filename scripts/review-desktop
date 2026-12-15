@@ -34,6 +34,7 @@ BACKGROUND = {
     "access": ["session_research"],
     "host": ["desktop_caller"] * 8,
     "get": ["native_get"],
+    "body_publisher": ["session_research"],
     "body_discovery": ["session_research"],
     "body_article": ["web_completion_article"],
     "body_get": ["body::profile_get"] * 8 + ["body::response_reuse"],

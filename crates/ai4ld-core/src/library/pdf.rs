@@ -17,6 +17,12 @@ pub enum PdfPlatform {
 }
 
 impl PdfPlatform {
+    pub(crate) fn pii(id: &str) -> Option<Self> {
+        static PII: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^[SB][0-9]{7}[0-9X][0-9]{7}[0-9X]$").unwrap());
+        PII.is_match(id).then(|| Self::Pii(id.to_owned()))
+    }
+
     pub(super) fn from_url(raw: &str) -> Option<Self> {
         let url = reqwest::Url::parse(raw).ok()?;
         let path = url.path();
@@ -26,10 +32,7 @@ impl PdfPlatform {
                     .strip_prefix("/science/article/pii/")?
                     .split('/')
                     .next()?;
-                (id.len() == 17
-                    && id.starts_with('S')
-                    && id[1..].bytes().all(|b| b.is_ascii_digit() || b == b'X'))
-                .then(|| Self::Pii(id.to_owned()))
+                Self::pii(id)
             }
             "ieeexplore.ieee.org" => {
                 let id = path
@@ -67,7 +70,7 @@ impl Fact<Discovery> {
         let target = match source.provider.as_str() {
             "web" => return self.value.pdf.as_deref().cloned(),
             "pmlr" => Identifier::Pmlr(source.record_id.clone()),
-            "crossref" => normalize_doi(&source.record_id)?,
+            "handle" | "crossref" => normalize_doi(&source.record_id)?,
             "openalex" => {
                 let work = self.value.openalex.as_ref()?;
                 let position = work.positions.get(work.selected?)?;
@@ -89,6 +92,7 @@ impl Fact<Discovery> {
                         | "location_doi"
                         | "landing_page_url"
                         | "pdf_url"
+                        | "alternative-id"
                         | "link"
                         | "resource.primary.URL"
                         | "URL"
@@ -106,7 +110,8 @@ impl Fact<Discovery> {
                     && l.kind == LinkKind::Landing
                     && suitable(&target, &l.url, false)
             })
-            .find_map(|l| PdfPlatform::from_url(&l.url));
+            .find_map(|l| PdfPlatform::from_url(&l.url))
+            .or_else(|| self.value.alternative_ids.first().map(|(_, id)| id.clone()));
         let draft = matches!(
             self.value.raw_type.as_deref(),
             Some("preprint" | "posted-content")
@@ -118,7 +123,7 @@ impl Fact<Discovery> {
             .filter(|l| l.target.as_ref() == Some(&target) && l.kind != LinkKind::Other)
             .filter(|l| {
                 let version = match l.version.as_deref() {
-                    Some("vor" | "publishedVersion") => !draft,
+                    Some("vor" | "publishedVersion" | "am" | "acceptedVersion") => !draft,
                     Some("submittedVersion" | "sm") => draft,
                     None | Some("unspecified" | "unknown") => true,
                     _ => false,
@@ -157,12 +162,22 @@ impl Fact<Discovery> {
 }
 
 pub(super) fn suitable(target: &Identifier, raw: &str, draft: bool) -> bool {
+    crate::provider::stable_url(raw).is_some() && eligible(target, raw, draft)
+}
+
+pub(super) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
     static DOI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"10\.\d{4,9}/[^?#&]+").unwrap());
     static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(suppl|appendix|supporting|additional[-_ ]?file|[._/-](esm|mmc|moesm)\d*)")
             .unwrap()
     });
-    let Some(url) = crate::provider::stable_url(raw) else {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return false;
     };
     let host = url.host_str().unwrap_or_default();
