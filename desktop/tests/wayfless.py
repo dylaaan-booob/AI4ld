@@ -23,6 +23,35 @@ class Site(Portal):
             return super().do_GET()
         self.server.paths.append(self.path)
         mode = self.server.mode
+        if (path == "/" and mode in ("login403", "verify403") or
+                path == "/results" and mode in ("verify200", "denied200", "optional200")):
+            self.send_response(403 if path == "/" else 200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            if mode == "optional200":
+                self.wfile.write(b"""<title>Journal</title><main><p>Article</p>
+                    <aside><input type="password"></aside><div hidden class="g-recaptcha">Check</div></main>""")
+                return
+            if mode == "login403":
+                heading = "Sign in to your institution"
+                form = '<form method="post"><input type="password"><button>Login</button></form>'
+            elif mode == "denied200":
+                heading = "Access denied"
+                form = ""
+            else:
+                heading = "Verify that you are human"
+                form = '<form id="challenge-form"><div class="g-recaptcha">Check</div><button>Verify</button></form>'
+            self.wfile.write(f"""<title>{heading}</title><main><h1>{heading}</h1>
+                <p>Access to this resource is restricted.</p>{form}</main>""".encode())
+            return
+        if path == "/" and mode == "processing":
+            self.send_response(403)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"""<title>Just a moment...</title><main>Please wait for verification.</main>
+              <script>setTimeout(()=>document.title='Checking your browser',500);
+              setTimeout(()=>location.replace('http://localhost:'+location.port+'/verified'),3600)</script>""")
+            return
         if path == "/" and mode == "disconnected":
             self.send_response(200)
             self.send_header("Content-Length", "1")
@@ -55,11 +84,19 @@ class Site(Portal):
             if mode == "self":
                 self.wfile.write(f"""<script>setTimeout(()=>location.href='http://localhost:{self.server.server_port}/verified',600)</script>""".encode())
             return
-        if path == "/" and mode in ("idp", "ticket", "post", "post-fetch"):
+        if path == "/" and mode in ("idp", "ticket", "post", "post-fetch", "frame-post"):
             if mode in ("idp", "ticket"):
                 self.send_response(302)
                 self.send_header("Location", "/idp/profile/redirect" if mode == "idp" else "/return?ticket=once")
                 self.end_headers()
+                return
+            if mode == "frame-post":
+                self.send_response(403)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"""<main>Access denied</main><iframe name="posting" hidden></iframe>
+                  <form action="/once" method="post" target="posting"></form>
+                  <script>document.forms[0].submit()</script>""")
                 return
             self.send_response(404)
             self.send_header("Content-Type", "text/html")
@@ -202,26 +239,28 @@ def visit(home, server):
             old, portal = [row for row in logs if row[3] in ("entry.wayfless", "entry.portal")]
             assert old[4] == portal[4] and old[2] != portal[2]
             assert any(row[2:4] == [old[2], "page.closed"] for row in logs[:logs.index(portal)])
-            for mode in ("self", "limited"):
+            for mode in ("self", "processing", "limited"):
                 server.mode = mode
                 before = len(server.paths)
                 result = access("prepare", sid)
                 paths = server.paths[before:]
-                assert PRESELECT not in paths and paths.count("/verified") == (mode == "self"), paths
-                assert result["latest"]["outcome"] == ("Opened" if mode == "self" else "Failed"), result
-                if mode == "self":
+                assert PRESELECT not in paths and paths.count("/verified") == (mode != "limited"), paths
+                assert result["latest"]["outcome"] == ("Opened" if mode != "limited" else "Failed"), result
+                if mode != "limited":
                     opened = result
+                if mode == "processing":
+                    assert {"stage":"waiting", "evidence":"processing", "status":403} in opened["latest"]["access"]
             # Only the final GET is visible at landing, even after an IdP
             # redirect, one-use callback, or automatic form submission.
             for mode, expected in [("idp", "/idp/profile/redirect"), ("ticket", "/return?ticket=once"),
-                                   ("post", "/once"), ("post-fetch", "/once")]:
+                                   ("post", "/once"), ("post-fetch", "/once"), ("frame-post", "/once")]:
                 server.mode = mode
                 before = len(server.paths)
                 start = trace.stat().st_size
                 failure = access("prepare", sid)
                 paths = server.paths[before:]
                 assert paths.count(expected) == 1, paths
-                assert paths.count("/results") == (mode != "post-fetch"), paths
+                assert paths.count("/results") == (mode not in ("post-fetch", "frame-post")), paths
                 assert trace.read_text()[start:].count("document.post") == (mode == "post")
                 assert failure["latest"]["outcome"] == "Failed" and failure["page"] == opened["page"]
                 assert PRESELECT not in paths, (mode, paths, failure["latest"])
@@ -263,6 +302,20 @@ def visit(home, server):
                 observed = trace.read_text()
                 assert observed.count(f"access.challenge_header status={code}") == 1, observed
                 assert not any(s in observed for s in ("http:", "entityID", "127.0.0.1", "进一步检查", "请稍候"))
+            for mode, evidence in [("verify403", "challenge_page"), ("login403", "authentication"),
+                                   ("verify200", "challenge_page")]:
+                server.mode = mode
+                before = len(server.paths)
+                attempt = access("prepare", sid, "--background")["latest"]["id"]
+                wait_for(lambda: access("progress", attempt)["latest"].get("interventions"))
+                access("cancel", attempt)
+                cancelled = access("wait", attempt)["latest"]
+                assert cancelled["outcome"] == "Cancelled" and PRESELECT not in server.paths[before:]
+                assert {"stage":"intervention", "evidence":evidence, "status":int(mode[-3:])} in cancelled["access"]
+            server.mode = "denied200"
+            assert access("prepare", sid)["latest"]["outcome"] == "Failed"
+            server.mode = "optional200"
+            assert access("prepare", sid)["latest"]["outcome"] == "Opened"
             server.mode = "early-redirect"
             before = len(server.paths)
             opened = access("prepare", sid)

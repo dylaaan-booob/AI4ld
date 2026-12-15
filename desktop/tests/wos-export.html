@@ -51,6 +51,16 @@ const earlierClick = earlier.click.bind(earlier);
 if (mode === "old-blob") earlier.href = URL.createObjectURL(new Blob([
   "FN Clarivate Analytics Web of Science\nVR 1.0\nPT J\nTI Other\nUT WOS:17\nSN 0028-0836\nER\nEF\n"
 ],{type:"text/plain"}));
+if (mode === "limited") {
+  dialog.querySelector('[name="markTo"]').onchange = () => {
+    document.title = "Too many requests";
+    const barrier = document.createElement("dialog");
+    barrier.textContent = "Too many requests. Please try again later.";
+    document.body.append(barrier);
+    barrier.showModal();
+    fetch("/limited");
+  };
+}
 const fromRange = dialog.querySelector('[value="fromRange"]');
 fromRange.onchange = () => {
   if (mode === "locked-range") return;

@@ -66,6 +66,15 @@ class Journal(BaseHTTPRequestHandler):
             if mode != "persistent":
                 self.server.mode = "resolver" if mode == "login" else "open"
             body = "<title>Journal</title><main>Research archive</main>"
+        elif mode=="title":
+            body = ARTICLE.replace("Journal article", "Too many requests in distributed systems")
+        elif mode=="steps" and self.path=="/article":
+            body = """<title>Journal</title><div class="h-captcha">Verify</div>
+                <script>setTimeout(()=>{
+                  document.querySelector('.h-captcha').remove();
+                  document.title='Just a moment...'; fetch('/processing')
+                },950);
+                setTimeout(()=>location.replace('/resolved'),2150)</script>"""
         elif mode=="challenge":
             body = """<title>Journal</title><meta name="citation_doi" content="10.1234/recovery">
                 <aside><form><input type="password"></form></aside>
@@ -178,7 +187,12 @@ def visit(home, site):
             assert "refresh_document" in evidence["pdf"]["limitations"]
             book = cli("library", "show", paper, "--abstract")["bibliography"]
             assert book["abstract_text"]["value"] == "Evidence from the current publication."
-            site.mode = "open"
+            site.mode = "steps"
+            site.paths.clear()
+            resumed = cli("library", "web-complete", paper, "--wait")["web"]
+            assert resumed["problem"] is None and resumed["abstract_result"] == "already_present", resumed
+            assert site.paths.count("/article") == site.paths.count("/processing") == site.paths.count("/resolved") == 1
+            site.mode = "title"
             site.paths.clear()
         report = cli("library", "web-complete", paper, "--wait")
         assert site.paths.count("/article") == 1, site.paths

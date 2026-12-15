@@ -246,17 +246,7 @@ impl Access {
                 background,
                 timeout,
                 ..
-            } => service(
-                Request::new(
-                    id[0],
-                    if background {
-                        Action::Submit
-                    } else {
-                        Action::Prepare
-                    },
-                ),
-                timeout,
-            ),
+            } => service(Request::new(id[0], Action::prepare(background)), timeout),
             Self::Open { id } => service(Request::new(id, Action::Open), None),
             Self::Present(input) => input.respond(InterventionAction::Present),
             Self::Review(input) => input.respond(InterventionAction::Review),

@@ -5,7 +5,7 @@
   const any = (selector, test = visible) => [...document.querySelectorAll(selector)].some(test);
   const title = document.title.trim();
   // A challenge can itself be the main content, including explanatory paragraphs.
-  const accessHeading = /^(?:sign in|log in|login|authentication required|verify (?:your identity|you are human)|are you a robot|安全验证|登录|统一身份认证)[.!?？…\s]*$/i;
+  const accessHeading = /^(?:sign in(?: to your institution)?|log in|login|authentication required|verify (?:your identity|(?:that )?you are human)|are you a robot|access denied|forbidden|访问被拒绝|安全验证|登录|统一身份认证)[.!?？…\s]*$/i;
   // Clarivate also serves its institutional sign-in error as a normal HTTP 200.
   if (any("h1", el => visible(el) &&
       /^An error has occurred with this Institutional Sign In request\.?$/i.test(el.innerText.trim())))
@@ -38,7 +38,10 @@
       any('iframe[src*="challenges.cloudflare.com/"]', blocking) ||
       (!content && /^(sign in|log in|login|authentication required|verify (?:that )?you are human|安全验证|登录|统一身份认证)/i.test(title))) return "authentication";
   if (!content && /^(access denied|forbidden|访问被拒绝)/i.test(title)) return "denied";
-  if (/^(unusual traffic detected|too many requests|rate limit exceeded|请求过于频繁)/i.test(title) ||
+  // A longer article title can start with the same words as a rate limit.
+  const limit = /^(?:unusual traffic detected|too many requests|rate limit exceeded|请求过于频繁)/i.exec(title);
+  if (/^unusual traffic detected\s*\(error 418\)/i.test(title) ||
+      limit && (!content || /^[.!。…\s]*$/.test(title.slice(limit[0].length))) ||
       !content && /^internal server error/i.test(title))
     return "error";
   // A download iframe named "body" can shadow document.body.

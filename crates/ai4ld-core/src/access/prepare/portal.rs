@@ -180,10 +180,7 @@ async fn login(
     let mut selected = false;
     let mut returned = false;
     loop {
-        if !selected
-            && official(route, &result.address, LOGIN)
-            && result.main_document.status == Some(200)
-        {
+        if !selected && official(route, &result.address, LOGIN) {
             // Preselection can still lead to the selector after /wxds.
             // Allow one directory return after the single selection.
             let (_, document) =
@@ -197,13 +194,11 @@ async fn login(
                 .find(|p| p.page == page && p.document.as_ref() == Some(&document))
                 .and_then(loaded)
                 .ok_or("选校页已变化")?;
-            if !official(route, &result.address, LOGIN) || result.main_document.status != Some(200)
-            {
-                continue;
+            if official(route, &result.address, LOGIN) && result.main_document.status == Some(200) {
+                selected = true;
+                returned = false;
+                result = select_school(client, page, result, route).await?;
             }
-            selected = true;
-            returned = false;
-            result = select_school(client, page, result, route).await?;
         }
         let document;
         (page, document) = intervention::verify(

@@ -36,9 +36,9 @@ class Origin(BaseHTTPRequestHandler):
             self.send_response(codes.get(self.path, 200))
             if self.path in ("/child", "/article", "/unobserved"):
                 self.send_header("CF-MitIGATED", "challenge")
-            if self.path == "/updated":
+            if self.path in ("/updated", "/study"):
                 self.send_header("cf-mitigated", "challenge")
-                self.send_header("cf-mitigated", "unknown")
+                self.send_header("cf-mitigated", "unknown" if self.path == "/updated" else "")
             self.send_header("Content-Type", "text/html")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()

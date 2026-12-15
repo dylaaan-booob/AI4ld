@@ -82,6 +82,9 @@ class Service(BaseHTTPRequestHandler):
                 })</script>""")
             self.wfile.write(paint_signal())
             return
+        if self.server.mode == "restricted":
+            self.wfile.write(b"<title>Unusual Traffic Detected (Error 418)</title><main>Try again later</main>")
+            return
         if self.server.mode == "empty":
             self.wfile.write(b"<html><body></body></html>")
             return
@@ -166,6 +169,9 @@ def visit(home, server):
             server.mode = "article-title"
             article = access("prepare", sid, "--timeout", "4")["latest"]
             assert article["outcome"] == "Opened" and all(e["stage"] != "waiting" for e in article["access"]), article
+            server.mode = "restricted"
+            restricted = access("prepare", sid, "--timeout", "4")["latest"]
+            assert restricted["outcome"] == "Failed" and restricted["access"][-1]["evidence"] == "error", restricted
             server.mode = "busy"
             busy = access("prepare", sid, "--timeout", "6")["latest"]
             assert busy["outcome"] == "Failed" and "403" in busy["error"], busy

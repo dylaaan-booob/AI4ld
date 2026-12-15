@@ -154,12 +154,18 @@ class Journal(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html" if article else "application/pdf")
         self.end_headers()
-        self.wfile.write(self.server.article.encode() if article else
+        source = self.server.article
+        if article and self.server.processing:
+            self.server.processing = False
+            source = """<title>Just a moment...</title><main>Processing</main>
+                <script>setTimeout(()=>location.reload(),950)</script>"""
+        self.wfile.write(source.encode() if article else
                          b"%PDF-paper" if self.path == self.server.valid else b"missing")
 
 
 def visit(home, site):
     port = site.server_port
+    site.processing = False
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                AI4LD_TEST_ARTICLE_PORT=str(port), AI4LD_TEST_DROP_NATIVE_RECEIPT="1",
                AI4LD_TEST_URL=f"http://127.0.0.1:{port}/unused")
@@ -413,12 +419,14 @@ def visit(home, site):
                 assert cli("material", "wait", task)["state"] == "cancelled"
                 assert cli("material", "list", paper)["items"] == [body]
             else:
+                # The replacement can still be processing before the article is ready.
                 site.article = site.unlocked
+                site.processing = True
                 ui.step(f"swap {request['page']['id']}")
                 done = cli("material", "wait", task)
                 assert done["state"] == "succeeded" and not done.get("intervention")
                 body = done["material"]
-                assert site.paths[-3:] == ["/article", "/article", site.valid]
+                assert site.paths[-4:] == ["/article", "/article", "/article", site.valid]
             stale = subprocess.run([DESKTOP.parent / "target/debug/ai4ld", "material", "review",
                                     task, request["id"], request["revision"]],
                                    cwd=home, env=env, text=True, capture_output=True, timeout=5)
