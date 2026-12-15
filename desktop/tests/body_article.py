@@ -49,6 +49,27 @@ class Journal(BaseHTTPRequestHandler):
             return
         if not self.path.endswith("/favicon.ico"):
             self.server.paths.append(self.path)
+        if self.server.gate == "rotate":
+            if self.path == "/first":
+                n = self.server.paths.count("/first")
+                if n > 2:  # End an erroneous retry loop in the fixture.
+                    self.send_error(403)
+                    return
+                self.send_response(302)
+                self.send_header("Location", f"/verify?token={n}")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            if self.path.startswith("/verify?"):
+                document = self.headers.get("Sec-Fetch-Dest") == "document"
+                self.send_response(200 if document else 403)
+                self.send_header("Content-Type", "text/html")
+                if not document:
+                    self.send_header("cf-mitigated", "challenge")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(b"<main>Access checked</main>" if document else b"<main>Verification</main>")
+                return
         if self.server.gate == "conflict":
             if self.path == "/first" and self.server.paths.count("/first") == 1:
                 self.server.restricted = time.monotonic()
@@ -97,12 +118,16 @@ class Journal(BaseHTTPRequestHandler):
             if gate == "approved" and "access=temporary" in self.headers.get("Cookie", ""):
                 self.serve_file()
                 return
-            self.send_response(200 if document else 403)
+            self.send_response(200 if document and gate != "verify-that" else 403)
             self.send_header("Content-Type", "text/html")
             self.send_header("Cache-Control", "no-store")
-            if gate not in ("structure", "hidden") and not document:
+            if gate == "verify-that" or (gate not in ("structure", "hidden") and not document):
                 self.send_header("cf-mitigated", "challenge")
             self.end_headers()
+            if gate == "verify-that":
+                self.wfile.write(b'<title>Verify that you are human</title><main><h1>Verify that you are human</h1>'
+                                 b'<iframe src="about:blank"></iframe></main>')
+                return
             if gate == "hidden":
                 self.wfile.write(b'<script src="/cdn-cgi/challenge-platform/jsd/main.js"></script>'
                                  b'<div hidden><iframe src="/captcha"></iframe></div><main>Journal</main>')
@@ -213,6 +238,14 @@ def visit(home, site):
         assert failed["state"] == "failed" and site.paths.count("/first") == 3
         assert cli("material", "list", paper)["items"] == [body]
         site.paths.clear()
+        site.gate = "rotate"
+        rotated = replace(body)
+        print("rotating verification address", rotated, site.paths)
+        assert rotated["state"] == "failed" and "token=" not in str(rotated)
+        assert [p for p in site.paths if p.startswith("/verify?")] == [
+            "/verify?token=1", "/verify?token=1", "/verify?token=2"]
+        assert [event["result"] for event in rotated["attempts"][0]["access"]] == ["resumed", "stopped"]
+        site.paths.clear()
         site.gate = "advance"
         done = replace(body)
         print("changed context", done, site.paths)
@@ -238,6 +271,13 @@ def visit(home, site):
             assert site.paths == ["/first", "/second", "/full"] + ["/first"] * (3 if manual else 2)
             body = done["material"]
             assert Path(body["path"]).read_bytes() == b"%PDF-native"
+        site.gate = "verify-that"
+        site.paths.clear()
+        task_id = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])["acquisition_id"]
+        wait_for(waiting)
+        assert site.paths == ["/first", "/second", "/full", "/first"]
+        assert cli("material", "cancel", task_id)["accepted"]
+        assert cli("material", "wait", task_id)["state"] == "cancelled"
         site.gate = "hidden"
         site.paths.clear()
         blocked = replace(body)

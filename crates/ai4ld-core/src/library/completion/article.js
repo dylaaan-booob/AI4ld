@@ -89,6 +89,16 @@
   }
   // A personal account form in site navigation is not a prerequisite for reading.
   let state = landing === "challenge" ? "authentication" : landing;
+  // Match the verification prompts recognized in a PDF response only when
+  // the live document still has a visible, non-peripheral verification control.
+  if (pdfOnly && landing === "target") {
+    const prompt = /^(?:verify (?:that )?you are human|are you a robot|human verification|security check|checking your browser|人机验证|安全验证)/i;
+    const active = el => visible(el) && !el.closest(related);
+    if ((prompt.test(document.title.trim()) ||
+         [...document.querySelectorAll("h1,h2")].some(el => active(el) && prompt.test(el.innerText.trim()))) &&
+        [...document.querySelectorAll("iframe[src],.h-captcha,.g-recaptcha,#challenge-form")].some(active))
+      state = "authentication";
+  }
   if (landing === "authentication") {
     const passwords = [...document.querySelectorAll("form input[type=password]")].filter(visible);
     const optional = el => !!el.closest("aside,nav,header,footer") && !el.closest("dialog[open],[aria-modal=true]");

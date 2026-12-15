@@ -47,6 +47,92 @@ fn direct_download_checks_the_response_against_the_publication_record() {
 }
 
 #[test]
+fn europe_pmc_aliases_identify_the_same_record_on_both_sites() {
+    super::isolated(|| {
+        for (alias, wrong, matching) in [
+            (
+                "MED:123",
+                [
+                    "https://europepmc.org/article/MED/999",
+                    "https://pubmed.ncbi.nlm.nih.gov/999/",
+                ],
+                "https://pubmed.ncbi.nlm.nih.gov/123/",
+            ),
+            (
+                "PMC:PMC456",
+                [
+                    "https://europepmc.org/article/PMC/PMC999",
+                    "https://pmc.ncbi.nlm.nih.gov/articles/999/pdf/file.pdf",
+                ],
+                "https://pmc.ncbi.nlm.nih.gov/articles/456/pdf/file.pdf",
+            ),
+        ] {
+            let paper = Publication {
+                title: Some("Article"),
+                europe_pmc: Some(alias),
+                ..Default::default()
+            };
+            let entry = "https://paper.example/start";
+            for url in wrong {
+                download_record(
+                    paper,
+                    entry,
+                    url,
+                    b"%PDF-data",
+                    200,
+                    None,
+                    Some(ErrorKind::InvalidBody),
+                );
+            }
+            download_record(paper, entry, matching, b"%PDF-data", 200, None, None).unwrap();
+        }
+    });
+}
+
+#[test]
+fn download_checks_ids_learned_while_the_file_is_in_flight() {
+    super::isolated(|| {
+        let entry = "https://paper.example/start";
+        let url = "https://pmc.ncbi.nlm.nih.gov/articles/PMC567/pdf/file.pdf";
+        for (doi, pmcid, error) in [
+            ("10.1234/different", "PMC888", Some(ErrorKind::InvalidBody)),
+            ("10.1234/same", "PMC567", None),
+        ] {
+            let paper = Publication {
+                title: Some("Article"),
+                doi: Some(doi),
+                ..Default::default()
+            };
+            download_during(
+                paper,
+                (entry, url),
+                b"%PDF-data",
+                200,
+                None,
+                error,
+                move |id| {
+                    let lib = Library::local().unwrap();
+                    lib.complete(
+                        id,
+                        Publication {
+                            pmcid: Some(pmcid),
+                            ..paper
+                        },
+                    )
+                    .unwrap();
+                    assert!(
+                        lib.get(doi)
+                            .unwrap()
+                            .direct_identifiers
+                            .contains(&Identifier::Pmcid(pmcid.into()))
+                    );
+                },
+            );
+        }
+    });
+}
+
+#[test]
 fn a_redirect_cannot_change_the_article_identified_on_the_way() {
     super::isolated(|| {
         let paper = Publication {
@@ -133,6 +219,21 @@ fn only_blocking_login_requires_a_body_access_service() {
         check(
             401,
             b"<title>Authentication required</title>",
+            AccessConflict,
+        );
+        check(
+            200,
+            br#"<title>Verify you are human</title><iframe style="opacity:0;" src="/challenge"></iframe>"#,
+            InvalidBody,
+        );
+        check(
+            403,
+            br#"<title>Sign in</title><form style="opacity: 0;"><input type=password></form>"#,
+            InvalidBody,
+        );
+        check(
+            403,
+            br#"<title>Sign in</title><form style="opacity:0.5;"><input type=password></form>"#,
             AccessConflict,
         );
         check(401, b"Unavailable", InvalidBody);
@@ -248,6 +349,26 @@ fn download_record(
     range: Option<&'static str>,
     expected_error: Option<ErrorKind>,
 ) -> Option<Material> {
+    download_during(
+        record,
+        (entry, url),
+        data,
+        status,
+        range,
+        expected_error,
+        |_| {},
+    )
+}
+
+fn download_during(
+    record: Publication<'_>,
+    (entry, url): (&'static str, &'static str),
+    data: &'static [u8],
+    status: i32,
+    range: Option<&'static str>,
+    expected_error: Option<ErrorKind>,
+    on_start: impl Fn(Uuid) + Copy + Send + 'static,
+) -> Option<Material> {
     let host = DesktopHost::claim().unwrap();
     let lib = Library::local().unwrap();
     let paper = match lib.admit(record).unwrap() {
@@ -268,6 +389,7 @@ fn download_record(
                     };
                     let mut reply = Snapshot::default();
                     if let Command::Start(TransferRequest { path, .. }) = command {
+                        on_start(paper.paper_id);
                         if entry != url {
                             reply.redirects.push(Response {
                                 url: entry.into(),

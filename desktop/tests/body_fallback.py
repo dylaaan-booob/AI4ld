@@ -96,6 +96,9 @@ def exercise(home, site):
                 locations_count=len(locations), locations=locations)
     article = observe(dict(kind="openalex_exact", work_id=["W23"], doi=[]),
                       dict(meta=dict(count=1), results=[work]))
+    xml = (DESKTOP.parent / "crates/ai4ld-core/src/provider/samples/pubmed.xml").read_text()
+    medical = observe(dict(kind="pubmed_exact", pmid=["123"], doi=[]),
+                      xml.replace("10.1234/Example", doi))
     journal = "10.1109/mcse.2011.37"
     published = dict(primary, id="doi:" + journal, doi=journal)
     draft = dict(id="pmh:oai:arXiv.org:1102.1523", doi="10.48550/arxiv.1102.1523",
@@ -144,6 +147,27 @@ def exercise(home, site):
         assert copy["version_evidence"]["provider"] == "openalex"
         assert Path(copy["path"]).read_bytes() == b"%PDF-accepted"
         assert query("material", "list", paper)["items"] == [copy]
+
+        # A second selection supplies the same DOI's PMID after dispatch.
+        site.paths.clear()
+        wrong = "https://europepmc.org/article/MED/999"
+        site.routes[best_path] = wrong
+        site.routes["/https/europepmc.org/article/MED/999"] = b"%PDF-wrong"
+        site.hold = best_path
+        task = query("material", "body", paper, "--replace", copy["material_id"], copy["original_id"])
+        try:
+            assert site.received.wait(8)
+            assert select(medical) == paper
+            assert {"pmid": "123"} in query("library", "show", paper)["direct_identifiers"]
+        finally:
+            site.hold = None
+            site.resume.set()
+        done = query("material", "wait", task["acquisition_id"])
+        print("concurrent PubMed evidence", done, site.paths)
+        assert site.paths == [best_path, "/https/europepmc.org/article/MED/999", accepted]
+        assert done["fallback"] and done["attempts"][0]["failure"]["kind"] == "invalid_body"
+        assert Path(done["material"]["path"]).read_bytes() == b"%PDF-accepted"
+        assert query("material", "list", paper)["items"] == [done["material"]]
         site.paths.clear()
         paper = select(arxiv)
         detail = query("library", "show", paper)

@@ -41,10 +41,7 @@ impl Step {
         // A Crossref or Meta link can also be the very publisher endpoint
         // that a template later generates.
         let mut history = response::History::default();
-        let raw = match &request.source {
-            Source::Get(get) => &get.url,
-            Source::Native(action) => &action.url,
-        };
+        let raw = request.source.url();
         history.record(raw);
         let rule = match crate::library::PdfPlatform::from_url(raw) {
             Some(crate::library::PdfPlatform::Ieee(_)) => "R025".into(),
@@ -73,10 +70,12 @@ struct Batch {
 }
 
 impl Batch {
-    fn new(candidates: Vec<Candidate>) -> Self {
+    fn new(candidates: Vec<Candidate>, registrations: &mut discovery::Registrations) -> Self {
         Self {
             ready: VecDeque::new(),
-            entries: discovery::ordered(candidates).map(Step::start).collect(),
+            entries: discovery::ordered(candidates, registrations)
+                .map(Step::start)
+                .collect(),
             paused: VecDeque::new(),
         }
     }
@@ -95,10 +94,7 @@ impl Batch {
             let Some(step) = self.next() else {
                 break earliest.and_then(|(_, index)| waiting.remove(index));
             };
-            let address = match &step.request.source {
-                Source::Get(get) => &get.url,
-                Source::Native(action) => &action.url,
-            };
+            let address = step.request.source.url();
             let Ok(url) = reqwest::Url::parse(address) else {
                 break Some(step);
             };
@@ -159,7 +155,7 @@ pub struct CurrentResponse<'a> {
 }
 
 pub(super) struct BodySession<'a> {
-    record: BodyRecord,
+    registrations: discovery::Registrations,
     pub(super) refresh_web: bool,
     pub(super) excluded: std::collections::HashSet<String>,
     pub(super) article_task: Option<crate::browser::task::TaskId>,
@@ -169,7 +165,8 @@ pub(super) struct BodySession<'a> {
 }
 
 struct Inspection<'a> {
-    record: &'a BodyRecord,
+    db: &'a Connection,
+    target: &'a crate::library::Identifier,
     output: &'a PrivateOutput,
     identity: Option<Identity>,
     redirects: &'a [Response],
@@ -288,9 +285,7 @@ impl Library {
             .map_err(|_| Error::new(ErrorKind::Runtime, "桌面宿主不可用", &self.path))?;
         let mut session = BodySession {
             article_task: None,
-            record: BodyRecord::current(
-                crate::library::read_paper(db, task.paper_id).map_err(|e| self.problem(e))?,
-            ),
+            registrations: Default::default(),
             refresh_web: false,
             excluded: Default::default(),
             runtime,
@@ -299,10 +294,10 @@ impl Library {
         };
         let mut result = (|| {
             let mut seen = std::collections::HashSet::new();
-            let mut requests = Batch::new(requests);
+            let mut requests = Batch::new(requests, &mut session.registrations);
             let mut last_error = None;
             loop {
-                self.check_body_access(db, task)?;
+                let record = self.check_body_access(db, task)?;
                 let Some(step) = requests.available(&session) else {
                     session.close_article(self)?;
                     let batch = more(db, task, &mut session)?;
@@ -311,14 +306,13 @@ impl Library {
                             Error::new(ErrorKind::NoBodySource, "未找到适用的正文来源", &self.path)
                         }));
                     }
-                    requests = Batch::new(batch);
+                    requests = Batch::new(batch, &mut session.registrations);
                     continue;
                 };
-                let url = match &step.request.source {
-                    Source::Get(get) => &get.url,
-                    Source::Native(action) => &action.url,
-                };
-                if !session.record.accepts(step.request.evidence.as_ref(), url) {
+                let url = step.request.source.url();
+                if !record.agrees(&step.history.ids)
+                    || !record.accepts(step.request.evidence.as_ref(), url)
+                {
                     continue;
                 }
                 if let Source::Get(get) = &step.request.source {
@@ -330,7 +324,14 @@ impl Library {
                     }
                 }
                 let index = step.attempt.unwrap_or(task.attempts.len());
-                let error = match self.try_source(db, task, &mut session, step, &mut inspect) {
+                let error = match self.try_source(
+                    db,
+                    task,
+                    &mut session,
+                    &record.target,
+                    step,
+                    &mut inspect,
+                ) {
                     Ok(Progress::Published(report)) => return Ok(*report),
                     Ok(Progress::Next(steps)) => {
                         self.save_acquisition(db, task)?;
@@ -384,6 +385,7 @@ impl Library {
         db: &mut Connection,
         task: &mut Acquisition,
         session: &mut BodySession<'_>,
+        target: &crate::library::Identifier,
         step: Step,
         inspect: &mut impl FnMut(CurrentResponse<'_>),
     ) -> Result<Progress> {
@@ -447,13 +449,10 @@ impl Library {
         {
             task.attempts.push(Attempt {
                 evidence: evidence.clone(),
-                origin: reqwest::Url::parse(match &source {
-                    Source::Get(get) => &get.url,
-                    Source::Native(action) => &action.url,
-                })
-                .unwrap()
-                .origin()
-                .ascii_serialization(),
+                origin: reqwest::Url::parse(source.url())
+                    .unwrap()
+                    .origin()
+                    .ascii_serialization(),
                 status: None,
                 access: Vec::new(),
                 pdf_accepted: false,
@@ -518,21 +517,26 @@ impl Library {
             device: device as i64,
             inode: inode as i64,
         });
-        let target = request
-            .evidence
-            .as_ref()
-            .map_or(&session.record.target, |e| &e.target);
+        let native_target = request.evidence.as_ref().map_or(target, |e| &e.target);
         if let Some(response) = &outcome.response
-            && let Some(version) = discovery::preprint::endpoint(target, &response.url)
+            && let Some(version) = discovery::preprint::endpoint(native_target, &response.url)
         {
             request.version = version;
+        }
+        if let Some(evidence) = &mut request.evidence {
+            for response in redirects.iter().chain(outcome.response.iter()) {
+                session
+                    .registrations
+                    .apply(&response.url, evidence, &mut request.version);
+            }
         }
         history.access_context = access_context;
         let verified = self.check_body_response(
             task,
             outcome,
             Inspection {
-                record: &session.record,
+                db,
+                target,
                 output: &output,
                 identity,
                 redirects: &redirects,
@@ -561,7 +565,7 @@ impl Library {
                         .is_some_and(|get| discovery::resource_key(&get.url) == link.get.url);
                     let publisher = evidence.version_of_record
                         && link.kind != response::Link::NewFile
-                        && evidence.rule != "OPENALEX"
+                        && !matches!(evidence.rule.as_str(), "OPENALEX" | "API02")
                         && page.origin().ascii_serialization() == task.attempts[index].origin;
                     if !same_file && !publisher {
                         evidence.version_of_record = false;
@@ -643,9 +647,11 @@ impl Library {
                         &self.path,
                     ));
                 }
-                if let Resume::Challenge(address, _) = &resume
+                // A redirect may mint a different verification token on every
+                // visit. Only the original GET and its access state count here.
+                if matches!(resume, Resume::Challenge(..))
                     && !history.challenges.insert((
-                        address.clone(),
+                        get.url.clone(),
                         get.referer.clone(),
                         status,
                         access_context,
@@ -689,6 +695,7 @@ impl Library {
                 attempt.evidence.version_of_record = evidence.version_of_record;
             }
         }
+        task.observed = history.ids;
         let metadata = OriginalMetadata {
             version_evidence: request.evidence,
             filename: "body.pdf".into(),
@@ -709,7 +716,8 @@ impl Library {
         inspect: &mut impl FnMut(CurrentResponse<'_>),
     ) -> Result<CheckedBody> {
         let Inspection {
-            record,
+            db,
+            target,
             output,
             identity,
             redirects,
@@ -746,6 +754,12 @@ impl Library {
             file.read_exact_at(&mut prefix, 0)
                 .map_err(|e| Error::io(&output.path, e))?;
         }
+        // Completion can add an identifier without changing the revision.
+        // Check the entire route against the newly known ids before fallback.
+        let record = BodyRecord {
+            paper: crate::library::read_paper(db, task.paper_id).map_err(|e| self.problem(e))?,
+            target: target.clone(),
+        };
         let evidence = task.attempts.get(index).map(|a| &a.evidence);
         let target = evidence.map_or(&record.target, |e| &e.target);
         for step in redirects.iter().chain([&response]) {
@@ -756,6 +770,9 @@ impl Library {
             {
                 return Err(failed(ErrorKind::InvalidBody, "正文响应与目标出版记录不符"));
             }
+        }
+        if !record.agrees(&history.ids) {
+            return Err(failed(ErrorKind::InvalidBody, "正文响应与目标出版记录不符"));
         }
         if response.challenge() {
             inspect(CurrentResponse {
@@ -781,7 +798,7 @@ impl Library {
                 && let Some(attempt) = task.attempts.get(index)
             {
                 let links = response::next(
-                    record,
+                    &record,
                     &attempt.evidence,
                     current,
                     history,
@@ -913,7 +930,11 @@ impl Library {
         result
     }
 
-    pub(super) fn check_body_access(&self, db: &Connection, task: &Acquisition) -> Result<()> {
+    pub(super) fn check_body_access(
+        &self,
+        db: &Connection,
+        task: &Acquisition,
+    ) -> Result<BodyRecord> {
         if self.cancel_requested(db, task.acquisition_id)? {
             return Err(Error::new(
                 ErrorKind::MaterialCancelled,
@@ -1000,10 +1021,8 @@ impl Library {
         Err(Error::new(ErrorKind::AccessConflict, reason, &self.path))
     }
 
-    pub(super) fn check_article(&self, db: &Connection, task: &Acquisition) -> Result<()> {
-        let Some(expected) = task.article.as_ref() else {
-            return Ok(());
-        };
+    pub(super) fn check_article(&self, db: &Connection, task: &Acquisition) -> Result<BodyRecord> {
+        let expected = task.article.as_ref().unwrap();
         let paper = crate::library::read_paper(db, task.paper_id).map_err(|e| self.problem(e))?;
         let current = Article::current(&paper);
         // A DOI may be learned later for the same native release. Neither a
@@ -1027,7 +1046,7 @@ impl Library {
                 &self.path,
             ));
         }
-        Ok(())
+        Ok(BodyRecord::current(paper, current))
     }
 
     async fn receive_body(

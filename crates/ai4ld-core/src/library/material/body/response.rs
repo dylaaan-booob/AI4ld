@@ -19,8 +19,7 @@ pub(super) struct History {
     pub(super) challenges: HashSet<(String, Option<String>, i32, Option<u64>)>,
     pub access_context: Option<u64>,
     verified_origin: Option<String>,
-    identifiers: HashSet<Identifier>,
-    platform: Option<PdfPlatform>,
+    pub(super) ids: discovery::ObservedIds,
     uri: Option<String>,
 }
 
@@ -40,8 +39,7 @@ impl History {
     pub(super) fn alternative(&self) -> Self {
         Self {
             verified_origin: self.verified_origin.clone(),
-            identifiers: self.identifiers.clone(),
-            platform: self.platform.clone(),
+            ids: self.ids.clone(),
             uri: self.uri.clone(),
             ..Default::default()
         }
@@ -49,14 +47,15 @@ impl History {
 
     fn agrees(&self, id: &Identifier) -> bool {
         !self
-            .identifiers
+            .ids
+            .biomedical
             .iter()
             .any(|old| crate::library::incompatible(old, id))
     }
 
     pub fn record(&mut self, raw: &str) -> bool {
         if let Some(id) = PdfPlatform::from_url(raw) {
-            return self.platform.get_or_insert(id.clone()) == &id;
+            return self.ids.platform.get_or_insert(id.clone()) == &id;
         }
         let Ok(url) = Url::parse(raw) else {
             return false;
@@ -65,7 +64,7 @@ impl History {
             if !self.agrees(&id) {
                 return false;
             }
-            self.identifiers.insert(id);
+            self.ids.biomedical.insert(id);
         }
         if optica(&url)
             && let Some(uri) = field(&url, "uri")
@@ -78,7 +77,7 @@ impl History {
             if matches!(url.path(), "/stamp/stamp.jsp" | "/stampPDF/getPDF.jsp") {
                 return false;
             }
-            if let Some(PdfPlatform::Ieee(id)) = &self.platform {
+            if let Some(PdfPlatform::Ieee(id)) = &self.ids.platform {
                 return !url.query_pairs().any(|(k, v)| k == "arnumber" && v != *id);
             }
         }
@@ -89,7 +88,7 @@ impl History {
         if discovery::biomedical_id(url).is_some_and(|id| !self.agrees(&id)) {
             return false;
         }
-        if let Some(first) = &self.platform
+        if let Some(first) = &self.ids.platform
             && let Some(id) = PdfPlatform::from_url(url.as_str())
         {
             return *first == id;
@@ -306,7 +305,7 @@ pub(super) fn next(
         }
         return Ok(links);
     }
-    let sd = match &history.platform {
+    let sd = match &history.ids.platform {
         Some(PdfPlatform::Pii(id))
             if matches!(
                 base.host_str(),
@@ -516,7 +515,7 @@ fn negative(text: &str) -> bool {
 
 fn hidden(node: ElementRef<'_>) -> bool {
     static STYLE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i-u)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(hidden|collapse)|opacity\s*:\s*0(?:[;\s]|$))\b")
+        Regex::new(r"(?i-u)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(hidden|collapse)|opacity\s*:\s*0(?:\.0+)?%?)\s*(?:!\s*important\s*)?(?:;|$)")
             .unwrap()
     });
     node.attr("hidden").is_some()

@@ -26,6 +26,15 @@ pub enum Source {
     Native(super::task::Native),
 }
 
+impl Source {
+    pub(crate) fn url(&self) -> &str {
+        match self {
+            Self::Get(get) => &get.url,
+            Self::Native(action) => &action.url,
+        }
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Get {
     pub url: String,

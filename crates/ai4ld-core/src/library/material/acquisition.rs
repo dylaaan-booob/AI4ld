@@ -32,6 +32,9 @@ pub struct Acquisition {
     pub target: Target,
     #[serde(skip)]
     pub(super) article: Option<Box<crate::library::completion::web::Article>>,
+    // Only identifiers from the accepted transfer are needed at commit.
+    #[serde(skip)]
+    pub(super) observed: discovery::ObservedIds,
     pub reused: bool,
     pub attempts: Vec<Attempt>,
     pub fallback: bool,
@@ -63,6 +66,7 @@ impl Acquisition {
             paper_id: target.paper_id(),
             target,
             article: None,
+            observed: Default::default(),
             reused: false,
             attempts: Vec::new(),
             fallback: false,

@@ -48,6 +48,35 @@ def cases(work):
         (cdn + "/new-file.pdf", None),
     ]
 
+    nature = "/https/www.nature.com"
+    entry, copy = nature + "/start", nature + "/author-copy.pdf"
+    for key, versions in [("linked-copy", ["am"]), ("redirected-copy", ["am", "vor"])]:
+        links = [{**link(entry), "content-version": "vor"}]
+        links.extend({**link(copy), "content-version": v} for v in versions)
+        page = (f'<meta name="citation_doi" content="10.1234/{key}">'
+                '<article><a data-track-action="download pdf" href="/author-copy.pdf">Download PDF</a></article>')
+        yield work(key, url(nature + "/landing"), link=links), "API02", [
+            (entry, page.encode() if key == "linked-copy" else url(copy)), (copy, None),
+        ]
+
+    for key in ("sage-reader", "sage-redirect"):
+        path = sage + key
+        copy = path.replace("/pdf/", "/epdf/") if key == "sage-reader" else backup
+        response = b'<a href="/doi/epdf/10.1234/sage-reader">PDF</a>' if key == "sage-reader" else url(copy)
+        yield work(key, "https://journals.sagepub.com/article",
+                   link=[{**link(copy), "content-version": "am"}]), "API02", [
+            (path, response), (copy, None),
+        ]
+
+    for key, landing, wrong in [
+        ("pii-conflict", "https://www.sciencedirect.com/science/article/pii/S014067362400123X",
+         "/https/www.sciencedirect.com/science/article/pii/S014067362600123X/pdfft"),
+        ("ieee-conflict", article, get.replace("arnumber=123", "arnumber=999")),
+    ]:
+        yield work(key, landing, link=[{**link(start), "content-version": "vor"}, link(backup)]), "API02", [
+            (start, url(wrong)), (wrong, b"%PDF-wrong"), (backup, None),
+        ]
+
     yield work("same-site","https://journals.sagepub.com/article"), "R005", [
         (sage + "same-site", b'<article><a href="/copy">Download PDF</a></article>'),
         ("/https/journals.sagepub.com/copy", None),

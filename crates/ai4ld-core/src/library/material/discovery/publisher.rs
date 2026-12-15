@@ -305,6 +305,16 @@ impl<'a> Publisher<'a> {
     }
 }
 
+// An opaque entry can reach a publisher identifier for the first time
+// after a redirect. Use the same record evidence that selects its routes.
+pub(super) fn agrees(paper: &Paper, observed: &PdfPlatform) -> bool {
+    Publisher::read(paper, &Article::current(paper))
+        .and_then(|publisher| publisher.platform())
+        .is_none_or(|known| {
+            std::mem::discriminant(&known) != std::mem::discriminant(observed) || known == *observed
+        })
+}
+
 pub(super) fn known(paper: &Paper, article: &Article) -> Vec<Candidate> {
     Publisher::read(paper, article).map_or_else(Vec::new, |p| p.entries())
 }

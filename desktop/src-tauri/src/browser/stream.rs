@@ -424,8 +424,9 @@ impl Drop for AccessContext {
         let values = self.stamps.get_mut().unwrap();
         values.sort_unstable();
         let outcome = self.outcome.take().unwrap();
-        let context =
-            CONTEXT_KEY.hash_one((outcome.response.as_ref().map(|head| &head.url), values));
+        // The caller compares request addresses separately. A changing URL
+        // alone says nothing about progress in this URL's applicable cookies.
+        let context = CONTEXT_KEY.hash_one(values);
         self.receiver.finish_with_context(outcome, Some(context));
     }
 }

@@ -234,12 +234,12 @@ def exercise(home, site):
             task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
             print(key, task, site.paths)
             assert site.paths == [p for p, _ in route]
-            assert task["fallback"] == (key in ("checkppr","midway","stamp","loop","validation","roles","labels"))
+            assert task["fallback"] == (key in ("checkppr","midway","pii-conflict","ieee-conflict","stamp","loop","validation","roles","labels"))
             material = task["material"]
             assert material["version_evidence"]["rule"] == rule
             assert query("material", "list", paper)["items"] == [material]
             assert Path(material["path"]).read_bytes() == b"%PDF-reader"
-            if key in ("midway", "checkppr"):
+            if key in ("midway", "checkppr", "pii-conflict", "ieee-conflict"):
                 first, last = task["attempts"]
                 assert first["failure"]["kind"] == "invalid_body" and first["status"] == 200
                 assert not first["pdf_accepted"] and last["pdf_accepted"]
@@ -260,6 +260,16 @@ def exercise(home, site):
                 assert failed["state"] == "failed" and all(not a["pdf_accepted"] for a in failed["attempts"])
                 assert query("material", "list", paper)["items"] == [material]
                 assert Path(material["path"]).read_bytes() == b"%PDF-reader"
+            if key in ("linked-copy", "redirected-copy"):
+                attempt, = task["attempts"]
+                assert attempt["index"] == 0 and not attempt["version_of_record"]
+                assert material["version_evidence"]["index"] == 1
+                assert not material["version_evidence"]["version_of_record"]
+                assert material["version"] == ("am" if key == "linked-copy" else None)
+            if key in ("sage-reader", "sage-redirect"):
+                attempt, = task["attempts"]
+                assert attempt["rule"] == "R005" and not attempt["version_of_record"]
+                assert material["version"] == "am" and not material["version_evidence"]["version_of_record"]
             if key in ("accepted", "uncertain"):
                 assert not material["version_evidence"]["version_of_record"]
                 assert material["version"] == ("am" if key == "accepted" else None)
