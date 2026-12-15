@@ -28,6 +28,15 @@ class Site(portal.Site):
         if self.path == portal.PRESELECT or url.path == "/wxds" or url.path.startswith("/resource/"):
             return super().do_GET()
         site.paths.append(self.path)
+        if url.path == ADVANCED and BACKGROUND and site.paths.count(ADVANCED) == 1 and not site.queries:
+            self.send_response(503)
+            self.send_header("cf-mitigated", "challenge")
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"""<main>Core Collection</main><textarea id="advancedSearchInputArea"></textarea>
+              <button data-ta="run-search" onclick="fetch('/premature-query')">Search</button>
+              <script>setTimeout(() => location.reload(), 700)</script>""")
+            return
         if url.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "/file?" + url.query)
@@ -255,6 +264,7 @@ def visit(home, site):
             assert site.paths.count(portal.PRESELECT) == site.paths.count(portal.DETAIL) == 1
             assert site.paths.count("/click/17") == 1 and not any(p.startswith("/?") for p in site.paths)
             assert site.paths.index("/rendered") < site.paths.index(ADVANCED)
+            assert site.paths.count(ADVANCED) == 2 and "/premature-query" not in site.paths
             assert not any(p.startswith("/wos/alldb/") for p in site.paths)
             assert site.queries == ["(TS=(cat* NEAR/2 dog) OR TI=(fish)) AND IS=(0028-0836 OR 1476-4687) AND DOP=2024-02-29/2024-03-01"]
             assert result["state"] == "completed" and result["retrieved"] == 2

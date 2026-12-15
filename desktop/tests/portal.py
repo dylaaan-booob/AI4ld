@@ -200,6 +200,16 @@ class Site(BaseHTTPRequestHandler):
             if query and mode in ("late", "html"):
                 body = "<html>登录超时</html>"
         elif self.path == DETAIL or self.path == DETAIL.replace("17", "88"):
+            if mode == "marked-detail" and self.server.paths.count(DETAIL) == 1:
+                self.send_response(200)
+                self.send_header("cf-mitigated", "challenge")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Type", "text/html;charset=UTF-8")
+                self.end_headers()
+                self.wfile.write("""<a href="javascript:gotoResource('17')">访问资源</a>
+                  <script>function gotoResource() {fetch('/premature-click')}
+                  setTimeout(() => location.reload(), 600)</script>""".encode())
+                return
             if mode == "redirect-detail" and self.path == DETAIL:
                 self.send_response(302)
                 self.send_header("Location", DETAIL.replace("17", "88"))
@@ -303,6 +313,11 @@ def visit(home, server):
         assert resumed["prepared"] and server.paths.count(PORTAL) == 2, resumed
         assert server.paths.count("/click/17") == 1
         paths = server.paths
+        paths.clear()
+        server.mode = "marked-detail"
+        resumed = access("prepare",sid)
+        assert resumed["latest"]["outcome"] == "Opened" and paths.count(DETAIL) == 2, (resumed, paths)
+        assert "/premature-click" not in paths and paths.count("/click/17") == 1, paths
         # A previous visit established the actual destination. The portal is
         # still healthy when the publisher asks us to wait.
         server.mode = "limited"

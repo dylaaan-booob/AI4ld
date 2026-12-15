@@ -7,12 +7,14 @@ mod carsi;
 mod intervention;
 mod portal;
 mod recovery;
+pub use super::observation::Evidence;
 use super::{AccessService, Entry, settings};
 use crate::{
     Error, ErrorKind, Result,
     browser::{BrowserClient, BrowserCommand, BrowserReply, task::*},
 };
 pub use intervention::{Receipt, respond};
+
 pub use recovery::{AccessEvidence, RecordRecovery, Recovery};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -22,6 +24,35 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryRoute {
+    Direct,
+    Wayfless,
+    Portal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "stage")]
+pub enum AccessEvent {
+    Entry {
+        route: EntryRoute,
+    },
+    Waiting {
+        evidence: Evidence,
+        status: Option<u16>,
+    },
+    Observed {
+        evidence: Evidence,
+        status: Option<u16>,
+    },
+    Intervention {
+        evidence: Evidence,
+        status: Option<u16>,
+    },
+    DocumentReplaced,
+}
 
 pub(super) fn error(kind: ErrorKind, message: &str) -> Error {
     Error {
@@ -104,6 +135,8 @@ impl From<Intervention> for Pending {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub access: Vec<AccessEvent>,
     /// A login action was authorized, not necessarily received by the school.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub automatic_login_authorized: bool,
@@ -731,6 +764,17 @@ impl Session {
         ))
     }
 
+    fn record(&self, service: Uuid, event: AccessEvent) {
+        let mut state = self.0.lock().unwrap();
+        let State { active, calls, .. } = &mut *state;
+        for call in &active[&service].calls {
+            let events = &mut calls.get_mut(call).unwrap().1.access;
+            if events.last() != Some(&event) {
+                events.push(event);
+            }
+        }
+    }
+
     fn enqueue(
         &self,
         state: &mut State,
@@ -749,6 +793,11 @@ impl Session {
         {
             work.credentials = Some(state.credentials);
         }
+        let access = work
+            .calls
+            .first()
+            .map(|id| state.calls[id].1.access.clone())
+            .unwrap_or_default();
         work.calls.push(call);
         if let Some(deadline) = deadline {
             work.deadlines.push((call, deadline));
@@ -764,6 +813,7 @@ impl Session {
             (
                 id,
                 Attempt {
+                    access,
                     automatic_login_authorized: false,
                     id: call,
                     settled: false,
@@ -995,6 +1045,16 @@ async fn prepare(
             state.started(service.id);
             (op, deadline)
         };
+        session.record(
+            service.id,
+            AccessEvent::Entry {
+                route: match &route {
+                    None => EntryRoute::Direct,
+                    Some(r) if r.portal.is_some() => EntryRoute::Portal,
+                    Some(_) => EntryRoute::Wayfless,
+                },
+            },
+        );
         Ok((page, route, op, deadline))
     };
     let visit = async {
@@ -1010,11 +1070,16 @@ async fn prepare(
                     portal::visit(client, page, result, service, route, deadline, &mut flow).await?
                 }
                 None => {
-                    let result = client
-                        .wait_managed_page_action(op)
-                        .await
-                        .map_err(|_| "主文档导航失败")?;
-                    intervention::verify(client, page, result, service, None, &mut flow).await?
+                    let result = portal::arrival(client, op, "主文档导航失败").await?;
+                    intervention::verify(
+                        client,
+                        page,
+                        result,
+                        service,
+                        intervention::Goal::Service(None),
+                        &mut flow,
+                    )
+                    .await?
                 }
             };
             if !matches!(self::service(service.id),Ok(s) if s==*service) {

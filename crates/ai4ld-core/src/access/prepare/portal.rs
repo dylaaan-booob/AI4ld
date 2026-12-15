@@ -1,7 +1,7 @@
 use super::{
     AccessService,
     carsi::{self, Route, VisitError},
-    intervention,
+    intervention::{self, Goal},
 };
 use crate::browser::{BrowserClient, task::*};
 use reqwest::Url;
@@ -44,11 +44,19 @@ pub(super) async fn visit(
     let reason = if let Some(reason) = route.portal {
         reason
     } else {
-        let reason =
-            match intervention::verify(client, page, result, service, Some(&route), flow).await {
-                Err(VisitError::Portal(reason)) => reason,
-                other => return other,
-            };
+        let reason = match intervention::verify(
+            client,
+            page,
+            result,
+            service,
+            Goal::Service(Some(&route)),
+            flow,
+        )
+        .await
+        {
+            Err(VisitError::Portal(reason)) => reason,
+            other => return other,
+        };
         // Retain only the task and its service reservation across entry changes.
         for old in client
             .task_pages(page.task)
@@ -172,13 +180,35 @@ async fn login(
         {
             // Preselection can still lead to the selector after /wxds.
             // Allow one directory return after the single selection.
+            let (_, document) =
+                intervention::verify(client, page, result, service, Goal::PortalControl, flow)
+                    .await?;
+            result = client
+                .task_pages(page.task)
+                .await
+                .map_err(|_| "无法核实选校页")?
+                .iter()
+                .find(|p| p.page == page && p.document.as_ref() == Some(&document))
+                .and_then(loaded)
+                .ok_or("选校页已变化")?;
+            if !official(route, &result.address, LOGIN) || result.main_document.status != Some(200)
+            {
+                continue;
+            }
             selected = true;
             returned = false;
             result = select_school(client, page, result, route).await?;
         }
         let document;
-        (page, document) =
-            intervention::verify(client, page, result, service, Some(route), flow).await?;
+        (page, document) = intervention::verify(
+            client,
+            page,
+            result,
+            service,
+            Goal::Service(Some(route)),
+            flow,
+        )
+        .await?;
         let pages = client
             .task_pages(page.task)
             .await
@@ -417,9 +447,28 @@ async fn enter(
         )
         .await
         .map_err(|_| "无法访问资源详情")?;
-    let source = client.wait_managed_page_action(op).await;
+    let source = arrival(client, op, "资源详情导航失败").await;
     checked_pages(client, page, Some(detail), &route).await?;
-    let source = source.map_err(|_| "资源详情导航失败")?;
+    let doc = {
+        let access =
+            intervention::verify(client, detail, source?, service, Goal::PortalControl, flow);
+        tokio::pin!(access);
+        loop {
+            tokio::select! {
+                result = &mut access => break result,
+                _ = sleep(Duration::from_millis(150)) => {
+                    checked_pages(client,page,Some(detail),&route).await?;
+                }
+            }
+        }
+    };
+    let pages = checked_pages(client, page, Some(detail), &route).await?;
+    let (_, document) = doc?;
+    let source = pages
+        .iter()
+        .find(|p| p.page == detail && p.document.as_ref() == Some(&document))
+        .and_then(loaded)
+        .ok_or("无法确认资源详情页")?;
     if source.address != url.as_str() || super::http_error(&source.main_document).is_some() {
         return Err("无法确认官方资源详情页 (invalid_detail)".into());
     }
@@ -546,8 +595,14 @@ async fn enter(
             route.portal = None;
             // The original Portal or detail can expire while the Visit
             // target itself is waiting for interactive authentication.
-            let verify =
-                intervention::verify(client, target.page, result, service, Some(&route), flow);
+            let verify = intervention::verify(
+                client,
+                target.page,
+                result,
+                service,
+                Goal::Service(Some(&route)),
+                flow,
+            );
             tokio::pin!(verify);
             let outcome = loop {
                 tokio::select! {

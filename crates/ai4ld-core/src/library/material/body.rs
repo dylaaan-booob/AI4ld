@@ -871,13 +871,34 @@ impl Library {
                 &self.path,
             )
         };
-        let observe = || crate::library::completion::web::body_landing(host, action);
-        // Only a read of the same live document precedes the first dispatch.
-        // Never send a second action to recover a response to the first one.
-        let mut landing = observe().await.map_err(|_| unavailable())?;
+        // A bound form cannot follow a replacement. Observe only its original
+        // document, and check cancellation before every read and dispatch.
+        let observe = async |task: &Acquisition, initial: bool| {
+            use crate::access::observation::{Evidence, Watch};
+            let mut watch = Watch::default();
+            loop {
+                self.check_body_access(db, task)?;
+                let (evidence, landing) =
+                    crate::library::completion::web::body_landing(host, action)
+                        .await
+                        .map_err(|_| unavailable())?;
+                if initial && watch.waiting(evidence, true) {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    continue;
+                }
+                return match evidence {
+                    Evidence::ChallengeHeader | Evidence::ChallengePage | Evidence::Processing => {
+                        Ok("authentication".to_owned())
+                    }
+                    Evidence::Authentication | Evidence::Target => Ok(landing),
+                    _ => Err(unavailable()),
+                };
+            }
+        };
+        let mut landing = observe(task, true).await?;
         if landing == "login" {
             self.recover_body(db, task, recovery).await?;
-            landing = observe().await.map_err(|_| unavailable())?;
+            landing = observe(task, true).await?;
             if !matches!(landing.as_str(), "authentication" | "target") {
                 return Err(Error::new(
                     ErrorKind::AccessConflict,
@@ -913,7 +934,7 @@ impl Library {
                     self.save_acquisition(db, task)?;
                 }
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                let passed = observe().await.map_err(|_| unavailable())? == "target";
+                let passed = observe(task, false).await? == "target";
                 if !passed && !active.review_requested {
                     continue;
                 }

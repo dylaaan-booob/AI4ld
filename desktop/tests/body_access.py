@@ -49,7 +49,11 @@ class Site(portal.Site):
             body = b"""<title>Article</title><main>Article
                 <form action="/form" method="POST"><button id="pdf" name="once" value="selected">PDF</button></form>
                 </main>"""
-            if mode in ("verify", "cancel", "stale"):
+            if mode == "processing":
+                body += b"""<script>document.title = 'Just a moment...';
+                    setTimeout(async () => { await fetch('/usable'); document.title = 'Article' }, 900)
+                    </script>"""
+            elif mode in ("verify", "cancel", "stale"):
                 body += b"""<div class="h-captcha" id="check">Verify you are human</div>
                     <script>fetch('/approved').then(() => check.remove())</script>"""
             elif self.server.mode != "denied":
@@ -154,6 +158,10 @@ def visit(home, site):
                 assert site.paths.count("POST") == 1 and site.paths.count("/article") == 1
             return
 
+        with acquire("processing", native=True) as task:
+            result = cli("material", "wait", task)
+            assert result["state"] == "succeeded", result
+            assert [p for p in site.paths if p != "/favicon.ico"] == ["/article", "/usable", "POST"], site.paths
         with acquire("no-default", native=True) as task:
             result = cli("material", "wait", task)
             assert result["state"] == "failed" and result["transfer"] == "not_started", result

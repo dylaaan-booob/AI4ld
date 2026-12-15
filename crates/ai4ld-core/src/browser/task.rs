@@ -135,6 +135,9 @@ pub struct PageOperation {
 /// original response could not be verified, even after a successful load.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MainDocument {
+    /// One explicit verification marker on this main response.
+    #[serde(default)]
+    pub challenge: bool,
     pub committed: bool,
     pub status: Option<u16>,
     pub loaded: bool,

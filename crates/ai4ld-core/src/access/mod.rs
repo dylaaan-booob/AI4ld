@@ -2,6 +2,7 @@ pub mod credentials;
 pub(crate) mod gokb;
 pub use gokb::Discovery;
 mod mapping;
+pub(crate) mod observation;
 pub mod prepare;
 pub use mapping::*;
 pub(crate) mod url;
