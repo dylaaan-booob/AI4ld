@@ -545,7 +545,9 @@ async fn pdf_facts_filter_signed_links_versions_supplements_and_foreign_dois() {
                 {"URL":"https://example.org/x.pdf;jsessionid=temporary","content-type":"application/pdf"},
                 {"URL":"https://example.org/doi/pdf/10.1234/another","content-type":"application/pdf"},
                 {"URL":"https://example.org/supplement.pdf","content-type":"application/pdf"},
-                {"URL":"https://example.org/pre.pdf","content-type":"application/pdf","content-version":"am"}],
+                {"URL":"https://example.org/pre.pdf","content-type":"application/pdf","content-version":"am","intended-application":"unspecified"},
+                {"URL":"https://example.org/tdm.pdf","content-type":"application/pdf","intended-application":"text-mining"},
+                {"URL":"https://example.org/draft.pdf","content-type":"application/pdf","content-version":"sm"}],
         "resource":{"primary":{"URL":"https://example.org/article"}}
     }}"#).await;
     record.with_publication(|r| library.admit(r)).unwrap();
@@ -553,10 +555,34 @@ async fn pdf_facts_filter_signed_links_versions_supplements_and_foreign_dois() {
     assert!(!serde_json::to_string(&book).unwrap().contains("temporary"));
     let facts = book.discovery[0].pdf_discovery().unwrap();
     assert_eq!(facts.target, Identifier::Doi("10.1234/a".into()));
-    assert_eq!(facts.locations.len(), 2);
+    assert_eq!(facts.locations.len(), 3);
     assert_eq!(facts.locations[0].version.as_deref(), Some("vor"));
-    assert_eq!(facts.locations[1].kind, LinkKind::Landing);
+    assert_eq!(facts.locations[1].version.as_deref(), Some("am"));
+    assert_eq!(facts.locations[1].index, 5);
+    assert_eq!(facts.locations[2].kind, LinkKind::Landing);
     assert_eq!(facts.source, record.source);
     assert_eq!(serde_json::to_value(&facts).unwrap()["coverage"], "partial");
     assert!(facts.limitations.contains(&"link".to_string()));
+}
+
+#[tokio::test]
+async fn pdf_facts_keep_only_qualified_platform_ids_from_the_target_work() {
+    use crate::library::PdfPlatform;
+    let tmp = tempfile::tempdir().unwrap();
+    let library = Library::in_app_dir(tmp.path());
+    let record = single(br#"{"status":"ok","message-type":"work","message":{
+        "DOI":"10.1234/a","title":["Sample"],"type":"journal-article",
+        "alternative-id":["unrelated","SX14067362400123X","B014067362400123X"],
+        "resource":{"primary":{"URL":"https://www.sciencedirect.com/science/article"}},
+        "link":[{"content-type":"application/pdf","URL":"https://www.sciencedirect.com/science/article/pii/S014067362400123X/pdfft"}]
+    }}"#).await;
+    record.with_publication(|r| library.admit(r)).unwrap();
+    let book = library.get("10.1234/a").unwrap().bibliography;
+    let facts = book.discovery[0].pdf_discovery().unwrap();
+    assert_eq!(
+        facts.platform,
+        Some(PdfPlatform::Pii("B014067362400123X".into()))
+    );
+    assert_eq!(facts.locations.len(), 1);
+    assert_eq!(facts.locations[0].field, "resource.primary.URL");
 }

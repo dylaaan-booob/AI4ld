@@ -19,6 +19,15 @@ fn interval(rate: u32) -> Duration {
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
+        // One public registration lookup at a time, independent of Crossref.
+        if matches!(request, Request::DoiHandle(_)) {
+            return Self {
+                service: "doi-handle",
+                pool: "doi-handle".into(),
+                rates: vec![("doi-handle".into(), interval(1))],
+                concurrent: 1,
+            };
+        }
         // Public GOKB discovery, one request at a time across callers.
         if matches!(request, Request::Gokb(_)) {
             return Self {

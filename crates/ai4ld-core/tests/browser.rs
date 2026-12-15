@@ -1892,6 +1892,19 @@ fn session_research() {
         }
         return;
     }
+    if let Ok(rows) = env::var("AI4LD_SAMPLE_CROSSREF") {
+        use ai4ld_core::{library::search::Query, provider::delayed_sample};
+        for record in serde_json::from_str::<Vec<serde_json::Value>>(&rows).unwrap() {
+            let query = Query::CrossrefExact {
+                doi: vec![record["DOI"].as_str().unwrap().into()],
+            };
+            let body = serde_json::json!({"message":record, "message-type":"work","status":"ok"});
+            let result =
+                delayed_sample(&app, session, query, body.to_string().as_bytes(), || {}).unwrap();
+            assert_eq!(result.valid, 1);
+        }
+        return;
+    }
     if env::var_os("AI4LD_SAMPLE_PMLR").is_some() {
         use ai4ld_core::{library::search::Query, provider::delayed_sample};
         let body = include_str!("../src/provider/samples/article.html")

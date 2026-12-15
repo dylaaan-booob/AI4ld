@@ -1,6 +1,7 @@
 //! Source eligibility is decided from observations of the selected record.
 //! Only the provenance below is durable. The request remains in memory.
 pub(super) mod preprint;
+mod publisher;
 use super::*;
 use crate::browser::transfer::{Get, Source};
 use crate::library::{Identifier, LinkKind, Paper, completion::web::Article};
@@ -18,13 +19,13 @@ pub struct BodyEvidence {
 
 impl BodyEvidence {
     pub(super) fn accepts(&self, url: &str) -> bool {
-        if matches!(
-            self.target,
-            Identifier::Arxiv(_) | Identifier::Biorxiv(_) | Identifier::Medrxiv(_)
-        ) {
-            return preprint::endpoint(&self.target, url).is_some();
+        match &self.target {
+            Identifier::Arxiv(_) | Identifier::Biorxiv(_) | Identifier::Medrxiv(_) => {
+                preprint::endpoint(&self.target, url).is_some()
+            }
+            Identifier::Pmlr(key) => crate::provider::pmlr::pdf_matches(key, url),
+            _ => crate::library::pdf::eligible(&self.target, url, false),
         }
-        matches!(&self.target, Identifier::Pmlr(key) if crate::provider::pmlr::pdf_matches(key,url))
     }
 }
 
@@ -53,21 +54,64 @@ impl Library {
         db: &mut Connection,
         task: &mut Acquisition,
     ) -> Result<Report<Material>> {
-        let paper = crate::library::read_paper(db, task.paper_id).map_err(|e| self.problem(e))?;
-        let article = task.article.as_ref().unwrap();
-        let candidates = if article.preprint {
-            preprint::candidates(&paper, article)
+        let mut paper =
+            crate::library::read_paper(db, task.paper_id).map_err(|e| self.problem(e))?;
+        let article = task.article.as_deref().unwrap().clone();
+        let mut candidates = if article.preprint {
+            preprint::candidates(&paper, &article)
         } else {
-            pmlr(&paper, article)
+            pmlr(&paper, &article)
         };
-        if candidates.is_empty() {
-            return Err(Error::new(
-                ErrorKind::NoBodySource,
-                "未找到适用的正文来源",
-                &self.path,
-            ));
-        }
-        self.transfer_body(db, task, candidates, |_| {})
+        candidates.extend(publisher::known(&paper, &article));
+        let mut queries = publisher::Queries::default();
+        self.transfer_body(
+            db,
+            task,
+            candidates,
+            |db, task, _session| {
+                let batch = queries.next(self, db, task, &mut paper, &article)?;
+                if !batch.is_empty() {
+                    return Ok(batch);
+                }
+                Ok(Vec::new())
+            },
+            |_| {},
+        )
+    }
+
+    // Keep shared provider flights on the service runtime. A subscriber
+    // cancelling its own wait must not abort another acquisition or completion.
+    pub(super) fn lookup_body(
+        &self,
+        db: &Connection,
+        task: &Acquisition,
+        request: crate::provider::Request,
+    ) -> Result<Option<crate::provider::Response>> {
+        use crate::provider::{Coordinator, Wait};
+        self.check_body_access(db, task)?;
+        let Ok(client) = Coordinator::local() else {
+            return Ok(None);
+        };
+        tokio::runtime::Handle::current().block_on(async {
+            let wait = Wait::default();
+            let stop = wait.cancel.clone();
+            let response = client.execute(request, wait);
+            tokio::pin!(response);
+            loop {
+                tokio::select! {
+                    reply = &mut response => {
+                        self.check_body_access(db, task)?;
+                        return Ok(reply.ok());
+                    },
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(75)) => {
+                        if let Err(error) = self.check_body_access(db, task) {
+                            stop.cancel();
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+        })
     }
 }
 
