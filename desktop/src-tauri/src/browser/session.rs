@@ -278,6 +278,7 @@ impl BrowserSession {
         }
         session.downloads.clear();
         session.tasks.cooldowns.clear();
+        session.tasks.redirects.clear();
         session.tasks.visit_origins.clear();
         session.ending = None;
         drop(session);

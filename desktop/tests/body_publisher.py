@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import threading
 
+import body_limits
 import body_response
 from session import loopback_cli
 from browser import CALLER, EVIDENCE, TEMP_ROOT, desktop
@@ -97,6 +98,8 @@ class Site(BaseHTTPRequestHandler):
             return
         self.server.paths.append(self.path)
         self.server.referers[self.path]=self.headers.get("Referer")
+        if self.path in self.server.limits:
+            return body_limits.reply(self)
         if self.path in self.server.replies:
             return body_response.reply(self)
         if self.path == ENTRY + "?download=true":
@@ -175,6 +178,7 @@ def exercise(home, site):
                          type="proceedings-article" if rule == "R013" else "journal-article",
                          link=[{"URL": "https://repository.example/manuscript.pdf",
                                 "content-type": "application/pdf", "content-version": "am"}]))
+    rows.extend(body_limits.rows(work))
     session = query("search", "session", "create")["session_id"]
     subprocess.run([CALLER, "--ignored", "--exact", "session_research"], cwd=home,
                    env={**env, "AI4LD_SAMPLE_SESSION": session, "AI4LD_SAMPLE_CROSSREF": json.dumps(rows)},
@@ -190,6 +194,8 @@ def exercise(home, site):
             assert detail["bibliography"]["abstract_text"]
             papers[detail["title"]] = paper
         site.measuring = True
+        body_limits.exercise(query, site, papers)
+        site.paths.clear()
         paper = papers["example"]
         receipt = query("material", "body", paper)
         task = query("material", "wait", receipt["acquisition_id"])
@@ -295,6 +301,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
     site.bad_scope = []
     site.held = threading.Event()
     site.closed = threading.Event()
+    site.limits = {}
     site.replies = {}
     site.referers = {}
     site.paths = []

@@ -225,7 +225,7 @@ pub(in crate::browser) fn handler(
     if !pending.lock().unwrap().request(browser, frame, request) {
         return None;
     }
-    Some(Original::new(pending))
+    Some(Original::new(pending, app.clone()))
 }
 
 fn metadata(url: &str, response: &Response) -> Metadata {
@@ -246,21 +246,21 @@ fn metadata(url: &str, response: &Response) -> Metadata {
 wrap_resource_request_handler! {
     struct Original {
         pending: Shared,
+        app: AppHandle,
     }
     impl ResourceRequestHandler {
         fn on_before_resource_load(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
-            _request: Option<&mut Request>,
-            _callback: Option<&mut Callback>,
+            request: Option<&mut Request>,
+            callback: Option<&mut Callback>,
         ) -> ReturnValue {
             let d = self.pending.lock().unwrap();
-            if d.cancelled || d.failed {
-                ReturnValue::CANCEL
-            } else {
-                ReturnValue::CONTINUE
-            }
+            if d.cancelled || d.failed { return ReturnValue::CANCEL; }
+            drop(d);
+            let (Some(browser), Some(request)) = (browser, request) else { return ReturnValue::CANCEL };
+            limits::before(&self.app, browser, request, callback, Some(self.pending.clone()))
         }
         fn on_resource_redirect(
             &self,
@@ -284,6 +284,7 @@ wrap_resource_request_handler! {
                     d.method = "GET".into();
                 }
                 drop(d);
+                limits::redirect(&self.app, request, response);
                 receiver.redirect(from);
             } else {
                 d.failed = true;
@@ -303,6 +304,9 @@ wrap_resource_request_handler! {
                 && d.url == CefString::from(&request.url()).to_string()
             {
                 d.response = Some(metadata(&d.url, response));
+                let receiver = d.receiver.clone();
+                drop(d);
+                receiver.observe(&CefString::from(&request.url()).to_string(), response);
             } else {
                 d.failed = true;
             }

@@ -540,8 +540,8 @@ wrap_resource_request_handler! {
     impl ResourceRequestHandler {
         fn on_before_resource_load(&self, browser:Option<&mut Browser>, _frame:Option<&mut Frame>,
             request:Option<&mut Request>, _callback:Option<&mut Callback>) -> ReturnValue {
-            if let (Some(browser), Some(request)) = (browser,request)
-                && CefString::from(&request.method()).to_string()=="GET"
+            let (Some(browser), Some(request)) = (browser, request) else { return ReturnValue::CONTINUE };
+            if CefString::from(&request.method()).to_string()=="GET"
                 && let Some(task) = self.app.state::<Mutex<BrowserSession>>().lock().unwrap().pages.iter()
                     .find(|p|p.id==browser.identifier() && !p.closing).and_then(|p|p.owner)
                 && let Some(url) = self.app.state::<ai4ld_core::access::prepare::Session>().upgrade_cas(
@@ -549,7 +549,14 @@ wrap_resource_request_handler! {
             {
                 request.set_url(Some(&CefString::from(url.as_str())));
             }
-            ReturnValue::CONTINUE
+            task::limits::before(&self.app,browser,request,_callback,None)
+        }
+
+        fn on_resource_redirect(&self, _browser:Option<&mut Browser>, _frame:Option<&mut Frame>,
+            request:Option<&mut Request>, response:Option<&mut Response>, _to: Option<&mut CefString>) {
+            if let (Some(request), Some(response)) = (request, response) {
+                task::limits::redirect(&self.app,request,response);
+            }
         }
     }
 }

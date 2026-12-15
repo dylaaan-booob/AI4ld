@@ -76,6 +76,50 @@ impl Batch {
         }
     }
 
+    // Only reorder alternatives we already have. The host rechecks the
+    // selected origin at dispatch, including after any redirect or recovery.
+    fn available(&mut self, session: &BodySession<'_>) -> Option<Step> {
+        use crate::browser::task::{TaskCommand, TaskReply};
+        if self.ready.len() + self.entries.len() + self.paused.len() < 2 {
+            return self.next();
+        }
+        let mut cooling = std::collections::HashMap::new();
+        let mut waiting = VecDeque::new();
+        let mut earliest = None;
+        let chosen = loop {
+            let Some(step) = self.next() else {
+                break earliest.and_then(|(_, index)| waiting.remove(index));
+            };
+            let address = match &step.request.source {
+                Source::Get(get) => &get.url,
+                Source::Native(action) => &action.url,
+            };
+            let Ok(url) = reqwest::Url::parse(address) else {
+                break Some(step);
+            };
+            let origin = url.origin().ascii_serialization();
+            let until = if let Some(until) = cooling.get(&origin) {
+                *until
+            } else if let Ok(TaskReply::CoolingUntil(until)) = session
+                .runtime
+                .block_on(session.host.task(TaskCommand::SiteCooldown(origin.clone())))
+            {
+                cooling.insert(origin, until);
+                until
+            } else {
+                break Some(step);
+            };
+            if earliest.is_none_or(|(best, _)| until < best) {
+                earliest = Some((until, waiting.len()));
+            }
+            waiting.push_back(step);
+        };
+        while let Some(step) = waiting.pop_back() {
+            self.ready.push_front(step);
+        }
+        chosen
+    }
+
     fn next(&mut self) -> Option<Step> {
         if let Some(step) = self.ready.pop_front() {
             return Some(step);
@@ -252,7 +296,7 @@ impl Library {
             let mut last_error = None;
             loop {
                 self.check_body_access(db, task)?;
-                let Some(step) = requests.next() else {
+                let Some(step) = requests.available(&session) else {
                     session.close_article(self)?;
                     let batch = more(db, task, &mut session)?;
                     if batch.is_empty() {
