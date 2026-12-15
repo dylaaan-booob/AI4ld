@@ -19,7 +19,24 @@ class Journal(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.forms.append((self.command, self.path, data, self.headers.get("Referer")))
+        self.serve_file()
+
+    def serve_file(self):
+        self.send_response(200)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Disposition", "attachment; filename=body.pdf")
+        self.end_headers()
+        self.wfile.write(b"%PDF-native")
+
     def do_GET(self):
+        if self.path.startswith("/submit"):
+            self.server.forms.append((self.command, self.path, None, self.headers.get("Referer")))
+            self.serve_file()
+            return
         if not self.path.endswith("/favicon.ico"):
             self.server.paths.append(self.path)
         article = self.path == "/article"
@@ -93,6 +110,39 @@ def visit(home, site):
         assert "ephemeral" not in str([done, book])
         facts = book["discovery"][-1]["value"]["pdf"]
         assert facts["coverage"] == "partial" and "refresh_document" in facts["limitations"]
+        # Microbiology Society download controls, repeated for narrow and wide layouts.
+        form = """<div class="download-pdf"><form class="ft-download-content__form--pdf"
+            action="{url}" target="{target}" method="{method}">
+            <input type="hidden" name="once" value="active + only">
+            <input name="omit" disabled>
+            <button type="submit" name="format" value="pdf">Download PDF</button>
+            </form></div>"""
+        fields = "once=active+%2B+only&format=pdf"
+        for method, target in [("POST", "body"), ("GET", "_self"), ("POST", "_blank")]:
+            site.forms = []
+            site.paths.clear()
+            link = f"http://localhost:{port}/submit" if target == "_blank" else "/submit"
+            control = form.format(method=method, target=target, url=link)
+            site.article = ('<title>Article</title><meta name="citation_doi" content="10.1234/recovery">'
+                            '<article>Journal article' + control * 2 + '<iframe name="body"></iframe></article>')
+            done = replace(body)
+            print("native", method, target, done["state"], len(site.forms))
+            assert site.paths[-1] == "/article"
+            assert len(site.forms) == 1
+            verb, url, data, referer = site.forms[0]
+            assert verb == method and referer == f"http://127.0.0.1:{port}/" + ("" if target == "_blank" else "article")
+            if method == "GET":
+                assert url == "/submit?" + fields
+            else:
+                assert url == "/submit" and data == fields.encode()
+            assert done["state"] == "succeeded" and done["attempts"][-1]["field"] == "article_action"
+            body = done["material"]
+            assert Path(body["path"]).read_bytes() == b"%PDF-native"
+            assert "once" not in str([done, cli("library", "show", paper)])
+            site.forms.clear()
+            site.article = site.article.replace("active + only", "different", 1)
+            ambiguous = replace(body)
+            assert not site.forms and not ambiguous["material"]
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 

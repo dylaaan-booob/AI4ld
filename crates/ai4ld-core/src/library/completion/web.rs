@@ -838,6 +838,7 @@ pub async fn respond(
 
 #[derive(Deserialize)]
 struct Clues {
+    action: Option<Control>,
     meta: Vec<String>,
     #[serde(default)]
     fulltext: Vec<String>,
@@ -901,7 +902,11 @@ impl Article {
         let Ok(clues) = serde_json::from_value::<Clues>(raw) else {
             facts.coverage = PdfCoverage::Failed;
             facts.limitations.push("document_read".into());
-            return DocumentPdf { facts, links };
+            return DocumentPdf {
+                facts,
+                links,
+                action: None,
+            };
         };
         if clues.dynamic {
             facts.limitations.push("refresh_document".into());
@@ -951,7 +956,16 @@ impl Article {
         } else if facts.locations.iter().any(|l| l.kind == LinkKind::Pdf) {
             facts.coverage = PdfCoverage::Found;
         }
-        DocumentPdf { facts, links }
+        let action = clues.action.filter(|p| {
+            self.matches_location(target, &p.url, &LinkKind::Pdf)
+                && PdfPlatform::from_url(&p.url)
+                    .is_none_or(|id| facts.platform.as_ref() == Some(&id))
+        });
+        DocumentPdf {
+            facts,
+            links,
+            action,
+        }
     }
 }
 
@@ -1006,7 +1020,16 @@ impl Article {
     }
 }
 
+#[derive(Deserialize)]
+struct Control {
+    method: String,
+    selector: String,
+    url: String,
+    target: String,
+}
+
 pub(in crate::library) struct DocumentPdf {
+    action: Option<Control>,
     pub facts: PdfDiscoveryFacts,
     pub links: Vec<Location>,
 }
@@ -1016,7 +1039,7 @@ impl Article {
         &self,
         client: &BrowserClient,
         page: TaskPage,
-    ) -> Visit<DocumentPdf> {
+    ) -> Visit<(DocumentPdf, Option<Native>)> {
         let record_id = self.address.clone().ok_or(Failure::NoEntry)?;
         let (observed, capture) = article_landing(
             client,
@@ -1027,8 +1050,9 @@ impl Article {
             true,
         )
         .await?;
+        let document = observed.document.clone();
         let capture = self.checked(client, page, observed, capture).await?;
-        Ok(self.document_pdf(
+        let mut current = self.document_pdf(
             Observation {
                 provider: "web".into(),
                 record_id,
@@ -1036,6 +1060,15 @@ impl Article {
             },
             capture.pdf,
             &capture.address,
-        ))
+        );
+        let native = current.action.take().map(|p| Native {
+            page,
+            document,
+            url: p.url,
+            method: p.method,
+            selector: p.selector,
+            target: p.target,
+        });
+        Ok((current, native))
     }
 }

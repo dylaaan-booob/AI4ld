@@ -28,6 +28,7 @@ pub struct CurrentResponse<'a> {
 }
 
 pub(super) struct BodySession<'a> {
+    pub(super) article_task: Option<crate::browser::task::TaskId>,
     pub(super) runtime: tokio::runtime::Runtime,
     pub(super) host: &'a BrowserClient,
     pub(super) recovery: RecordRecovery<'a>,
@@ -141,55 +142,66 @@ impl Library {
             .block_on(BrowserClient::connect())
             .map_err(|_| Error::new(ErrorKind::Runtime, "桌面宿主不可用", &self.path))?;
         let mut session = BodySession {
+            article_task: None,
             runtime,
             host: &host,
             recovery: RecordRecovery::new(&host, task.paper_id, &version),
         };
-        let mut requests = requests.into_iter();
-        let mut last_error = None;
-        loop {
-            self.check_body_access(db, task)?;
-            let Some(request) = requests.next() else {
-                let batch = more(db, task, &mut session)?;
-                if batch.is_empty() {
-                    return Err(last_error.unwrap_or_else(|| {
-                        Error::new(ErrorKind::NoBodySource, "未找到适用的正文来源", &self.path)
-                    }));
-                }
-                requests = batch.into_iter();
-                continue;
-            };
-            let index = task.attempts.len();
-            let result = self.try_source(db, task, &mut session, request, &mut inspect);
+        let mut result = (|| {
+            let mut requests = requests.into_iter();
+            let mut last_error = None;
+            loop {
+                self.check_body_access(db, task)?;
+                let Some(request) = requests.next() else {
+                    session.close_article(self)?;
+                    let batch = more(db, task, &mut session)?;
+                    if batch.is_empty() {
+                        return Err(last_error.unwrap_or_else(|| {
+                            Error::new(ErrorKind::NoBodySource, "未找到适用的正文来源", &self.path)
+                        }));
+                    }
+                    requests = batch.into_iter();
+                    continue;
+                };
+                let index = task.attempts.len();
+                let result = self.try_source(db, task, &mut session, request, &mut inspect);
 
-            let Err(error) = &result else {
-                return result;
-            };
-            let Some(last) = task.attempts.get_mut(index) else {
-                return result;
-            };
-            if last.pdf_accepted {
-                return result;
+                let Err(error) = &result else {
+                    return result;
+                };
+                let Some(last) = task.attempts.get_mut(index) else {
+                    return result;
+                };
+                if last.pdf_accepted {
+                    return result;
+                }
+                last.failure = Some(error.clone());
+                last.transfer = task.transfer;
+                last.bytes = task.bytes;
+                if !matches!(
+                    error.kind,
+                    ErrorKind::InvalidBody
+                        | ErrorKind::MaterialDownloadFailed
+                        | ErrorKind::AccessConflict
+                ) || !last.writer_closed
+                    || task
+                        .warnings
+                        .iter()
+                        .any(|warning| warning.kind == ErrorKind::MaterialCleanupFailed)
+                {
+                    return result;
+                }
+                last_error = Some(error.clone());
+                self.save_acquisition(db, task)?;
             }
-            last.failure = Some(error.clone());
-            last.transfer = task.transfer;
-            last.bytes = task.bytes;
-            if !matches!(
-                error.kind,
-                ErrorKind::InvalidBody
-                    | ErrorKind::MaterialDownloadFailed
-                    | ErrorKind::AccessConflict
-            ) || !last.writer_closed
-                || task
-                    .warnings
-                    .iter()
-                    .any(|warning| warning.kind == ErrorKind::MaterialCleanupFailed)
-            {
-                return result;
+        })();
+        if let Err(error) = session.close_article(self) {
+            match &mut result {
+                Ok(report) => report.warnings.push(error),
+                Err(_) => return Err(error),
             }
-            last_error = Some(error.clone());
-            self.save_acquisition(db, task)?;
         }
+        result
     }
 
     fn try_source(
@@ -204,6 +216,7 @@ impl Library {
             host,
             runtime,
             recovery,
+            ..
         } = session;
         if let Source::Native(action) = &request.source {
             task.transfer = Transfer::NotStarted;
@@ -226,15 +239,16 @@ impl Library {
             output.staging.try_lock().map_err(|e| {
                 cleanup_error(Error::io(&output.path, e.into()), output.clean_directory())
             })?;
-            if first_request
-                && let (Some(evidence), Source::Get(get)) = (&request.evidence, &source)
-            {
+            if first_request && let Some(evidence) = &request.evidence {
                 task.attempts.push(Attempt {
                     evidence: evidence.clone(),
-                    origin: reqwest::Url::parse(&get.url)
-                        .unwrap()
-                        .origin()
-                        .ascii_serialization(),
+                    origin: reqwest::Url::parse(match &source {
+                        Source::Get(get) => &get.url,
+                        Source::Native(action) => &action.url,
+                    })
+                    .unwrap()
+                    .origin()
+                    .ascii_serialization(),
                     status: None,
                     pdf_accepted: false,
                     failure: None,

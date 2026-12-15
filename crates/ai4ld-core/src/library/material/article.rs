@@ -92,29 +92,38 @@ pub(super) fn refresh(
     }
     lib.check_body_access(db, task)?;
     let host = session.host;
-    let facts = session.runtime.block_on(async {
-        let id = host
-            .begin_task()
-            .await
-            .map_err(|e| Error::io(&lib.path, e))?;
-        let result = async {
-            let page = host.new_task_page(id).await?;
-            article.visit_pdf(host, page).await
-        }
-        .await;
-        if result.is_err() || host.finish_task(id).await.is_err() {
-            let _ = host.cancel_task(id).await;
-        }
-        host.wait_task_end(id)
-            .await
-            .map_err(|_| Error::new(ErrorKind::Runtime, "无法确认正文页面已关闭", &lib.path))?;
-        Ok(result)
-    })?;
-    let Ok(current) = facts else {
+    let id = session
+        .runtime
+        .block_on(host.begin_task())
+        .map_err(|e| Error::io(&lib.path, e))?;
+    session.article_task = Some(id);
+    let result = session.runtime.block_on(async {
+        let page = host.new_task_page(id).await?;
+        article.visit_pdf(host, page).await
+    });
+    let Ok((current, native)) = result else {
+        session.close_article(lib)?;
         return Ok(vec![]);
     };
     let facts = current.facts;
-    let out = links(article, &facts, &current.links);
+    let mut out = links(article, &facts, &current.links);
+    if let Some(action) = native {
+        out.push(Candidate {
+            source: Source::Native(action),
+            version: None,
+            evidence: Some(BodyEvidence {
+                rule: "P4".into(),
+                target: article.identity.clone().unwrap(),
+                provider: "web".into(),
+                observed_at: facts.source.observed_at,
+                field: "article_action".into(),
+                index: 0,
+                version_of_record: false,
+            }),
+        });
+    } else {
+        session.close_article(lib)?;
+    }
     let fact = Fact {
         source: Some(facts.source.clone()),
         value: Discovery {
@@ -177,5 +186,27 @@ impl Library {
             .map_err(|e| self.problem(e))?;
         }
         tx.commit().map_err(|e| self.problem(e))
+    }
+}
+
+impl body::BodySession<'_> {
+    pub(super) fn close_article(&mut self, lib: &Library) -> Result<()> {
+        let Some(id) = self.article_task.take() else {
+            return Ok(());
+        };
+        self.runtime.block_on(async {
+            if self.host.finish_task(id).await.is_err() {
+                let _ = self.host.cancel_task(id).await;
+            }
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                self.host.wait_task_end(id),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .map(|_| ())
+            .ok_or_else(|| Error::new(ErrorKind::Runtime, "无法确认正文页面已关闭", &lib.path))
+        })
     }
 }

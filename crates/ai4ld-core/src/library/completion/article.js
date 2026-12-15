@@ -151,14 +151,52 @@
       for (const el of document.head.querySelectorAll("meta[content]"))
         if ((el.name || el.getAttribute("property") || "").toLowerCase() === field) add(el.content.trim());
     }
+    // Keep fields in this renderer. Native submission checks the selected
+    // controls again in the same document immediately before clicking once.
+    const controls = new Set();
+    const select = el => {
+      const path = [];
+      for (; el && el !== document.documentElement; el = el.parentElement)
+        path.unshift(el.localName + ":nth-child(" + (1 + [...el.parentElement.children].indexOf(el)) + ")");
+      return "html > " + path.join(" > ");
+    };
     if (roots.length === 1) {
       for (const el of roots[0].querySelectorAll("a[href],button,input[type=submit]")) {
-        if (!visible(el) || peripheral(el) || extra(el) || el.closest("nav")) continue;
+        if (!visible(el) || peripheral(el) || extra(el) || el.closest("nav") || el.matches(":disabled")) continue;
         if (el.type !== "application/pdf" && !labels(el).some(label =>
             /^(?:(?:download|view)\s+)?(?:(?:full[ -]?text|article)\s+)?pdf(?: download|\s*\([\d. ]+[km]b\))?$/i.test(label))) continue;
-        if (el.tagName !== "A" || el.closest("form") || !/^https?:/i.test(el.href)
-            || el.getAttribute("href").trim().startsWith("#")) clues.dynamic = true;
-        else link(el.getAttribute("href"));
+        if (el.tagName === "A" && /^https?:/i.test(el.href) && !el.getAttribute("href").trim().startsWith("#")) {
+          if (!el.onclick && !el.closest("form")) link(el.getAttribute("href"));
+          else controls.add(el);
+        } else if (el.form && el.type === "submit") controls.add(el);
+        else clues.dynamic = true;
+      }
+    }
+    if (/(^|\.)microbiologyresearch\.org$/.test(location.hostname)) {
+      for (const form of document.querySelectorAll(".download-pdf form.ft-download-content__form--pdf[action]")) {
+        if (!visible(form) || peripheral(form) || extra(form)) continue;
+        const buttons = [...form.elements].filter(c => c.type === "submit" && !c.matches(":disabled"));
+        for (const el of buttons.length ? buttons : [form]) controls.add(el);
+      }
+    }
+    if (controls.size) {
+      clues.dynamic = true;
+      if (pdfOnly) {
+        const plans = [...controls].map(el => {
+          const form = el.form || (el instanceof HTMLFormElement && el);
+          const submitter = form && el !== form ? el : null;
+          const method = form ? (submitter?.hasAttribute("formmethod") ? el.formMethod : form.method).toUpperCase() : "GET";
+          const target = (submitter?.hasAttribute("formtarget") ? el.formTarget : (form || el).target) ||
+            document.querySelector("base[target]")?.target || "_self";
+          const url = new URL(form ? (submitter?.hasAttribute("formaction") ? el.formAction : form.action) : el.href);
+          url.hash = "";
+          if (form && method === "GET") url.search = new URLSearchParams(new FormData(form, submitter));
+          return {method, target, url:url.href};
+        });
+        const [plan] = plans;
+        if (["GET", "POST"].includes(plan.method) && !forbidden.has(plan.url) &&
+            plans.every(p => p.method === plan.method && p.target === plan.target && p.url === plan.url))
+          clues.action = {...plan, selector:[...controls].map(select).join(",")};
       }
     }
     pdf = clues;
