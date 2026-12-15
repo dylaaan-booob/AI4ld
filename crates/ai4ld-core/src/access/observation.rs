@@ -69,6 +69,11 @@ impl Watch {
     pub(crate) fn waiting(&mut self, evidence: Evidence, article: bool) -> bool {
         use Evidence::*;
         let (since, seconds) = match evidence {
+            // When a progress prompt disappears, a provisional reading should
+            // neither cut the original window short nor restart its clock.
+            Empty | Unconfirmed | Http | Location if self.progress.is_some() => {
+                (&mut self.progress, 10)
+            }
             ChallengeHeader | Processing => (&mut self.progress, 10),
             Empty if article => (&mut self.started, 10),
             Empty | Unconfirmed | Http | Location => (&mut self.started, 2),

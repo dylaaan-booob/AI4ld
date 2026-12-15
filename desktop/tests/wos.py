@@ -383,7 +383,7 @@ def visit(home, site):
                 assert site.files[-1]["saves"] == ["2"]
             for name, problem in [("missing", "wos_export_controls"), ("duplicate", "wos_export_controls"),
                                   ("disabled", "wos_export_controls"), ("wrong-fields", "wos_export_controls"),
-                                  ("locked-range", "wos_export_controls"),
+                                  ("locked-range", "wos_export_controls"), ("limited", "wos_service_error"),
                                   ("no-cap", "wos_export_range"), ("sort", "wos_result_unconfirmed"),
                                   ("other-set", "wos_result_unconfirmed"),
                                   ("replacement", "wos_result_unconfirmed"), ("wrong-site", "wos_download_unconfirmed"),
@@ -392,12 +392,18 @@ def visit(home, site):
                                   ("double", "wos_download_unconfirmed")]:
                 print("refusal", name)
                 site.case = name
+                start = trace.stat().st_size
                 before = len(site.files)
                 failed = search(*args, failure=True)["search_id"]
                 detail = search("show", failed)
                 assert detail["first_problem"] == problem and detail["wos"]["total"] == 2, detail
                 assert search("results", failed) == []
                 assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
+                if name == "limited":
+                    assert site.paths.count("/limited") == 1
+                    assert "export.gesture_sent" not in trace.read_text()[start:]
+                    # The retained results page is still blocked. Give the next case a clean service page.
+                    assert access("prepare", sid)["latest"]["outcome"] == "Opened"
                 if name == "unrelated":
                     assert len(site.files) == before + 1 and "/expected" not in site.paths
                 elif name in ("canceled-link", "double"):

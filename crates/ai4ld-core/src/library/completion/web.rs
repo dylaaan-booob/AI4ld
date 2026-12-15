@@ -1091,7 +1091,8 @@ impl Article {
                 let Ok((latest, evidence)) = observe(client, page, doc, pdf_only).await else {
                     continue;
                 };
-                let waiting = evidence.landing == "authentication";
+                let waiting = Evidence::classify(&latest.main_document, &evidence.landing)
+                    .requires_intervention();
                 if *doc != active.document {
                     if active.presented {
                         continue;

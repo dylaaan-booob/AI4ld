@@ -1555,9 +1555,8 @@ impl Control {
             }
         }
         if message["method"] == "Network.requestWillBeSent"
-            && params["frameId"] == self.frame["id"]
             && let Some(chain) = &mut self.wayfless
-            && !chain.observe(params)
+            && !chain.observe(params, params["frameId"] == self.frame["id"])
         {
             self.wayfless = None;
         }
@@ -1608,7 +1607,7 @@ impl Control {
                         .flatten()
                         .filter(|(k, _)| k.eq_ignore_ascii_case("cf-mitigated"))
                         .filter_map(|(_, v)| v.as_str())
-                        .flat_map(str::lines);
+                        .flat_map(|value| value.split('\n'));
                     nav.evidence.challenge = markers
                         .next()
                         .is_some_and(|v| v.trim().eq_ignore_ascii_case("challenge"))
@@ -1776,7 +1775,7 @@ impl Control {
                             page.id,
                             match reply["result"]["value"].as_str() {
                                 Some("invalid") => "export.link_missing",
-                                Some("results" | "controls" | "range" | "authentication") => {
+                                Some(value) if download::not_dispatched(value) => {
                                     "export.not_dispatched"
                                 }
                                 Some(link) if link.starts_with("blob:") => "export.blob",
@@ -2006,10 +2005,12 @@ struct Wayfless {
 }
 
 impl Wayfless {
-    fn observe(&mut self, params: &Value) -> bool {
+    fn observe(&mut self, params: &Value, main_frame: bool) -> bool {
         let request = &params["request"];
-        if params["type"] != "Document" {
-            return !matches!(params["type"].as_str(), Some("XHR" | "Fetch"))
+        // A form can target a child frame. Its submission matters for replay
+        // safety even though only the main frame can supply landing evidence.
+        if !main_frame || params["type"] != "Document" {
+            return !matches!(params["type"].as_str(), Some("Document" | "XHR" | "Fetch"))
                 || matches!(request["method"].as_str(), Some("GET" | "HEAD" | "OPTIONS"));
         }
         let (Some(id), Some(url)) = (params["requestId"].as_str(), request["url"].as_str()) else {

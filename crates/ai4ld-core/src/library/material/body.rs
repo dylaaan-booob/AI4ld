@@ -887,10 +887,8 @@ impl Library {
                     continue;
                 }
                 return match evidence {
-                    Evidence::ChallengeHeader | Evidence::ChallengePage | Evidence::Processing => {
-                        Ok("authentication".to_owned())
-                    }
                     Evidence::Authentication | Evidence::Target => Ok(landing),
+                    e if e.requires_intervention() => Ok("authentication".to_owned()),
                     _ => Err(unavailable()),
                 };
             }

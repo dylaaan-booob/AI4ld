@@ -238,10 +238,7 @@ async fn accessible(
             continue;
         }
         match evidence {
-            Evidence::ChallengeHeader
-            | Evidence::ChallengePage
-            | Evidence::Authentication
-            | Evidence::Processing => {
+            e if e.requires_intervention() => {
                 intervene(client, &state, report, commit).await?;
             }
             Evidence::Target | Evidence::Empty => return Ok(state),
@@ -469,6 +466,7 @@ async fn export(
                     crate::review::event(state.page.id, "export.controls");
                     Err(WosExportControls)
                 }
+                Some("server") => Err(WosServiceError),
                 Some("range") => Err(WosExportRange),
                 Some("results") => Err(WosResultUnconfirmed),
                 _ => Ok(value),

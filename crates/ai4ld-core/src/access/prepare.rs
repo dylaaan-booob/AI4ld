@@ -103,6 +103,16 @@ pub enum Action {
     Cancel,
 }
 
+impl Action {
+    pub fn prepare(background: bool) -> Self {
+        if background {
+            Self::Submit
+        } else {
+            Self::Prepare
+        }
+    }
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Request {
     pub id: Uuid,
@@ -240,11 +250,7 @@ impl Request {
         Ok(Self {
             id: *id,
             revision: current.revision,
-            action: if background {
-                Action::Submit
-            } else {
-                Action::Prepare
-            },
+            action: Action::prepare(background),
             portal: true,
             deadline: None,
         })

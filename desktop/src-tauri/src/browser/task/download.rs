@@ -3,6 +3,13 @@
 use super::*;
 use tempfile::TempDir;
 
+pub(super) fn not_dispatched(value: &str) -> bool {
+    matches!(
+        value,
+        "controls" | "results" | "range" | "authentication" | "server"
+    )
+}
+
 pub(super) struct Download {
     dir: TempDir,
     document: String,
@@ -102,7 +109,7 @@ impl Download {
             return Err("下载来源或终态未确认".into());
         }
         let url = reply.value.as_str().ok_or("下载链接未确认")?;
-        if matches!(url, "controls" | "results" | "range" | "authentication")
+        if not_dispatched(url)
             && self.request.is_none()
             && self.started.is_none()
             && self.id.is_none()
