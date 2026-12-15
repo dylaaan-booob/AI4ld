@@ -1,3 +1,4 @@
+mod response;
 use super::*;
 use crate::{
     access::prepare::{self, AccessEvidence, RecordRecovery, Recovery},
@@ -36,6 +37,7 @@ pub(super) struct BodySession<'a> {
 enum CheckedBody {
     Pdf(Identity, Option<String>),
     Login(Identity),
+    Continue(Identity, crate::browser::transfer::Get),
 }
 
 impl BodyDownload {
@@ -221,6 +223,7 @@ impl Library {
         }
         let mut first_request = true;
         let mut source = request.source;
+        let mut followed = std::collections::HashSet::new();
         loop {
             let repeatable = match &source {
                 Source::Get(get) => Some(get.clone()),
@@ -293,6 +296,24 @@ impl Library {
 
             let (identity, source) = match verified {
                 Ok(CheckedBody::Pdf(id, origin)) => (id, origin),
+                Ok(CheckedBody::Continue(id, get)) => {
+                    output.clean(id)?;
+                    if !followed.insert(get.url.clone()) {
+                        return Err(Error::new(
+                            ErrorKind::InvalidBody,
+                            "正文响应循环",
+                            &self.path,
+                        ));
+                    }
+                    self.check_body_access(db, task)?;
+                    task.bytes = 0;
+                    task.total = None;
+                    task.writer_closed = false;
+                    task.transfer = Transfer::Running;
+                    self.save_acquisition(db, task)?;
+                    source = Source::Get(get);
+                    continue;
+                }
                 Ok(CheckedBody::Login(id)) => {
                     output.clean(id)?;
                     let Some(get) = repeatable else {
@@ -387,6 +408,14 @@ impl Library {
         }
         if !(200..300).contains(&response.status) || &prefix != b"%PDF-" {
             let login = page::blocked(&mut file, Kind::Body, &output.path)?;
+            if !login
+                && let Some(attempt) = task.attempts.last()
+                && same_platform_record(redirects, &response.url)
+                && let Some(get) = response::next(&attempt.evidence, &response, &mut file)
+                    .map_err(|e| Error::io(&output.path, e))?
+            {
+                return Ok(CheckedBody::Continue(identity, get));
+            }
             inspect(CurrentResponse {
                 response: &response,
                 redirects,

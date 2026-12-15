@@ -37,7 +37,12 @@ IEEE = "/https/ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber=7654321&ref=
 REGISTERED = "/https/www.sciencedirect.com/science/article/pii/B014067362400123X/pdfft?download=true"
 SIGNED = "/https/repo.example/live?sig=temporary&b=2&a=1"
 LINK = {"content-type": "application/pdf"}
+# Allfold test_t15_sd_current_redirect_response_keeps_initial_source_and_actual_base.
+ENTRY = SD.replace("24", "27")
+BODY = "/https/www.sciencedirect.com/science/article/Files/Body.PDF?md5=AbC&pid=Keep"
 DIRECT = [
+    (work("follow", "https://www.sciencedirect.com/science/article/pii/S014067362700123X"),
+     [ENTRY + "?download=true", ENTRY + "?reader", BODY], "R024"),
     (work("moved", "https://legacy.example/article/10.1234/moved"),
      ["/https/doi.org/api/handles/10.1234/moved", "/https/www.science.org/doi/pdf/10.1234/moved"], "R014"),
     (work("foreign", "https://www.sciencedirect.com/science/article/pii/S014067362500123X"),
@@ -84,6 +89,11 @@ class Site(BaseHTTPRequestHandler):
             return
         self.server.paths.append(self.path)
         self.server.referers[self.path]=self.headers.get("Referer")
+        if self.path == ENTRY + "?download=true":
+            self.send_response(302)
+            self.send_header("Location", "https://" + ENTRY.removeprefix("/https/") + "?reader")
+            self.end_headers()
+            return
         if self.path == SD.replace("24", "25") + "?download=true":
             self.send_response(302)
             self.send_header("Location","https://" + SD.replace("24", "26").removeprefix("/https/"))
@@ -122,6 +132,8 @@ class Site(BaseHTTPRequestHandler):
                 {"type": "HS_ADMIN", "data": {"value": "https://onlinelibrary.wiley.com"}},
                 {"type": "URL", "data": {"value": "https://journals.sagepub.com/doi/10.1234/example"}}
             ]}).encode()
+        elif self.path == ENTRY + "?reader":
+            data = b'<meta http-equiv="refresh" content="0; url=../../Files/Body.PDF?md5=AbC&amp;pid=Keep">'
         elif self.path in self.server.files:
             data = PDF
         elif self.path == ACCEPTED:
@@ -208,6 +220,10 @@ def exercise(home, site):
             task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
             print(rule, task, site.paths)
             assert paths == site.paths
+            if row["title"] == ["follow"]:
+                assert not task["fallback"] and len(task["attempts"]) == 1
+                assert site.referers[BODY] == f"http://127.0.0.1:{site.server_port}{ENTRY}?reader"
+                assert "md5=AbC" not in json.dumps(task)
             if row["title"] == ["elsevier"]:
                 evidence = task["material"]["version_evidence"]
                 assert evidence["field"] == "alternative-id" and evidence["index"] == 1
