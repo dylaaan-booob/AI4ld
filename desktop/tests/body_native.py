@@ -28,7 +28,10 @@ class Publisher(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Set-Cookie", "article=active; Path=/; HttpOnly")
-            data = FORM + FORM.split(b"<iframe")[0].replace(b'target="body"', b'target="_blank"')
+            # Same successful controls in the wide and narrow layouts.
+            data = FORM.split(b"<iframe")[0] + FORM + FORM.split(b"<iframe")[0].replace(b'target="body"', b'target="_blank"')
+            data += FORM.split(b"<iframe")[0].replace(b'target="body"', b'target="other"') * 2
+            data = data.replace(b'target="other" method="post">', b'target="other" method="post"><input name="revision" value="old">', 1)
             data += b"""<iframe name="other"></iframe>
                 <a id="collision" href="/collision" target="body">PDF</a>
                 <a id="inline" href="/inline" target="new-body"
