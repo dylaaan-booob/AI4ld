@@ -430,3 +430,21 @@ pub fn revision_sample(app: &std::path::Path, session: uuid::Uuid, later: bool) 
     assert_eq!(done.valid, 1);
     done.search_id
 }
+
+/// The same DOI and response checks as a single-work search. Only the
+/// first value can be saved. Expiring links belong to this request.
+pub(crate) fn pdf_observation(
+    reply: super::Response,
+    target: &str,
+) -> Option<(crate::library::Discovery, Vec<crate::library::Location>)> {
+    let (rows, _, _) = parse(reply, true).ok()?;
+    let item = rows.first()?;
+    if doi(item["DOI"].as_str()?)? != target
+        || matches!(item["type"].as_str(),Some(kind) if !matches!(kind,"journal-article"|"proceedings-article"))
+    {
+        return None;
+    }
+    let mut temporary = vec![];
+    let facts = mapping::pdf_observation(item, target, &mut temporary);
+    Some((facts, temporary))
+}

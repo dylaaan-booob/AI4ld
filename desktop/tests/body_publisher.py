@@ -34,8 +34,19 @@ def work(key, article=None, **fields):
 
 SD = "/https/www.sciencedirect.com/science/article/pii/S014067362400123X/pdfft"
 IEEE = "/https/ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber=7654321&ref="
-IEEE_READER = "/https/ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber=7654321"
+REGISTERED = "/https/www.sciencedirect.com/science/article/pii/B014067362400123X/pdfft?download=true"
+SIGNED = "/https/repo.example/live?sig=temporary&b=2&a=1"
+LINK = {"content-type": "application/pdf"}
 DIRECT = [
+    (work("registered", "https://www.sciencedirect.com/search/12345",
+          link=[{**LINK, "URL":"https://repo.example/broken"}]),
+     ["/https/repo.example/broken","/https/doi.org/api/handles/10.1234/registered", REGISTERED], "R024"),
+    (work("dynamic", "https://www.nature.com/articles/Dynamic",
+          link=[{**LINK, "URL":"https://repo.example/expired?sig=private"}]),
+     ["/https/api.crossref.org/works/10.1234%2Fdynamic",SIGNED], "API02"),
+    (work("query", "https://www.sciencedirect.com/science/article",
+          link=[None], reference=[{"DOI":"10.1234/example"}]),
+     ["/https/doi.org/api/handles/10.1234/query","/https/api.crossref.org/works/10.1234%2Fquery", REGISTERED], "R024"),
     (work("elsevier", "https://www.sciencedirect.com/science/article",
           **{"alternative-id": ["invalid", "S014067362400123X"]}),
      [SD + "?download=true", SD], "R024"),
@@ -66,7 +77,26 @@ class Site(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.server.paths.append(self.path)
-        if self.path.startswith("/https/doi.org/api/handles/"):
+        if self.path.endswith("/handles/10.1234/registered"):
+            data = json.dumps({"values":[{"type":"URL","data":{"value":
+                "https://linkinghub.elsevier.com/retrieve/pii/B014067362400123X"}}]}).encode()
+        elif self.path.endswith("/handles/10.1234/query"):
+            self.send_error(403)
+            return
+        elif self.path.startswith("/https/api.crossref.org/works/"):
+            key = self.path.split("%2F")[-1]
+            if key == "query":
+                row = work(key, "https://www.sciencedirect.com/science/article",
+                           **{"alternative-id":["invalid","B014067362400123X"]})
+            else:
+                row = work(key, "https://www.nature.com/articles/Dynamic", link=[
+                    {**LINK, "URL":"https://repo.example/disallowed", "intended-application":"text-mining"},
+                    {"URL":"https://repo.example/article.xml", "content-type":"application/xml"},
+                    {**LINK, "URL":"https://example.org/doi/pdf/10.1234/another"},
+                    {**LINK, "URL":"https://example.org/supplement.pdf"},
+                    {**LINK, "URL":"https://repo.example/live?sig=temporary&b=2&a=1", "content-version":"am"}])
+            data = json.dumps({"status":"ok","message-type":"work","message":row}).encode()
+        elif self.path.startswith("/https/doi.org/api/handles/"):
             data = json.dumps({"values": [
                 {"type": "HS_ADMIN", "data": {"value": "https://onlinelibrary.wiley.com"}},
                 {"type": "URL", "data": {"value": "https://journals.sagepub.com/doi/10.1234/example"}}
@@ -157,7 +187,16 @@ def exercise(home, site):
             task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
             print(rule, task, site.paths)
             assert paths == site.paths
-            assert task["fallback"] == (len(paths) > 1)
+            assert task["fallback"] == (len(task["attempts"]) > 1)
+            detail = query("library", "show", paper, "--abstract")
+            if rule == "API02":
+                assert "temporary" not in json.dumps([task, detail])
+                if paths[-1] == SIGNED:
+                    assert task["material"]["version"] == "am"
+                    assert task["material"]["version_evidence"]["index"] == 4
+            if paths[-1] == REGISTERED:
+                assert "B014067362400123X" in json.dumps(detail)
+                assert paths[0].endswith("broken") == task["fallback"]
             assert task["material"]["version_evidence"]["rule"] == rule
             assert Path(task["material"]["path"]).read_bytes() == PDF
         assert not site.bad_scope, site.bad_scope

@@ -260,19 +260,24 @@ fn dates(item: &Value) -> Vec<PublicationEvent> {
 }
 
 fn discovery(item: &Value, doi: &str) -> Discovery {
+    let mut facts = pdf_observation(item, doi, &mut vec![]);
+    facts.references = array(&item["reference"])
+        .map(|reference| Reference {
+            pmid: None,
+            doi: text(&reference["DOI"]).and_then(super::doi),
+            text: text(&reference["unstructured"]).map(str::to_owned),
+        })
+        .collect();
+    facts
+}
+
+pub(super) fn pdf_observation(item: &Value, doi: &str, temporary: &mut Vec<Location>) -> Discovery {
     let mut result = Discovery {
         raw_type: text(&item["type"]).map(str::to_owned),
         subtype: text(&item["subtype"]).map(str::to_owned),
         version: text(&item["version"])
             .map(str::to_owned)
             .or_else(|| item["version"].as_u64().map(|v| v.to_string())),
-        references: array(&item["reference"])
-            .map(|reference| Reference {
-                pmid: None,
-                doi: text(&reference["DOI"]).and_then(super::doi),
-                text: text(&reference["unstructured"]).map(str::to_owned),
-            })
-            .collect(),
         ..Default::default()
     };
     result.alternative_ids = array(&item["alternative-id"])
@@ -301,8 +306,36 @@ fn discovery(item: &Value, doi: &str) -> Discovery {
                 version: version.map(str::to_owned),
                 target,
             });
-        } else if !result.gaps.iter().any(|v| v == field) {
-            result.gaps.push(field.into());
+        } else {
+            if !result.gaps.iter().any(|v| v == field) {
+                result.gaps.push(field.into());
+            }
+            if kind == LinkKind::Pdf
+                && let Some(url) = text(url)
+                && crate::library::pdf::eligible(&Identifier::Doi(doi.into()), url, false)
+                && matches!(
+                    version,
+                    None | Some(
+                        "am" | "vor"
+                            | "unspecified"
+                            | "unknown"
+                            | "publishedVersion"
+                            | "acceptedVersion"
+                    )
+                )
+            {
+                if temporary.is_empty() {
+                    result.gaps.push("refresh_crossref".into());
+                }
+                temporary.push(Location {
+                    target: Some(Identifier::Doi(doi.into())),
+                    field: field.into(),
+                    index,
+                    kind,
+                    url: url.into(),
+                    version: version.map(str::to_string),
+                });
+            }
         }
     };
     for (index, entry) in array(&item["link"]).enumerate() {
