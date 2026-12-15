@@ -148,7 +148,8 @@ impl Library {
             recovery: RecordRecovery::new(&host, task.paper_id, &version),
         };
         let mut result = (|| {
-            let mut requests = requests.into_iter();
+            let mut seen = std::collections::HashSet::new();
+            let mut requests = discovery::ordered(requests);
             let mut last_error = None;
             loop {
                 self.check_body_access(db, task)?;
@@ -160,9 +161,14 @@ impl Library {
                             Error::new(ErrorKind::NoBodySource, "未找到适用的正文来源", &self.path)
                         }));
                     }
-                    requests = batch.into_iter();
+                    requests = discovery::ordered(batch);
                     continue;
                 };
+                if let Source::Get(get) = &request.source
+                    && !seen.insert((get.url.clone(), get.referer.clone(), get.headers.clone()))
+                {
+                    continue;
+                }
                 let index = task.attempts.len();
                 let result = self.try_source(db, task, &mut session, request, &mut inspect);
 

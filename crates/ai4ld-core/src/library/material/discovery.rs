@@ -162,3 +162,19 @@ fn pmlr(paper: &Paper, article: &Article) -> Vec<Candidate> {
     }
     candidates
 }
+
+// Preserve source order within the direct and deferred groups. A stamp
+// link from Meta is still a reader. getPDF.jsp can itself deliver a PDF.
+pub(super) fn ordered(mut batch: Vec<Candidate>) -> std::vec::IntoIter<Candidate> {
+    batch.sort_by_key(|candidate| match &candidate.source {
+        Source::Native(_) => true,
+        Source::Get(get) => reqwest::Url::parse(&get.url).is_ok_and(|u| {
+            matches!(
+                (u.host_str(), u.path()),
+                (Some("ieeexplore.ieee.org"), "/stamp/stamp.jsp")
+                    | (Some("academic.oup.com"), "/Citation/Download")
+            )
+        }),
+    });
+    batch.into_iter()
+}

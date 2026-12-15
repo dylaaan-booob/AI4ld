@@ -15,6 +15,8 @@ pub enum PdfPlatform {
     Pii(String),
     Ieee(String),
     Resource(String),
+    Cell(String),
+    Jstor(String),
 }
 
 impl PdfPlatform {
@@ -26,14 +28,57 @@ impl PdfPlatform {
 
     pub(super) fn from_url(raw: &str) -> Option<Self> {
         let url = reqwest::Url::parse(raw).ok()?;
-        let path = url.path();
+        let decoded = percent_encoding::percent_decode_str(url.path())
+            .decode_utf8()
+            .ok()?;
+        let path = decoded.as_ref();
+        let field = |name: &str| {
+            let mut values = url.query_pairs().filter(|(k, _)| k == name);
+            let value = values.next()?.1.into_owned();
+            values.next().is_none().then_some(value)
+        };
         match url.host_str()? {
             "www.sciencedirect.com" | "sciencedirect.com" => {
-                let id = path
-                    .strip_prefix("/science/article/pii/")?
-                    .split('/')
-                    .next()?;
-                Self::pii(id)
+                Self::pii(path.split_once("/pii/")?.1.split('/').next()?)
+            }
+            "pdf.sciencedirectassets.com" => {
+                Self::pii(path.split_once("/1-s2.0-")?.1.strip_suffix("/main.pdf")?)
+            }
+            "linkinghub.elsevier.com" if url.scheme() == "https" && url.port().is_none() => {
+                Self::pii(path.strip_prefix("/retrieve/pii/")?.trim_end_matches('/'))
+            }
+            "www.cell.com" => {
+                static CELL: LazyLock<Regex> = LazyLock::new(|| {
+                    Regex::new(r"^[SB][0-9]{4}-[0-9]{4}\([0-9]{2}\)[0-9]{5}-[0-9X]$").unwrap()
+                });
+                let id = if path == "/action/showPdf" {
+                    field("pii")?
+                } else {
+                    let (_, article) = path.strip_prefix('/')?.split_once('/')?;
+                    article
+                        .strip_prefix("fulltext/")
+                        .or_else(|| article.strip_prefix("pdfExtended/"))?
+                        .trim_end_matches('/')
+                        .to_owned()
+                };
+                CELL.is_match(&id).then_some(Self::Cell(id))
+            }
+            "www.jstor.org" => {
+                static STABLE: LazyLock<Regex> =
+                    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._()/-]*$").unwrap());
+                let path = path.strip_prefix("/stable/")?.trim_end_matches('/');
+                let id = if let Some(file) = path
+                    .strip_prefix("pdfplus/")
+                    .or_else(|| path.strip_prefix("pdf/"))
+                {
+                    file.strip_suffix(".pdf")?
+                } else {
+                    path
+                };
+                (STABLE.is_match(id)
+                    && !id.split('/').any(|p| matches!(p, "" | "." | ".."))
+                    && uuid::Uuid::parse_str(id).is_err())
+                .then(|| Self::Jstor(id.to_owned()))
             }
             "academic.oup.com" | "pubs.acs.org" => {
                 if path.trim_end_matches('/') == "/Citation/Download" {
@@ -61,14 +106,18 @@ impl PdfPlatform {
                 Some(Self::Resource(ARTICLE.captures(path)?[1].into()))
             }
             "ieeexplore.ieee.org" => {
-                let id = path
-                    .strip_prefix("/document/")
-                    .map(|id| id.trim_end_matches('/').to_string())
-                    .or_else(|| {
-                        url.query_pairs()
-                            .find(|(k, _)| k == "arnumber")
-                            .map(|(_, v)| v.into_owned())
-                    })?;
+                let id = if matches!(
+                    path,
+                    "/xpl/documentDetails.jsp" | "/stamp/stamp.jsp" | "/stampPDF/getPDF.jsp"
+                ) {
+                    field("arnumber")?
+                } else {
+                    let id = path.strip_prefix("/document/")?.trim_end_matches('/');
+                    if url.query_pairs().any(|(k, v)| k == "arnumber" && v != id) {
+                        return None;
+                    }
+                    id.to_owned()
+                };
                 ((1..=16).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
                     .then_some(Self::Ieee(id))
             }
@@ -247,8 +296,19 @@ pub(super) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
         {
             id = id.strip_suffix(&format!("/{resource}")).unwrap_or(id);
         }
-        [id, id.strip_suffix(".pdf").unwrap_or(id)]
-            .iter()
-            .any(|id| normalize_doi(id).as_ref() == Some(target))
+        let base = match host {
+            "www.frontiersin.org" | "iopscience.iop.org" => {
+                id.strip_suffix("/pdf").or_else(|| id.strip_suffix("/meta"))
+            }
+            "link.springer.com" => id.strip_suffix("_reference.pdf"),
+            _ => None,
+        };
+        [
+            id,
+            id.strip_suffix(".pdf").unwrap_or(id),
+            base.unwrap_or(id),
+        ]
+        .iter()
+        .any(|id| normalize_doi(id).as_ref() == Some(target))
     })
 }
