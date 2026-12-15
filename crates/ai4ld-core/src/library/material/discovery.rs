@@ -58,6 +58,7 @@ impl Library {
         candidates.extend(article::stored(&paper, &article));
         let mut queries = publisher::Queries::default();
         let mut refresh = true;
+        let mut obstacle = None;
         self.transfer_body(
             db,
             task,
@@ -68,9 +69,17 @@ impl Library {
                     return Ok(batch);
                 }
                 if std::mem::take(&mut refresh) {
-                    return article::refresh(self, db, task, session);
+                    match article::refresh(self, db, task, session) {
+                        Ok(batch) if !batch.is_empty() => return Ok(batch),
+                        Ok(_) => {}
+                        Err(error) if error.kind == ErrorKind::AccessConflict => {
+                            session.close_article(self)?;
+                            obstacle = Some(error);
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
-                Ok(Vec::new())
+                obstacle.take().map_or_else(|| Ok(Vec::new()), Err)
             },
             |_| {},
         )

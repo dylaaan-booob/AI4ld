@@ -1034,22 +1034,31 @@ pub(in crate::library) struct DocumentPdf {
     pub links: Vec<Location>,
 }
 
+pub(in crate::library) enum PdfVisit {
+    Login(String),
+    Ready(DocumentPdf, Option<Native>),
+}
+
 impl Article {
     pub(in crate::library) async fn visit_pdf(
         &self,
         client: &BrowserClient,
         page: TaskPage,
-    ) -> Visit<(DocumentPdf, Option<Native>)> {
+        from_document: Option<String>,
+    ) -> Visit<PdfVisit> {
         let record_id = self.address.clone().ok_or(Failure::NoEntry)?;
         let (observed, capture) = article_landing(
             client,
             page,
             record_id.clone(),
-            None,
+            from_document,
             SystemTime::now() + Duration::from_secs(600),
             true,
         )
         .await?;
+        if capture.landing == "login" {
+            return Ok(PdfVisit::Login(observed.document));
+        }
         let document = observed.document.clone();
         let capture = self.checked(client, page, observed, capture).await?;
         let mut current = self.document_pdf(
@@ -1069,6 +1078,6 @@ impl Article {
             selector: p.selector,
             target: p.target,
         });
-        Ok((current, native))
+        Ok(PdfVisit::Ready(current, native))
     }
 }

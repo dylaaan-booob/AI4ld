@@ -86,7 +86,7 @@ pub(super) fn refresh(
     session: &mut body::BodySession<'_>,
 ) -> Result<Vec<Candidate>> {
     use crate::library::{Discovery, Fact};
-    let article = task.article.as_ref().unwrap();
+    let article = &task.article.as_deref().unwrap().clone();
     if article.preprint || article.address.is_none() {
         return Ok(vec![]);
     }
@@ -97,13 +97,30 @@ pub(super) fn refresh(
         .block_on(host.begin_task())
         .map_err(|e| Error::io(&lib.path, e))?;
     session.article_task = Some(id);
-    let result = session.runtime.block_on(async {
-        let page = host.new_task_page(id).await?;
-        article.visit_pdf(host, page).await
-    });
-    let Ok((current, native)) = result else {
-        session.close_article(lib)?;
-        return Ok(vec![]);
+    use crate::library::completion::web::PdfVisit;
+    let page = session
+        .runtime
+        .block_on(host.new_task_page(id))
+        .map_err(|_| Error::new(ErrorKind::Runtime, "正文页面不可用", &lib.path))?;
+    let mut from_document = None;
+    let (current, native) = loop {
+        lib.check_body_access(db, task)?;
+        match session
+            .runtime
+            .block_on(article.visit_pdf(host, page, from_document))
+        {
+            Ok(PdfVisit::Login(document)) => {
+                session
+                    .runtime
+                    .block_on(lib.recover_body(db, task, &mut session.recovery))?;
+                from_document = Some(document);
+            }
+            Ok(PdfVisit::Ready(current, native)) => break (current, native),
+            Err(_) => {
+                session.close_article(lib)?;
+                return Ok(vec![]);
+            }
+        }
     };
     let facts = current.facts;
     let mut out = links(article, &facts, &current.links);

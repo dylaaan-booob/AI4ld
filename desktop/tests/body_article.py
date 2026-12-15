@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import threading
 
-from browser import CALLER, EVIDENCE, TEMP_ROOT, desktop
+from browser import CALLER, EVIDENCE, TEMP_ROOT, desktop, access_cli, wait_for
 from session import offline_cli
 
 ARTICLE = """<title>Article</title><meta name="citation_doi" content="10.1234/recovery">
@@ -39,6 +39,13 @@ class Journal(BaseHTTPRequestHandler):
             return
         if not self.path.endswith("/favicon.ico"):
             self.server.paths.append(self.path)
+        if self.path == "/entry":
+            self.server.article = self.server.unlocked
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<title>Journal</title><main>Access granted</main>")
+            return
         article = self.path == "/article"
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
@@ -143,6 +150,28 @@ def visit(home, site):
             site.article = site.article.replace("active + only", "different", 1)
             ambiguous = replace(body)
             assert not site.forms and not ambiguous["material"]
+        login = "<title>Sign in</title><form><input type=password><button>Log in</button></form>"
+        site.article = login
+        site.paths.clear()
+        blocked = replace(body)
+        assert blocked["error"]["kind"] == "access_conflict" and "没有默认" in blocked["error"]["message"]
+        assert site.paths.count("/article") == 1
+        _, access = access_cli(home, env)
+        service, = access("add", "--direct", f"http://entry.test:{port}/entry")["services"]
+        access("map", service["id"], "--issn", "0028-0836")
+        site.unlocked = login
+        site.paths.clear()
+        blocked = replace(body)
+        assert blocked["error"]["kind"] == "access_conflict"
+        assert site.paths[-3:] == ["/article", "/entry", "/article"]
+        site.unlocked = ARTICLE.replace("/full", "/granted?sig=temporary")
+        site.valid = "/granted?sig=temporary"
+        site.paths.clear()
+        done = replace(body)
+        print("recovered", done["state"])
+        assert site.paths[-4:] == ["/article", "/entry", "/article", site.valid]
+        body = done["material"]
+        assert "temporary" not in str(done)
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 

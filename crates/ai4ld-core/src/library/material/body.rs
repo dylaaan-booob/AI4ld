@@ -509,7 +509,7 @@ impl Library {
         self.check_article(db, task)
     }
 
-    async fn recover_body(
+    pub(super) async fn recover_body(
         &self,
         db: &Connection,
         task: &mut Acquisition,
