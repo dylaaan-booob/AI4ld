@@ -309,3 +309,15 @@ pub fn pdf_fixture(url: &tauri::Url) -> Option<tauri::Url> {
     mapped.set_query(url.query());
     Some(mapped)
 }
+
+// Supply the original article address to the selector and the caller. The
+// document, control and network requests remain on the isolated server.
+pub fn article_sample(address: &str) -> Option<String> {
+    std::env::var_os("AI4LD_TEST_ARTICLE_HOSTS")?;
+    let port = std::env::var("AI4LD_TEST_PDF_PORT")
+        .ok()?
+        .parse::<u16>()
+        .ok()?;
+    let tail = address.strip_prefix(&format!("http://127.0.0.1:{port}/https/"))?;
+    Some(format!("https://{tail}"))
+}

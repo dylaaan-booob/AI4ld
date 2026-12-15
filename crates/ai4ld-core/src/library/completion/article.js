@@ -151,6 +151,77 @@
       for (const el of document.head.querySelectorAll("meta[content]"))
         if ((el.name || el.getAttribute("property") || "").toLowerCase() === field) add(el.content.trim());
     }
+    // Only the publisher's documented controls can qualify outside the
+    // generic article region. R020 and R037–R061, Allfold 336f47f F6.
+    const host = location.hostname;
+    const selectors = [
+      [/(^|\.)nature\.com$/, "R037", 'a[data-track-action="download pdf"][href]'],
+      [/^pubs\.acs\.org$/, "R044", "a.article-pdfLink[href]"],
+      [/^pubs\.aip\.org$/, "R045", "a.article-pdfLink[href]"],
+      [/^jamanetwork\.com$/, "R046", "a.article-pdfLink[href],a#pdf-link[data-article-url]"],
+      [/(^|\.)rupress\.org$/, "R047", "a.article-pdfLink[href]"],
+      [/(^|\.)ashpublications\.org$/, "R048", "a.article-pdfLink[href]"],
+      [/(^|\.)arvojournals\.org$/, "R049", "a.article-pdfLink[href]"],
+      [/^pubs\.geoscienceworld\.org$/, "R050", "a.article-pdfLink[href]"],
+      [/^academic\.oup\.com$/, "R020", "a.article-pdfLink[href]"],
+      [/^(?:opg\.optica\.org|(?:www\.)?osapublishing\.org)$/, "R053", "a#link-pdf[href]"],
+      [/^(?:www\.)?degruyterbrill\.com$/, "R054", "a.downloadPdf[href]"],
+      [/^(?:www\.)?emerald\.com$/, "R055", "a.intent_pdf_link[href]"],
+      [/(^|\.)elifesciences\.org$/, "R057", ".article-download-list a[href]"],
+      [/^epubs\.siam\.org$/, "R061", "a[href]"],
+      [/^(?:onlinelibrary\.wiley\.com|journals\.sagepub\.com|www\.tandfonline\.com|www\.annualreviews\.org|pubs\.aiaa\.org|www\.liebertpub\.com|www\.worldscientific\.com)$/, "R039", "a[href]"],
+      [/^(?:www\.)?sciencedirect\.com$/, "R024", "a[href]"]
+    ];
+    const platform = selectors.find(([match]) => match.test(host));
+    if (platform) {
+      const [, rule, selector] = platform;
+      clues.rule = rule;
+      const add = collector(clues.platform = []);
+      const pii = location.pathname.match(/\/pii\/([SB][0-9]{7}[0-9X][0-9]{7}[0-9X])(?:\/|$)/)?.[1];
+      for (const node of document.querySelectorAll(selector)) {
+        if (!visible(node) || peripheral(node) || extra(node) || (node.closest("nav") && rule !== "R024")) continue;
+        const raw = (rule === "R046" && node.getAttribute("data-article-url")) || node.getAttribute("href");
+        if (!raw || raw.trim().startsWith("#")) continue;
+        let url;
+        try { url = new URL(raw, location.href); } catch { continue; }
+        if (rule === "R057" && !labels(node).some(label => /\bpdf\b/i.test(label))) continue;
+        if (rule === "R061" || rule === "R039") {
+          if (!dois.length || url.hostname !== host || !/^\/doi\/(?:pdf|epdf|pdfplus)\/10(?:\.|%2e)/i.test(url.pathname)) continue;
+        }
+        if (rule === "R024" && (!pii || !(
+          (url.origin === location.origin && ["pdfft","pdf"].some(name => url.pathname === "/science/article/pii/" + pii + "/" + name)) ||
+          (url.protocol === "https:" && url.hostname === "pdf.sciencedirectassets.com" && url.pathname.endsWith("/1-s2.0-" + pii + "/main.pdf"))
+        ))) continue;
+        add(url.href);
+      }
+      if (rule === "R055" && location.pathname.endsWith("/full/pdf")) add(location.href);
+      if (rule === "R024") {
+        try {
+          if (typeof article !== "undefined" && typeof article?.pdfDownload?.urlMetadata === "string")
+            add(article.pdfDownload.urlMetadata);
+        } catch { clues.truncated = true; }
+        for (const carrier of document.querySelectorAll('script[type="application/json"]')) {
+          try {
+            const url = JSON.parse(carrier.textContent)?.article?.pdfDownload?.urlMetadata;
+            if (typeof url === "string") add(url);
+          } catch { clues.truncated = true; }
+        }
+      }
+      if (["R020","R044"].includes(rule) && roots.length === 1) {
+        const ids = new Set();
+        for (const a of roots[0].querySelectorAll("a[href]")) {
+          if (!visible(a) || peripheral(a) || extra(a) || a.closest("nav")) continue;
+          try {
+            const u = new URL(a.getAttribute("href"), location.href);
+            const resources = u.searchParams.getAll("resourceId"), types = u.searchParams.getAll("resourceType");
+            if (u.hostname === host && /^\/Citation\/Download\/?$/.test(u.pathname) &&
+                types.length === 1 && types[0] === "3" && resources.length === 1 && /^\d{1,16}$/.test(resources[0]))
+              ids.add(resources[0]);
+          } catch {}
+        }
+        if (ids.size === 1) clues.resource = [...ids][0];
+      }
+    }
     // Keep fields in this renderer. Native submission checks the selected
     // controls again in the same document immediately before clicking once.
     const controls = new Set();

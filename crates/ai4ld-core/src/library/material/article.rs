@@ -54,6 +54,7 @@ fn links(article: &Article, facts: &PdfDiscoveryFacts, locations: &[Location]) -
         let evidence = BodyEvidence {
             rule: match loc.field.as_str() {
                 "citation_pdf_url" | "fulltext_pdf_url" => "P3",
+                rule if rule.starts_with('R') => rule,
                 _ => "P4",
             }
             .into(),

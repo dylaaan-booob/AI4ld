@@ -654,6 +654,10 @@ impl BrowserSession {
                             .unwrap_or_default(),
                         popup: p.control.as_ref().and_then(|c| c.origin.clone()),
                         page: TaskPage { task, id: p.id },
+                        #[cfg(feature = "desktop-test")]
+                        address: crate::fixture::article_sample(&p.address)
+                            .unwrap_or_else(|| p.address.clone()),
+                        #[cfg(not(feature = "desktop-test"))]
                         address: p.address.clone(),
                         document: p
                             .control
@@ -1412,6 +1416,13 @@ impl Control {
                 } else {
                     expression
                 };
+                #[cfg(feature = "desktop-test")]
+                let expression = match crate::fixture::article_sample(
+                    self.frame["url"].as_str().unwrap_or_default(),
+                ) {
+                    Some(url) => format!("((location)=>{expression})(new URL({}))", json!(url)),
+                    None => expression,
+                };
                 json!({"id":id,"method":"Runtime.evaluate","params":{
                     "expression":expression, "uniqueContextId":document,
                     "awaitPromise":true,"returnByValue":true,"userGesture":popup || native
@@ -1751,10 +1762,13 @@ impl Control {
 
     fn complete(&mut self, value: Value) {
         if let Some(document) = &self.context {
+            let address = self.frame["url"].as_str().unwrap_or_default().to_owned();
+            #[cfg(feature = "desktop-test")]
+            let address = crate::fixture::article_sample(&address).unwrap_or(address);
             self.result = Some(Ok(PageResult {
                 main_document: self.main_document(),
                 popup: None,
-                address: self.frame["url"].as_str().unwrap_or_default().to_owned(),
+                address,
                 document: document.clone(),
                 value,
             }));

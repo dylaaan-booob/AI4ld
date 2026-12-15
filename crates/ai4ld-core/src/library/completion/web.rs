@@ -774,6 +774,10 @@ pub async fn respond(
 
 #[derive(Deserialize)]
 struct Clues {
+    rule: Option<String>,
+    resource: Option<String>,
+    #[serde(default)]
+    platform: Vec<String>,
     action: Option<Control>,
     meta: Vec<String>,
     #[serde(default)]
@@ -844,6 +848,11 @@ impl Article {
                 action: None,
             };
         };
+        if facts.platform.is_none()
+            && let Some(id) = clues.resource
+        {
+            facts.platform = Some(PdfPlatform::Resource(id));
+        }
         if clues.dynamic {
             facts.limitations.push("refresh_document".into());
         }
@@ -855,6 +864,11 @@ impl Article {
             ("document", landing, LinkKind::Landing),
             ("citation_pdf_url", clues.meta, LinkKind::Pdf),
             ("fulltext_pdf_url", clues.fulltext, LinkKind::Pdf),
+            (
+                clues.rule.as_deref().unwrap_or("article_link"),
+                clues.platform,
+                LinkKind::Pdf,
+            ),
             ("article_link", clues.links, LinkKind::Pdf),
         ] {
             for (index, url) in urls.into_iter().enumerate() {
