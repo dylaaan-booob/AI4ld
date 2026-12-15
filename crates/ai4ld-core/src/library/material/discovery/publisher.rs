@@ -112,6 +112,47 @@ impl<'a> Publisher<'a> {
         }
     }
 
+    fn crossref_helps(&self) -> bool {
+        matches!(
+            self.host(),
+            None | Some("www.sciencedirect.com" | "sciencedirect.com" | "www.cell.com")
+        )
+    }
+
+    fn host(&self) -> Option<&str> {
+        self.landing.as_ref()?.2.host_str()
+    }
+
+    fn missing_input(&self) -> bool {
+        let Some((_, _, article)) = &self.landing else {
+            return true;
+        };
+        match self.host() {
+            Some(
+                "www.sciencedirect.com"
+                | "sciencedirect.com"
+                | "www.cell.com"
+                | "ieeexplore.ieee.org"
+                | "academic.oup.com"
+                | "www.jstor.org",
+            ) => self
+                .platform()
+                .is_none_or(|id| routes::identified(article, &id).is_empty()),
+            _ => false,
+        }
+    }
+
+    fn platform(&self) -> Option<PdfPlatform> {
+        let (_, _, article) = self.landing.as_ref()?;
+        PdfPlatform::from_url(article.as_str()).or_else(|| {
+            self.facts
+                .iter()
+                .rev()
+                .filter_map(|f| f.platform.clone())
+                .find(|id| !routes::identified(article, id).is_empty())
+        })
+    }
+
     fn entries(&self) -> Vec<Candidate> {
         let mut entries = vec![];
         if let Some((source, location, article)) = &self.landing
@@ -135,9 +176,7 @@ impl<'a> Publisher<'a> {
             }
         }
         if let Some((source, location, article)) = &self.landing {
-            let id = PdfPlatform::from_url(article.as_str())
-                .or_else(|| self.facts.iter().rev().find_map(|f| f.platform.clone()));
-            if let Some(id) = id {
+            if let Some(id) = self.platform() {
                 for route in routes::identified(article, &id) {
                     entries.push(self.entry(source, location, route, Some("publishedVersion")));
                 }
@@ -160,6 +199,7 @@ pub(super) fn known(paper: &Paper, article: &Article) -> Vec<Candidate> {
 #[derive(Default)]
 pub(super) struct Queries {
     handle: bool,
+    crossref: bool,
 }
 
 impl Queries {
@@ -174,40 +214,127 @@ impl Queries {
         let Some(id @ Identifier::Doi(doi)) = target(paper, article) else {
             return Ok(vec![]);
         };
-        if !self.handle && Publisher::read(paper, article).is_some_and(|p| p.landing.is_none()) {
-            self.handle = true;
-            if let Some(reply) = library.lookup_body(db, task, Request::DoiHandle(doi.clone()))?
-                && reply.status == 200
-                && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&reply.body)
-                && let Some(rows) = value["values"].as_array()
-                && let Some((index, url)) = rows.iter().enumerate().find_map(|(index, row)| {
-                    let raw = row["data"]["value"].as_str()?;
-                    (row["type"] == "URL" && pdf::suitable(id, raw, false)).then_some((index, raw))
-                })
+        loop {
+            let Some(route) = Publisher::read(paper, article) else {
+                return Ok(vec![]);
+            };
+            let missing = route.missing_input();
+            let cached = route
+                .facts
+                .iter()
+                .rev()
+                .find(|f| f.source.provider == "crossref");
+            let refresh =
+                cached.is_some_and(|f| f.limitations.iter().any(|s| s == "refresh_crossref"));
+            let empty = paper.bibliography.coverage.iter().any(|c| {
+                c.source.provider == "crossref"
+                    && c.lookup.purpose == "exact"
+                    && c.lookup.status == crate::library::LookupStatus::Empty
+                    && c.lookup.target == crate::library::LookupTarget::Direct(id.clone())
+            });
+            let (request, provider) = if !self.handle && missing {
+                self.handle = true;
+                (Request::DoiHandle(doi.clone()), "handle")
+            } else if !self.crossref
+                && (refresh
+                    || missing
+                        && route.crossref_helps()
+                        && !empty
+                        && cached.is_none_or(|f| {
+                            matches!(
+                                f.coverage,
+                                crate::library::PdfCoverage::Partial
+                                    | crate::library::PdfCoverage::Failed
+                            )
+                        }))
             {
-                let source = Observation {
-                    provider: "handle".into(),
-                    record_id: doi.clone(),
-                    observed_at: crate::library::search::now(),
+                self.crossref = true;
+                (Request::CrossrefDoi(doi.clone()), "crossref")
+            } else {
+                return Ok(vec![]);
+            };
+            let Some(reply) = library.lookup_body(db, task, request)? else {
+                continue;
+            };
+            let (value, temporary) = if provider == "handle" {
+                let Some(observation) = registration(reply, id) else {
+                    continue;
                 };
-                let location = Location {
-                    target: Some(id.clone()),
-                    field: "values.URL".into(),
-                    index,
-                    kind: LinkKind::Landing,
-                    url: url.to_owned(),
-                    version: None,
+                (observation, vec![])
+            } else {
+                let Some(observation) = crate::provider::crossref::pdf_observation(reply, doi)
+                else {
+                    continue;
                 };
-                paper.bibliography.discovery.push(Fact {
-                    source: Some(source),
-                    value: Discovery {
-                        locations: vec![location],
-                        ..Default::default()
-                    },
-                });
-                return Ok(known(paper, article));
+                observation
+            };
+            let prior = route
+                .entries()
+                .into_iter()
+                .filter_map(|candidate| match candidate.source {
+                    Source::Get(g) => Some(g.url),
+                    _ => None,
+                })
+                .collect::<std::collections::HashSet<_>>();
+            let source = Observation {
+                provider: provider.into(),
+                record_id: doi.clone(),
+                observed_at: crate::library::search::now(),
+            };
+            let fact = Fact {
+                source: Some(source.clone()),
+                value,
+            };
+            library.save_body_facts(db, task, fact.clone())?;
+            paper.bibliography.discovery.push(fact);
+            let Some(mut resolved) = Publisher::read(paper, article) else {
+                return Ok(vec![]);
+            };
+            if let Some(latest) = resolved.facts.last_mut() {
+                latest.locations.extend(temporary.into_iter().filter(|l| {
+                    PdfPlatform::from_url(&l.url)
+                        .is_none_or(|id| latest.platform.as_ref().is_none_or(|p| *p == id))
+                }));
+                latest.locations.sort_by_key(|l| l.index);
+            }
+            let mut batch = resolved.entries();
+            batch.retain(|c| matches!(&c.source,Source::Get(g) if !prior.contains(&g.url)));
+            if !batch.is_empty() {
+                return Ok(batch);
             }
         }
-        Ok(vec![])
     }
+}
+
+fn registration(reply: crate::provider::Response, id: &Identifier) -> Option<Discovery> {
+    if reply.status != 200 {
+        return None;
+    }
+    let value = serde_json::from_slice::<serde_json::Value>(&reply.body).ok()?;
+    if let Some(handle) = value["handle"].as_str()
+        && crate::library::normalize_doi(handle).as_ref() != Some(id)
+    {
+        return None;
+    }
+    let (index, url) =
+        value["values"]
+            .as_array()?
+            .iter()
+            .enumerate()
+            .find_map(|(index, row)| {
+                let raw = row["data"]["value"].as_str()?;
+                (row["type"] == "URL" && pdf::suitable(id, raw, false)).then_some((index, raw))
+            })?;
+    let location = Location {
+        target: Some(id.clone()),
+        field: "values.URL".into(),
+        index,
+        kind: LinkKind::Landing,
+        url: url.to_owned(),
+        version: None,
+    };
+    Some(Discovery {
+        locations: vec![location],
+        ..Default::default()
+    })
 }

@@ -168,6 +168,7 @@ impl Fact<Discovery> {
                         | "landing_page_url"
                         | "pdf_url"
                         | "alternative-id"
+                        | "refresh_crossref"
                         | "link"
                         | "resource.primary.URL"
                         | "URL"
@@ -240,7 +241,7 @@ pub(super) fn suitable(target: &Identifier, raw: &str, draft: bool) -> bool {
     crate::provider::stable_url(raw).is_some() && eligible(target, raw, draft)
 }
 
-pub(super) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
+pub(crate) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
     static DOI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"10\.\d{4,9}/[^?#&]+").unwrap());
     static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(suppl|appendix|supporting|additional[-_ ]?file|[._/-](esm|mmc|moesm)\d*)")
