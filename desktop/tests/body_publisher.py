@@ -185,7 +185,7 @@ def exercise(home, site):
                    check=True, timeout=15)
     with desktop(home, env) as ui:
         papers = {}
-        for candidate in query("search", "candidates", session):
+        for candidate in query("search", "candidates", session, "--limit", str(len(rows))):
             selected = query("search", "select", session, candidate["candidate_id"])[0]
             if selected.get("completion_id"):
                 query("completion", "wait", selected["completion_id"])
