@@ -14,6 +14,7 @@ pub enum PdfCoverage {
 pub enum PdfPlatform {
     Pii(String),
     Ieee(String),
+    Resource(String),
 }
 
 impl PdfPlatform {
@@ -33,6 +34,31 @@ impl PdfPlatform {
                     .split('/')
                     .next()?;
                 Self::pii(id)
+            }
+            "academic.oup.com" | "pubs.acs.org" => {
+                if path.trim_end_matches('/') == "/Citation/Download" {
+                    let values = |name: &str| {
+                        url.query_pairs()
+                            .filter(|(k, _)| k == name)
+                            .map(|(_, v)| v.into_owned())
+                            .collect::<Vec<_>>()
+                    };
+                    let ids = values("resourceId");
+                    let [id] = ids.as_slice() else { return None };
+                    return (values("resourceType") == ["3"]
+                        && (1..=16).contains(&id.len())
+                        && id.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| Self::Resource(id.clone()));
+                }
+                if url.host_str() != Some("academic.oup.com") {
+                    return None;
+                }
+                static ARTICLE: LazyLock<Regex> = LazyLock::new(|| {
+                    Regex::new(
+                    r"^/[^/]+/(?:article(?:-abstract)?/[^/]+/[^/]+/[^/]+|advance-article(?:-abstract)?/doi/10\.\d{4,9}/.+)/([0-9]{1,16})/?$"
+                ).unwrap()
+                });
+                Some(Self::Resource(ARTICLE.captures(path)?[1].into()))
             }
             "ieeexplore.ieee.org" => {
                 let id = path
@@ -214,7 +240,13 @@ pub(super) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
         return false;
     }
     DOI.find_iter(&decoded).all(|m| {
-        let id = m.as_str().trim_end_matches('/');
+        let mut id = m.as_str().trim_end_matches('/');
+        if host == "academic.oup.com"
+            && url.path().contains("/advance-article")
+            && let Some(PdfPlatform::Resource(resource)) = PdfPlatform::from_url(raw)
+        {
+            id = id.strip_suffix(&format!("/{resource}")).unwrap_or(id);
+        }
         [id, id.strip_suffix(".pdf").unwrap_or(id)]
             .iter()
             .any(|id| normalize_doi(id).as_ref() == Some(target))
