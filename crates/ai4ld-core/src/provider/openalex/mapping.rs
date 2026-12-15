@@ -100,6 +100,10 @@ pub(super) fn position(value: &Value) -> PublicationPosition {
         }
     }
     PublicationPosition {
+        raw_type: text(&value["raw_type"]),
+        invalid_doi: !value["doi"].is_null()
+            && value["doi"].as_str().and_then(super::doi).is_none(),
+        preprint_repository: source["is_preprint_repository"] == true,
         id: text(&value["id"]),
         doi,
         conflicting_dois: claims,
@@ -431,7 +435,7 @@ fn preprint_platform(raw: &Value, pos: &PublicationPosition) -> bool {
             && raw["source"]["is_preprint_repository"] == true)
 }
 
-fn known_preprint_platform(pos: &PublicationPosition) -> bool {
+pub(crate) fn known_preprint_platform(pos: &PublicationPosition) -> bool {
     pos.source_type.as_deref() == Some("repository")
         && (matches!(
             pos.source_id.as_deref(),

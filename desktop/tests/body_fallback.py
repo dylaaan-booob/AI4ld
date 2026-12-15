@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import threading
 
-from browser import DESKTOP, CALLER, EVIDENCE, TEMP_ROOT, desktop
+from browser import DESKTOP, CALLER, EVIDENCE, TEMP_ROOT, desktop, wait_for
 from session import offline_cli
 
 
@@ -83,10 +83,33 @@ def exercise(home, site):
                 locations_count=len(locations), locations=locations)
     article = observe(dict(kind="openalex_exact", work_id=["W23"], doi=[]),
                       dict(meta=dict(count=1), results=[work]))
+    journal = "10.1109/mcse.2011.37"
+    published = dict(primary, id="doi:" + journal, doi=journal)
+    draft = dict(id="pmh:oai:arXiv.org:1102.1523", doi="10.48550/arxiv.1102.1523",
+                 version="submittedVersion", source=dict(type="repository", display_name="arXiv"),
+                 landing_page_url="http://arxiv.org/abs/1102.1523", pdf_url="https://arxiv.org/pdf/1102.1523")
+    variants = [published, draft, dict(copy, raw_type="preprint", pdf_url="https://copies.test/draft"),
+                dict(copy, landing_page_url="https://arxiv.org/abs/1102.1523", pdf_url="https://copies.test/deposit"),
+                dict(source=dict(type="conference"), doi=journal, pdf_url="https://copies.test/conference"),
+                dict(copy, doi=journal, pdf_url="https://copies.test/supplement.pdf"),
+                dict(copy, doi="10.5555/other", version="publishedVersion", pdf_url="https://copies.test/other"),
+                dict(copy, pdf_url="https://copies.test/ambiguous"),
+                dict(copy, doi=journal, version="acceptedVersion", pdf_url="https://copies.test/target")]
+    numpy = observe(dict(kind="openalex_exact", work_id=["W2146292423"], doi=[]),
+                    dict(meta=dict(count=1), results=[dict(work, id="W2146292423", title="The NumPy Array",
+                         doi=journal, primary_location=published, locations_count=len(variants)+1,
+                         locations=variants, best_oa_location=dict(copy, doi="invalid", pdf_url="https://copies.test/bad"))]))
     subprocess.run([CALLER, "--ignored", "--exact", "session_research"], cwd=home,
                    env={**env, "AI4LD_SAMPLE_SESSION": arxiv,
                         "AI4LD_SAMPLE_OBSERVATIONS": json.dumps(samples)}, check=True, timeout=15)
     with desktop(home, env) as ui:
+        paper = select(numpy)
+        site.paths.clear()
+        site.routes = {"/https/copies.test/target": b"%PDF-target"}
+        done = download(paper)
+        assert site.paths == list(site.routes)
+        assert done["material"]["version"] == "acceptedVersion"
+        assert Path(done["material"]["path"]).read_bytes() == b"%PDF-target"
         paper = select(article)
         site.paths.clear()
         best_path = "/https/copies.test/best"
@@ -170,6 +193,7 @@ def exercise(home, site):
             assert query("library", "show", paper)["title"] == "Revision 2"
 
         assert not ui.view()["tabs"]
+        wait_for(lambda: not (home / ".ai4ld/exec.sock").exists())
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 

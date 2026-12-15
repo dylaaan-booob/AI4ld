@@ -314,6 +314,12 @@ pub struct BestLocation {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicationPosition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_type: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invalid_doi: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preprint_repository: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicting_dois: Vec<String>,
     pub id: Option<String>,

@@ -21,17 +21,32 @@ pub(super) fn known(paper: &Paper, article: &Article) -> Vec<Candidate> {
         if source.provider != "openalex" || article.preprint || work.top_doi.as_ref() != Some(doi) {
             continue;
         }
-        let mut add = |pos: &PublicationPosition, raw: Option<&str>, field: &str, index| {
+        let competing = work
+            .positions
+            .iter()
+            .any(|p| p.doi.as_ref().is_some_and(|d| d != doi) && !draft(p));
+        let mut add = |pos: &PublicationPosition,
+                       landing: Option<&str>,
+                       raw: Option<&str>,
+                       field: &str,
+                       index| {
             let Some(url) = raw else { return };
-            if pos.doi.as_ref().is_some_and(|d| d != doi)
+            if draft(pos)
+                || pos.invalid_doi
+                || (competing && pos.doi.is_none())
+                || matches!(
+                    pos.raw_type.as_deref(),
+                    Some("dataset" | "book" | "supplementary-material")
+                )
+                || landing.is_some_and(|url| !formal(target, url))
+                || pos.doi.as_ref().is_some_and(|d| d != doi)
                 || !pos.conflicting_dois.is_empty()
                 || matches!(
                     (kind, pos.source_type.as_deref()),
                     (Some(PublicationType::Journal), Some("conference"))
                         | (Some(PublicationType::Conference), Some("journal"))
                 )
-                || pos.version.as_deref() == Some("submittedVersion")
-                || !pdf::eligible(target, url, false)
+                || !formal(target, url)
                 || !seen.insert(url.to_owned())
             {
                 return;
@@ -64,6 +79,7 @@ pub(super) fn known(paper: &Paper, article: &Article) -> Vec<Candidate> {
         if let Some(best) = &work.best_oa_location {
             add(
                 &best.position,
+                best.landing_page_url.as_deref(),
                 best.pdf_url.as_deref(),
                 "best_oa_location.pdf_url",
                 0,
@@ -72,6 +88,7 @@ pub(super) fn known(paper: &Paper, article: &Article) -> Vec<Candidate> {
         for (index, pos) in work.positions.iter().enumerate() {
             add(
                 pos,
+                location(&fact.value, index, LinkKind::Landing),
                 location(&fact.value, index, LinkKind::Pdf),
                 "locations.pdf_url",
                 index,
@@ -87,4 +104,33 @@ fn location(discovery: &Discovery, index: usize, kind: LinkKind) -> Option<&str>
         .iter()
         .find(|l| l.index == index && l.kind == kind)
         .map(|l| l.url.as_str())
+}
+
+fn draft(position: &PublicationPosition) -> bool {
+    position.version.as_deref() == Some("submittedVersion")
+        || matches!(
+            position.raw_type.as_deref(),
+            Some("preprint" | "posted-content")
+        )
+        || position.preprint_repository
+        || crate::provider::openalex::mapping::known_preprint_platform(position)
+        || position
+            .doi
+            .as_deref()
+            .is_some_and(|d| d.starts_with("10.48550/arxiv."))
+}
+
+pub(super) fn formal(target: &Identifier, raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+    if host == "openalex.org"
+        || host.ends_with(".openalex.org")
+        || matches!(host, "europepmc.org" | "www.europepmc.org")
+            && url.path().to_ascii_uppercase().starts_with("/ARTICLE/PPR")
+    {
+        return false;
+    }
+    pdf::eligible(target, raw, false)
 }
