@@ -29,6 +29,9 @@ pub(crate) fn encode(value: &str, component: bool) -> String {
 /// API credentials or entitlement are implied by the existence of a DOI.
 #[derive(Default)]
 pub struct Access<'a> {
+    pub ieee: Option<&'a str>,
+    pub ieee_doi_metadata: bool,
+    pub springer: Option<&'a str>,
     pub elsevier: Option<&'a str>,
     pub elsevier_pdf: bool,
     pub wiley: Option<&'a str>,
@@ -143,5 +146,147 @@ impl Access<'_> {
                 referer: None,
             },
         ))
+    }
+}
+
+#[derive(Clone)]
+pub struct Lookup {
+    rule: &'static str,
+    doi: String,
+    url: Url,
+}
+
+impl std::fmt::Debug for Lookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.rule)
+    }
+}
+
+impl Access<'_> {
+    pub fn metadata(&self, host: &str, doi: &str) -> Option<Lookup> {
+        let doi = crate::library::doi_spelling(doi)?;
+        let (rule, mut url, name, key) = match host {
+            "ieeexplore.ieee.org" if self.ieee_doi_metadata => {
+                let mut url =
+                    Url::parse("https://ieeexploreapi.ieee.org/api/v1/articles/doi").ok()?;
+                url.path_segments_mut().ok()?.push(doi);
+                ("API04", url, "apikey", self.ieee?)
+            }
+            "ieeexplore.ieee.org" => {
+                let mut url =
+                    Url::parse("https://ieeexploreapi.ieee.org/api/v1/search/articles").ok()?;
+                url.query_pairs_mut().append_pair("doi", doi);
+                ("API03", url, "apikey", self.ieee?)
+            }
+            "link.springer.com" => {
+                let mut url = Url::parse("https://api.springernature.com/meta/v2/json").ok()?;
+                url.query_pairs_mut()
+                    .append_pair("q", &format!("doi:{doi}"));
+                ("API09", url, "api_key", self.springer?)
+            }
+            _ => return None,
+        };
+        if key.trim().is_empty() {
+            return None;
+        }
+        url.query_pairs_mut().append_pair(name, key);
+        Some(Lookup {
+            rule,
+            url,
+            doi: doi.to_owned(),
+        })
+    }
+}
+
+impl Lookup {
+    pub(super) fn service(&self) -> &'static str {
+        if self.rule == "API09" {
+            "springer-metadata"
+        } else {
+            "ieee-metadata"
+        }
+    }
+    pub(super) fn url(&self) -> Url {
+        self.url.clone()
+    }
+
+    pub fn observation(&self, reply: super::Response) -> Option<crate::library::PdfDiscoveryFacts> {
+        use crate::library::{
+            LinkKind, Location, Observation, PdfCoverage, PdfDiscoveryFacts, normalize_doi, pdf,
+        };
+        if reply.status != 200 {
+            return None;
+        }
+        let payload = serde_json::from_slice::<serde_json::Value>(&reply.body).ok()?;
+        let target = normalize_doi(&self.doi)?;
+        let springer = self.rule == "API09";
+        let rows = payload[if springer { "records" } else { "articles" }].as_array()?;
+        let mut facts = PdfDiscoveryFacts {
+            source: Observation {
+                provider: self.rule.into(),
+                record_id: self.doi.clone(),
+                observed_at: std::time::SystemTime::UNIX_EPOCH
+                    .elapsed()
+                    .ok()?
+                    .as_millis() as u64,
+            },
+            target: target.clone(),
+            platform: None,
+            revision: None,
+            locations: vec![],
+            limitations: vec![],
+            coverage: PdfCoverage::Missing,
+        };
+        let mut matched = false;
+        for (row_index, row) in rows.iter().enumerate() {
+            if row["doi"].as_str().and_then(normalize_doi).as_ref() != Some(&target) {
+                continue;
+            }
+            matched = true;
+            let mut add = |field: &str, index, url: Option<&str>| {
+                if let Some(raw) = url
+                    && pdf::eligible(&target, raw, false)
+                {
+                    facts.locations.push(Location {
+                        target: Some(target.clone()),
+                        kind: LinkKind::Pdf,
+                        field: field.into(),
+                        index,
+                        url: raw.into(),
+                        version: None,
+                    });
+                }
+            };
+            if springer {
+                for (index, entry) in row["url"].as_array().into_iter().flatten().enumerate() {
+                    if entry["format"]
+                        .as_str()
+                        .is_some_and(|f| f.eq_ignore_ascii_case("pdf"))
+                    {
+                        add("url.pdf", index, entry["value"].as_str());
+                    }
+                }
+            } else {
+                let number = &row["article_number"];
+                if let Some(id) = number
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| number.as_u64().map(|n| n.to_string()))
+                    && (1..=16).contains(&id.len())
+                    && id.bytes().all(|b| b.is_ascii_digit())
+                {
+                    facts.platform.get_or_insert(PdfPlatform::Ieee(id));
+                }
+                add("pdf_url", row_index, row["pdf_url"].as_str());
+            }
+        }
+        facts.locations.retain(|l| {
+            PdfPlatform::from_url(&l.url)
+                .is_none_or(|id| facts.platform.as_ref().is_none_or(|p| *p == id))
+        });
+        if !facts.locations.is_empty() {
+            facts.coverage = PdfCoverage::Found
+        }
+        matched.then_some(facts)
     }
 }

@@ -19,12 +19,16 @@ fn interval(rate: u32) -> Duration {
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
-        // One public registration lookup at a time, independent of Crossref.
-        if matches!(request, Request::DoiHandle(_)) {
+        // Keep registration and publisher lookups independent of Crossref.
+        if let Some(service) = match request {
+            Request::DoiHandle(_) => Some("doi-handle"),
+            Request::Publisher(lookup) => Some(lookup.service()),
+            _ => None,
+        } {
             return Self {
-                service: "doi-handle",
-                pool: "doi-handle".into(),
-                rates: vec![("doi-handle".into(), interval(1))],
+                service,
+                pool: service.into(),
+                rates: vec![(service.into(), interval(1))],
                 concurrent: 1,
             };
         }

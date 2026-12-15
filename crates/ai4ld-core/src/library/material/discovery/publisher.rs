@@ -51,7 +51,10 @@ impl<'a> Publisher<'a> {
             .filter(|f| {
                 f.revision.is_none()
                     && (f.target == *target || f.target == article.version)
-                    && matches!(f.source.provider.as_str(), "web" | "handle" | "crossref")
+                    && matches!(
+                        f.source.provider.as_str(),
+                        "web" | "handle" | "crossref" | "API03" | "API04" | "API09"
+                    )
             })
             .collect();
         let landing = facts
@@ -165,16 +168,20 @@ impl<'a> Publisher<'a> {
             entries.push(self.entry(source, location, route, Some("publishedVersion")));
         }
         for fact in &self.facts {
-            if fact.source.provider != "crossref" {
-                continue;
-            }
+            let rule = match fact.source.provider.as_str() {
+                "crossref" => "API02",
+                "API03" => "API03",
+                "API04" => "API04",
+                "API09" => "API09",
+                _ => continue,
+            };
             for l in &fact.locations {
                 if l.kind == LinkKind::Pdf && l.target.as_ref() == Some(self.target) {
                     let version = l
                         .version
                         .as_deref()
                         .filter(|v| !matches!(*v, "unspecified" | "unknown"));
-                    entries.push(self.entry(&fact.source, l, ("API02", l.url.clone()), version));
+                    entries.push(self.entry(&fact.source, l, (rule, l.url.clone()), version));
                 }
             }
         }
@@ -217,6 +224,7 @@ pub(super) fn known(paper: &Paper, article: &Article) -> Vec<Candidate> {
 pub(super) struct Queries {
     handle: bool,
     crossref: bool,
+    publisher: bool,
 }
 
 impl Queries {
@@ -267,6 +275,42 @@ impl Queries {
             {
                 self.crossref = true;
                 (Request::CrossrefDoi(doi.clone()), "crossref")
+            } else if !self.publisher
+                && (missing
+                    || route.host() == Some("link.springer.com")
+                        && !route
+                            .facts
+                            .iter()
+                            .any(|f| f.source.provider == "API09" && !f.locations.is_empty()))
+                && let Some(lookup) = route
+                    .host()
+                    .and_then(|host| route.access.metadata(host, doi))
+            {
+                self.publisher = true;
+                let Some(facts) = library
+                    .lookup_body(db, task, Request::Publisher(lookup.clone()))?
+                    .and_then(|reply| lookup.observation(reply))
+                else {
+                    continue;
+                };
+                let mut stable = facts.clone();
+                stable
+                    .locations
+                    .retain(|l| crate::provider::stable_url(&l.url).is_some());
+                if stable.locations.len() != facts.locations.len() {
+                    stable.coverage = crate::library::PdfCoverage::Partial;
+                    stable.limitations.push("refresh_publisher".into());
+                }
+                let observation = |facts: PdfDiscoveryFacts| Fact {
+                    source: Some(facts.source.clone()),
+                    value: Discovery {
+                        pdf: Some(Box::new(facts)),
+                        ..Default::default()
+                    },
+                };
+                library.save_body_facts(db, task, observation(stable))?;
+                paper.bibliography.discovery.push(observation(facts));
+                return Ok(known(paper, article));
             } else {
                 return Ok(vec![]);
             };

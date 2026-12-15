@@ -26,7 +26,7 @@ impl PdfPlatform {
         PII.is_match(id).then(|| Self::Pii(id.to_owned()))
     }
 
-    pub(super) fn from_url(raw: &str) -> Option<Self> {
+    pub(crate) fn from_url(raw: &str) -> Option<Self> {
         let url = reqwest::Url::parse(raw).ok()?;
         let decoded = percent_encoding::percent_decode_str(url.path())
             .decode_utf8()
@@ -143,7 +143,7 @@ impl Fact<Discovery> {
     pub fn pdf_discovery(&self) -> Option<PdfDiscoveryFacts> {
         let source = self.source.as_ref()?;
         let target = match source.provider.as_str() {
-            "web" => return self.value.pdf.as_deref().cloned(),
+            "web" | "API03" | "API04" | "API09" => return self.value.pdf.as_deref().cloned(),
             "pmlr" => Identifier::Pmlr(source.record_id.clone()),
             "handle" | "crossref" => normalize_doi(&source.record_id)?,
             "openalex" => {
