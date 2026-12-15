@@ -183,3 +183,11 @@ Prepare 返回 Opened，检索接管同一服务页，提交一次。研究者�
 按 [ADR 0029](../adr/0029-material-download-context.md) 区分可重复 GET 与依赖文档的实际动作。即使有签名或 download 属性，已确认可安全独立请求的 GET 仍优先走流式传输。解析首次非 PDF 响应时读取同一文件。依赖页面的表单（含 GET）、POST 和一次性动作在原页派发，核对请求、响应和输出，不能因失败自动重放。参见 [Allfold 传输依据](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/body-downloads.md#L347-L377)及[等价表单修复](https://github.com/dylaaan-booob/allfold/commit/331e0aa8d2570b0660a5f7226df6f63857b025f1)。等价的多个提交控件可表示一个动作，字段不同则不能任选。
 
 `BrowserClient::start_get` 只回传小响应，512 KiB 为 JSON 字节数组和元数据在 4 MiB IPC 帧内留出空间。材料文件不走此接口。Web Completion 的 `Partial` 或 `truncated` 只说明线索不完整，不能据此判定无正文。
+
+## 2026-12-15，Wiley 机构访问与正文获取
+
+Apple Silicon macOS，隔离文献 Profile。以下结果分别核实论文权限、入口可达性和服务准备。
+
+- [#190](https://github.com/dylaaan-booob/AI4ld/pull/190) 合入后，未确认机构权限时，[目标论文](https://doi.org/10.1002/sim.10183) 的 R002 和 P3 均返回 403。研究者经 Wiley 官网机构入口登录后，页面显示厦门大学和 Full Access，正式 CLI 的 R002 首次请求返回 200，关联了 15 页正式版。此前正文 403 的具体原因未确认。复用已有登录状态的 Core 探针经 CARSI Portal 到达 Wiley 并确认机构标识。未验证全新会话下 CLI `--portal` 的完整登录。
+- [#195](https://github.com/dylaaan-booob/AI4ld/pull/195) 合入后，正式 CLI 默认 Prepare 只派发一次 WAYFless 入口，原页六次收到带明确挑战头的 403，前两次早于介入请求。人工介入后仍未到校，按 [ADR 0024](../adr/0024-service-preparation-ownership.md#真实登录的验收边界) 取消并结算，未自动转 Portal。12 月 14 日另一次 Prepare 曾在原页自行通过验证并取得 Opened。
+- 以下对照使用 `59e3698` 的隔离实验制品和各自全新的 Profile，均未实际登录。应用在普通空白标签页提交同一地址后，无人操作即到达厦大登录页，浏览历史核实了终点，无法还原逐次 HTTP 响应。前台 Prepare 分别用 `Page.navigate` 和 `load_url` 仍遇到重复挑战。另一次无人操作的前台 Prepare 约 0.48 秒即收到首次挑战，随后又收到两次，期间未请求介入。第三次挑战后由实验监控取消。首次导航长延迟和人工操作均非重复挑战的必要条件，原因待查，自动准备的可靠性未获验证。
