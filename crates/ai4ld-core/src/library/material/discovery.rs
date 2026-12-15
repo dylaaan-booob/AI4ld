@@ -58,20 +58,31 @@ impl Library {
         candidates.extend(article::stored(&paper, &article));
         let mut queries = publisher::Queries::default();
         let mut refresh = true;
+        let mut renewed = false;
         let mut obstacle = None;
         self.transfer_body(
             db,
             task,
             candidates,
             |db, task, session| {
-                let batch = queries.next(self, db, task, &mut paper, &article)?;
-                if !batch.is_empty() {
-                    return Ok(batch);
+                if refresh {
+                    let batch = queries.next(self, db, task, &mut paper, &article)?;
+                    if !batch.is_empty() {
+                        return Ok(batch);
+                    }
                 }
-                if std::mem::take(&mut refresh) {
+                let expired = !refresh && !renewed && session.refresh_web;
+                if std::mem::take(&mut refresh) || expired {
+                    renewed = expired;
                     match article::refresh(self, db, task, session) {
-                        Ok(batch) if !batch.is_empty() => return Ok(batch),
-                        Ok(_) => {}
+                        Ok(mut batch) => {
+                            if expired {
+                                batch.retain(|c| matches!(c.source, Source::Get(_)));
+                            }
+                            if !batch.is_empty() {
+                                return Ok(batch);
+                            }
+                        }
                         Err(error) if error.kind == ErrorKind::AccessConflict => {
                             session.close_article(self)?;
                             obstacle = Some(error);

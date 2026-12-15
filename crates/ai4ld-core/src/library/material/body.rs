@@ -28,6 +28,7 @@ pub struct CurrentResponse<'a> {
 }
 
 pub(super) struct BodySession<'a> {
+    pub(super) refresh_web: bool,
     pub(super) article_task: Option<crate::browser::task::TaskId>,
     pub(super) runtime: tokio::runtime::Runtime,
     pub(super) host: &'a BrowserClient,
@@ -143,6 +144,7 @@ impl Library {
             .map_err(|_| Error::new(ErrorKind::Runtime, "桌面宿主不可用", &self.path))?;
         let mut session = BodySession {
             article_task: None,
+            refresh_web: false,
             runtime,
             host: &host,
             recovery: RecordRecovery::new(&host, task.paper_id, &version),
@@ -292,6 +294,23 @@ impl Library {
                 attempt.writer_closed = task.writer_closed;
                 attempt.bytes = task.bytes;
             }
+            // A temporary grant may have expired. Resolve it at the issuing
+            // article after the other direct candidates, never replay the URL.
+            if outcome.status == Status::Completed
+                && outcome
+                    .response
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.status, 401 | 403 | 410))
+                && repeatable
+                    .as_ref()
+                    .is_some_and(|get| crate::provider::stable_url(&get.url).is_none())
+                && request
+                    .evidence
+                    .as_ref()
+                    .is_some_and(|e| e.provider == "web")
+            {
+                session.refresh_web = true;
+            }
             let identity = outcome.file.map(|(device, inode)| Identity {
                 device: device as i64,
                 inode: inode as i64,
@@ -311,7 +330,9 @@ impl Library {
                         ));
                     };
                     // Temporary grants go back to discovery for a fresh entry.
-                    if crate::access::url::sensitive(&get.url) {
+                    if crate::provider::stable_url(&get.url).is_none()
+                        || crate::access::url::sensitive(&get.url)
+                    {
                         return Err(Error::new(
                             ErrorKind::InvalidBody,
                             "临时正文入口需要更新",

@@ -39,6 +39,13 @@ class Journal(BaseHTTPRequestHandler):
             return
         if not self.path.endswith("/favicon.ico"):
             self.server.paths.append(self.path)
+        if self.path == "/signed?sig=expired":
+            self.server.article = self.server.article.replace("sig=expired", "sig=renewed")
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error":"expired signature"}')
+            return
         if self.path == "/entry":
             self.server.article = self.server.unlocked
             self.send_response(200)
@@ -117,6 +124,14 @@ def visit(home, site):
         assert "ephemeral" not in str([done, book])
         facts = book["discovery"][-1]["value"]["pdf"]
         assert facts["coverage"] == "partial" and "refresh_document" in facts["limitations"]
+        site.paths.clear()
+        site.article = site.article.replace("sig=ephemeral", "sig=expired")
+        site.valid = "/signed?sig=renewed"
+        done = replace(body)
+        assert site.paths[-4:] == ["/article", "/signed?sig=expired", "/article", site.valid]
+        body = done["material"]
+        assert done["state"] == "succeeded" and "sig=" not in str([done, cli("library", "show", paper)])
+
         # Microbiology Society download controls, repeated for narrow and wide layouts.
         form = """<div class="download-pdf"><form class="ft-download-content__form--pdf"
             action="{url}" target="{target}" method="{method}">
