@@ -34,8 +34,23 @@ def work(key, article=None, **fields):
 
 SD = "/https/www.sciencedirect.com/science/article/pii/S014067362400123X/pdfft"
 IEEE = "/https/ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber=7654321&ref="
-IEEE_READER = "/https/ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber=7654321"
+REGISTERED = "/https/www.sciencedirect.com/science/article/pii/B014067362400123X/pdfft?download=true"
+SIGNED = "/https/repo.example/live?sig=temporary&b=2&a=1"
+LINK = {"content-type": "application/pdf"}
 DIRECT = [
+    (work("moved", "https://legacy.example/article/10.1234/moved"),
+     ["/https/doi.org/api/handles/10.1234/moved", "/https/www.science.org/doi/pdf/10.1234/moved"], "R014"),
+    (work("foreign", "https://www.sciencedirect.com/science/article/pii/S014067362500123X"),
+     [SD.replace("24", "25") + "?download=true", SD.replace("24", "26"), SD.replace("24", "25")], "R024"),
+    (work("registered", "https://www.sciencedirect.com/search/12345",
+          link=[{**LINK, "URL":"https://repo.example/broken"}]),
+     ["/https/repo.example/broken","/https/doi.org/api/handles/10.1234/registered", REGISTERED], "R024"),
+    (work("dynamic", "https://www.nature.com/articles/Dynamic",
+          link=[{**LINK, "URL":"https://repo.example/expired?sig=private"}]),
+     ["/https/api.crossref.org/works/10.1234%2Fdynamic",SIGNED], "API02"),
+    (work("query", "https://www.sciencedirect.com/science/article",
+          link=[None], reference=[{"DOI":"10.1234/example"}]),
+     ["/https/doi.org/api/handles/10.1234/query","/https/api.crossref.org/works/10.1234%2Fquery", REGISTERED], "R024"),
     (work("elsevier", "https://www.sciencedirect.com/science/article",
           **{"alternative-id": ["invalid", "S014067362400123X"]}),
      [SD + "?download=true", SD], "R024"),
@@ -51,7 +66,9 @@ DIRECT = [
     (work("iop", "https://iopscience.iop.org/article/10.1234/iop/meta"),
      ["/https/iopscience.iop.org/article/10.1234/iop/pdf"], "R029"),
     (work("conference", "https://epubs.siam.org/doi/10.1234/conference", type="proceedings-article",
-          link=[{"content-type": "application/pdf", "URL": "https://example.org/other"}] * 2
+          link=[{**LINK, "URL":"https://api.wiley.com/onlinelibrary/tdm/v1/articles/10.1234%2Fconference"},
+                {**LINK, "URL":"https://api.elsevier.com/content/article/doi/10.1234%2Fconference"}]
+          + [{"content-type": "application/pdf", "URL": "https://example.org/other"}] * 2
           + [{"content-type": "application/pdf", "URL": "https://example.org/current"}]),
      ["/https/example.org/other", "/https/example.org/current"], "API02"),
 ]
@@ -66,7 +83,41 @@ class Site(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.server.paths.append(self.path)
-        if self.path.startswith("/https/doi.org/api/handles/"):
+        self.server.referers[self.path]=self.headers.get("Referer")
+        if self.path == SD.replace("24", "25") + "?download=true":
+            self.send_response(302)
+            self.send_header("Location","https://" + SD.replace("24", "26").removeprefix("/https/"))
+            self.end_headers()
+            return
+        if self.path.endswith("/handles/10.1234/cancel"):
+            self.server.held.set()
+            self.connection.settimeout(10)
+            if self.connection.recv(1) == b"":
+                self.server.closed.set()
+            return
+        if self.path.endswith("/handles/10.1234/moved"):
+            data = json.dumps({"values":[{"type":"URL","data":{"value":
+                "https://www.science.org/doi/10.1234/moved"}}]}).encode()
+        elif self.path.endswith("/handles/10.1234/registered"):
+            data = json.dumps({"values":[{"type":"URL","data":{"value":
+                "https://linkinghub.elsevier.com/retrieve/pii/B014067362400123X"}}]}).encode()
+        elif self.path.endswith("/handles/10.1234/query"):
+            self.send_error(403)
+            return
+        elif self.path.startswith("/https/api.crossref.org/works/"):
+            key = self.path.split("%2F")[-1]
+            if key == "query":
+                row = work(key, "https://www.sciencedirect.com/science/article",
+                           **{"alternative-id":["invalid","B014067362400123X"]})
+            else:
+                row = work(key, "https://www.nature.com/articles/Dynamic", link=[
+                    {**LINK, "URL":"https://repo.example/disallowed", "intended-application":"text-mining"},
+                    {"URL":"https://repo.example/article.xml", "content-type":"application/xml"},
+                    {**LINK, "URL":"https://example.org/doi/pdf/10.1234/another"},
+                    {**LINK, "URL":"https://example.org/supplement.pdf"},
+                    {**LINK, "URL":"https://repo.example/live?sig=temporary&b=2&a=1", "content-version":"am"}])
+            data = json.dumps({"status":"ok","message-type":"work","message":row}).encode()
+        elif self.path.startswith("/https/doi.org/api/handles/"):
             data = json.dumps({"values": [
                 {"type": "HS_ADMIN", "data": {"value": "https://onlinelibrary.wiley.com"}},
                 {"type": "URL", "data": {"value": "https://journals.sagepub.com/doi/10.1234/example"}}
@@ -102,7 +153,7 @@ def exercise(home, site):
 
     subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, cli, "config", "provider", "set", "crossref-key"],
                    input=b"synthetic\n", cwd=home, env=env, check=True, timeout=10)
-    rows = [work("example"), *(r for r, _, _ in DIRECT)]
+    rows = [work("example"), work("cancel"), *(r for r, _, _ in DIRECT)]
     for key, host, path, rule in TEMPLATES:
         rows.append(work(key, f"https://{host}/article/10.1234/{key}",
                          type="proceedings-article" if rule == "R013" else "journal-article",
@@ -157,9 +208,33 @@ def exercise(home, site):
             task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
             print(rule, task, site.paths)
             assert paths == site.paths
-            assert task["fallback"] == (len(paths) > 1)
+            if row["title"] == ["elsevier"]:
+                evidence = task["material"]["version_evidence"]
+                assert evidence["field"] == "alternative-id" and evidence["index"] == 1
+                assert site.referers[SD] == f"http://127.0.0.1:{site.server_port}/https/www.sciencedirect.com/science/article"
+            if row["title"] == ["registered"]:
+                assert site.referers[REGISTERED] is None
+            if row["title"] == ["foreign"]:
+                assert len(task["attempts"]) == 2 and task["attempts"][0]["failure"]["kind"] == "invalid_body"
+            assert task["fallback"] == (len(task["attempts"]) > 1)
+            detail = query("library", "show", paper, "--abstract")
+            if rule == "API02":
+                assert "temporary" not in json.dumps([task, detail])
+                if paths[-1] == SIGNED:
+                    assert task["material"]["version"] == "am"
+                    assert task["material"]["version_evidence"]["index"] == 4
+            if paths[-1] == REGISTERED:
+                assert "B014067362400123X" in json.dumps(detail)
+                assert paths[0].endswith("broken") == task["fallback"]
             assert task["material"]["version_evidence"]["rule"] == rule
             assert Path(task["material"]["path"]).read_bytes() == PDF
+        site.paths.clear()
+        task = query("material", "body", papers["cancel"])["acquisition_id"]
+        assert site.held.wait(5)
+        query("material", "cancel", task)
+        cancelled = query("material", "wait", task)
+        assert cancelled["state"] == "cancelled" and not cancelled["attempts"]
+        assert site.closed.wait(5) and site.paths == ["/https/doi.org/api/handles/10.1234/cancel"]
         assert not site.bad_scope, site.bad_scope
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
@@ -169,7 +244,11 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
     site.direct = {"/https/" + host + path for _, host, path, _ in TEMPLATES}
     site.measuring = site.replace = False
     site.files = {paths[-1] for _, paths, _ in DIRECT}
+    site.files.add(SD.replace("24", "26"))
     site.bad_scope = []
+    site.held = threading.Event()
+    site.closed = threading.Event()
+    site.referers = {}
     site.paths = []
     threading.Thread(target=site.serve_forever, daemon=True).start()
     try:

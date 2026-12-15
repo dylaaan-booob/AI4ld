@@ -26,7 +26,7 @@ impl PdfPlatform {
         PII.is_match(id).then(|| Self::Pii(id.to_owned()))
     }
 
-    pub(super) fn from_url(raw: &str) -> Option<Self> {
+    pub(crate) fn from_url(raw: &str) -> Option<Self> {
         let url = reqwest::Url::parse(raw).ok()?;
         let decoded = percent_encoding::percent_decode_str(url.path())
             .decode_utf8()
@@ -143,7 +143,7 @@ impl Fact<Discovery> {
     pub fn pdf_discovery(&self) -> Option<PdfDiscoveryFacts> {
         let source = self.source.as_ref()?;
         let target = match source.provider.as_str() {
-            "web" => return self.value.pdf.as_deref().cloned(),
+            "web" | "API03" | "API04" | "API09" => return self.value.pdf.as_deref().cloned(),
             "pmlr" => Identifier::Pmlr(source.record_id.clone()),
             "handle" | "crossref" => normalize_doi(&source.record_id)?,
             "openalex" => {
@@ -168,6 +168,7 @@ impl Fact<Discovery> {
                         | "landing_page_url"
                         | "pdf_url"
                         | "alternative-id"
+                        | "refresh_crossref"
                         | "link"
                         | "resource.primary.URL"
                         | "URL"
@@ -240,10 +241,10 @@ pub(super) fn suitable(target: &Identifier, raw: &str, draft: bool) -> bool {
     crate::provider::stable_url(raw).is_some() && eligible(target, raw, draft)
 }
 
-pub(super) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
-    static DOI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"10\.\d{4,9}/[^?#&]+").unwrap());
+pub(crate) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
+    static DOI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"10\.[0-9]{4,9}/").unwrap());
     static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(suppl|appendix|supporting|additional[-_ ]?file|[._/-](esm|mmc|moesm)\d*)")
+        Regex::new(r"(suppl|appendix|supporting|additional[-_ ]?file|/issue/(complete|full)[._/-]|[._/-](esm|mmc|moesm)\d*)")
             .unwrap()
     });
     let Ok(url) = reqwest::Url::parse(raw) else {
@@ -282,33 +283,67 @@ pub(super) fn eligible(target: &Identifier, raw: &str, draft: bool) -> bool {
     {
         return false;
     }
-    let decoded = percent_encoding::percent_decode_str(raw)
-        .decode_utf8_lossy()
-        .to_ascii_lowercase();
-    if EXTRA.is_match(&decoded) {
+    let decoded = percent_encoding::percent_decode_str(url.path()).collect::<Vec<_>>();
+    let lower = String::from_utf8_lossy(&decoded).to_ascii_lowercase();
+    if EXTRA.is_match(&lower) {
         return false;
     }
-    DOI.find_iter(&decoded).all(|m| {
-        let mut id = m.as_str().trim_end_matches('/');
-        if host == "academic.oup.com"
-            && url.path().contains("/advance-article")
-            && let Some(PdfPlatform::Resource(resource)) = PdfPlatform::from_url(raw)
-        {
-            id = id.strip_suffix(&format!("/{resource}")).unwrap_or(id);
-        }
-        let base = match host {
-            "www.frontiersin.org" | "iopscience.iop.org" => {
-                id.strip_suffix("/pdf").or_else(|| id.strip_suffix("/meta"))
-            }
-            "link.springer.com" => id.strip_suffix("_reference.pdf"),
-            _ => None,
+    // Query context (for example ref=other-doi) cannot name the article.
+    // Compare one decoded layer without ever rebuilding the request URL.
+    let matches_id = |id: &[u8]| {
+        let Identifier::Doi(target) = target else {
+            return false;
         };
-        [
-            id,
-            id.strip_suffix(".pdf").unwrap_or(id),
-            base.unwrap_or(id),
-        ]
-        .iter()
-        .any(|id| normalize_doi(id).as_ref() == Some(target))
-    })
+        let expected = percent_encoding::percent_decode_str(target).collect::<Vec<_>>();
+        match (std::str::from_utf8(id), std::str::from_utf8(&expected)) {
+            (Ok(a), Ok(b)) => {
+                caseless::default_case_fold_str(a) == caseless::default_case_fold_str(b)
+            }
+            _ => id.eq_ignore_ascii_case(&expected),
+        }
+    };
+    for (key, value) in url.query_pairs() {
+        if matches!(key.to_ascii_lowercase().as_str(), "doi" | "id" | "urlid")
+            && DOI.is_match(&value)
+            && !matches_id(value.as_bytes())
+        {
+            return false;
+        }
+        if matches!(
+            key.to_ascii_lowercase().as_str(),
+            "type" | "file" | "filename" | "attachment" | "role"
+        ) && (EXTRA.is_match(&value.to_ascii_lowercase())
+            || (host == "journals.plos.org" && value == "manuscript"))
+        {
+            return false;
+        }
+    }
+    let Some(start) = DOI.find(&lower) else {
+        return true;
+    };
+    let Some(id) = decoded.get(start.start()..) else {
+        return false;
+    };
+    if matches_id(id) {
+        return true;
+    }
+    let id = id.strip_suffix(b"/").unwrap_or(id);
+    if matches_id(id) || id.strip_suffix(b".pdf").is_some_and(matches_id) {
+        return true;
+    }
+    match host {
+        "academic.oup.com" if url.path().contains("/advance-article") => {
+            let Some(PdfPlatform::Resource(resource)) = PdfPlatform::from_url(raw) else {
+                return false;
+            };
+            id.strip_suffix(format!("/{resource}").as_bytes())
+                .is_some_and(matches_id)
+        }
+        "www.frontiersin.org" | "iopscience.iop.org" => id
+            .strip_suffix(b"/pdf")
+            .or_else(|| id.strip_suffix(b"/meta"))
+            .is_some_and(matches_id),
+        "link.springer.com" => id.strip_suffix(b"_reference.pdf").is_some_and(matches_id),
+        _ => false,
+    }
 }

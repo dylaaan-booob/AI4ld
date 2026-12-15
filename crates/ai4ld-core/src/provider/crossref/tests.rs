@@ -587,3 +587,30 @@ async fn pdf_facts_keep_only_qualified_platform_ids_from_the_target_work() {
     assert_eq!(facts.locations.len(), 1);
     assert_eq!(facts.locations[0].field, "resource.primary.URL");
 }
+
+#[tokio::test]
+async fn publisher_doi_uses_the_article_route_and_preserves_request_spelling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = Library::in_app_dir(tmp.path());
+    let record=single(br#"{"status":"ok","message-type":"work","message":{
+        "DOI":"10.1234/a","title":["Sample"],"type":"journal-article",
+        "link":[{"URL":"https://journals.sagepub.com/doi/pdf/10.1234/A?ref=10.1234/other","content-type":"application/pdf"},
+                {"URL":"https://journals.sagepub.com/doi/pdf/10.1234/b?ref=10.1234/a","content-type":"application/pdf"},
+                {"URL":"https://journals.plos.org/plosone/article/file?id=10.1234%2Fa&type=manuscript","content-type":"application/pdf"},
+                {"URL":"https://journals.plos.org/plosone/article/file?id=10.1234%2Fa&type=printable","content-type":"application/pdf"},
+                {"URL":"https://www.science.org/issue/complete.pdf","content-type":"application/pdf"},
+                {"URL":"https://example.org/not.pdf?doi=10.1234/another","content-type":"application/pdf"},
+                {"URL":"https://link.springer.com/content/pdf/10.1234%2Fa.pdf","content-type":"application/pdf"}]
+    }}"#).await;
+    record.with_publication(|r| library.admit(r)).unwrap();
+    let book = library.get("10.1234/a").unwrap().bibliography;
+    let facts = book.discovery[0].pdf_discovery().unwrap();
+    assert_eq!(
+        facts.locations.iter().map(|l| l.index).collect::<Vec<_>>(),
+        [0, 3, 6]
+    );
+    assert_eq!(
+        facts.locations[0].url,
+        "https://journals.sagepub.com/doi/pdf/10.1234/A?ref=10.1234/other"
+    );
+}

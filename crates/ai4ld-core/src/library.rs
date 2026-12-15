@@ -20,7 +20,7 @@ pub use deletion::*;
 mod publication_source;
 pub use publication_source::*;
 mod metadata;
-mod pdf;
+pub(crate) mod pdf;
 pub use metadata::*;
 pub use pdf::*;
 pub(crate) mod pmlr;

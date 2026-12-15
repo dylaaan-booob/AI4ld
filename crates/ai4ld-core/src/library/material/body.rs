@@ -410,7 +410,8 @@ impl Library {
             return Err(failed(ErrorKind::InvalidBody, "仅收到正文的一部分"));
         }
         if let Some(attempt) = task.attempts.last()
-            && !attempt.evidence.accepts(&response.url)
+            && (!attempt.evidence.accepts(&response.url)
+                || !same_platform_record(redirects, &response.url))
         {
             return Err(failed(ErrorKind::InvalidBody, "正文响应与目标出版记录不符"));
         }
@@ -684,4 +685,17 @@ fn strict_subrange(value: &str) -> Option<bool> {
     }
     let total = number(total)?;
     Some(end < total && (start > 0 || end + 1 < total))
+}
+
+// An opaque CDN URL is common. A different explicit record on a known
+// platform in the redirect chain is evidence against accepting that file.
+fn same_platform_record(redirects: &[Response], url: &str) -> bool {
+    use crate::library::PdfPlatform;
+    let mut ids = redirects
+        .iter()
+        .map(|r| r.url.as_str())
+        .chain([url])
+        .filter_map(PdfPlatform::from_url);
+    let Some(first) = ids.next() else { return true };
+    ids.all(|id| id == first)
 }

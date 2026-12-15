@@ -73,6 +73,7 @@ scripts/review-desktop HEAD --all
 | body_access | 正文 GET 和原生表单受阻、介入与共享恢复 | 呈现原页、复核与弹窗验证 |
 | body_fallback | 原生预印本、任务过期和 OpenAlex 已存位置 | 仅后台 |
 | body_openalex | OpenAlex 按需补查、临时链接和预印本回退 | 仅后台 |
+| body_publisher | CLI 选入、出版方直达、标识转换和按需补查 | 仅后台 |
 | body_discovery | CLI 选入、PMLR 来源回退、换件、取消及故障结算 | 仅后台 |
 | body_get | 正文流式传输、原响应、取消、失联和正式 CLI 回读 | 仅后台 |
 | body_native | 原始文档表单、子 Frame、弹窗原响应、真实原生下载与执行服务结算 | 仅后台 |
@@ -301,6 +302,10 @@ scripts/review-desktop --worktree --case body_discovery --case body_get --case g
 [body_openalex](../../../desktop/tests/body_openalex.py) 以 `test-support` CLI 将 Provider 请求限制在本次环回端口。复用 PubMed 样本并移除自身 DOI，核对 PMID 精确补查、直接标识冲突、临时签名处理，以及原生入口失败后 OpenAlex 对同记录预印本终点的复核。两组均通过正式命令、隔离执行服务、真实 CEF 环回与跨进程回读核对结果。
 
 用 `body_openalex` 阻塞 arXiv 裸号刷新，在另一 CLI 进程中读取已关联的 v8 和正在执行的刷新任务，放行后核对书目采用 Atom 实际返回的 v10。对照复用、同版、旧版和无号正文。让 bioRxiv、medRxiv 两项 DOI 刷新各自返回 403。仅在隔离服务接管换件后临时改变执行服务端点权限，独立核对刷新交付失败的警告、补全记录和仍可读的原件。
+
+[body_publisher](../../../desktop/tests/body_publisher.py) 用 `scripts/review-desktop --worktree --case body_publisher` 验证。复用 [Allfold 平台规则及案例](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_pdf_rules.py)，由 `session_research` 提交受控 Crossref 响应。使用隔离 CLI `ai4ld-loopback` 和桌面测试包，执行服务的 Provider 与真实 CEF 都只向环回服务器发送样本请求。分别核对 DOI 模板、ScienceDirect 变体与错误终点、IEEE Reader 顺序、Cell、JSTOR、按需查询、换为作者接受稿和跨进程版本证据。合成密钥仅供本机核对 Crossref 头的作用域。
+
+在离线 Core 用 `scripts/test-offline -p ai4ld-core --test browser -- optional_publisher_access conditional_routes` 和 `scripts/test-offline -p ai4ld-core --lib -- publisher_lookup_requires publisher_doi_uses pdf_facts` 核对尚无正式凭据配置的条件路径、授权边界、专用接口与字段归属。授权范围沿用 [Allfold 的文件接口约束](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/workflows/body-stream.cjs#L168-L181)。这些样本不证明具有真实订阅或官方 API 权限。
 
 [body_get](../../../desktop/tests/body_get.py) 使用隔离的后台 CEF 包和环回站点。内部入口 `run::submit_body` 接收已确认的 Paper、`Article::current`、请求和有依据的版本，实际执行服务接管任务。保留未知版本时传入 `None`。正文没有手填网址命令。
 

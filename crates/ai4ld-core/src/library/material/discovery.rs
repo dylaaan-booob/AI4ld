@@ -196,6 +196,25 @@ fn pmlr(paper: &Paper, article: &Article) -> Vec<Candidate> {
 // Preserve source order within the direct and deferred groups. A stamp
 // link from Meta is still a reader. getPDF.jsp can itself deliver a PDF.
 pub(super) fn ordered(mut batch: Vec<Candidate>) -> std::vec::IntoIter<Candidate> {
+    // A metadata field can also point at a restricted machine interface.
+    // The MIME type alone cannot grant access to that service.
+    batch.retain(|candidate| {
+        let (Some(evidence), Source::Get(get)) = (&candidate.evidence, &candidate.source) else {
+            return true;
+        };
+        let Ok(url) = reqwest::Url::parse(&get.url) else {
+            return false;
+        };
+        match url.host_str() {
+            Some("api.elsevier.com") => evidence.rule == "API06",
+            Some("api.wiley.com") => evidence.rule == "API07",
+            Some("harvest.aps.org") => evidence.rule == "API08",
+            Some("www.clinicalkey.com") if url.path().starts_with("/service/content/pdf/") => {
+                evidence.rule == "R026"
+            }
+            _ => true,
+        }
+    });
     batch.sort_by_key(|candidate| match &candidate.source {
         Source::Native(_) => true,
         Source::Get(get) => reqwest::Url::parse(&get.url).is_ok_and(|u| {

@@ -72,6 +72,7 @@ pub enum Request {
     OpenAlexReferences(String),
     OpenAlexWorks(Vec<(String, String)>),
     DoiHandle(String),
+    Publisher(publisher::Lookup),
     CrossrefDoi(String),
     CrossrefWorks(Vec<(String, String)>),
 }
@@ -132,7 +133,8 @@ impl Coordinator {
             .try_acquire()
             .map_err(|_| Failure::LocalResource)?;
         let access = match request {
-            Request::DoiHandle(_)
+            Request::Publisher(_)
+            | Request::DoiHandle(_)
             | Request::Gokb(_)
             | Request::RegistryManifest
             | Request::RegistryArtifact(_)
@@ -267,6 +269,14 @@ impl Shared {
                     "https://api.biorxiv.org/details/{}/{doi}/na/json",
                     server.name()
                 ))
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
+        if let Request::Publisher(lookup) = request {
+            return self
+                .client
+                .get(lookup.url())
                 .header("accept", "application/json")
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
@@ -433,7 +443,8 @@ impl Shared {
         )
         .unwrap();
         match request {
-            Request::DoiHandle(_)
+            Request::Publisher(_)
+            | Request::DoiHandle(_)
             | Request::Gokb(_)
             | Request::RegistryManifest
             | Request::RegistryArtifact(_)
@@ -644,6 +655,7 @@ pub mod openalex;
 pub mod opencitations;
 pub mod pages;
 pub(crate) mod pmlr;
+pub mod publisher;
 pub mod pubmed;
 pub mod rxiv;
 #[cfg(test)]
