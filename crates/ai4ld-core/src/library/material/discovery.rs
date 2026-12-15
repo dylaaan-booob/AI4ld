@@ -246,6 +246,22 @@ pub(super) fn ordered(mut batch: Vec<Candidate>) -> std::vec::IntoIter<Candidate
     batch.into_iter()
 }
 
+pub(super) fn atypon(url: &reqwest::Url) -> bool {
+    matches!(
+        url.host_str(),
+        Some(
+            "onlinelibrary.wiley.com"
+                | "journals.sagepub.com"
+                | "www.tandfonline.com"
+                | "www.annualreviews.org"
+                | "pubs.aiaa.org"
+                | "www.liebertpub.com"
+                | "www.worldscientific.com"
+                | "epubs.siam.org"
+        )
+    )
+}
+
 pub(super) fn deferred(candidate: &Candidate) -> bool {
     match &candidate.source {
         Source::Native(_) => true,
@@ -254,7 +270,8 @@ pub(super) fn deferred(candidate: &Candidate) -> bool {
                 (u.host_str(), u.path()),
                 (Some("ieeexplore.ieee.org"), "/stamp/stamp.jsp")
                     | (Some("academic.oup.com"), "/Citation/Download")
-            )
+            ) || atypon(&u)
+                && (u.path().starts_with("/doi/epdf/") || u.path().starts_with("/doi/pdfplus/"))
         }),
     }
 }

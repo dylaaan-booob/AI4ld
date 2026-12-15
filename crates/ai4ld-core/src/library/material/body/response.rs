@@ -44,7 +44,17 @@ impl History {
         {
             return self.uri.get_or_insert(uri.clone()) == &uri;
         }
-        !matches!(url.host_str(),Some("ieeexplore.ieee.org") if matches!(url.path(),"/stamp/stamp.jsp"|"/stampPDF/getPDF.jsp") || url.query_pairs().any(|(key,_)|key=="arnumber"))
+        if url.host_str() == Some("ieeexplore.ieee.org") {
+            // A known endpoint with malformed or conflicting numbers cannot
+            // be treated as an opaque download.
+            if matches!(url.path(), "/stamp/stamp.jsp" | "/stampPDF/getPDF.jsp") {
+                return false;
+            }
+            if let Some(PdfPlatform::Ieee(id)) = &self.platform {
+                return !url.query_pairs().any(|(k, v)| k == "arnumber" && v != *id);
+            }
+        }
+        true
     }
 
     fn allows(&self, url: &Url) -> bool {
@@ -169,8 +179,21 @@ pub(super) fn next(
         }
         return Ok(links);
     }
-    let sd = matches!(&history.platform,Some(PdfPlatform::Pii(id)) if matches!(base.host_str(),Some("www.sciencedirect.com"|"sciencedirect.com"))
-        && matches!(base.path().strip_prefix(&format!("/science/article/pii/{id}/")),Some("pdfft"|"pdf")));
+    let sd = match &history.platform {
+        Some(PdfPlatform::Pii(id))
+            if matches!(
+                base.host_str(),
+                Some("www.sciencedirect.com" | "sciencedirect.com")
+            ) =>
+        {
+            matches!(
+                base.path()
+                    .strip_prefix(&format!("/science/article/pii/{id}/")),
+                Some("pdfft" | "pdf")
+            )
+        }
+        _ => false,
+    };
     let ieee = matches!(
         PdfPlatform::from_url(base.as_str()),
         Some(PdfPlatform::Ieee(_))
@@ -209,6 +232,7 @@ pub(super) fn next(
         }
     }
     let mut own = article == Some(base.as_str())
+        || doi_path(&base, &evidence.target).is_some()
         || discovery::preprint::article_matches(&evidence.target, base.as_str());
     let mut meta = [vec![], vec![]];
     for node in html.select(&select("head meta[content]")) {
@@ -420,6 +444,14 @@ fn eprint(text: &str, target: &Identifier, base: &Url) -> Option<String> {
     result
 }
 
+fn doi_path<'a>(url: &'a Url, target: &Identifier) -> Option<&'a str> {
+    let (route, doi) = url.path().strip_prefix("/doi/")?.split_once('/')?;
+    let decoded = percent_encoding::percent_decode_str(doi)
+        .decode_utf8()
+        .ok()?;
+    (normalize_doi(&decoded).as_ref() == Some(target)).then_some(route)
+}
+
 fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl FnMut(&str, bool)) {
     let host = base.host_str().unwrap_or_default();
     let subdomain = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
@@ -454,6 +486,13 @@ fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl Fn
                 .split_ascii_whitespace()
                 .any(|c| c == name)
         };
+        if discovery::atypon(base)
+            && let Ok(url) = base.join(href)
+            && url.host_str() == Some(host)
+            && matches!(doi_path(&url, target), Some("pdf" | "epdf" | "pdfplus"))
+        {
+            add(href, false);
+        }
         if silver && class("article-pdfLink")
             || subdomain("nature.com") && node.attr("data-track-action") == Some("download pdf")
             || matches!(host, "degruyterbrill.com" | "www.degruyterbrill.com")

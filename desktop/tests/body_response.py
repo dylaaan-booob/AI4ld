@@ -22,6 +22,14 @@ def cases(work):
     def frame(path):
         return f'<iframe src="{url(path)}"></iframe>'.encode()
 
+    siam = "/https/epubs.siam.org/doi/"
+    yield work("atypon","https://epubs.siam.org/doi/10.1234/atypon"), "R039", [
+        (siam+"pdf/10.1234/atypon", b'<a href="/doi/epdf/10.1234/other">Read</a>'
+         b'<a href="/doi/epdf/10.1234/atypon">Read</a>'),
+        (siam+"epdf/10.1234/atypon", None),
+    ]
+    yield work("priority","https://example.org/article",link=[
+        link(siam+"epdf/10.1234/priority"),link(cdn+"/direct")]),"API02",[(cdn+"/direct",None)]
     # A verification iframe must never be chosen. Within Stamp only the target is legal.
     yield work("stamp", article), "R025", [
         (get, b"<title>Verify you are human</title>" + frame(cdn + "/security")),

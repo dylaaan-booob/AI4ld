@@ -63,21 +63,21 @@ impl Step {
 
 struct Batch {
     entries: VecDeque<Step>,
-    ready: Vec<Step>,
+    ready: VecDeque<Step>,
     paused: VecDeque<Step>,
 }
 
 impl Batch {
     fn new(candidates: Vec<Candidate>) -> Self {
         Self {
-            ready: vec![],
+            ready: VecDeque::new(),
             entries: discovery::ordered(candidates).map(Step::start).collect(),
             paused: VecDeque::new(),
         }
     }
 
     fn next(&mut self) -> Option<Step> {
-        if let Some(step) = self.ready.pop() {
+        if let Some(step) = self.ready.pop_front() {
             return Some(step);
         }
         if self.paused.is_empty() {
@@ -249,7 +249,7 @@ impl Library {
             let mut last_error = None;
             loop {
                 self.check_body_access(db, task)?;
-                let Some(request) = requests.next() else {
+                let Some(step) = requests.next() else {
                     session.close_article(self)?;
                     let batch = more(db, task, &mut session)?;
                     if batch.is_empty() {
@@ -260,28 +260,28 @@ impl Library {
                     requests = Batch::new(batch);
                     continue;
                 };
-                if let Source::Get(get) = &request.request.source {
+                if let Source::Get(get) = &step.request.source {
                     let key = (
                         get.url.split('#').next().unwrap().to_string(),
                         get.referer.clone(),
                         get.headers.clone(),
                     );
                     if session.excluded.contains(&key.0)
-                        || (!seen.insert(key) && request.attempt.is_none() && !request.recover)
+                        || (!seen.insert(key) && step.attempt.is_none())
                     {
                         continue;
                     }
                 }
-                let index = request.attempt.unwrap_or(task.attempts.len());
-                let error = match self.try_source(db, task, &mut session, request, &mut inspect) {
+                let index = step.attempt.unwrap_or(task.attempts.len());
+                let error = match self.try_source(db, task, &mut session, step, &mut inspect) {
                     Ok(Progress::Published(report)) => return Ok(*report),
                     Ok(Progress::Next(steps)) => {
                         self.save_acquisition(db, task)?;
-                        for step in steps.into_iter().rev() {
+                        for step in steps {
                             if step.defer {
-                                requests.paused.push_front(step);
+                                requests.paused.push_back(step);
                             } else {
-                                requests.ready.push(step);
+                                requests.ready.push_back(step);
                             }
                         }
                         continue;
@@ -535,6 +535,9 @@ impl Library {
         };
         if let Some(attempt) = task.attempts.get_mut(index) {
             attempt.pdf_accepted = true;
+            if let Some(evidence) = &request.evidence {
+                attempt.evidence.version_of_record = evidence.version_of_record;
+            }
         }
         let metadata = OriginalMetadata {
             version_evidence: request.evidence,
