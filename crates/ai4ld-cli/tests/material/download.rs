@@ -274,6 +274,7 @@ fn large_datasets_and_appendix_with_an_optional_login_keep_all_bytes() {
         format!("<h1>Access denied <span>statistics</span></h1><form><input type=password><button>Sign in</button></form><table><tr><td>{padding}</td></tr></table>").into_bytes(),
         format!("<main><h1>Appendix</h1><img src='data:image/png;base64,{}'></main><form><input type=password><button>Sign in</button></form>", "a".repeat(5_200_000)).into_bytes(),
         br#"{"status":403,"error":"calibration","rows":[1,2]}"#.to_vec(),
+        b"<header><form><label>Password<input type=password></label><button>Sign in</button></form></header><p>Appendix A: 42</p>".to_vec(),
         vec![0xff; 1_000_000],
     ] {
         let id = submit(&s, &paper, "http://papers.example/appendix");
@@ -303,6 +304,11 @@ fn replace_only_after_complete_attachment_then_repair_by_identity() {
         page
     };
     for wrong in [
+        "<table><tr><td><form><input type=password><button>Sign in</button></form></td></tr></table>",
+        "<main><img src=logo.png><p>Sign in to view this article</p><form><input type=password><button>Sign in</button></form></main>",
+        "<main><header><h1>Access denied</h1></header><p>Please use your institution.</p></main>",
+        "<form><h1>Sign in</h1><input type=password></form>",
+        "<form><label>Password <input type=password></label><button>Sign in</button></form>",
         &denied(65_535),
         &denied(65_536),
         &denied(65_537),

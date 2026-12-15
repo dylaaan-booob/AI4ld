@@ -17,6 +17,7 @@ struct Form {
 struct Area {
     heading_blocked: bool,
     text: bool,
+    heading: bool,
     figure: bool,
 }
 
@@ -27,6 +28,10 @@ struct Page {
     text: Label,
     heading: bool,
     button: bool,
+    cell: bool,
+    header: bool,
+    auxiliary: usize,
+    appendix: bool,
     ignored: usize,
     form: Option<Form>,
     area: Option<Area>,
@@ -34,7 +39,7 @@ struct Page {
     login: bool,
     password: bool,
     denied: bool,
-    tagged_submit: bool,
+    login_form: bool,
 }
 
 pub(super) fn blocked(input: impl Read, kind: Kind) -> io::Result<bool> {
@@ -46,7 +51,10 @@ pub(super) fn blocked(input: impl Read, kind: Kind) -> io::Result<bool> {
     Ok(match kind {
         Kind::Body => page.password && page.login && !page.content,
         Kind::Supplement => {
-            page.denied || !page.content && (page.tagged_submit || page.password && page.login)
+            page.denied
+                || !page.content
+                    && !page.appendix
+                    && (page.login_form || page.password && page.login)
         }
     })
 }
@@ -58,38 +66,43 @@ impl Page {
             if let Some(form) = &mut self.form {
                 form.submit |= text.blocked();
             }
-        } else if self.form.is_none() {
+        } else if self.heading || (self.form.is_none() && !self.header && self.auxiliary == 0) {
             self.login |= text == Text::Login;
             if self.heading {
                 self.denied |= text.blocked();
             }
             if let Some(area) = &mut self.area {
                 area.heading_blocked |= self.heading && text.blocked();
+                area.heading |= self.heading && text == Text::Other;
                 area.text |= !self.heading && text == Text::Other;
+            } else if self.cell && text == Text::Other {
+                self.appendix = true;
             }
         }
     }
 
     fn finish_area(&mut self) {
-        if let Some(area) = self.area.take() {
-            self.content |= !area.heading_blocked && (area.text || area.figure);
+        if let Some(area) = self.area.take()
+            && !area.heading_blocked
+        {
+            self.content |= area.text;
+            // An image alone may be a publisher logo. A separately titled
+            // figure can be the entire appendix, even with no prose.
+            self.appendix |= area.heading && area.figure;
         }
     }
 
     fn finish_form(&mut self) {
         if let Some(form) = self.form.take() {
             self.password |= form.password;
-            self.tagged_submit |= form.password && form.submit;
+            self.login_form |= form.password && form.submit;
         }
     }
 
     fn observe(&mut self) {
         let end = self.tag.end;
         let name = self.tag.name.as_slice();
-        if matches!(
-            name,
-            b"script" | b"style" | b"nav" | b"aside" | b"header" | b"footer" | b"label"
-        ) {
+        if matches!(name, b"script" | b"style" | b"nav" | b"aside" | b"footer") {
             self.ignored = if end {
                 self.ignored.saturating_sub(1)
             } else {
@@ -108,13 +121,23 @@ impl Page {
         self.finish_text();
         match self.tag.name.as_slice() {
             b"h1" | b"title" => self.heading = !end,
+            // Labels may wrap a real password input. Ignore their text, not
+            // descendant form controls or headings.
+            b"header" => self.header = !end,
+            b"label" | b"dialog" | b"h2" => {
+                self.auxiliary = if end {
+                    self.auxiliary.saturating_sub(1)
+                } else {
+                    self.auxiliary + 1
+                };
+            }
             b"main" | b"article" => {
                 self.finish_area();
                 if !end {
                     self.area = Some(Area::default());
                 }
             }
-            b"form" => {
+            b"form" if !self.header => {
                 self.finish_form();
                 if !end {
                     self.form = Some(Form::default());
@@ -127,7 +150,7 @@ impl Page {
                     form.submit |= (self.button || self.tag.submit) && self.tag.blocked_value;
                 }
             }
-            b"td" | b"th" if !end && self.form.is_none() => self.content = true,
+            b"td" | b"th" => self.cell = !end,
             b"img" | b"figure" if !end && self.form.is_none() => {
                 if let Some(area) = &mut self.area {
                     area.figure = true;

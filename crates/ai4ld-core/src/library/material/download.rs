@@ -110,7 +110,7 @@ impl Library {
                 file.read_exact_at(&mut prefix, 0)
                     .map_err(|e| Error::io(&output.path, e))?;
             }
-            if page::blocked(&mut file, Kind::Supplement).map_err(|e| Error::io(&output.path, e))? {
+            if page::blocked(&mut file, Kind::Supplement, &output.path)? {
                 return Err(failure(
                     ErrorKind::MaterialDownloadFailed,
                     "收到登录、验证或错误页面，未关联附件",

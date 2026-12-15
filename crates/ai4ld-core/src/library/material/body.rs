@@ -178,8 +178,7 @@ impl Library {
                         || file.read_exact_at(&mut prefix, 0).is_err()
                         || &prefix != b"%PDF-"
                     {
-                        let login = page::blocked(&mut file, Kind::Body)
-                            .map_err(|e| Error::io(&output.path, e))?;
+                        let login = page::blocked(&mut file, Kind::Body, &output.path)?;
                         inspect(CurrentResponse {
                             response: &response,
                             redirects: &redirects,

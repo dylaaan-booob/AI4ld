@@ -89,33 +89,47 @@ impl Label {
 
 // Inspect the completed output. The caller can still parse the same response
 // from byte zero without issuing a second request.
-pub(super) fn blocked(file: &mut File, kind: Kind) -> io::Result<bool> {
+pub(super) fn blocked(file: &mut File, kind: Kind, path: &std::path::Path) -> crate::Result<bool> {
+    let read_error = |err| crate::Error::io(path, err);
     let mut reader = BufReader::new(&*file);
-    if reader.fill_buf()?.starts_with(b"\xef\xbb\xbf") {
+    if reader
+        .fill_buf()
+        .map_err(read_error)?
+        .starts_with(b"\xef\xbb\xbf")
+    {
         reader.consume(3);
     }
     let result = loop {
-        let bytes = reader.fill_buf()?;
+        let bytes = reader.fill_buf().map_err(read_error)?;
         let skip = bytes.len() - bytes.trim_ascii_start().len();
         if skip == 0 {
             break match bytes.first() {
-                Some(b'{') => match json(reader.stream_position()?, reader, kind) {
-                    Ok(denied) => denied,
-                    Err(e) if e.is_io() => return Err(io::Error::other(e)),
-                    Err(e)
-                        if matches!(e.kind(), ReaderErrorKind::MaxNestingDepthExceeded { .. }) =>
-                    {
-                        return Err(io::Error::other("JSON 嵌套超出解析内存预算，无法核实响应"));
+                Some(b'{') => {
+                    match json(reader.stream_position().map_err(read_error)?, reader, kind) {
+                        Ok(denied) => denied,
+                        Err(e) if e.is_io() => return Err(read_error(io::Error::other(e))),
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                ReaderErrorKind::MaxNestingDepthExceeded { .. }
+                            ) =>
+                        {
+                            return Err(crate::Error::new(
+                                crate::ErrorKind::MaterialDownloadFailed,
+                                "JSON 嵌套超出解析内存预算，无法核实响应",
+                                path,
+                            ));
+                        }
+                        Err(_) => false, // e.g. JSON Lines is not a single error envelope
                     }
-                    Err(_) => false, // e.g. JSON Lines is not a single error envelope
-                },
-                Some(b'<') => html::blocked(reader, kind)?,
+                }
+                Some(b'<') => html::blocked(reader, kind).map_err(read_error)?,
                 _ => false,
             };
         }
         reader.consume(skip);
     };
-    file.rewind()?;
+    file.rewind().map_err(read_error)?;
     Ok(result)
 }
 
