@@ -32,8 +32,6 @@ pub(super) fn stored(paper: &Paper, article: &Article) -> Vec<Candidate> {
             _ => 2,
         },
     );
-    let mut seen = std::collections::HashSet::new();
-    out.retain(|c|matches!(&c.source,Source::Get(get) if seen.insert((get.url.clone(),get.referer.clone()))));
     out
 }
 
@@ -85,9 +83,10 @@ pub(super) fn refresh(
     db: &mut Connection,
     task: &mut Acquisition,
     session: &mut body::BodySession<'_>,
+    paper: &mut Paper,
+    article: &Article,
 ) -> Result<Vec<Candidate>> {
     use crate::library::{Discovery, Fact};
-    let article = &task.article.as_deref().unwrap().clone();
     if article.preprint || article.address.is_none() {
         return Ok(vec![]);
     }
@@ -200,7 +199,8 @@ pub(super) fn refresh(
             ..Default::default()
         },
     };
-    lib.save_body_facts(db, task, fact)?;
+    lib.save_body_facts(db, task, fact.clone())?;
+    paper.bibliography.discovery.push(fact);
     Ok(out)
 }
 

@@ -74,8 +74,12 @@ impl Library {
                 let expired = !refresh && !renewed && session.refresh_web;
                 if std::mem::take(&mut refresh) || expired {
                     renewed = expired;
-                    match article::refresh(self, db, task, session) {
+                    let known=publisher::known(&paper,&article).into_iter().filter_map(|c|match c.source{Source::Get(get)=>Some(get.url), _=>None}).collect::<std::collections::HashSet<_>>();
+                    match article::refresh(self, db, task, session,&mut paper,&article) {
                         Ok(mut batch) => {
+                            // New article fields can activate a previously
+                            // ineligible template without restarting discovery.
+                            batch.extend(publisher::known(&paper,&article).into_iter().filter(|c| matches!(&c.source, Source::Get(get) if !known.contains(&get.url))));
                             if expired {
                                 batch.retain(|c| matches!(c.source, Source::Get(_)));
                             }

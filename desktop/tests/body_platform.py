@@ -22,9 +22,9 @@ class Publisher(BaseHTTPRequestHandler):
         self.server.paths.append(self.path)
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Type", "application/pdf" if self.path.endswith("/body") else "text/html")
+        self.send_header("Content-Type", "application/pdf" if self.path.endswith(("/body", "/pdfft?download=true")) else "text/html")
         self.end_headers()
-        self.wfile.write(b"%PDF-test" if self.path.endswith("/body") else self.server.html.encode())
+        self.wfile.write(b"%PDF-test" if self.path.endswith(("/body", "/pdfft?download=true")) else self.server.html.encode())
 
 
 def run(home, site):
@@ -52,6 +52,19 @@ def run(home, site):
         return pdf["platform"]
 
     with desktop(home, env) as ui:
+        pii = "S1234567812345678"
+        article = "/https/www.sciencedirect.com/science/article/pii/" + pii
+        site.paths = []
+        site.destination = f"http://127.0.0.1:{port}{article}"
+        site.html = ('<title>Article</title><meta name="citation_doi" content="10.1234/recovery">'
+                     '<article>No explicit PDF link</article>')
+        task = cli("material", "body", paper)
+        done = cli("material", "wait", task["acquisition_id"])
+        print("PII", site.paths, done["state"])
+        assert site.paths == [article, article + "/pdfft?download=true"]
+        body = done["material"]
+        assert body["version_evidence"]["rule"] == "R024"
+        cli("material", "remove", paper, body["material_id"], body["original_id"])
         nature = '<a data-track-action="download pdf" href="/body">Read</a>'
         collect("www.nature.com", '<div class="related-articles">' + nature.replace("/body", "/other")
                 + '</div>' + nature)
@@ -75,7 +88,6 @@ def run(home, site):
         ref = '<a href="/Citation/Download?resourceType=3&amp;resourceId=289056">Cite</a>'
         assert collect("academic.oup.com", ref, expected=None) == {"resource": "289056"}
         assert collect("pubs.acs.org", ref + ref.replace("289056", "289066"), expected=None) is None
-        pii = "S1234567812345678"
         path = "/science/article/pii/" + pii
         toolbar = f'<nav><a href="{path}/pdfft">View</a><a href="{path}1/pdfft">View</a></nav>'
         assert collect("www.sciencedirect.com", toolbar, path, path + "/pdfft") == {"pii": pii}
