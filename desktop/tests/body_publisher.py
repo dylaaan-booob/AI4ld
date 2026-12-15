@@ -32,8 +32,36 @@ def work(key, article=None, **fields):
     return {**row, **fields}
 
 
+SD = "/https/www.sciencedirect.com/science/article/pii/S014067362400123X/pdfft"
+IEEE = "/https/ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber=7654321&ref="
+IEEE_READER = "/https/ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber=7654321"
+DIRECT = [
+    (work("elsevier", "https://www.sciencedirect.com/science/article",
+          **{"alternative-id": ["invalid", "S014067362400123X"]}),
+     [SD + "?download=true", SD], "R024"),
+    (work("ieee", "https://ieeexplore.ieee.org/document/7654321",
+          link=[{"content-type": "application/pdf", "URL": "https://ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber=7654321"}]),
+     [IEEE], "R025"),
+    (work("cell", "https://www.cell.com/cell/fulltext/S0092-8674(24)00123-4"),
+     ["/https/www.cell.com/action/showPdf?pii=S0092-8674(24)00123-4"], "R023"),
+    (work("AbC/Part2", "https://www.jstor.org/stable/10.1234/AbC/Part2"),
+     ["/https/www.jstor.org/stable/pdfplus/10.1234/AbC/Part2.pdf"], "R022"),
+    (work("reader", "https://www.ahajournals.org/doi/reader/10.1234/reader"),
+     ["/https/www.ahajournals.org/doi/pdf/10.1234/reader"], "R032"),
+    (work("iop", "https://iopscience.iop.org/article/10.1234/iop/meta"),
+     ["/https/iopscience.iop.org/article/10.1234/iop/pdf"], "R029"),
+    (work("conference", "https://epubs.siam.org/doi/10.1234/conference", type="proceedings-article",
+          link=[{"content-type": "application/pdf", "URL": "https://example.org/other"}] * 2
+          + [{"content-type": "application/pdf", "URL": "https://example.org/current"}]),
+     ["/https/example.org/other", "/https/example.org/current"], "API02"),
+]
+
+
 class Site(BaseHTTPRequestHandler):
     def do_GET(self):
+        scoped = self.path.startswith("/https/api.crossref.org/")
+        if self.headers.get("crossref-api-key") != ("Bearer synthetic" if scoped else None):
+            self.server.bad_scope.append(self.path)
         if not self.server.measuring:
             self.send_error(404)
             return
@@ -43,6 +71,8 @@ class Site(BaseHTTPRequestHandler):
                 {"type": "HS_ADMIN", "data": {"value": "https://onlinelibrary.wiley.com"}},
                 {"type": "URL", "data": {"value": "https://journals.sagepub.com/doi/10.1234/example"}}
             ]}).encode()
+        elif self.path in self.server.files:
+            data = PDF
         elif self.path == ACCEPTED:
             data = MANUSCRIPT
         elif self.path == SAGE or (self.path in self.server.direct and not self.server.replace):
@@ -70,7 +100,9 @@ def exercise(home, site):
         return json.loads(subprocess.check_output(
             ["/usr/bin/sandbox-exec", "-p", profile, cli, *args], cwd=home, env=env, timeout=20))
 
-    rows = [work("example")]
+    subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, cli, "config", "provider", "set", "crossref-key"],
+                   input=b"synthetic\n", cwd=home, env=env, check=True, timeout=10)
+    rows = [work("example"), *(r for r, _, _ in DIRECT)]
     for key, host, path, rule in TEMPLATES:
         rows.append(work(key, f"https://{host}/article/10.1234/{key}",
                          type="proceedings-article" if rule == "R013" else "journal-article",
@@ -119,6 +151,16 @@ def exercise(home, site):
         assert material["source"] == "https://repository.example"
         assert query("material", "list", paper)["items"] == [material]
         assert Path(material["path"]).read_bytes() == MANUSCRIPT
+        for row, paths, rule in DIRECT:
+            site.paths.clear()
+            paper = papers[row["title"][0]]
+            task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
+            print(rule, task, site.paths)
+            assert paths == site.paths
+            assert task["fallback"] == (len(paths) > 1)
+            assert task["material"]["version_evidence"]["rule"] == rule
+            assert Path(task["material"]["path"]).read_bytes() == PDF
+        assert not site.bad_scope, site.bad_scope
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 
@@ -126,6 +168,8 @@ def exercise(home, site):
 with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as root:
     site.direct = {"/https/" + host + path for _, host, path, _ in TEMPLATES}
     site.measuring = site.replace = False
+    site.files = {paths[-1] for _, paths, _ in DIRECT}
+    site.bad_scope = []
     site.paths = []
     threading.Thread(target=site.serve_forever, daemon=True).start()
     try:

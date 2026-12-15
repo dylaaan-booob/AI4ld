@@ -1,7 +1,7 @@
 mod routes;
 use super::*;
 use crate::library::{
-    Discovery, Fact, Location, Observation, PdfDiscoveryFacts, PublicationType, pdf,
+    Discovery, Fact, Location, Observation, PdfDiscoveryFacts, PdfPlatform, PublicationType, pdf,
 };
 use crate::provider::Request;
 use reqwest::Url;
@@ -88,7 +88,11 @@ impl<'a> Publisher<'a> {
         (rule, url): routes::Route,
         version: Option<&str>,
     ) -> Candidate {
-        let referer = self.landing.as_ref().map(|(_, loc, _)| loc.url.clone());
+        let referer = self
+            .landing
+            .as_ref()
+            .filter(|(_, _, url)| url.host_str() != Some("linkinghub.elsevier.com"))
+            .map(|(_, loc, _)| loc.url.clone());
         Candidate {
             source: Source::Get(Get {
                 url,
@@ -128,6 +132,21 @@ impl<'a> Publisher<'a> {
                         .filter(|v| !matches!(*v, "unspecified" | "unknown"));
                     entries.push(self.entry(&fact.source, l, ("API02", l.url.clone()), version));
                 }
+            }
+        }
+        if let Some((source, location, article)) = &self.landing {
+            let id = PdfPlatform::from_url(article.as_str())
+                .or_else(|| self.facts.iter().rev().find_map(|f| f.platform.clone()));
+            if let Some(id) = id {
+                for route in routes::identified(article, &id) {
+                    entries.push(self.entry(source, location, route, Some("publishedVersion")));
+                }
+            }
+            if let Some(route) = routes::transform(article)
+                && !(route.0 == "R036" && matches!(self.target, Identifier::Pmlr(_)))
+            {
+                let version = (route.0 != "R036").then_some("publishedVersion");
+                entries.push(self.entry(source, location, route, version));
             }
         }
         entries
