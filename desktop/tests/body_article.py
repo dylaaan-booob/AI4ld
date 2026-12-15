@@ -1,11 +1,12 @@
 """Official material commands and article discovery in the isolated browser."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import json
 import subprocess
 import tempfile
 import threading
 
-from browser import CALLER, EVIDENCE, TEMP_ROOT, desktop
+from browser import CALLER, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, access_cli, wait_for
 from session import offline_cli
 
 ARTICLE = """<title>Article</title><meta name="citation_doi" content="10.1234/recovery">
@@ -16,9 +17,49 @@ ARTICLE = """<title>Article</title><meta name="citation_doi" content="10.1234/re
 
 
 class Journal(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.forms.append((self.command, self.path, data, self.headers.get("Referer")))
+        if self.path == "/denied":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b'<title>Sign in</title><form><input type=password></form>')
+            return
+        self.serve_file()
+
+    def serve_file(self):
+        self.send_response(200)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Disposition", "attachment; filename=body.pdf")
+        self.end_headers()
+        self.wfile.write(b"%PDF-native")
+
     def do_GET(self):
+        if self.path.startswith("/submit"):
+            self.server.forms.append((self.command, self.path, None, self.headers.get("Referer")))
+            self.serve_file()
+            return
         if not self.path.endswith("/favicon.ico"):
             self.server.paths.append(self.path)
+        if self.path == "/signed?sig=expired":
+            self.server.article = self.server.article.replace("sig=expired", "sig=renewed")
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error":"expired signature"}')
+            return
+        if self.path == "/entry":
+            self.server.article = self.server.unlocked
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<title>Journal</title><main>Access granted</main>")
+            return
         article = self.path == "/article"
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
@@ -31,7 +72,7 @@ class Journal(BaseHTTPRequestHandler):
 def visit(home, site):
     port = site.server_port
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
-               AI4LD_TEST_ARTICLE_PORT=str(port),
+               AI4LD_TEST_ARTICLE_PORT=str(port), AI4LD_TEST_DROP_NATIVE_RECEIPT="1",
                AI4LD_TEST_URL=f"http://127.0.0.1:{port}/unused")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
     _, cli = offline_cli(home, env)
@@ -76,6 +117,144 @@ def visit(home, site):
         site.paths.clear()
         body = replace(body)["material"]
         assert site.paths == ["/first", "/second", "/full", "/stable"]
+        site.paths.clear()
+        site.valid = "/signed?sig=ephemeral"
+        site.article = """<title>Article</title><meta name=citation_doi content="10.1234/recovery">
+        <meta name=citation_pdf_url content="/signed?sig=another">
+        <article>Article <a href="/signed?sig=another">Entire issue</a>
+        <a download href="/signed?sig=ephemeral">Download PDF</a></article>"""
+        done = replace(body)
+        print("signed", done)
+        assert site.paths[-2:] == ["/article", site.valid]
+        body = done["material"]
+        book = cli("library", "show", paper)["bibliography"]
+        assert "ephemeral" not in str([done, book])
+        facts = book["discovery"][-1]["value"]["pdf"]
+        assert facts["coverage"] == "partial" and "refresh_document" in facts["limitations"]
+        site.paths.clear()
+        site.article = site.article.replace("sig=ephemeral", "sig=expired")
+        site.valid = "/signed?sig=renewed"
+        done = replace(body)
+        assert site.paths[-4:] == ["/article", "/signed?sig=expired", "/article", site.valid]
+        body = done["material"]
+        assert done["state"] == "succeeded" and "sig=" not in str([done, cli("library", "show", paper)])
+
+        # Microbiology Society download controls, repeated for narrow and wide layouts.
+        form = """<div class="download-pdf"><form class="ft-download-content__form--pdf"
+            action="{url}" target="{target}" method="{method}">
+            <input type="hidden" name="once" value="active + only">
+            <input name="omit" disabled>
+            <button type="submit" name="format" value="pdf">Download PDF</button>
+            </form></div>"""
+        fields = "once=active+%2B+only&format=pdf"
+        for method, target in [("POST", "body"), ("GET", "_self"), ("POST", "_blank")]:
+            site.forms = []
+            site.paths.clear()
+            link = f"http://localhost:{port}/submit" if target == "_blank" else "/submit"
+            control = form.format(method=method, target=target, url=link)
+            site.article = ('<title>Article</title><meta name="citation_doi" content="10.1234/recovery">'
+                            '<article>Journal article' + control * 2 + '<iframe name="body"></iframe></article>')
+            done = replace(body)
+            print("native", method, target, done["state"], len(site.forms))
+            assert site.paths[-1] == "/article"
+            assert len(site.forms) == 1
+            verb, url, data, referer = site.forms[0]
+            assert verb == method and referer == f"http://127.0.0.1:{port}/" + ("" if target == "_blank" else "article")
+            if method == "GET":
+                assert url == "/submit?" + fields
+            else:
+                assert url == "/submit" and data == fields.encode()
+            assert done["state"] == "succeeded" and done["attempts"][-1]["field"] == "article_action"
+            body = done["material"]
+            assert Path(body["path"]).read_bytes() == b"%PDF-native"
+            assert "once" not in str([done, cli("library", "show", paper)])
+            site.forms.clear()
+            site.article = site.article.replace("active + only", "different", 1)
+            ambiguous = replace(body)
+            assert not site.forms and not ambiguous["material"]
+        login = "<title>Sign in</title><form><input type=password><button>Log in</button></form>"
+        site.article = login
+        site.paths.clear()
+        blocked = replace(body)
+        assert blocked["error"]["kind"] == "access_conflict" and "没有默认" in blocked["error"]["message"]
+        assert site.paths.count("/article") == 1
+        _, access = access_cli(home, env)
+        service, = access("add", "--direct", f"http://entry.test:{port}/entry")["services"]
+        access("map", service["id"], "--issn", "0028-0836")
+        site.unlocked = login
+        site.paths.clear()
+        blocked = replace(body)
+        assert blocked["error"]["kind"] == "access_conflict"
+        assert site.paths[-3:] == ["/article", "/entry", "/article"]
+        site.unlocked = ARTICLE.replace("/full", "/granted?sig=temporary")
+        site.valid = "/granted?sig=temporary"
+        site.paths.clear()
+        done = replace(body)
+        print("recovered", done["state"])
+        assert site.paths[-4:] == ["/article", "/entry", "/article", site.valid]
+        body = done["material"]
+        assert "temporary" not in str(done)
+        assert "dropped native receipt" in list(ui.events.queue)
+        challenge = '<title>Verify you are human</title><main><h1>Verify you are human</h1></main>'
+        for cancel in (True, False):
+            site.article = challenge
+            site.paths.clear()
+            task = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])["acquisition_id"]
+            def pending():
+                status = cli("material", "status", task)
+                assert not status["settled"], status
+                return status.get("intervention")
+            wait_for(pending)
+            request = pending()
+            assert not request["presented"] and "/entry" not in site.paths
+            if cancel:
+                assert cli("material", "cancel", task)["accepted"]
+                assert cli("material", "wait", task)["state"] == "cancelled"
+                assert cli("material", "list", paper)["items"] == [body]
+            else:
+                site.article = site.unlocked
+                ui.step(f"swap {request['page']['id']}")
+                done = cli("material", "wait", task)
+                assert done["state"] == "succeeded" and not done.get("intervention")
+                body = done["material"]
+                assert site.paths[-3:] == ["/article", "/article", site.valid]
+            stale = subprocess.run([DESKTOP.parent / "target/debug/ai4ld", "material", "review",
+                                    task, request["id"], request["revision"]],
+                                   cwd=home, env=env, text=True, capture_output=True, timeout=5)
+            assert stale.returncode == 1 and json.loads(stale.stderr)["code"] == "access_conflict"
+
+        # A login response after a POST is not a reason to replay that action.
+        site.paths.clear()
+        site.forms.clear()
+        header = '<title>Article</title><meta name=citation_doi content="10.1234/recovery"><article>Article'
+        site.article = header + form.format(url="/denied", target="_self", method="POST") + '</article>'
+        blocked = replace(body)
+        assert blocked["state"] == "failed" and len(site.forms) == 1
+        assert site.forms[0][:2] == ("POST", "/denied") and "/entry" not in site.paths
+        site.paths.clear()
+        site.forms.clear()
+        site.article = header + form.format(url="/submit", target="_self", method="POST") + '</article>'
+        gate = home / "hold-native"
+        gate.touch()
+        try:
+            task = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])["acquisition_id"]
+            wait_for(lambda: (home / "native-completed").is_file())
+            assert cli("material", "cancel", task)["accepted"]
+            late = cli("material", "wait", task)
+            assert late["cancel_requested"] and late["state"] == "succeeded" and len(site.forms) == 1
+            body = late["material"]
+            assert Path(body["path"]).read_bytes() == b"%PDF-native"
+        finally:
+            gate.unlink()
+
+        other = access("add", "--direct", f"http://entry.test:{port}/alternate-service")["services"][-1]["id"]
+        access("map", other, "--issn", "0036-8075")
+        site.article = login
+        site.paths.clear()
+        conflict = replace(body)
+        assert conflict["error"]["kind"] == "access_conflict" and "多个" in conflict["error"]["message"]
+        assert "/entry" not in site.paths and "/alternate-service" not in site.paths
+        assert cli("material", "list", paper)["items"] == [body]
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 

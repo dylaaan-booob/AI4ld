@@ -85,22 +85,57 @@ impl Library {
         candidates.extend(article::stored(&paper, &article));
         let mut queries = publisher::Queries::default();
         let mut refresh = true;
+        let mut renewed = false;
+        let mut obstacle = None;
         self.transfer_body(
             db,
             task,
             candidates,
             |db, task, session| {
-                let batch = queries.next(self, db, task, &mut paper, &article)?;
-                if !batch.is_empty() {
-                    return Ok(batch);
-                }
-                if std::mem::take(&mut refresh) {
-                    let batch = article::refresh(self, db, task, session)?;
+                if refresh {
+                    let batch = queries.next(self, db, task, &mut paper, &article)?;
                     if !batch.is_empty() {
                         return Ok(batch);
                     }
                 }
-                fallback.next(self, db, task, &paper, &article)
+                let expired = !refresh && !renewed && session.refresh_web;
+                if std::mem::take(&mut refresh) || expired {
+                    renewed = expired;
+                    let known = publisher::known(&paper, &article)
+                        .into_iter()
+                        .filter_map(|c| match c.source {
+                            Source::Get(get) => Some(get.url),
+                            _ => None,
+                        })
+                        .collect::<std::collections::HashSet<_>>();
+                    match article::refresh(self, db, task, session, &mut paper, &article) {
+                        Ok(mut batch) => {
+                            // New article fields can activate a previously
+                            // ineligible template without restarting discovery.
+                            batch.extend(publisher::known(&paper, &article).into_iter().filter(|c| {
+                                matches!(&c.source, Source::Get(get) if !known.contains(&get.url))
+                            }));
+                            if expired {
+                                batch.retain(|c| matches!(c.source, Source::Get(_)));
+                            }
+                            if !batch.is_empty() {
+                                return Ok(batch);
+                            }
+                        }
+                        Err(error) if error.kind == ErrorKind::AccessConflict => {
+                            session.close_article(self)?;
+                            obstacle = Some(error);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                let batch = fallback.next(self, db, task, &paper, &article)?;
+                if batch.is_empty()
+                    && let Some(error) = obstacle.take()
+                {
+                    return Err(error);
+                }
+                Ok(batch)
             },
             |_| {},
         )

@@ -16,7 +16,11 @@ class Site(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            self.wfile.write(b"<title>Article</title><main>Body</main>")
+            if self.path == "/https/doi.org/10.1234/article":
+                self.server.blocked += 1
+                self.wfile.write(b"<title>Sign in</title><form><input type=password></form>")
+            else:
+                self.wfile.write(b"<title>Article</title><main>Body</main>")
             return
         if self.path.endswith("/favicon.ico"):
             self.send_error(404)
@@ -121,11 +125,12 @@ def exercise(home, site):
         assert Path(done["material"]["path"]).read_bytes() == b"%PDF-target"
         paper = select(article)
         site.paths.clear()
+        site.blocked = 0
         best_path = "/https/copies.test/best"
         accepted = "/https/copies.test/accepted"
         site.routes = {best_path: b"%PDF-unknown", accepted: b"%PDF-accepted"}
         done = download(paper)
-        assert site.paths == [best_path]
+        assert site.blocked == 1 and site.paths == [best_path]
         old = done["material"]
         assert old["version"] is None and not old["version_evidence"]["version_of_record"]
         assert old["version_evidence"]["field"] == "best_oa_location.pdf_url"
@@ -213,6 +218,7 @@ def exercise(home, site):
 def run(exercise):
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as root:
         server.paths = []
+        server.blocked = 0
         server.routes = {}
         server.hold = None
         server.received = threading.Event()

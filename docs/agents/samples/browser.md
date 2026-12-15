@@ -71,6 +71,8 @@ scripts/review-desktop HEAD --all
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
 | body_access | 正文 GET 和原生表单受阻、介入与共享恢复 | 呈现原页、复核与弹窗验证 |
+| body_article | CLI 从已存线索及当前文章取文，处理原页动作、介入和认证 | 仅后台 |
+| body_platform | 按文章 Host 识别平台选择器和引用字段，按新取得的标识继续选源 | 仅后台 |
 | body_fallback | 原生预印本、任务过期和 OpenAlex 已存位置 | 仅后台 |
 | body_openalex | OpenAlex 按需补查、临时链接和预印本回退 | 仅后台 |
 | body_publisher | CLI 选入、出版方直达、标识转换和按需补查 | 仅后台 |
@@ -297,7 +299,12 @@ scripts/review-desktop --worktree --case body_discovery --case body_get --case g
 - 替换时暂缓第二来源，核对旧件可读、竞争写入及移除被拒、附件和笔记仍可更新。中断等待后继续，检查替换与修复后的标识、路径和字节。
 - 测试包在 CEF 输出处注入写入与关闭错误。暂缓关闭后分别占用发布目录、换入外来文件、阻止临时目录清理、取消、删除重收录或结束执行器。核对关联与清理的不同结果，后续来源未经派发。打开和定位见[集中前台验收](library.md#单件操作和-macos-验收)。
 
-[body_fallback](../../../desktop/tests/body_fallback.py) 复用 Hirose Atom、bioRxiv 与 medRxiv 原生修订结构和 OpenAlex 多版本 Work。核对当前入口、错误终点、已知修订回退、原件实际版本及字节。传输时交错写笔记、同版补充和换版。正式记录对照最佳位置与其他位置、跨版歧义、错误 DOI、附件、接受稿与未知版本。
+运行 `scripts/review-desktop --worktree --case web --case body_article --case body_platform`。两组正文样本共用 `web_completion_article` 选入的合成期刊记录，执行服务只通过本地套接字连接隔离宿主。对照 Allfold [F6](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/pdf-source-discovery.md#f6-html-meta-与-dom-发现) 及[原生表单结构](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/body-native.fixture.cjs)。
+
+- [body_article](../../../desktop/tests/body_article.py) 以正式 CLI 比对两类 Meta 的有效顺序、页面重开次数、稳定事实回读、已过期的签名及下载字节。原页表单、命名子 Frame 和跨站弹窗核对方法、Referer、成功字段、回执丢失和服务器实收。验证无服务、映射冲突、仍需登录、恢复成功、隐藏介入、取消和换文档后的原任务继续。已派发的 POST 不因收到登录页而重放。原生下载完成后的迟到取消保留已关联正文。
+- [body_platform](../../../desktop/tests/body_platform.py) 只在 `desktop-test` 通过 `article_sample` 为选择器与文档核对提供受控文章地址。CEF 实际文档和下载使用环回服务器。核对 Nature、Silverchair 系列控件、JAMA、Optica、De Gruyter、Emerald、eLife、SIAM、ScienceDirect 及引用中的资源标识。该样本不验证真实域名下的跨站行为或出版方权限。
+
+[body_fallback](../../../desktop/tests/body_fallback.py) 复用 Hirose Atom、bioRxiv 与 medRxiv 原生修订结构和 OpenAlex 多版本 Work。核对当前入口、错误终点、已知修订回退、原件实际版本及字节。传输时交错写笔记、同版补充和换版。正式记录在文章页要求登录且没有可用服务时继续尝试独立公开仓储，对照最佳位置与其他位置、跨版歧义、错误 DOI、附件、接受稿与未知版本。
 
 [body_openalex](../../../desktop/tests/body_openalex.py) 以 `test-support` CLI 将 Provider 请求限制在本次环回端口。复用 PubMed 样本并移除自身 DOI，核对 PMID 精确补查、直接标识冲突、临时签名处理，以及原生入口失败后 OpenAlex 对同记录预印本终点的复核。两组均通过正式命令、隔离执行服务、真实 CEF 环回与跨进程回读核对结果。
 
