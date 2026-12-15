@@ -5,6 +5,7 @@ import json
 import subprocess
 import tempfile
 import threading
+import time
 
 from browser import CALLER, DESKTOP, EVIDENCE, TEMP_ROOT, desktop, access_cli, wait_for
 from session import offline_cli
@@ -48,6 +49,24 @@ class Journal(BaseHTTPRequestHandler):
             return
         if not self.path.endswith("/favicon.ico"):
             self.server.paths.append(self.path)
+        if self.server.gate == "conflict":
+            if self.path == "/first" and self.server.paths.count("/first") == 1:
+                self.server.restricted = time.monotonic()
+                self.send_response(503)
+                self.send_header("Retry-After", "1")
+                self.send_header("cf-mitigated", "challenge")
+                self.end_headers()
+                return
+            if self.path == "/second":
+                self.server.delay = time.monotonic() - self.server.restricted
+            if self.path == "/first" and self.server.paths.count("/first") == 3:
+                self.send_response(302)
+                self.send_header("Location", "/doi/pdf/10.1234/other")
+                self.end_headers()
+                return
+            if self.path == "/doi/pdf/10.1234/other":
+                self.serve_file()
+                return
         if self.path == "/second" and self.server.gate and self.server.valid != "/second":
             self.send_error(403)
             return
@@ -57,7 +76,7 @@ class Journal(BaseHTTPRequestHandler):
             if gate == "attachment" and self.server.paths.count("/first") >= 2:
                 self.serve_file()
                 return
-            if gate in ("loop", "advance", "approved") and document:
+            if gate in ("loop", "advance", "approved", "conflict") and document:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.send_header("Cache-Control", "no-store")
@@ -224,6 +243,19 @@ def visit(home, site):
         blocked = replace(body)
         assert blocked["state"] == "failed" and site.paths.count("/first") == 1
         assert blocked["attempts"][0]["access"] == [{"status": 403, "reason": "denied", "result": "stopped"}]
+        # The site's limit also covers the alternate and verification.
+        # Access progress cannot turn another DOI into the requested file.
+        site.gate = "conflict"
+        site.paths.clear()
+        blocked = replace(body)
+        print("conflicting recovery", site.delay, blocked, site.paths)
+        assert site.delay >= 1 and site.paths[:6] == [
+            "/first", "/second", "/full", "/first", "/first", "/doi/pdf/10.1234/other"]
+        assert blocked["state"] == "failed" and not blocked["material"]
+        attempt = blocked["attempts"][0]
+        assert attempt["access"] == [{"status": 503, "reason": "challenge_header", "result": "resumed"}]
+        assert attempt["failure"]["kind"] == "invalid_body"
+        assert cli("material", "list", paper)["items"] == [body]
         site.gate = False
 
         site.paths.clear()
