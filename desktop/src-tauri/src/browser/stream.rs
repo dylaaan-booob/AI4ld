@@ -198,14 +198,7 @@ impl Hop {
         }
         let mut next = self.clone();
         next.redirects += 1;
-        next.get.url = to.to_string();
-        // Only representation preferences survive a change of origin. The
-        // profile itself chooses destination cookies for each new request.
-        if from.origin() != to.origin() {
-            next.get.headers.retain(|(k, _)| {
-                k.eq_ignore_ascii_case("accept") || k.eq_ignore_ascii_case("accept-language")
-            });
-        }
+        next.get = self.get.redirected(&from,&to);
         Some(next)
     }
 }

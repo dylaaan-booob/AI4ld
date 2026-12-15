@@ -499,3 +499,84 @@ fn response_reuse() {
         .value;
     assert_eq!(fs::read(item.path.unwrap()).unwrap(), b"%PDF-compressed");
 }
+
+#[test]
+fn optional_publisher_access_stays_on_its_authorized_interface() {
+    use ai4ld_core::provider::publisher::Access;
+    let cases = [
+        (
+            "www.sciencedirect.com",
+            "https://api.elsevier.com/content/article/doi/10.1234%2FAbC",
+            "X-ELS-APIKey",
+        ),
+        (
+            "onlinelibrary.wiley.com",
+            "https://api.wiley.com/onlinelibrary/tdm/v1/articles/10.1234%2FAbC",
+            "Wiley-TDM-Client-Token",
+        ),
+        (
+            "journals.aps.org",
+            "https://harvest.aps.org/v2/journals/articles/10.1234/AbC",
+            "X-API-Key",
+        ),
+    ];
+    let mut access = Access {
+        elsevier: Some("synthetic"),
+        wiley: Some("synthetic"),
+        aps: Some("synthetic"),
+        ..Default::default()
+    };
+    for (host, _, _) in cases {
+        assert!(access.file(host, Some("10.1234/AbC"), None).is_none());
+    }
+    access.elsevier_pdf = true;
+    access.wiley_tdm = true;
+    access.aps_authorized = true;
+    for (host, url, header) in cases {
+        let (_, get) = access.file(host, Some("10.1234/AbC"), None).unwrap();
+        assert_eq!(get.url, url);
+        assert!(get.headers.contains(&(header.into(), "synthetic".into())));
+        let target = reqwest::Url::parse(url).unwrap();
+        let scoped = get.redirected(&target, &target.join("other").unwrap());
+        assert_eq!(scoped.headers, get.headers);
+        for next in [
+            target.join("/other").unwrap(),
+            target.join("https://other.example/").unwrap(),
+        ] {
+            let redirected = get.redirected(&target, &next);
+            assert_eq!(
+                redirected.headers,
+                [("Accept".into(), "application/pdf".into())]
+            );
+        }
+    }
+    let public = Access {
+        aps_oa: true,
+        ..Default::default()
+    };
+    let (_, oa) = public
+        .file("journals.aps.org", Some("10.1234/AbC"), None)
+        .unwrap();
+    assert_eq!(oa.headers, [("Accept".into(), "application/pdf".into())]);
+    let pii = PdfPlatform::Pii("S014067362400123X".into());
+    assert!(
+        access
+            .file("www.clinicalkey.com", None, Some(&pii))
+            .is_none()
+    );
+    access.clinicalkey_access = true;
+    assert!(
+        access
+            .file("www.clinicalkey.com", None, Some(&pii))
+            .is_none()
+    );
+    access.clinicalkey_ready = true;
+    assert_eq!(
+        access
+            .file("www.clinicalkey.com", None, Some(&pii))
+            .unwrap()
+            .1
+            .url,
+        "https://www.clinicalkey.com/service/content/pdf/watermarked/1-s2.0-S014067362400123X.pdf"
+    );
+}

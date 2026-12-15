@@ -644,6 +644,7 @@ pub mod openalex;
 pub mod opencitations;
 pub mod pages;
 pub(crate) mod pmlr;
+pub mod publisher;
 pub mod pubmed;
 pub mod rxiv;
 #[cfg(test)]

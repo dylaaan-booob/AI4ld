@@ -23,6 +23,7 @@ struct Publisher<'a> {
     doi: Option<&'a str>,
     journal: bool,
     facts: Vec<PdfDiscoveryFacts>,
+    access: crate::provider::publisher::Access<'a>,
     landing: Option<(Observation, Location, Url)>,
 }
 
@@ -77,6 +78,8 @@ impl<'a> Publisher<'a> {
             doi,
             journal,
             facts,
+            // The current Provider configuration has no publisher API grants.
+            access: Default::default(),
             landing,
         })
     }
@@ -186,6 +189,20 @@ impl<'a> Publisher<'a> {
             {
                 let version = (route.0 != "R036").then_some("publishedVersion");
                 entries.push(self.entry(source, location, route, version));
+            }
+            if let Some((rule, get)) = self.access.file(
+                self.host().unwrap_or_default(),
+                self.doi,
+                self.platform().as_ref(),
+            ) {
+                let mut entry = self.entry(
+                    source,
+                    location,
+                    (rule, get.url.clone()),
+                    Some("publishedVersion"),
+                );
+                entry.source = Source::Get(get);
+                entries.push(entry);
             }
         }
         entries
