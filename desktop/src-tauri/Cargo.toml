@@ -8,7 +8,12 @@ publish = false
 
 [features]
 platform-review = ["ai4ld-core/platform-review"]
-desktop-test = ["ai4ld-core/test-support"]
+desktop-test = [
+    "ai4ld-core/test-support",
+    "objc2-app-kit/NSEvent", "objc2-app-kit/NSGraphicsContext",
+    "objc2-app-kit/NSMenu", "objc2-app-kit/NSMenuItem", "objc2-app-kit/NSPasteboard",
+    "objc2-foundation/NSProcessInfo",
+]
 
 [dependencies]
 ai4ld-core = { path = "../../crates/ai4ld-core" }
@@ -22,7 +27,7 @@ fastrand = "2"
 httpdate = "1"
 tempfile = "3"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSRunningApplication", "NSApplication", "NSAlert"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSWindow", "NSResponder", "NSRunningApplication", "NSApplication", "NSAlert"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }
 
 [build-dependencies]

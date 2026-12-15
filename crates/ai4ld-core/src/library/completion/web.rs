@@ -1,4 +1,5 @@
 use super::*;
+use crate::access::observation::{Evidence, Watch};
 use crate::access::prepare::{self, AccessEvidence, Outcome, RecordRecovery, Recovery, SchoolStop};
 use crate::{
     browser::{BrowserClient, task::*},
@@ -394,6 +395,13 @@ async fn observe(
     }
     let mut capture: Capture =
         serde_json::from_value(observed.value.take()).map_err(|_| Failure::PageUnavailable)?;
+    match Evidence::classify(main, &capture.landing) {
+        Evidence::ChallengeHeader | Evidence::ChallengePage => {
+            capture.landing = "authentication".into()
+        }
+        Evidence::Error => capture.landing = "error".into(),
+        _ => {}
+    }
     crate::review::landing(page.id, &capture.landing);
     capture.address = observed.address.clone();
     Ok((observed, capture))
@@ -403,12 +411,15 @@ async fn observe(
 pub(in crate::library) async fn body_landing(
     client: &BrowserClient,
     action: &Native,
-) -> Visit<String> {
+) -> Visit<(Evidence, String)> {
     let (page, capture) = observe(client, action.page, &action.document, true).await?;
     if page.document != action.document {
         return Err(Failure::PageChanged);
     }
-    Ok(capture.landing)
+    Ok((
+        Evidence::classify(&page.main_document, &capture.landing),
+        capture.landing,
+    ))
 }
 
 // A DOI resolver may replace its document before CEF returns the navigation
@@ -442,20 +453,32 @@ async fn article_landing(
         }
         Err(_) => return Err(Failure::PageUnavailable),
     };
-    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut watch = Watch::default();
+    let mut last_document = document.clone();
     loop {
         let mut invalidated = None;
         if let Some(doc) = document.as_ref() {
+            if document != last_document {
+                watch = Watch::default();
+                last_document = document.clone();
+            }
             match observe(client, page, doc, pdf_only).await {
-                Ok((result, capture))
-                    if matches!(capture.landing.as_str(), "empty" | "loading")
-                        && matches!(result.main_document.status, Some(200 | 202 | 203)) => {}
+                Ok((result, capture)) => {
+                    let evidence = Evidence::classify(&result.main_document, &capture.landing);
+                    if !watch.waiting(evidence, true) {
+                        let mut capture = capture;
+                        if evidence == Evidence::Processing {
+                            capture.landing = "authentication".into();
+                        }
+                        return Ok((result, capture));
+                    }
+                }
                 Err(Failure::PageUnavailable) => invalidated = Some(doc),
                 result => return result,
             }
         }
-        if tokio::time::Instant::now() >= until {
-            return Err(Failure::PageUnavailable);
+        if SystemTime::now() >= deadline {
+            return Err(Failure::TimedOut);
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
         let state = client
@@ -1068,7 +1091,13 @@ impl Article {
                 let Ok((latest, evidence)) = observe(client, page, doc, pdf_only).await else {
                     continue;
                 };
-                let waiting = evidence.landing == "authentication";
+                // A challenge may give way to an explicit login. Only the
+                // article callers own a service recovery budget for that page.
+                let recover_login =
+                    evidence.landing == "login" && matches!(goal, Goal::Web | Goal::Discovery);
+                let waiting = !recover_login
+                    && Evidence::classify(&latest.main_document, &evidence.landing)
+                        .requires_intervention();
                 if *doc != active.document {
                     if active.presented {
                         continue;
@@ -1082,14 +1111,15 @@ impl Article {
                     if waiting && !active.review_requested {
                         continue;
                     }
-                    let passed = !waiting
-                        && latest
-                            .main_document
-                            .status
-                            .is_some_and(|s| (200..300).contains(&s))
-                        && evidence.landing == "target"
-                        && (matches!(goal, Goal::Verification)
-                            || self.verify(&evidence, &latest.address).is_ok());
+                    let passed = recover_login
+                        || !waiting
+                            && latest
+                                .main_document
+                                .status
+                                .is_some_and(|s| (200..300).contains(&s))
+                            && evidence.landing == "target"
+                            && (matches!(goal, Goal::Verification)
+                                || self.verify(&evidence, &latest.address).is_ok());
                     if client.resolve_intervention(&active, passed).await.is_err() || waiting {
                         continue;
                     }

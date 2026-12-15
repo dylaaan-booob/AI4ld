@@ -135,6 +135,9 @@ pub struct PageOperation {
 /// original response could not be verified, even after a successful load.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MainDocument {
+    /// One explicit verification marker on this main response.
+    #[serde(default)]
+    pub challenge: bool,
     pub committed: bool,
     pub status: Option<u16>,
     pub loaded: bool,
@@ -200,6 +203,13 @@ pub struct CarsiVisit {
 }
 
 #[derive(Serialize, Deserialize)]
+pub enum CarsiEntry {
+    Wayfless { idp: String },
+    Portal,
+    Fallback,
+}
+
+#[derive(Serialize, Deserialize)]
 pub enum TaskCommand {
     Retain {
         service: Uuid,
@@ -221,8 +231,11 @@ pub enum TaskCommand {
     SiteCooldown(String),
     Pages(TaskId),
     Close(TaskPage),
+    /// Retire this precise document only while the original GET chain
+    /// still permits changing entry.
+    RetireWayfless(TaskPage, String, String),
     Start(TaskPage, TaskAction),
-    StartCarsi(TaskPage, TaskAction, std::time::SystemTime),
+    StartCarsi(TaskPage, TaskAction, std::time::SystemTime, Box<CarsiEntry>),
     VisitCarsi(TaskPage, TaskAction, Box<CarsiVisit>),
     Poll(PageOperation),
     Begin,
@@ -412,11 +425,22 @@ impl BrowserClient {
         page: TaskPage,
         action: TaskAction,
         limit: Duration,
+        wayfless_idp: Option<&str>,
     ) -> io::Result<(PageOperation, std::time::SystemTime)> {
         loop {
             let deadline = std::time::SystemTime::now() + limit;
             match self
-                .task(TaskCommand::StartCarsi(page, action.clone(), deadline))
+                .task(TaskCommand::StartCarsi(
+                    page,
+                    action.clone(),
+                    deadline,
+                    Box::new(match wayfless_idp {
+                        Some(idp) => CarsiEntry::Wayfless {
+                            idp: idp.to_owned(),
+                        },
+                        None => CarsiEntry::Portal,
+                    }),
+                ))
                 .await?
             {
                 TaskReply::Accepted(operation) => return Ok((operation, deadline)),

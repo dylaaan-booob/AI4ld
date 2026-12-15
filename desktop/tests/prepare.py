@@ -25,6 +25,39 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Location", f"http://localhost:{self.server.server_port}/catalog?ticket=hidden-sample")
             self.end_headers()
             return
+        if path == "/catalog" and self.server.mode == "article-title":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"""<title>Attention Required in Coastal Research</title>
+                <main><h1>Attention Required in Coastal Research</h1>Research report</main>
+                <aside><input type=password></aside><div hidden class="h-captcha"></div>""")
+            return
+        if path == "/catalog" and self.server.mode in ("busy", "progress"):
+            self.send_response(403)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"""<title>Journal</title><main>Publications</main>
+              <aside><span id=t></span><div hidden class="h-captcha"></div></aside>
+              <script>setInterval(() => t.textContent = Date.now(), 50)</script>""")
+            if self.server.mode == "progress":
+                self.wfile.write(b"""<script>
+                    fetch('/state/' + document.visibilityState);
+                    setTimeout(() => document.title = 'Just a moment...', 500);
+                    setTimeout(() => location.replace('/record'), 3000);
+                </script>""")
+            return
+        if path == "/catalog" and self.server.mode == "dynamic":
+            self.send_response(403)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b"""<title>Journal</title><main>Archive</main>
+                <script>setTimeout(() => {
+                    document.body.innerHTML = '<div class="h-captcha">Verification required</div>';
+                    fetch('/approval').then(() => location.reload());
+                }, 450)</script>""")
+            return
         if path == "/approval":
             assert self.server.approved.wait(20)
         challenge = self.server.mode == "challenge" and path == "/catalog"
@@ -49,6 +82,9 @@ class Service(BaseHTTPRequestHandler):
                 })</script>""")
             self.wfile.write(paint_signal())
             return
+        if self.server.mode == "restricted":
+            self.wfile.write(b"<title>Unusual Traffic Detected (Error 418)</title><main>Try again later</main>")
+            return
         if self.server.mode == "empty":
             self.wfile.write(b"<html><body></body></html>")
             return
@@ -66,7 +102,7 @@ class Service(BaseHTTPRequestHandler):
 def visit(home, server):
     entry = f"http://entry.test:{server.server_port}/entry"
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
-               AI4LD_TEST_URL=entry)
+               AI4LD_TEST_URL=entry.replace("entry.test", "127.0.0.1"))
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
     cli = DESKTOP.parent / "target/debug/ai4ld"
 
@@ -116,6 +152,31 @@ def visit(home, server):
     service, = access("add", "--direct", entry)["services"]
     sid = service["id"]
     with desktop(home, env) as ui:
+        if BACKGROUND:
+            server.mode = "progress"
+            ui.step("open")
+            wait_for(lambda: ui.view().get("selected") == "Article record")
+            state = access("prepare", sid)
+            print("ordinary then task", server.paths)
+            assert state["latest"]["outcome"] == "Opened", state
+            assert server.paths.count("/entry") == server.paths.count("/record") == 2
+            assert [p for p in server.paths if p.startswith("/state/")] == ["/state/visible", "/state/hidden"], server.paths
+            assert state["latest"]["access"][0] == {"stage":"entry", "route":"direct"}
+            assert [e["evidence"] for e in state["latest"]["access"] if e["stage"] == "waiting"] == ["http", "processing"]
+            ui.step("first")
+            ui.step("close")
+            wait_for(lambda: len(ui.view()["tabs"]) == 1)
+            server.mode = "article-title"
+            article = access("prepare", sid, "--timeout", "4")["latest"]
+            assert article["outcome"] == "Opened" and all(e["stage"] != "waiting" for e in article["access"]), article
+            server.mode = "restricted"
+            restricted = access("prepare", sid, "--timeout", "4")["latest"]
+            assert restricted["outcome"] == "Failed" and restricted["access"][-1]["evidence"] == "error", restricted
+            server.mode = "busy"
+            busy = access("prepare", sid, "--timeout", "6")["latest"]
+            assert busy["outcome"] == "Failed" and "403" in busy["error"], busy
+            server.mode = "catalog"
+            server.paths.clear()
         state = access("prepare" if BACKGROUND else "open", sid)
         print("received", server.paths)
         assert state["presented"] is not BACKGROUND
@@ -249,6 +310,26 @@ def visit(home, server):
             finally:
                 if work.poll() is None:
                     work.kill()
+        if BACKGROUND:
+            before = len(server.paths)
+            server.mode = "dynamic"
+            with waiting() as (work, signal):
+                notice = signal("intervention_required")
+                attempt = notice["attempt_id"]
+                pending = access("progress", attempt)["latest"]
+                assert pending == access("status", sid)["latest"]
+                assert pending["access"][0] == {"stage":"entry", "route":"direct"}
+                assert {"stage":"waiting", "evidence":"http", "status":403} in pending["access"]
+                assert {"stage":"intervention", "evidence":"challenge_page", "status":403} in pending["access"]
+                server.mode = "catalog"
+                server.approved.set()
+                assert work.wait(timeout=10) == 0
+                done = json.loads(work.stdout.read())["latest"]
+                assert done["outcome"] == "Opened" and done["id"] == attempt
+                assert done == access("status", sid)["last_success"]
+                assert done["access"][:len(pending["access"])] == pending["access"]
+                assert {"stage":"document_replaced"} in done["access"], done
+                assert server.paths[before:].count("/entry") == 1 and server.paths[before:].count("/catalog") == 2
         server.mode = "challenge"
         before = server.paths.count("/entry")
         with waiting() as (work, signal):

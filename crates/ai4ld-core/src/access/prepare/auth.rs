@@ -182,7 +182,7 @@ fn trusted(idp: &str, address: &str) -> bool {
 }
 
 pub(super) struct Flow<'a> {
-    session: &'a Session,
+    pub(super) session: &'a Session,
     pub dispatched: bool,
     switched: Option<String>,
     forms: std::collections::HashSet<String>,
@@ -315,7 +315,8 @@ pub(super) async fn inspect(
     current: &PageResult,
     idp: &str,
 ) -> Result<String, VisitError> {
-    if !trusted(idp, &current.address)
+    if current.main_document.challenge
+        || !trusted(idp, &current.address)
         || !current.main_document.committed
         || !current.main_document.loaded
         || current.main_document.error.is_some()

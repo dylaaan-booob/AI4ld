@@ -38,6 +38,7 @@ tail -f "$HOME/.ai4ld-review/trace.log"
 
 停止查看后将文件移出该目录即停止记录。只留必要的脱敏片段。按毫秒时间、进程号、原生页号与业务进度核对阶段。页号 0 表示任务级事件。按挂接或取得页面时的临时任务标识核对结束请求与实际终态。重启后页号可能复用。
 
+- `access.challenge_header` 是宿主对匹配主响应的判断，`access.waiting` 是 Prepare 进入复核阶段，`access.intervention` 表示请求介入。以同一页的 `document.replace` 和 CLI 的 `latest.access` 判断进展，`service.retained` 和 `Opened` 核实最终落点。
 - `auth.*_dispatched` 表示发起动作，`document.school_post` 表示浏览器观测到学校登录请求。结合主文档响应、替换、`landing.*` 分类及实际落点确认结果。请求不证明学校已接受登录。
 - `controls.*` 标明控件失败位置。先看失败时的隐藏状态和 `portal.*`，再按需从同一套验收包启动桌面可执行文件，呈现已有窗口并选择任务标签只读查看。前台显示可能改变渲染。本人介入仅用正式入口，任务照常结算，已关闭的页面不能恢复。
 - 对照 `export.*`、`download.*`、`file.received` 和 CLI 历史。原生回调和网页回执顺序可变，文件交付后仍需解析和回读。结合服务页保留、占用、释放、任务结束请求和 `page.closed` 核对资源去向。日志按需尽力记录，缺少事件时保留未确认结论。
@@ -62,7 +63,7 @@ scripts/review-desktop HEAD --all
 | web | 正式 CLI 查证文章、隐藏验证、服务恢复、共享与取消 | 原页验证、弹窗与自动复核 |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
 | prepare | Direct 跨站跳转、页面关联、等待介入、同址复核、取消和保留旧页 | 首次打开、回到原页、关闭再开、原页与弹窗介入 |
-| authentication | 合成厦大登录、拒绝、人工接手、Shibboleth、凭据变更和存储失败 | 仅截取未输入账号密码的桌面设置 |
+| authentication | 合成厦大登录、拒绝、人工接手、Shibboleth、凭据变更和存储失败 | 设置、CLI 呈现原页及合成登录框编辑 |
 | portal | 首次选校、资源筛选与查询、精确会话失效、原页和弹窗访问 | 仅后台 |
 | wayfless | CARSI 模板编码、跨站跳转、错误落点、原页认证与换校保护 | 从机构页面打开弹窗，保留弹窗中的实际目标 |
 | mixed | 同机构混合批次、站点冷却、共享会话失效、取消与按需恢复 | 选择 CARSI 和 Direct，检查逐项进度和取消 |
@@ -117,6 +118,15 @@ scripts/review-desktop HEAD --all
 第一轮冷构建与其他 Rust 实验重叠，第二轮启动时 1 分钟平均负载为 6.85，冷构建结束时为 18.34。桌面宿主配置保持不变，编译耗时也从 106 秒降至 58.57 秒。各条件仅测一次，不能把耗时变化归因于行表。第一轮另给 `fixture::drive` 加一行日志并恢复原 mtime，26.33 秒后样本通过，日志同时出现宿主和驱动标记。
 
 保留驱动改动时，`scripts/review-desktop 8ff50c9 --case task` 从独立归档冷构建并运行，用时 271.56 秒，日志没有工作树标记。持有桌面锁时，`--lock-timeout 1` 在制品安装后超时退出，未运行样本。另一次在安装后释放锁，等待中的后台样本通过。
+
+## 动态访问
+
+`scripts/review-desktop --worktree --case prepare --case wayfless --case recovery` 核实每个页面的主响应、加载和原页变化。对照 Allfold [主响应判定](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/browser/browser-errors.cjs) 和 [本地化页](https://github.com/dylaaan-booob/allfold/blob/e67e136/electron/tests/document-probes.fixture.cjs)。CEF 按主框架、导航和请求记录单一明确的挑战头，按文档读取，不把整组响应头带出宿主。只观察站点自行处理，验证控件由研究者操作。
+
+- `prepare` 先以普通用户页访问相同的环回站点，再以 Direct 任务页访问。两者都从数字环回地址发出请求，Direct 的 `entry.test` 由测试包映射。记录站点收到的导航和 `document.visibilityState`。在隐藏宿主中，普通页和任务页可能报告不同的可见性。比较两者是否等到站点跳转。对照初看有普通正文的 403 后出现处理提示、计时文字不断改变的 403，以及稍后才出现可见验证控件的 403。核对进度、介入请求、同址换文档、取消、过期请求、旧服务页及成功回读。用以 Attention Required 开头的普通文章标题与 HTTP 200 的 Unusual Traffic Detected (Error 418) 对照。
+- `wayfless` 对照带挑战头、具有正常主内容结构的 200、403、503 和普通拒绝。核对带说明段落的验证、登录和拒绝页。保留标题和可见控件，只删除重复的页内标题，检查验证与登录仍进入原页介入。用相同登录标题下的隐藏验证控件和侧栏登录作对照。检查服务器实收次数和最终 `Opened`。在 `recovery` 的 `main_document` 核对子框架、独立弹窗、重复头（含末尾空值）和迟到响应。`portal` 的挑战文档也带有表面可用的详情控件，核对同址重载后才点击一次，服务器没有收到 `/premature-click`。
+- `web` 的中间文档含相同 DOI 和不同摘要。核对原页到达 IEEE 后才采信文章内容。用 Too many requests 开头的正常论文标题核对 DOI 和正文。网页补全与正文发现均覆盖介入后仍在处理、随后到达文章的过程。若验证后换成明确登录页，核对原服务只恢复一次。网页补全还在原文档中转为登录，检查没有默认服务时的结局。`body_article` 和 `body_access` 另检查验证 GET、原生表单、一次性动作、换文档和单次恢复。`wos` 的编辑页先返回带挑战头的 503，页面自行重载后才允许提交，按实收查询及导出结果核对提交次数和结果文档。填写导出范围时若出现限流对话框，核实没有发出导出手势或下载请求。
+- 复核时限沿用 WoS 渲染和文章跳转两个已有窗口。仅证据不足的页面短暂复核，明确仍在处理时给站点继续运行的时间，明确需要本人操作时提示介入。同一文档的处理提示暂时消失时保留原有观察期限，普通文本更新不会延长等待。总期限和取消仍由原任务控制。环回延迟仅用于检验阶段变化。
 
 ## 网页补全
 
@@ -184,9 +194,14 @@ scripts/review-desktop HEAD --all
 
 同一 `prepare` 样本检查带可选个人登录表单的正常文章、阻断性登录表单和含验证控件的 403。同步 CLI 在原调用结束前报告待介入请求，`status` 可读取同一请求的版本。后台检查 GUI 取消、页面未被自动选中、同址换文档后原任务自动复核、过期复核被拒绝。两个 CLI 调用共享一次介入时，第一次点击取消必须说明会影响所有等待方，确认后两次调用均应收到实际取消结果。前台对照 `prepare-cancel-all.png`。前台检查 CLI 呈现原页、复核未通过后继续等待，点击原页按钮打开实际弹窗。环回站点放行后由弹窗通知原页重新加载，对照 `prepare-intervention.png` 和 `prepare-intervention-popup.png`。样本使用合成页面，不含真实机构认证。
 
-`scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 INCITES 跳转、GALE 缺参转入门户后在原服务补参、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。检查错误主机、未跳离的发起页、入口 404、410 和 403，缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
+`scripts/review-desktop HEAD --case wayfless` 通过 CLI 和桌面设置验证机构入口。测试包把合成请求限定到 127.0.0.1，保留模板路径及参数，由 localhost 代表指定的目标主机。核对 INCITES 跳转、GALE 缺参转入门户后在原服务补参、tenant、机构资源网址及 Statista 编码，按无协议目录地址、模板嵌套目标和机构资源网址核实落点。缺参、缺模板、停止服务均不派发 WAYFless 请求。集中前台验收用 `--foreground` 查看 `wayfless-intervention.png` 和 `wayfless-opened.png`，核对实际保留的页面编号。样本不访问真实机构。
 
-`scripts/review-desktop HEAD --case portal` 使用隐藏宿主、桌面设置和 CLI。合成门户通过原生 XHR 模拟页面自身的筛选和查询，检查延迟控件、遮罩、隐藏模板、误回 HTML 的脚本、无关请求、混合数组、缺少 res、尾随空格、多 ID、资源与详情 ID 不一致及详情重定向。让已访问的目标返回带等待期的 429，并在详情页加载后由另一项访问触发门户的 503。按服务器时间和点击次数核对等待、超时、取消、等待中回到登录页和到期后只点击一次。核对预选学校的完整编码、从 wxds 返回目录且不重发登录、门户仍要求选校时的匹配及介入后接续、查询期间原页重新加载、迟到登录跳转、相似地址、详情页失效、原页换文档、空白弹窗后跳转、即时竞争、验证期间原页后到的竞争目标和未抵达目标。用站点收到的点击信号和最终服务页编号核实结果。后台目录和详情页在 body 淡入期间各记录一次实际点击。WoS 样本让 body 始终透明，保留正常脚本，核对从 CLI 发起到读回记录。对照脚本误回 HTML 的透明空白页，确认没有发出资源请求。测试包将控件等待缩至 3 秒。配合 `wayfless` 核对转入门户前的入口次数。两个样本均只访问环回站点。
+后台 `wayfless` 通过正式 CLI 在有直达模板的产品上指定一次 `--portal`。让门户预选保持在途，加入默认和显式调用，再撤回首项。核对弹窗目标、配置与下一次默认入口。对照直达已在途时显式调用的 `access_conflict`。检查 `prepare`、`wos` 和 `wayfless` 的 `latest.access` 区分 Direct、WoS、缺参、缺模板及显式选择。
+
+- 让原入口持续拒绝 403，复用 `portal` 的门户目录、资源详情及访问控件。用同一任务的 `entry.wayfless`、`page.closed` 和 `entry.portal` 记录核对先后和页面编号，分别检查应用派发与站点实收。核对 `Opened`、保留页和 `last_success.access`。另让门户失败，核对错误主机、未离开发起页、403、404 和 410 的不同转入原因及原保留页。
+- 对照同样的 Forbidden 页面自行完成、带 Retry-After、原页复核中取消、空壳和断连。让其他路径返回 403，再经 `history.replaceState` 改回入口地址。另让主文档经 IdP、一次性票据或自动 POST 后落错主机，在 404 原页发出 Fetch POST，或由 403 原页向子框架提交表单。检查没有新的门户请求。`authentication` 用合成账号提交后落错主机，结合丢弃页面回执、凭据拒绝和服务端 POST 次数检查没有重复认证。
+
+`scripts/review-desktop HEAD --case portal` 使用隐藏宿主、桌面设置和 CLI。合成门户通过原生 XHR 模拟页面自身的筛选和查询，检查延迟控件、遮罩、隐藏模板、误回 HTML 的脚本、无关请求、混合数组、缺少 res、尾随空格、多 ID、资源与详情 ID 不一致及详情重定向。让已访问的目标返回带等待期的 429，并在详情页加载后由另一项访问触发门户的 503。按服务器时间和点击次数核对等待、超时、取消、等待中回到登录页和到期后只点击一次。核对预选学校的完整编码、从 wxds 返回目录且不重发登录、门户选校页从 403 挑战自行同址加载为 200 后只提交一次选校以及介入后接续、查询期间原页重新加载、迟到登录跳转、相似地址、详情页失效、原页换文档、空白弹窗后跳转、即时竞争、验证期间原页后到的竞争目标和未抵达目标。用站点收到的点击信号和最终服务页编号核实结果。后台目录和详情页在 body 淡入期间各记录一次实际点击。WoS 样本让 body 始终透明，保留正常脚本，核对从 CLI 发起到读回记录。对照脚本误回 HTML 的透明空白页，确认没有发出资源请求。测试包将控件等待缩至 3 秒。配合 `wayfless` 核对转入门户前的入口次数。两个样本均只访问环回站点。
 
 `scripts/review-desktop HEAD --case mixed` 用两个重叠批次核对同机构的串行阶段。首项环回响应 429 后检查 Retry-After 等待、Direct 独立成功及共享服务只访问一次。首次打开后让一个服务保持在途，另一个服务的筛选请求返回登录页。对照调试包的 `carsi-delay`、`carsi-entry` 和服务器 `received` 记录，核对实际入口间隔、未发起原因、在途结算与保留页。入口和目标均限环回。再从桌面准备混合批次，两个文献任务用 `concurrent_record_recovery` 共享在途服务。取消批次后两项任务仍取得同一页面，待发项未访问。后台在六个保留页下批量替换四个服务，确认首项有空间打开门户详情。再对照清理、完整重置、延后关闭和重启，检查已准备状态失效。前台集中检查 `mixed-progress.png`。
 
@@ -194,7 +209,7 @@ scripts/review-desktop HEAD --all
 
 ## 机构认证与系统钥匙串
 
-`scripts/review-desktop HEAD --case authentication` 使用后台测试包的内存存储和合成身份。通过桌面设置保存、更新和删除凭据，核对 CLI 只读状态，模拟钥匙串读写失败。对照普通配置、命令输出和诊断，检查日志不含表单、凭据和临时查询内容。前台只在输入前截取 `credentials-empty.png`。
+`scripts/review-desktop HEAD --case authentication` 使用后台测试包的内存存储和合成身份。通过桌面设置保存、更新和删除凭据，核对 CLI 只读状态，模拟钥匙串读写失败。对照普通配置、命令输出和诊断，检查日志不含表单、凭据和临时查询内容。前台在输入前截取 `credentials-empty.png` 和 `authentication-manual.png`。用 CLI 呈现原页，核对合成 CAS 页的双击选择、复制及两栏粘贴。放行后验证同一准备请求取得原页。
 
 环回站点用 `127.0.0.1` 表示当前机构，`localhost` 表示另一来源。对照原页、入口、表单实际到达次数及最终结果。检查旧入口在发出前被改写、扫码页延迟显示账号入口与密码表单、未保存凭据时仍能切换、凭据拒绝、额外验证、缺少凭据、跨来源表单、非可信页面、其他机构、Direct、等待中变更凭据及取消。更新凭据时核对所有共享调用和排队请求的结束原因、Direct 继续等待，以及新登录使用更新后的凭据。分别检查登录已提交、删除凭据和保存失败时的原页及实际提交次数。让主文档提交后丢失动作回执，核实表单没有再次提交。用站点放行模拟人工登录完成，核实同一页继续通过 Shibboleth 条款及属性释放，检查原表单字段、提交按钮、额外验证和返回相同条款时的提交次数。在 `portal` 样本中另查选校后进入厦大 CAS、回到资源页后访问产品，以及登录拒绝后未点击 Visit、未访问下一项 CARSI 入口且 Direct 成功。该样本不验证公网、学校 TLS、订阅权限或研究者真实登录。
 
@@ -349,7 +364,7 @@ scripts/review-desktop --worktree --case body_discovery --case body_get --case g
 
 `scripts/review-desktop --worktree --case body_access` 在同一隔离宿主上运行 `body_native::body_access`。沿用 [Allfold 的登录与可选表单样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_pdf_discovery.py#L1753-L1775)和 `portal` 环回目录。通过服务端实收顺序、CLI 任务状态、原件列表及文件字节，检查已登录的直接访问、普通 403、签名过期、无默认服务、多服务冲突、一次恢复预算和共享会话失效。确认准备期间取消单项需求不影响另一调用方，旧介入请求不能再操作原页。
 
-在同一文档中解除验证或登录障碍后，原表单只派发一次。验证期间取消、换文档或准备后仍受阻时，服务器不得收到 POST。已派发的表单遇到登录页也不得重发。传输期间取消和正常完成后的迟到取消另见 `body_native` 和 `body_get`。
+在同一文档中解除验证或登录障碍后，原表单只派发一次。处理中的页面必须先收到 `/usable` 再收到唯一的 POST。验证期间取消、换文档或准备后仍受阻时，服务器不得收到 POST。已派发的表单遇到登录页也不得重发。传输期间取消和正常完成后的迟到取消另见 `body_native` 和 `body_get`。
 
 集中前台验收时选 `--foreground --case body_access`。对照 `body-intervention.png` 的原页及未通过反馈、`body-popup.png` 的验证弹窗。确认通知、原文档与最终文件属于同一次请求。环回样本不访问真实机构或出版平台。
 
@@ -372,7 +387,9 @@ scripts/review-desktop --worktree --case body_discovery --case body_get --case g
 
 ## 人工介入
 
-`intervention` 脚本运行 Core 的 `intervention` 和 `intervention_races` 两个忽略样本。需要图形会话、临时 Profile 和环回 HTTP。脚本通过受信任 UI 的实际按钮与 CEF 鼠标事件完成操作。
+`intervention` 脚本运行 Core 的 `intervention` 和 `intervention_races` 两个忽略样本。需要图形会话、临时 Profile 和环回 HTTP。脚本通过受信任 UI 的实际按钮与 CEF 鼠标事件完成任务流程。
+
+编辑操作经 AppKit 向测试宿主窗口发送鼠标、⌘A、⌘C、⌘V 事件，并调用实际 Edit 菜单项。仅开启编辑样本的 `desktop-test` 进程在 CEF 启动前把 `generalPasteboard` 指向独立命名的剪贴板，不读取或恢复个人剪贴板。对照 `editing-paper.png`、`editing-entry.png`、`editing-manual.png`。环回页只报告合成文本的选择、焦点和输入是否符合预期。检查密码框不能复制内容、网页可以阻止粘贴。另在切页、接管、撤回及关闭后尝试粘贴。仅看 Chromium 是否忽略键盘事件会漏掉 AppKit 仍能向旧页面发送的菜单命令。
 
 - 业务通过 `BrowserClient::request_intervention` 指定任务页、当前 Document、步骤和原因。另一调用方可以在同步等待期间并发使用 `wait_for_intervention`，也可以用 `interventions` 查询该任务的所有请求。撤回观察不改变任务。研究者选择处理后，GUI 或 `present_intervention` 呈现原页。对照 `intervention-pending.png`、`intervention-entry.png` 和 `intervention-popup.png`，核对两个任务独立等待、用户页焦点、隐藏重开及访问次数。两项请求都已进入等待后，在隐藏期间重新加载受信任 UI，检查新监听器能同步当前任务、请求和选页，原文献不重载。
 - 点击继续或 `review_intervention` 只提出复核请求。业务读取最新快照，核实后将该快照与结论交给 `resolve_intervention`。未通过时保留等待，也可以在业务自动确认后直接通过。核对原 Document 中的随机值及同一任务继续执行的结果。人工点击创建的原生弹窗由同一请求接管，核实真实 opener 和实际点击。对照 `intervention-manual.png`、`intervention-resumed.png` 和本地请求记录，确认继续执行后人工输入失效。

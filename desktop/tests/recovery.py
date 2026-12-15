@@ -32,11 +32,19 @@ class Origin(BaseHTTPRequestHandler):
             self.end_headers()
             return
         codes = {"/study": 201, "/article": 202, "/destination": 403, "/updated": 404, "/unobserved": 410}
-        if self.path in codes:
-            self.send_response(codes[self.path])
+        if self.path in codes or self.path == "/child":
+            self.send_response(codes.get(self.path, 200))
+            if self.path in ("/child", "/article", "/unobserved"):
+                self.send_header("CF-MitIGATED", "challenge")
+            if self.path in ("/updated", "/study"):
+                self.send_header("cf-mitigated", "challenge")
+                self.send_header("cf-mitigated", "unknown" if self.path == "/updated" else "")
             self.send_header("Content-Type", "text/html")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
+            if self.path == "/child":
+                self.wfile.write(b"<main>Frame</main>")
+                return
             self.wfile.write(b"<title>Reading</title><iframe src='/child'></iframe><img src='/offline'>")
             return
         if self.path == "/offline":

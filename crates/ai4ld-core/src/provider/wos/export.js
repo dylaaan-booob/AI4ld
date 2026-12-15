@@ -114,7 +114,9 @@ async ({address, total, first, last, phase}, query) => {
   };
   let control = "menu";
   try {
-    if (phase !== "verify" && query(expected.origin, null) === "authentication") return "authentication";
+    const state = query(expected.origin, null);
+    if (state === "server") return state;
+    if (phase !== "verify" && state === "authentication") return state;
     check();
     if (phase === "verify") return true;
     if (phase === "dispatch") {
@@ -158,6 +160,8 @@ async ({address, total, first, last, phase}, query) => {
     require(range().checked,"range");
     set(one('input[name="markFrom"]',dialog()),first);
     set(one('input[name="markTo"]',dialog()),Math.min(first+cap-1,last));
+    // A range change can expose a server error before the download gesture.
+    if (query(expected.origin, null) === "server") return "server";
     return cap;
   } catch (error) {
     const reason = typeof error === "string" ? error : "controls";

@@ -93,6 +93,14 @@ class Site(BaseHTTPRequestHandler):
         self.server.paths.append(self.path)
         mode = self.server.mode
         body = "<title>Publication</title><main>Articles</main>"
+        if self.path == LOGIN and mode == "first" and self.server.paths.count(LOGIN) == 1:
+            self.send_response(403)
+            self.send_header("cf-mitigated", "challenge")
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b"<main>Verification</main><script>setTimeout(()=>location.reload(),600)</script>")
+            return
         if self.path == PRESELECT:
             self.send_response(302)
             self.send_header("Location", "/authserver/login" if mode in ("cas", "denied") else "/wxds")
@@ -200,6 +208,16 @@ class Site(BaseHTTPRequestHandler):
             if query and mode in ("late", "html"):
                 body = "<html>登录超时</html>"
         elif self.path == DETAIL or self.path == DETAIL.replace("17", "88"):
+            if mode == "marked-detail" and self.server.paths.count(DETAIL) == 1:
+                self.send_response(200)
+                self.send_header("cf-mitigated", "challenge")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Type", "text/html;charset=UTF-8")
+                self.end_headers()
+                self.wfile.write("""<a href="javascript:gotoResource('17')">访问资源</a>
+                  <script>function gotoResource() {fetch('/premature-click')}
+                  setTimeout(() => location.reload(), 600)</script>""".encode())
+                return
             if mode == "redirect-detail" and self.path == DETAIL:
                 self.send_response(302)
                 self.send_header("Location", DETAIL.replace("17", "88"))
@@ -303,6 +321,11 @@ def visit(home, server):
         assert resumed["prepared"] and server.paths.count(PORTAL) == 2, resumed
         assert server.paths.count("/click/17") == 1
         paths = server.paths
+        paths.clear()
+        server.mode = "marked-detail"
+        resumed = access("prepare",sid)
+        assert resumed["latest"]["outcome"] == "Opened" and paths.count(DETAIL) == 2, (resumed, paths)
+        assert "/premature-click" not in paths and paths.count("/click/17") == 1, paths
         # A previous visit established the actual destination. The portal is
         # still healthy when the publisher asks us to wait.
         server.mode = "limited"
@@ -354,7 +377,8 @@ def visit(home, server):
         assert completed["prepared"] and completed["latest"]["outcome"] == "Opened", completed
         assert completed["latest"]["id"] == pending["id"]
         assert server.paths.count("/Shibboleth.sso/Login") == server.paths.count("/click/17") == 1
-        assert server.paths.count(PRESELECT) == server.paths.count(LOGIN) == 1
+        assert server.paths.count(PRESELECT) == 1 and server.paths.count(LOGIN) == 2
+        assert {"stage":"waiting", "evidence":"challenge_header", "status":403} in completed["latest"]["access"]
         wait_for(lambda: "目标已打开" in ui.view()["access"] and not ui.view()["requests"])
         server.paths.clear()
         server.mode = "late-race"

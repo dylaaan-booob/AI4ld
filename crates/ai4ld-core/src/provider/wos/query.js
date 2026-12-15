@@ -1,6 +1,9 @@
 // Core Collection controls from Allfold 336f47f2, page-actions.cjs.
 (origin, query, native) => {
   if (location.origin !== origin) return "wrong_origin";
+  const landing = LANDING;
+  if (["authentication", "challenge", "processing"].includes(landing)) return "authentication";
+  if (["error", "denied", "institutional_sign_in_error"].includes(landing)) return "server";
   const nodes = selector => [...document.querySelectorAll(selector)].filter(el =>
     el.checkVisibility({opacityProperty:true,visibilityProperty:true}) && el.getClientRects().length);
   const counts = nodes('[data-ta="search-info"][data-ta-search-info-count]');

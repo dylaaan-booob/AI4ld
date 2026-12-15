@@ -4,15 +4,18 @@ mod auth;
 pub mod batch;
 pub use auth::Authorization;
 mod carsi;
+pub use carsi::PortalReason;
 mod intervention;
 mod portal;
 mod recovery;
+pub use super::observation::Evidence;
 use super::{AccessService, Entry, settings};
 use crate::{
     Error, ErrorKind, Result,
     browser::{BrowserClient, BrowserCommand, BrowserReply, task::*},
 };
 pub use intervention::{Receipt, respond};
+
 pub use recovery::{AccessEvidence, RecordRecovery, Recovery};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -22,6 +25,37 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryRoute {
+    Direct,
+    Wayfless,
+    Portal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "stage")]
+pub enum AccessEvent {
+    Entry {
+        route: EntryRoute,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<PortalReason>,
+    },
+    Waiting {
+        evidence: Evidence,
+        status: Option<u16>,
+    },
+    Observed {
+        evidence: Evidence,
+        status: Option<u16>,
+    },
+    Intervention {
+        evidence: Evidence,
+        status: Option<u16>,
+    },
+    DocumentReplaced,
+}
 
 pub(super) fn error(kind: ErrorKind, message: &str) -> Error {
     Error {
@@ -69,11 +103,23 @@ pub enum Action {
     Cancel,
 }
 
+impl Action {
+    pub fn prepare(background: bool) -> Self {
+        if background {
+            Self::Submit
+        } else {
+            Self::Prepare
+        }
+    }
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Request {
     pub id: Uuid,
     pub revision: Uuid,
     pub action: Action,
+    #[serde(default)]
+    pub portal: bool,
     pub deadline: Option<SystemTime>,
 }
 
@@ -104,6 +150,8 @@ impl From<Intervention> for Pending {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub access: Vec<AccessEvent>,
     /// A login action was authorized, not necessarily received by the school.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub automatic_login_authorized: bool,
@@ -182,17 +230,32 @@ pub async fn execute(id: Uuid, action: Action, progress: impl FnMut(&Status)) ->
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn execute_with_timeout(
-    id: Uuid,
-    action: Action,
+    request: Result<Request>,
     timeout_seconds: Option<u64>,
     progress: impl FnMut(&Status),
 ) -> Result<Status> {
-    let mut request = Request::new(id, action)?;
+    let mut request = request?;
     request.deadline = timeout_seconds.map(|s| SystemTime::now() + Duration::from_secs(s.min(600)));
     request.run(progress).await
 }
 
 impl Request {
+    pub fn portal(ids: &[Uuid], background: bool) -> Result<Self> {
+        let invalid = || error(ErrorKind::Config, "--portal 仅适用于单个 CARSI 服务");
+        let [id] = ids else { return Err(invalid()) };
+        let current = service(*id)?;
+        if !matches!(current.entry, Entry::Carsi { .. }) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            id: *id,
+            revision: current.revision,
+            action: Action::prepare(background),
+            portal: true,
+            deadline: None,
+        })
+    }
+
     pub fn new(id: Uuid, action: Action) -> Result<Self> {
         let revision = if matches!(action, Action::Progress | Action::Wait | Action::Cancel) {
             Uuid::nil()
@@ -203,6 +266,7 @@ impl Request {
             id,
             revision,
             action,
+            portal: false,
             deadline: None,
         })
     }
@@ -374,6 +438,7 @@ struct History {
 
 #[derive(Default)]
 struct Work {
+    explicit_portal: bool,
     upgraded: bool,
     submitted: bool,
     credentials: Option<u64>,
@@ -537,6 +602,13 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CarsiAction {
+    Start,
+    Fallback,
+    Visit,
+}
+
 impl Session {
     /// On the CEF UI thread, after checking page ownership and site cooldown.
     /// No await between the last applicability check and native dispatch.
@@ -544,7 +616,7 @@ impl Session {
         &self,
         task: TaskId,
         deadline: SystemTime,
-        visit: bool,
+        action: CarsiAction,
         send: impl FnOnce() -> bool,
     ) -> bool {
         let mut state = self.0.lock().unwrap();
@@ -568,13 +640,15 @@ impl Session {
         let work = &state.active[&id];
         if now >= deadline
             || state.ending
-            || work.executing != visit
+            || work.executing != (action != CarsiAction::Start)
+            || (action == CarsiAction::Fallback
+                && (state.school.stopped.is_some() || work.submitted || work.upgraded))
             || work.stop.is_cancelled()
             || !send()
         {
             return false;
         }
-        if visit {
+        if action != CarsiAction::Start {
             return true;
         }
         #[cfg(feature = "test-support")]
@@ -721,14 +795,43 @@ impl Session {
         if current.revision != request.revision {
             return Err(conflict());
         }
+        if request.portal && !matches!(current.entry, Entry::Carsi { .. }) {
+            return Err(error(ErrorKind::Config, "--portal 仅适用于单个 CARSI 服务"));
+        }
         state.check_work(id)?;
+        // A default call can join either entry. An explicit Portal call
+        // cannot skip WAYFless on a task that already selected it.
+        if request.portal
+            && state
+                .active
+                .get(&id)
+                .is_some_and(|work| !work.explicit_portal)
+            && carsi::route(&current, None).is_ok_and(|route| route.portal.is_none())
+        {
+            return Err(error(
+                ErrorKind::AccessConflict,
+                "当前准备已选择 WAYFless，请等待结算后再指定 Portal",
+            ));
+        }
         Ok(self.enqueue(
             &mut state,
             client,
             current,
             config.idp_entity_id.as_deref(),
             request.deadline,
+            request.portal,
         ))
+    }
+
+    fn record(&self, service: Uuid, event: AccessEvent) {
+        let mut state = self.0.lock().unwrap();
+        let State { active, calls, .. } = &mut *state;
+        for call in &active[&service].calls {
+            let events = &mut calls.get_mut(call).unwrap().1.access;
+            if events.last() != Some(&event) {
+                events.push(event);
+            }
+        }
     }
 
     fn enqueue(
@@ -738,17 +841,26 @@ impl Session {
         current: AccessService,
         idp: Option<&str>,
         deadline: Option<SystemTime>,
+        portal: bool,
     ) -> Uuid {
         let id = current.id;
         let call = Uuid::new_v4();
         let start = !state.active.contains_key(&id);
-        let work = state.active.entry(id).or_default();
+        let work = state.active.entry(id).or_insert_with(|| Work {
+            explicit_portal: portal,
+            ..Default::default()
+        });
         if start
             && matches!(current.entry, Entry::Carsi { .. })
             && idp == Some(super::credentials::XMU)
         {
             work.credentials = Some(state.credentials);
         }
+        let access = work
+            .calls
+            .first()
+            .map(|id| state.calls[id].1.access.clone())
+            .unwrap_or_default();
         work.calls.push(call);
         if let Some(deadline) = deadline {
             work.deadlines.push((call, deadline));
@@ -764,6 +876,7 @@ impl Session {
             (
                 id,
                 Attempt {
+                    access,
                     automatic_login_authorized: false,
                     id: call,
                     settled: false,
@@ -937,17 +1050,16 @@ async fn prepare(
     let previous = previous.map(|p| p.page);
     let limit = Duration::from_secs(600);
     let task = client.begin_task().await.map_err(|_| "无法启动准备任务")?;
-    session
-        .0
-        .lock()
-        .unwrap()
-        .active
-        .get_mut(&service.id)
-        .unwrap()
-        .task = Some(task);
+    let portal = {
+        let mut state = session.0.lock().unwrap();
+        let work = state.active.get_mut(&service.id).unwrap();
+        work.task = Some(task);
+        work.explicit_portal
+    };
     let dispatch = async {
         let route = if matches!(service.entry, Entry::Carsi { .. }) {
-            let route = carsi::route(service, None).map_err(carsi::VisitError::message)?;
+            let route = carsi::route(service, portal.then_some(PortalReason::Explicit))
+                .map_err(carsi::VisitError::message)?;
             if previous.is_none() {
                 client
                     .reserve_service(task)
@@ -968,7 +1080,12 @@ async fn prepare(
             // Both WAYFless and the preselected Portal entry start authentication.
             let action = TaskAction::Navigate(route.address.to_string());
             client
-                .start_carsi_entry(page, action, limit)
+                .start_carsi_entry(
+                    page,
+                    action,
+                    limit,
+                    route.portal.is_none().then_some(route.idp.as_str()),
+                )
                 .await
                 .map_err(|_| "无法访问入口")?
         } else {
@@ -995,6 +1112,28 @@ async fn prepare(
             state.started(service.id);
             (op, deadline)
         };
+        if let Some(route) = &route {
+            crate::review::task(
+                page.task,
+                page.id,
+                if route.portal.is_some() {
+                    "entry.portal"
+                } else {
+                    "entry.wayfless"
+                },
+            );
+        }
+        session.record(
+            service.id,
+            AccessEvent::Entry {
+                reason: route.as_ref().and_then(|r| r.portal),
+                route: match &route {
+                    None => EntryRoute::Direct,
+                    Some(r) if r.portal.is_some() => EntryRoute::Portal,
+                    Some(_) => EntryRoute::Wayfless,
+                },
+            },
+        );
         Ok((page, route, op, deadline))
     };
     let visit = async {
@@ -1010,11 +1149,16 @@ async fn prepare(
                     portal::visit(client, page, result, service, route, deadline, &mut flow).await?
                 }
                 None => {
-                    let result = client
-                        .wait_managed_page_action(op)
-                        .await
-                        .map_err(|_| "主文档导航失败")?;
-                    intervention::verify(client, page, result, service, None, &mut flow).await?
+                    let result = portal::arrival(client, op, "主文档导航失败").await?;
+                    intervention::verify(
+                        client,
+                        page,
+                        result,
+                        service,
+                        intervention::Goal::Service(None),
+                        &mut flow,
+                    )
+                    .await?
                 }
             };
             if !matches!(self::service(service.id),Ok(s) if s==*service) {
@@ -1083,6 +1227,20 @@ async fn prepare(
         carsi::VisitError::Stopped(reason) => Failure::Stopped(reason),
         other => Failure::Known(other.message()),
     })
+}
+
+/// A redirect to an institutional login no longer belongs to a plain
+/// entry resolution, even if the login immediately redirects back.
+pub fn authentication_redirect(idp: &str, url: &reqwest::Url) -> bool {
+    authentication_page(url.as_str())
+        || reqwest::Url::parse(idp).is_ok_and(|idp| idp.host() == url.host())
+        || url.path().starts_with("/idp/profile/")
+        || url
+            .path()
+            .to_ascii_lowercase()
+            .split('/')
+            .any(|part| part == "shibagent.aspx")
+        || url.host_str() == Some("wayf.springernature.com")
 }
 
 fn authentication_page(address: &str) -> bool {

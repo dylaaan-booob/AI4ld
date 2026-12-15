@@ -363,6 +363,20 @@ wrap_permission_handler! {
     }
 }
 
+// AppKit can deliver Edit menu actions to a native first responder even
+// when Chromium ignores keyboard and mouse events for this page.
+fn resign_editor(host: &BrowserHost) {
+    // The live CEF browser owns this view on the UI thread.
+    if let Some(view) = unsafe { host.window_handle().cast::<NSView>().as_ref() }
+        && let Some(window) = view.window()
+        && let Some(responder) = window.firstResponder()
+        && let Some(editor) = responder.downcast_ref::<NSView>()
+        && editor.isDescendantOf(view)
+    {
+        window.makeFirstResponder(None);
+    }
+}
+
 fn show(browser: &Browser, visible: bool) {
     // Keep the original child attached. Removing it destroys the browser on macOS.
     if let Some(host) = browser.host()
@@ -370,6 +384,7 @@ fn show(browser: &Browser, visible: bool) {
     {
         if !visible {
             host.set_focus(0);
+            resign_editor(&host);
         }
         view.setHidden(!visible);
     }
@@ -509,12 +524,25 @@ wrap_display_handler! {
     }
 }
 
+fn accepts_focus(app: &AppHandle, browser: &Browser) -> bool {
+    app.state::<Mutex<BrowserSession>>()
+        .try_lock()
+        .is_ok_and(|session| session.can_focus(browser.identifier()))
+}
+
 wrap_focus_handler! {
     struct ReadOnly {app: AppHandle}
     impl FocusHandler {
+        fn on_got_focus(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser
+                && !accepts_focus(&self.app, browser)
+                && let Some(host) = browser.host()
+            {
+                resign_editor(&host);
+            }
+        }
         fn on_set_focus(&self, browser: Option<&mut Browser>, _source: FocusSource) -> i32 {
-            let state=self.app.state::<Mutex<BrowserSession>>();
-            i32::from(!browser.is_some_and(|b|state.try_lock().is_ok_and(|s|s.can_focus(b.identifier()))))
+            i32::from(!browser.is_some_and(|b| accepts_focus(&self.app, b)))
         }
     }
 }
@@ -904,6 +932,7 @@ fn input(browser: &Browser, enabled: bool) -> Result<(), String> {
     let host = browser.host().ok_or("页面不可用")?;
     if !enabled {
         host.set_focus(0);
+        resign_editor(&host);
     }
     let message = serde_json::json!({"id":7,"method":"Input.setIgnoreInputEvents","params":{"ignore":!enabled}});
     if host.send_dev_tools_message(Some(message.to_string().as_bytes())) == 0 {

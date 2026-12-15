@@ -154,12 +154,18 @@ class Journal(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html" if article else "application/pdf")
         self.end_headers()
-        self.wfile.write(self.server.article.encode() if article else
+        source = self.server.article
+        if article and self.server.processing:
+            self.server.processing = False
+            source = """<title>Just a moment...</title><main>Processing</main>
+                <script>setTimeout(()=>location.reload(),950)</script>"""
+        self.wfile.write(source.encode() if article else
                          b"%PDF-paper" if self.path == self.server.valid else b"missing")
 
 
 def visit(home, site):
     port = site.server_port
+    site.processing = False
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                AI4LD_TEST_ARTICLE_PORT=str(port), AI4LD_TEST_DROP_NATIVE_RECEIPT="1",
                AI4LD_TEST_URL=f"http://127.0.0.1:{port}/unused")
@@ -397,7 +403,7 @@ def visit(home, site):
         assert "temporary" not in str(done)
         assert "dropped native receipt" in list(ui.events.queue)
         challenge = '<title>Verify you are human</title><main><h1>Verify you are human</h1></main>'
-        for cancel in (True, False):
+        for outcome in ("cancel", "processing", "login"):
             site.article = challenge
             site.paths.clear()
             task = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])["acquisition_id"]
@@ -408,17 +414,23 @@ def visit(home, site):
             wait_for(pending)
             request = pending()
             assert not request["presented"] and "/entry" not in site.paths
-            if cancel:
+            if outcome == "cancel":
                 assert cli("material", "cancel", task)["accepted"]
                 assert cli("material", "wait", task)["state"] == "cancelled"
                 assert cli("material", "list", paper)["items"] == [body]
             else:
-                site.article = site.unlocked
+                site.article = login if outcome == "login" else site.unlocked
+                site.processing = outcome == "processing"
                 ui.step(f"swap {request['page']['id']}")
                 done = cli("material", "wait", task)
                 assert done["state"] == "succeeded" and not done.get("intervention")
                 body = done["material"]
-                assert site.paths[-3:] == ["/article", "/article", site.valid]
+                expected = ["/article", "/article"]
+                if outcome == "login":
+                    expected.append("/entry")
+                assert site.paths.count("/entry") == (outcome == "login")
+                expected.extend(["/article", site.valid])
+                assert site.paths[-len(expected):] == expected, site.paths
             stale = subprocess.run([DESKTOP.parent / "target/debug/ai4ld", "material", "review",
                                     task, request["id"], request["revision"]],
                                    cwd=home, env=env, text=True, capture_output=True, timeout=5)

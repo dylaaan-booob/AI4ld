@@ -18,6 +18,8 @@ class Article(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
+        if self.path.startswith("/edit/"):
+            return
         title = {"/entry": "Archive", "/popup": "Access", "/manual": "Supplement"}.get(
             self.path, "Reading"
         )
@@ -36,7 +38,72 @@ class Article(BaseHTTPRequestHandler):
             <h1>{title}</h1><p></p><script>window.token=crypto.randomUUID();
             document.querySelector('p').textContent=token;</script>""".encode()
         )
+        self.wfile.write(b"""
+            <section style="position:absolute;left:440px;top:24px">
+                <div style="line-height:50px">Research</div>
+                <input id="name" placeholder="Account">
+                <input id="secret" type="password" placeholder="Password">
+                <input id="locked" onpaste="event.preventDefault();report('blocked')" placeholder="No paste">
+            </section>
+            <style>input{display:block;font:inherit;height:46px;padding:0 10px}</style>
+            <script>
+            function report(event){fetch('/edit/'+event+location.pathname)}
+            document.addEventListener('selectionchange',()=>{
+                if(document.activeElement===document.body && getSelection().toString()==='Research')report('selected')
+            });
+            addEventListener('focusin',e=>{if(e.target.id)report('focus-'+e.target.id)});
+            addEventListener('select',e=>{
+                if(e.target.selectionStart===0 && e.target.selectionEnd===8)report('selected-'+e.target.id)
+            });
+            addEventListener('copy',()=>report('copy'));
+            addEventListener('paste',e=>{if(!e.defaultPrevented)report('paste')});
+            addEventListener('input',e=>report(e.target.value==='Research'?e.target.id:'unexpected'));
+            </script>""")
         self.wfile.write(paint_signal(button=True))
+
+
+def editing(ui, server, page, path):
+    def send(command, expected):
+        signal = "/edit/" + expected + path
+        before = server.paths.count(signal)
+        ui.step("edit " + command)
+        wait_for(lambda: server.paths.count(signal) > before)
+
+    ui.step("edit reset")
+    send(f"click {page} 465 49 2", "selected")
+    send("c", "copy")
+    send(f"click {page} 465 99 1", "focus-name")
+    send("v", "name")
+    send("a", "selected-name")
+    ui.step("edit reset")
+    send("menu copy", "copy")
+    send(f"click {page} 465 149 1", "focus-secret")
+    send("menu paste", "secret")
+    send("a", "selected-secret")
+    ui.screenshot("editing" + path.replace("/", "-"))
+    ui.step("edit reset")
+    ui.step("edit c")
+    ui.step("edit menu copy")
+    send(f"click {page} 465 99 1", "focus-name")
+    ui.step("edit check-empty")
+    send(f"click {page} 465 49 2", "selected")
+    send("c", "copy")
+    send(f"click {page} 465 199 1", "focus-locked")
+    send("v", "blocked")
+    assert "/edit/locked" + path not in server.paths and "/edit/unexpected" + path not in server.paths
+
+
+def read_only(ui, server, page=None):
+    # AppKit menu items and keyboard equivalents take different paths.
+    before = [p for p in server.paths if p.startswith("/edit/")]
+    ui.step("edit v")
+    ui.step("edit menu paste")
+    if page:
+        ui.step(f"edit click {page} 465 99 1")
+        ui.step("edit v")
+        ui.step("edit menu paste")
+    time.sleep(0.2)
+    assert [p for p in server.paths if p.startswith("/edit/")] == before
 
 
 def visit(home, server, caller):
@@ -44,6 +111,7 @@ def visit(home, server, caller):
         PATH="/usr/bin:/bin",
         HOME=home,
         CFFIXED_USER_HOME=home,
+        AI4LD_TEST_EDITING="1",
         TMPDIR=home,
         AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/paper",
     )
@@ -83,6 +151,7 @@ def visit(home, server, caller):
                     assert view()["selected"] == "Reading" and server.paths.count("/paper") == 1
                     wait_for(lambda: "/painted/paper" in server.paths)
                     ui.screenshot("intervention-pending")
+                    editing(ui, server, page.split()[-1], "/paper")
                     step("present")
                     wait_for(lambda: view()["address"].endswith("/entry"))
                     step("review")
@@ -91,6 +160,12 @@ def visit(home, server, caller):
                     milestone(work, "denied")
                     wait_for(lambda: "未通过" in view()["requests"][0])
                     wait_for(lambda: "/painted/entry" in server.paths)
+                    editing(ui, server, entry, "/entry")
+                    step("first")
+                    wait_for(lambda: view()["selected"] == "Reading")
+                    read_only(ui, server)
+                    step("second")
+                    wait_for(lambda: view()["address"].endswith("/entry"))
                     step(f"article {entry}")
                     wait_for(lambda: any(p.startswith("/confirmed/") for p in server.paths))
                     assert server.paths.count("/entry") == 1
@@ -103,6 +178,7 @@ def visit(home, server, caller):
                     time.sleep(0.2)
                     assert len([p for p in server.paths if p.startswith("/confirmed/")]) == 1
                     ui.screenshot("intervention-resumed")
+                    read_only(ui, server, entry)
                     step("hide")
                     wait_for(lambda: not visible(app.pid))
                     print("", file=work.stdin, flush=True)
@@ -115,11 +191,13 @@ def visit(home, server, caller):
                     [child] = milestone(work, "manual")
                     wait_for(lambda: view()["address"].endswith("/manual"))
                     wait_for(lambda: "/painted/manual" in server.paths)
+                    editing(ui, server, child, "/manual")
                     step(f"article {child}")
                     wait_for(lambda: len([p for p in server.paths if p.startswith("/confirmed/")]) == 2)
                     ui.screenshot("intervention-manual")
                     print("", file=work.stdin, flush=True)
                     milestone(work, "restored")
+                    read_only(ui, server, child)
                     wait_for(lambda: not view()["requests"])
                     step(f"article {child}")
                     time.sleep(0.2)
@@ -152,6 +230,7 @@ def visit(home, server, caller):
                     milestone(work, "expired")
                     wait_for(lambda: not view()["requests"])
                     wait_for(lambda: "/painted/landing" in server.paths)
+                    read_only(ui, server, target)
                     step(f"article {target}")
                     time.sleep(0.2)
                     assert server.paths.count("/reload") == 2 and server.paths.count("/landing") == 1
@@ -165,6 +244,7 @@ def visit(home, server, caller):
                     print(work.communicate(timeout=6)[0])
                     assert work.returncode == 0
                     assert ui.event(5) == f"closed {target}"
+                    read_only(ui, server)
                     assert not view()["requests"]
                 finally:
                     if work.poll() is None:

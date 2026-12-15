@@ -66,6 +66,21 @@ class Journal(BaseHTTPRequestHandler):
             if mode != "persistent":
                 self.server.mode = "resolver" if mode == "login" else "open"
             body = "<title>Journal</title><main>Research archive</main>"
+        elif mode=="title":
+            body = ARTICLE.replace("Journal article", "Too many requests in distributed systems")
+        elif mode=="steps" and self.path=="/article":
+            body = """<title>Journal</title><div class="h-captcha">Verify</div>
+                <script>setTimeout(()=>{
+                  document.querySelector('.h-captcha').remove();
+                  document.title='Just a moment...'; fetch('/processing')
+                },950);
+                setTimeout(()=>location.replace('/resolved'),2150)</script>"""
+        elif mode=="inline-login" and self.path=="/article":
+            body = """<title>Journal</title><div class="h-captcha">Verify</div>
+                <script>fetch('/approval').then(() => {
+                  document.title = 'Sign in';
+                  document.body.innerHTML = '<form><input type=password><button>Log in</button></form>';
+                })</script>"""
         elif mode=="challenge":
             body = """<title>Journal</title><meta name="citation_doi" content="10.1234/recovery">
                 <aside><form><input type="password"></form></aside>
@@ -73,11 +88,15 @@ class Journal(BaseHTTPRequestHandler):
                 <main style="padding-top:70px"><h1>Verify you are human</h1><p>Confirm access to this article.</p>
                 <form id="challenge-form"><button type="button" style="position:absolute;left:0;top:0;width:180px;height:70px"
                 onclick="window.open('/confirm')">Verify</button></form></main>""" + paint_signal(button=True).decode()
+        elif mode=="marked" and self.path == "/article":
+            # Even an apparent DOI match from the challenged document cannot qualify.
+            body = ARTICLE.replace("Evidence from the current publication.", "Interstitial") + """
+                <script>setTimeout(() => location.replace('/resolved'), 550)</script>"""
         elif mode=="nature":
             body = NATURE
         elif mode=="nature-related":
             body = NATURE.replace(">Abstract</h2>", ">Introduction</h2>")
-        elif mode=="ieee":
+        elif mode in ("ieee", "marked"):
             body = IEEE
         elif mode=="ieee-wrong":
             body = IEEE.replace("10.1234/recovery", "10.1234/different").replace(
@@ -142,6 +161,8 @@ class Journal(BaseHTTPRequestHandler):
         if self.path == "/article" and mode in ("pending", "pending-wrong"):
             status = 203 if mode=="pending" else 202
         self.send_response(status)
+        if mode == "marked" and self.path == "/article":
+            self.send_header("cf-mitigated", "challenge")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -165,13 +186,19 @@ def visit(home, site):
     paper = cli("library", "show", "10.1234/recovery")["paper_id"]
     with desktop(home, env) as ui:
         if BACKGROUND:
-            site.mode = "ieee"
+            site.mode = "marked"
             evidence = cli("library", "web-complete", paper, "--wait")["web"]
+            assert site.paths.count("/article") == site.paths.count("/resolved") == 1, site.paths
             assert evidence["abstract_result"] == "collected", evidence
             assert "refresh_document" in evidence["pdf"]["limitations"]
             book = cli("library", "show", paper, "--abstract")["bibliography"]
             assert book["abstract_text"]["value"] == "Evidence from the current publication."
-            site.mode = "open"
+            site.mode = "steps"
+            site.paths.clear()
+            resumed = cli("library", "web-complete", paper, "--wait")["web"]
+            assert resumed["problem"] is None and resumed["abstract_result"] == "already_present", resumed
+            assert site.paths.count("/article") == site.paths.count("/processing") == site.paths.count("/resolved") == 1
+            site.mode = "title"
             site.paths.clear()
         report = cli("library", "web-complete", paper, "--wait")
         assert site.paths.count("/article") == 1, site.paths
@@ -222,9 +249,31 @@ def visit(home, site):
         def complete():
             return cli("library", "web-complete", paper, "--wait")["web"]
         assert complete()["problem"] == "no_default_service"
+        if BACKGROUND:
+            # A verified challenge can expose a login in the original document.
+            site.mode = "inline-login"
+            cid = cli("library", "web-complete", paper)["completion_id"]
+            wait_for(lambda: cli("completion", "status", cid)["web"].get("intervention"))
+            site.approved.set()
+            assert cli("completion", "wait", cid)["web"]["problem"] == "no_default_service"
+            assert site.paths.count("/article") == 2 and "/entry" not in site.paths
         service, = access("add", "--direct", f"http://entry.test:{port}/entry")["services"]
         sid=service["id"]
         access("map",sid,"--issn","0028-0836")
+        if BACKGROUND:
+            # A replacement login must use the same single service recovery as a direct login.
+            site.mode = "challenge"
+            start = len(site.paths)
+            cid = cli("library", "web-complete", paper)["completion_id"]
+            wait_for(lambda: cli("completion", "status", cid)["web"].get("intervention"))
+            request = cli("completion", "status", cid)["web"]["intervention"]
+            site.mode = "login"
+            ui.step(f"swap {request['page']['id']}")
+            resumed = cli("completion", "wait", cid)["web"]
+            assert resumed["problem"] is None and resumed["abstract_result"] == "already_present", resumed
+            assert [p for p in site.paths[start:] if p in ("/article", "/entry", "/resolved")] == [
+                "/article", "/article", "/entry", "/article", "/resolved"]
+        site.paths.clear()
         site.mode="forbidden"
         assert complete()["problem"] == {"http":403}
         assert "/entry" not in site.paths
@@ -232,7 +281,7 @@ def visit(home, site):
         result=complete()
         assert result["problem"] is None and result["abstract_result"]=="already_present"
         assert [p for p in site.paths if p in ("/article","/entry","/resolved")] == [
-            "/article", "/article", "/article", "/entry", "/article", "/resolved"]
+            "/article", "/article", "/entry", "/article", "/resolved"]
         assert access("status",sid)["page"]["original_document"]
         assert len(ui.view()["tabs"]) == 1
         site.mode="wrong"

@@ -28,6 +28,15 @@ class Site(portal.Site):
         if self.path == portal.PRESELECT or url.path == "/wxds" or url.path.startswith("/resource/"):
             return super().do_GET()
         site.paths.append(self.path)
+        if url.path == ADVANCED and BACKGROUND and site.paths.count(ADVANCED) == 1 and not site.queries:
+            self.send_response(503)
+            self.send_header("cf-mitigated", "challenge")
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"""<main>Core Collection</main><textarea id="advancedSearchInputArea"></textarea>
+              <button data-ta="run-search" onclick="fetch('/premature-query')">Search</button>
+              <script>setTimeout(() => location.reload(), 700)</script>""")
+            return
         if url.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "/file?" + url.query)
@@ -243,6 +252,7 @@ def visit(home, site):
                                        ("landing-error", "机构登录请求出错")]:
                 failure = access("prepare", sid, "--timeout", "8")["latest"]
                 assert failure["outcome"] == "Failed" and message in failure["error"], failure
+                assert failure["access"][0] == {"stage":"entry", "route":"portal", "reason":"wos"}
             site.case = "landing-challenge"
             request = access("prepare", sid, "--background")["latest"]["id"]
             wait_for(lambda: access("progress", request)["latest"].get("interventions"))
@@ -255,6 +265,7 @@ def visit(home, site):
             assert site.paths.count(portal.PRESELECT) == site.paths.count(portal.DETAIL) == 1
             assert site.paths.count("/click/17") == 1 and not any(p.startswith("/?") for p in site.paths)
             assert site.paths.index("/rendered") < site.paths.index(ADVANCED)
+            assert site.paths.count(ADVANCED) == 2 and "/premature-query" not in site.paths
             assert not any(p.startswith("/wos/alldb/") for p in site.paths)
             assert site.queries == ["(TS=(cat* NEAR/2 dog) OR TI=(fish)) AND IS=(0028-0836 OR 1476-4687) AND DOP=2024-02-29/2024-03-01"]
             assert result["state"] == "completed" and result["retrieved"] == 2
@@ -372,7 +383,7 @@ def visit(home, site):
                 assert site.files[-1]["saves"] == ["2"]
             for name, problem in [("missing", "wos_export_controls"), ("duplicate", "wos_export_controls"),
                                   ("disabled", "wos_export_controls"), ("wrong-fields", "wos_export_controls"),
-                                  ("locked-range", "wos_export_controls"),
+                                  ("locked-range", "wos_export_controls"), ("limited", "wos_service_error"),
                                   ("no-cap", "wos_export_range"), ("sort", "wos_result_unconfirmed"),
                                   ("other-set", "wos_result_unconfirmed"),
                                   ("replacement", "wos_result_unconfirmed"), ("wrong-site", "wos_download_unconfirmed"),
@@ -381,12 +392,18 @@ def visit(home, site):
                                   ("double", "wos_download_unconfirmed")]:
                 print("refusal", name)
                 site.case = name
+                start = trace.stat().st_size
                 before = len(site.files)
                 failed = search(*args, failure=True)["search_id"]
                 detail = search("show", failed)
                 assert detail["first_problem"] == problem and detail["wos"]["total"] == 2, detail
                 assert search("results", failed) == []
                 assert not list(home.glob("ai4ld-export-*")), list(home.glob("ai4ld-export-*/*"))
+                if name == "limited":
+                    assert site.paths.count("/limited") == 1
+                    assert "export.gesture_sent" not in trace.read_text()[start:]
+                    # The retained results page is still blocked. Give the next case a clean service page.
+                    assert access("prepare", sid)["latest"]["outcome"] == "Opened"
                 if name == "unrelated":
                     assert len(site.files) == before + 1 and "/expected" not in site.paths
                 elif name in ("canceled-link", "double"):

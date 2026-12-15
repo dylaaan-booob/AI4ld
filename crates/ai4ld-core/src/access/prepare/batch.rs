@@ -218,6 +218,7 @@ impl Session {
                                     current,
                                     config.idp_entity_id.as_deref(),
                                     deadline,
+                                    false,
                                 ),
                                 revision,
                             )
