@@ -13,6 +13,9 @@ from session import offline_cli
 class Site(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.paths.append(self.path)
+        if self.path == self.server.hold:
+            self.server.received.set()
+            assert self.server.resume.wait(20)
         reply = self.server.routes.get(self.path, 404)
         if isinstance(reply, int):
             self.send_error(reply)
@@ -58,6 +61,9 @@ def exercise(home, site):
     atom = atom.replace("v1</id>", "v2</id>").replace(
         "<ax:comment>AISTATS 2026</ax:comment>", "<summary>Abstract</summary>")
     arxiv = observe(dict(kind="arxiv_exact", id=["2604.07191"]), atom)
+    same = observe(dict(kind="arxiv_exact", id=["2604.07191"]),
+                   atom.replace("</entry>", '<category term="cs.LG"/></entry>'))
+    newer = observe(dict(kind="arxiv_exact", id=["2604.07191"]), atom.replace("v2</id>", "v3</id>"))
     rxiv = {}
     for platform, doi in [("biorxiv", "10.1101/339747"), ("medrxiv", "10.1101/2020.09.09.20191205")]:
         rows = [dict(server=platform, doi=doi, version=str(i), category="cell biology",
@@ -65,10 +71,43 @@ def exercise(home, site):
                      date=f"2021-01-0{i}", published="NA") for i in (1, 2)]
         rxiv[platform, doi] = observe(dict(kind="rxiv_exact", server=platform, doi=[doi]),
                                      dict(messages=[dict(status="ok", category="all")], collection=rows))
+    doi = "10.1234/article"
+    primary = dict(id="doi:" + doi, doi=doi, source=dict(type="journal"), version="publishedVersion")
+    copy = dict(source=dict(type="repository"))
+    best = dict(copy, version="publishedVersion", pdf_url="https://copies.test/best")
+    locations = [primary, dict(copy, version="acceptedVersion", pdf_url="https://copies.test/accepted"),
+                 best, dict(copy, pdf_url="https://copies.test/later")]
+    work = dict(id="https://openalex.org/W23", type="article", title="Article", doi=doi,
+                authorships=[dict(author=dict(display_name="Ada"))], is_authors_truncated=False,
+                abstract_inverted_index={"Example": [0]}, primary_location=primary, best_oa_location=best,
+                locations_count=len(locations), locations=locations)
+    article = observe(dict(kind="openalex_exact", work_id=["W23"], doi=[]),
+                      dict(meta=dict(count=1), results=[work]))
     subprocess.run([CALLER, "--ignored", "--exact", "session_research"], cwd=home,
                    env={**env, "AI4LD_SAMPLE_SESSION": arxiv,
                         "AI4LD_SAMPLE_OBSERVATIONS": json.dumps(samples)}, check=True, timeout=15)
     with desktop(home, env) as ui:
+        paper = select(article)
+        site.paths.clear()
+        best_path = "/https/copies.test/best"
+        accepted = "/https/copies.test/accepted"
+        site.routes = {best_path: b"%PDF-unknown", accepted: b"%PDF-accepted"}
+        done = download(paper)
+        assert site.paths == [best_path]
+        old = done["material"]
+        assert old["version"] is None and not old["version_evidence"]["version_of_record"]
+        assert old["version_evidence"]["field"] == "best_oa_location.pdf_url"
+        site.paths.clear()
+        site.routes[best_path] = 403
+        done = download(paper, "--replace", old["material_id"], old["original_id"])
+        assert site.paths == [best_path, accepted]
+        assert done["fallback"] and [a["status"] for a in done["attempts"]] == [403, 200]
+        copy = done["material"]
+        assert copy["version"] == "acceptedVersion" and copy["version_evidence"]["index"] == 1
+        assert copy["version_evidence"]["provider"] == "openalex"
+        assert Path(copy["path"]).read_bytes() == b"%PDF-accepted"
+        assert query("material", "list", paper)["items"] == [copy]
+        site.paths.clear()
         paper = select(arxiv)
         detail = query("library", "show", paper)
         assert detail["preprints"][0]["bibliography_revision"]["version"] == "v2"
@@ -82,6 +121,35 @@ def exercise(home, site):
         assert Path(body["path"]).read_bytes() == b"%PDF-v3"
         assert query("material", "list", paper)["items"] == [body]
         assert query("library", "show", paper) == detail
+
+        for session in (same, newer):
+            site.paths.clear()
+            site.hold = current + "v3"
+            site.received.clear()
+            site.resume.clear()
+            task = query("material", "body", paper, "--replace", body["material_id"], body["original_id"])
+            try:
+                assert site.received.wait(8)
+                assert select(session) == paper
+                (home / "base").write_text(json.dumps(query("library", "note", "read", paper, "--base")))
+                (home / "note").write_text(session)
+                query("library", "note", "save", paper, "--base", "base", "--proposed", "note")
+            finally:
+                site.hold = None
+                site.resume.set()
+            done = query("material", "wait", task["acquisition_id"])
+            print(done)
+            assert site.paths == [current, current + "v3"] and done["attempts"][0]["pdf_accepted"]
+            if session == newer:
+                assert done["error"]["kind"] == "material_association_failed"
+                assert query("library", "show", paper)["preprints"][0]["bibliography_revision"]["version"] == "v3"
+            else:
+                assert done["state"] == "succeeded"
+                body = done["material"]
+            assert query("material", "list", paper)["items"] == [body]
+            assert Path(body["path"]).read_bytes() == b"%PDF-v3"
+            assert read("library", "note", "read", paper) == session
+
         for (platform, doi), session in rxiv.items():
             paper = select(session)
             site.paths.clear()
@@ -109,6 +177,9 @@ def exercise(home, site):
 with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as root:
     server.paths = []
     server.routes = {}
+    server.hold = None
+    server.received = threading.Event()
+    server.resume = threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         (Path(root) / "home").mkdir()

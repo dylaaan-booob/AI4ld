@@ -1,5 +1,6 @@
 //! Source eligibility is decided from observations of the selected record.
 //! Only the provenance below is durable. The request remains in memory.
+mod openalex;
 pub(super) mod preprint;
 mod publisher;
 use super::*;
@@ -63,6 +64,7 @@ impl Library {
             pmlr(&paper, &article)
         };
         candidates.extend(publisher::known(&paper, &article));
+        let mut fallback = false;
         let mut queries = publisher::Queries::default();
         self.transfer_body(
             db,
@@ -73,7 +75,11 @@ impl Library {
                 if !batch.is_empty() {
                     return Ok(batch);
                 }
-                Ok(Vec::new())
+                if fallback {
+                    return Ok(vec![]);
+                }
+                fallback = true;
+                Ok(openalex::known(&paper, &article))
             },
             |_| {},
         )

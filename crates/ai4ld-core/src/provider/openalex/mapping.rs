@@ -328,6 +328,20 @@ pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<u
         }),
         selected,
         positions,
+        best_oa_location: item["best_oa_location"].as_object().map(|_| {
+            let best = &item["best_oa_location"];
+            let stable = |field: &str| {
+                best[field]
+                    .as_str()
+                    .and_then(crate::provider::stable_url)
+                    .map(Into::into)
+            };
+            Box::new(BestLocation {
+                position: position(best),
+                landing_page_url: stable("landing_page_url"),
+                pdf_url: stable("pdf_url"),
+            })
+        }),
         locations_count: item["locations_count"].as_u64(),
     });
     let authors: Vec<_> = array(&item["authorships"])
