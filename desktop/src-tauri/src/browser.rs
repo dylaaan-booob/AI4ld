@@ -538,6 +538,20 @@ wrap_request_handler! {
 wrap_resource_request_handler! {
     struct UpgradeLogin {app: AppHandle}
     impl ResourceRequestHandler {
+        // A task-page attachment can be refused by the DownloadHandler
+        // without committing a document. Only record the response fact.
+        fn on_resource_response(&self, browser:Option<&mut Browser>, _frame:Option<&mut Frame>,
+            request:Option<&mut Request>, response:Option<&mut Response>) -> i32 {
+            if let (Some(browser), Some(request), Some(response)) = (browser,request,response)
+                && let Some(control) = self.app.state::<Mutex<BrowserSession>>().lock().unwrap().pages.iter_mut()
+                    .find(|p|p.id==browser.identifier() && !p.closing && p.owner.is_some()).and_then(|p|p.control.as_mut())
+            {
+                control.pdf_get = (200..300).contains(&response.status())
+                    && CefString::from(&request.method()).to_string()=="GET"
+                    && CefString::from(&response.mime_type()).to_string().eq_ignore_ascii_case("application/pdf");
+            }
+            0
+        }
         fn on_before_resource_load(&self, browser:Option<&mut Browser>, _frame:Option<&mut Frame>,
             request:Option<&mut Request>, _callback:Option<&mut Callback>) -> ReturnValue {
             if let (Some(browser), Some(request)) = (browser,request)

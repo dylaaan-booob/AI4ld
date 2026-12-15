@@ -18,11 +18,16 @@ enum Progress {
     Next(Vec<Step>),
 }
 
+enum Resume {
+    Login,
+    Challenge(String, AccessReason),
+}
+
 struct Step {
     request: Candidate,
     attempt: Option<usize>,
     scope: (String, String),
-    recover: bool,
+    recover: Option<Resume>,
     defer: bool,
     history: response::History,
 }
@@ -54,7 +59,7 @@ impl Step {
             request,
             attempt: None,
             scope: (rule, endpoint),
-            recover: false,
+            recover: None,
             defer: false,
             history,
         }
@@ -131,7 +136,7 @@ struct Inspection<'a> {
 
 enum CheckedBody {
     Pdf(Identity, Option<String>),
-    Login(Identity),
+    Blocked(Identity, Option<Resume>, i32),
     Continue(Identity, Vec<response::Next>),
 }
 
@@ -352,8 +357,26 @@ impl Library {
             task.transfer = Transfer::Running;
             self.save_acquisition(db, task)?;
         }
-        if recover {
-            runtime.block_on(self.recover_body(db, task, recovery))?;
+        if let Some(resume) = recover {
+            let result = match resume {
+                Resume::Login => runtime.block_on(self.recover_body(db, task, recovery)),
+                Resume::Challenge(address, _) => {
+                    runtime.block_on(article::verify(self, db, task, host, address))
+                }
+            }
+            .and_then(|_| self.check_body_access(db, task));
+            if let Some(event) = task
+                .attempts
+                .get_mut(index)
+                .and_then(|a| a.access.last_mut())
+            {
+                event.result = if result.is_ok() {
+                    AccessResult::Resumed
+                } else {
+                    AccessResult::Stopped
+                };
+            }
+            result?;
         }
         let source = request.source;
         let repeatable = match &source {
@@ -379,6 +402,7 @@ impl Library {
                 .origin()
                 .ascii_serialization(),
                 status: None,
+                access: Vec::new(),
                 pdf_accepted: false,
                 failure: None,
                 bytes: 0,
@@ -496,29 +520,80 @@ impl Library {
                 }
                 return Ok(Progress::Next(steps));
             }
-            Ok(CheckedBody::Login(id)) => {
+            Ok(CheckedBody::Blocked(id, resume, status)) => {
                 output.clean(id)?;
-                let Some(get) = repeatable else {
+                let event = task.attempts.get_mut(index).map(|attempt| {
+                    attempt.access.push(AccessEvent {
+                        status,
+                        reason: match resume {
+                            Some(Resume::Login) => AccessReason::Login,
+                            None => AccessReason::Denied,
+                            Some(Resume::Challenge(_, reason)) => reason,
+                        },
+                        result: AccessResult::Stopped,
+                    });
+                    attempt.access.last_mut().unwrap()
+                });
+                let Some(resume) = resume else {
                     return Err(Error::new(
-                        ErrorKind::AccessConflict,
-                        "正文动作已派发，响应要求认证，未重放",
+                        ErrorKind::InvalidBody,
+                        "正文访问被拒绝",
                         &self.path,
                     ));
                 };
+                let Some(get) = repeatable else {
+                    return Err(Error::new(
+                        ErrorKind::AccessConflict,
+                        "正文动作已派发，访问受阻，未重放",
+                        &self.path,
+                    ));
+                };
+                // Publisher grants must stay on the machine interface.
+                if matches!(resume, Resume::Challenge(..))
+                    && get.headers.iter().any(|(name, _)| {
+                        !name.eq_ignore_ascii_case("accept")
+                            && !name.eq_ignore_ascii_case("accept-language")
+                    })
+                {
+                    return Err(Error::new(
+                        ErrorKind::AccessConflict,
+                        "受限接口要求站点验证，未转入页面",
+                        &self.path,
+                    ));
+                }
                 // Temporary grants go back to discovery for a fresh entry.
-                if crate::provider::stable_url(&get.url).is_none() {
+                if matches!(resume, Resume::Login)
+                    && crate::provider::stable_url(&get.url).is_none()
+                {
                     return Err(Error::new(
                         ErrorKind::InvalidBody,
                         "临时正文入口需要更新",
                         &self.path,
                     ));
                 }
+                if let Resume::Challenge(address, _) = &resume
+                    && !history.challenges.insert((
+                        address.clone(),
+                        get.referer.clone(),
+                        status,
+                        access_context,
+                    ))
+                {
+                    return Err(Error::new(
+                        ErrorKind::AccessConflict,
+                        "正文站点验证没有进展，已停止恢复",
+                        &self.path,
+                    ));
+                }
+                if let Some(event) = event {
+                    event.result = AccessResult::Deferred;
+                }
                 request.source = Source::Get(get);
                 return Ok(Progress::Next(vec![Step {
                     request,
                     attempt: Some(index),
                     scope,
-                    recover: true,
+                    recover: Some(resume),
                     defer: true,
                     history,
                 }]));
@@ -613,14 +688,29 @@ impl Library {
                 }
             }
         }
+        if response.challenge() {
+            inspect(CurrentResponse {
+                response: &response,
+                redirects,
+                file: &mut file,
+            });
+            return Ok(CheckedBody::Blocked(
+                identity,
+                Some(Resume::Challenge(
+                    response.url,
+                    AccessReason::ChallengeHeader,
+                )),
+                response.status,
+            ));
+        }
         if !(200..300).contains(&response.status) || &prefix != b"%PDF-" {
             let login = page::blocked(&mut file, Kind::Body, &output.path)?;
-            if !login && let Some(attempt) = task.attempts.get(index) {
-                let current = CurrentResponse {
-                    response: &response,
-                    redirects,
-                    file: &mut file,
-                };
+            let current = response::Content::read(&response, &mut file)
+                .map_err(|e| Error::io(&output.path, e))?;
+            let access = current.access(login);
+            if access.is_none()
+                && let Some(attempt) = task.attempts.get(index)
+            {
                 let links = response::next(
                     &attempt.evidence,
                     current,
@@ -638,13 +728,27 @@ impl Library {
                 redirects,
                 file: &mut file,
             });
-            if login
+            if let Some(reason @ AccessReason::ChallengePage) = access {
+                return Ok(CheckedBody::Blocked(
+                    identity,
+                    Some(Resume::Challenge(response.url, reason)),
+                    response.status,
+                ));
+            }
+            if matches!(access, Some(AccessReason::Login))
                 && !task
                     .article
                     .as_ref()
                     .is_some_and(|article| article.preprint && !task.attempts.is_empty())
             {
-                return Ok(CheckedBody::Login(identity));
+                return Ok(CheckedBody::Blocked(
+                    identity,
+                    Some(Resume::Login),
+                    response.status,
+                ));
+            }
+            if matches!(response.status, 401 | 403 | 407) {
+                return Ok(CheckedBody::Blocked(identity, None, response.status));
             }
             return Err(failed(ErrorKind::InvalidBody, "响应不是可用的正文 PDF"));
         }

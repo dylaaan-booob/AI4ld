@@ -313,8 +313,9 @@ wrap_urlrequest_client! {
             #[cfg(feature = "desktop-test")]
             pause("slow-close");
             let outcome=output.finish(status,head);
-            if state.markup==Some(true) && outcome.status==Status::Completed
-                && outcome.response.as_ref().is_some_and(|head|head.status==200)
+            if outcome.status==Status::Completed
+                && outcome.response.as_ref().is_some_and(|head|
+                    state.markup==Some(true) || head.challenge())
                 && let Some(manager)=self.hop.context.cookie_manager(None)
                 && let Some(url)=request.and_then(|r|r.request()).map(|r|r.url()) {
                 let mut visitor=AccessVisitor::new(Arc::new(AccessContext{

@@ -2655,6 +2655,7 @@ mod web_completion {
                         TaskReply::Accepted(PageOperation{page,sequence})
                     }
                     TaskCommand::Pages(task) => TaskReply::Pages(vec![TaskPageState{
+                        pdf_get: false,
                         main_document, document:Some(document), address, popup:None, page:TaskPage{task,id:1},error:String::new(),closing:false,
                     }]),
                     TaskCommand::Poll(op) => {

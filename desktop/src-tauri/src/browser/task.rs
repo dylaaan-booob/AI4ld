@@ -647,6 +647,7 @@ impl BrowserSession {
                     .iter()
                     .filter(|p| p.owner == Some(task))
                     .map(|p| TaskPageState {
+                        pdf_get: p.control.as_ref().is_some_and(|c| c.pdf_get),
                         main_document: p
                             .control
                             .as_ref()
@@ -1102,6 +1103,7 @@ impl BrowserSession {
             _registration: registration,
             origin,
             opening: None,
+            pdf_get: false,
             manual_popups: Vec::new(),
             subscriptions: Ok(0),
             sequence: 10,
@@ -1178,6 +1180,7 @@ pub(super) struct Control {
     _registration: Registration,
     origin: Option<PopupOrigin>,
     opening: Option<Opening>,
+    pub(super) pdf_get: bool,
     manual_popups: Vec<i32>,
     subscriptions: Result<u8, String>,
     sequence: i32,

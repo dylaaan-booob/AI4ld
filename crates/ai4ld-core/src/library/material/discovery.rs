@@ -32,11 +32,37 @@ impl BodyEvidence {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct AccessEvent {
+    pub status: i32,
+    pub reason: AccessReason,
+    pub result: AccessResult,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessReason {
+    ChallengeHeader,
+    ChallengePage,
+    Login,
+    Denied,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessResult {
+    Deferred,
+    Resumed,
+    Stopped,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Attempt {
     #[serde(flatten)]
     pub evidence: BodyEvidence,
     pub origin: String,
     pub status: Option<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub access: Vec<AccessEvent>,
     pub pdf_accepted: bool,
     pub failure: Option<Error>,
     pub transfer: Transfer,

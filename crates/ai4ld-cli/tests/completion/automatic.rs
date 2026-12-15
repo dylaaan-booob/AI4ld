@@ -153,6 +153,7 @@ fn reply_to_article_task(cmd: BrowserCommand) -> Result<BrowserReply, String> {
             TaskReply::Accepted(PageOperation { page, sequence })
         }
         TaskCommand::Pages(task) => TaskReply::Pages(vec![TaskPageState {
+            pdf_get: false,
             main_document,
             document: Some(document),
             address,

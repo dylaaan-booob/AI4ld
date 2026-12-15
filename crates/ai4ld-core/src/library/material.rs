@@ -4,7 +4,7 @@ mod article;
 mod body;
 mod discovery;
 pub use body::{BodyDownload, CurrentResponse};
-pub use discovery::{Attempt, BodyEvidence};
+pub use discovery::{AccessEvent, AccessReason, AccessResult, Attempt, BodyEvidence};
 mod download;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

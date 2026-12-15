@@ -1,10 +1,16 @@
 //! The same article evidence is shared by Web Completion and acquisition.
 //! Request context belongs only to the current material task.
 use super::{discovery::Candidate, *};
+use crate::browser::{
+    BrowserClient,
+    task::{TaskId, TaskPage},
+};
+use crate::library::completion::web::Failure;
 use crate::{
     browser::transfer::{Get, Source},
     library::{LinkKind, Location, Paper, PdfDiscoveryFacts, completion::web::Article},
 };
+use std::time::Duration;
 
 pub(super) fn stored(paper: &Paper, article: &Article) -> Vec<Candidate> {
     if article.preprint {
@@ -143,6 +149,105 @@ fn links(
     out
 }
 
+async fn on_page<T>(
+    lib: &Library,
+    db: &Connection,
+    task: &mut Acquisition,
+    host: &BrowserClient,
+    id: TaskId,
+    page: &mut Option<TaskPage>,
+    observe: impl AsyncFnOnce(
+        TaskPage,
+        &mut dyn FnMut(Option<crate::access::prepare::Pending>) -> std::result::Result<(), Failure>,
+    ) -> std::result::Result<T, Failure>,
+) -> Result<Option<T>> {
+    let acquisition_id = task.acquisition_id;
+    let visit = async {
+        let page = match *page {
+            Some(page) => page,
+            None => {
+                let current = match host.new_task_page(id).await {
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        host.wait_for_page_capacity(id).await?;
+                        host.new_task_page(id).await?
+                    }
+                    other => other?,
+                };
+                *page = Some(current);
+                current
+            }
+        };
+        observe(page, &mut |pending| {
+            if task.intervention != pending {
+                task.intervention = pending;
+                lib.save_acquisition(db, task)
+                    .map_err(|_| Failure::ProgressUnavailable)?;
+            }
+            Ok(())
+        })
+        .await
+    };
+    tokio::pin!(visit);
+    let result = loop {
+        tokio::select! {
+            value=&mut visit=>break value,
+            _=tokio::time::sleep(Duration::from_millis(100))=>{
+                if lib.cancel_requested(db,acquisition_id).unwrap_or(true) {
+                    let _=host.cancel_task(id).await;
+                    break Err(Failure::Cancelled);
+                }
+            }
+        }
+    };
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Failure::Cancelled) => Err(Error::new(
+            ErrorKind::MaterialCancelled,
+            "正文验证已取消",
+            &lib.path,
+        )),
+        Err(Failure::ProgressUnavailable) => Err(Error::new(
+            ErrorKind::Runtime,
+            "无法写入正文验证进度",
+            &lib.path,
+        )),
+        Err(_) => Ok(None),
+    }
+}
+
+pub(super) async fn verify(
+    lib: &Library,
+    db: &Connection,
+    task: &mut Acquisition,
+    host: &BrowserClient,
+    address: String,
+) -> Result<()> {
+    let id = host
+        .begin_task()
+        .await
+        .map_err(|e| Error::io(&lib.path, e))?;
+    let article = task.article.clone().unwrap();
+    let result = on_page(
+        lib,
+        db,
+        task,
+        host,
+        id,
+        &mut None,
+        async |page, progress| article.verify_access(host, page, address, progress).await,
+    )
+    .await;
+    task.intervention = None;
+    finish(host, id, lib).await?;
+    result?.ok_or_else(|| {
+        Error::new(
+            ErrorKind::AccessConflict,
+            "未能确认正文站点验证已通过",
+            &lib.path,
+        )
+    })
+}
+
 pub(super) fn refresh(
     lib: &Library,
     db: &mut Connection,
@@ -162,77 +267,29 @@ pub(super) fn refresh(
         .block_on(host.begin_task())
         .map_err(|e| Error::io(&lib.path, e))?;
     session.article_task = Some(id);
-    use crate::library::completion::web::Failure;
     use crate::library::completion::web::PdfVisit;
-    use std::time::Duration;
-    let acquisition_id = task.acquisition_id;
     let mut from_document = None;
     let mut page = None;
     let (current, native) = loop {
         lib.check_body_access(db, task)?;
-        let result = session.runtime.block_on(async {
-            let visit = async {
-                let page = match page {
-                    Some(page) => page,
-                    None => {
-                        let current = match host.new_task_page(id).await {
-                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                                host.wait_for_page_capacity(id).await?;
-                                host.new_task_page(id).await?
-                            }
-                            other => other?,
-                        };
-                        page = Some(current);
-                        current
-                    }
-                };
-                article
-                    .visit_pdf(host, page, from_document, |pending| {
-                        if task.intervention != pending {
-                            task.intervention = pending;
-                            lib.save_acquisition(db, task)
-                                .map_err(|_| Failure::ProgressUnavailable)?;
-                        }
-                        Ok(())
-                    })
-                    .await
-            };
-            tokio::pin!(visit);
-            loop {
-                tokio::select! {
-                    value=&mut visit=>break value,
-                    _=tokio::time::sleep(Duration::from_millis(100))=>{
-                        if lib.cancel_requested(db,acquisition_id).unwrap_or(true) {
-                            let _=host.cancel_task(id).await;
-                            break Err(Failure::Cancelled);
-                        }
-                    }
-                }
-            }
-        });
-        match result {
-            Err(Failure::Cancelled) => {
-                return Err(Error::new(
-                    ErrorKind::MaterialCancelled,
-                    "正文验证已取消",
-                    &lib.path,
-                ));
-            }
-            Err(Failure::ProgressUnavailable) => {
-                return Err(Error::new(
-                    ErrorKind::Runtime,
-                    "无法写入正文验证进度",
-                    &lib.path,
-                ));
-            }
-            Ok(PdfVisit::Login(document)) => {
+        let result = session.runtime.block_on(on_page(
+            lib,
+            db,
+            task,
+            host,
+            id,
+            &mut page,
+            async |page, progress| article.visit_pdf(host, page, from_document, progress).await,
+        ));
+        match result? {
+            Some(PdfVisit::Login(document)) => {
                 session
                     .runtime
                     .block_on(lib.recover_body(db, task, &mut session.recovery))?;
                 from_document = Some(document);
             }
-            Ok(PdfVisit::Ready(current, native)) => break (current, native),
-            Err(_) => {
+            Some(PdfVisit::Ready(current, native)) => break (current, native),
+            None => {
                 session.close_article(lib)?;
                 return Ok(vec![]);
             }
@@ -329,19 +386,18 @@ impl body::BodySession<'_> {
         let Some(id) = self.article_task.take() else {
             return Ok(());
         };
-        self.runtime.block_on(async {
-            if self.host.finish_task(id).await.is_err() {
-                let _ = self.host.cancel_task(id).await;
-            }
-            tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                self.host.wait_task_end(id),
-            )
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .map(|_| ())
-            .ok_or_else(|| Error::new(ErrorKind::Runtime, "无法确认正文页面已关闭", &lib.path))
-        })
+        self.runtime.block_on(finish(self.host, id, lib))
     }
+}
+
+async fn finish(host: &BrowserClient, id: TaskId, lib: &Library) -> Result<()> {
+    if host.finish_task(id).await.is_err() {
+        let _ = host.cancel_task(id).await;
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(30), host.wait_task_end(id))
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .map(|_| ())
+        .ok_or_else(|| Error::new(ErrorKind::Runtime, "无法确认正文页面已关闭", &lib.path))
 }

@@ -60,6 +60,17 @@ fn only_blocking_login_requires_a_body_access_service() {
             AccessConflict,
         );
         check(
+            401,
+            b"<title>Authentication required</title>",
+            AccessConflict,
+        );
+        check(401, b"Unavailable", InvalidBody);
+        check(
+            403,
+            b"<title>Sign in</title><form hidden><input type=password></form>",
+            InvalidBody,
+        );
+        check(
             403,
             br#"{"status":403,"error":{"message":"Forbidden"}}"#,
             InvalidBody,
@@ -111,6 +122,21 @@ fn download_response(
     )
 }
 
+const CHALLENGED_API: &str = "https://api.wiley.com/onlinelibrary/tdm/v1/articles/10.1234%2FAbC";
+
+#[test]
+fn publisher_challenge_cannot_open_an_authenticated_api_in_a_page() {
+    super::isolated(|| {
+        download_from(
+            CHALLENGED_API,
+            b"<title>Verify you are human</title>",
+            403,
+            None,
+            Some(ErrorKind::AccessConflict),
+        )
+    });
+}
+
 fn download_from(
     url: &'static str,
     data: &'static [u8],
@@ -140,7 +166,7 @@ fn download_from(
                 || std::future::ready(true),
                 move |cmd| async move {
                     let BrowserCommand::Transfer(command) = cmd else {
-                        panic!()
+                        return Err("Only an ordinary transfer is available".into());
                     };
                     let mut reply = Snapshot::default();
                     if let Command::Start(TransferRequest { path, .. }) = command {
@@ -157,6 +183,10 @@ fn download_from(
                                 headers: range
                                     .into_iter()
                                     .map(|r| ("Content-Range".into(), r.into()))
+                                    .chain(
+                                        (url == CHALLENGED_API)
+                                            .then(|| ("CF-Mitigated".into(), "Challenge".into())),
+                                    )
                                     .collect(),
                                 cached: false,
                             }),
@@ -176,6 +206,10 @@ fn download_from(
                         article: Article::current(&paper),
                         source: Source::Get(Get {
                             url: url.into(),
+                            headers: (url == CHALLENGED_API)
+                                .then(|| ("Wiley-TDM-Client-Token".into(), "synthetic".into()))
+                                .into_iter()
+                                .collect(),
                             ..Default::default()
                         }),
                         version: Some("published".into()),

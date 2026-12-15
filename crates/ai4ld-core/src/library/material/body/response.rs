@@ -14,6 +14,9 @@ use std::{collections::HashSet, sync::LazyLock};
 #[derive(Default)]
 pub(super) struct History {
     observed: HashSet<[u8; 32]>,
+    // Tokens and HTML may vary on every challenge. Only a different
+    // request or a change in actual access can justify another visit.
+    pub(super) challenges: HashSet<(String, Option<String>, i32, Option<u64>)>,
     pub access_context: Option<u64>,
     pub(super) verified_origin: Option<String>,
     platform: Option<PdfPlatform>,
@@ -96,20 +99,135 @@ pub(super) struct Next {
     pub reader: bool,
 }
 
+// Decode the actual response once. Do not let a verification frame become
+// a PDF candidate. Only the live page can establish that access has changed.
+pub(super) struct Content<'a> {
+    response: &'a Response,
+    bytes: Vec<u8>,
+    html: Option<Html>,
+}
+
+impl<'a> Content<'a> {
+    pub(super) fn read(response: &'a Response, file: &mut File) -> io::Result<Self> {
+        use std::io::{BufRead, Seek};
+        let mut input = std::io::BufReader::new(file);
+        let mut bytes = vec![];
+        loop {
+            let available = input.fill_buf()?;
+            let skip = available.len() - available.trim_ascii_start().len();
+            if skip == 0 {
+                if matches!(available.first(), Some(b'<' | b'{' | 0xef))
+                    || response
+                        .url
+                        .starts_with("https://academic.oup.com/Citation/Download")
+                {
+                    input.read_to_end(&mut bytes)?;
+                }
+                break;
+            }
+            input.consume(skip);
+        }
+        input.rewind()?;
+        let text = String::from_utf8_lossy(&bytes);
+        let html = text
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with('<')
+            .then(|| Html::parse_document(&text));
+        Ok(Self {
+            response,
+            bytes,
+            html,
+        })
+    }
+
+    pub(super) fn access(&self, login: bool) -> Option<AccessReason> {
+        use AccessReason::*;
+        let status = self.response.status;
+        if let Some(html) = &self.html {
+            // Allfold 336f47f http_access.py. A background script or an
+            // optional sign-in form does not block the article.
+            let visible = |el: ElementRef<'_>| {
+                std::iter::once(el)
+                    .chain(el.ancestors().filter_map(ElementRef::wrap))
+                    .all(|a| {
+                        !hidden(a)
+                            && !matches!(
+                                a.value().name(),
+                                "template" | "noscript" | "aside" | "nav" | "footer"
+                            )
+                    })
+            };
+            let any = |selector| {
+                html.select(&Selector::parse(selector).unwrap())
+                    .any(visible)
+            };
+            let headings = html
+                .select(&Selector::parse("title,h1,h2").unwrap())
+                .filter(|el| visible(*el))
+                .map(label)
+                .collect::<Vec<_>>();
+            let named = |names: &[&str]| {
+                headings
+                    .iter()
+                    .any(|h| names.iter().any(|name| h.starts_with(name)))
+            };
+            let controls = any("iframe[src],.h-captcha,.g-recaptcha,#challenge-form");
+            let verify = named(&[
+                "verify you are human",
+                "verify that you are human",
+                "are you a robot",
+                "human verification",
+                "security check",
+                "checking your browser",
+                "人机验证",
+                "安全验证",
+            ]);
+            let fixed_reader = matches!(
+                PdfPlatform::from_url(&self.response.url),
+                Some(PdfPlatform::Ieee(_))
+            );
+            if !fixed_reader
+                && ((verify && (controls || status >= 400))
+                    || (named(&["just a moment", "attention required"])
+                        && (status >= 400
+                            || any("#challenge-form,script[src*='orchestrate/chl_page/']"))))
+            {
+                return Some(ChallengePage);
+            }
+            if login && any("form input[type=password i]")
+                || (status == 401 && named(&["authentication required"]))
+            {
+                return Some(Login);
+            }
+        } else if login {
+            return Some(Login);
+        }
+        if status == 401
+            && self.response.headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("www-authenticate") && !value.trim().is_empty()
+            })
+        {
+            return Some(Login);
+        }
+        None
+    }
+}
+
 pub(super) fn next(
     evidence: &BodyEvidence,
-    current: CurrentResponse<'_>,
+    content: Content<'_>,
     history: &mut History,
     excluded: &mut HashSet<String>,
     article: Option<&str>,
 ) -> io::Result<Vec<Next>> {
-    let response = current.response;
+    let Content {
+        response,
+        bytes,
+        html,
+    } = content;
     let mut links = vec![];
-    if response.status != 200
-        || response.headers.iter().any(|(key, value)| {
-            key.eq_ignore_ascii_case("cf-mitigated") && value.eq_ignore_ascii_case("challenge")
-        })
-    {
+    if response.status != 200 || bytes.is_empty() || !history.observe(response, &bytes) {
         return Ok(links);
     }
     let Ok(base) = Url::parse(&response.url) else {
@@ -117,33 +235,6 @@ pub(super) fn next(
     };
     let citation =
         base.host_str() == Some("academic.oup.com") && base.path() == "/Citation/Download";
-    // Avoid buffering an unrecognised binary response as an HTML document.
-    let mut bytes = vec![];
-    let mut input = std::io::BufReader::new(current.file);
-    use std::io::BufRead;
-    if !citation {
-        loop {
-            let available = input.fill_buf()?;
-            if available.is_empty() {
-                return Ok(links);
-            }
-            let skip = available.len() - available.trim_ascii_start().len();
-            if skip == 0 {
-                if !available.starts_with(b"<")
-                    && !available.starts_with(b"\xef\xbb\xbf")
-                    && !available.starts_with(b"{")
-                {
-                    return Ok(links);
-                }
-                break;
-            }
-            input.consume(skip);
-        }
-    }
-    input.read_to_end(&mut bytes)?;
-    if !history.observe(response, &bytes) {
-        return Ok(links);
-    }
     let text = String::from_utf8_lossy(&bytes);
     let mut add = |raw: &str, reader: bool| {
         if raw.trim().is_empty() {
@@ -215,7 +306,7 @@ pub(super) fn next(
         }
         return Ok(links);
     }
-    let html = Html::parse_document(&text);
+    let Some(html) = html else { return Ok(links) };
     let select = |selector| Selector::parse(selector).unwrap();
     for title in html.select(&select("title,h1")) {
         let label = title.text().collect::<String>().to_ascii_lowercase();
@@ -390,7 +481,7 @@ fn negative(text: &str) -> bool {
 
 fn hidden(node: ElementRef<'_>) -> bool {
     static STYLE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i-u)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(hidden|collapse))\b")
+        Regex::new(r"(?i-u)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(hidden|collapse)|opacity\s*:\s*0(?:[;\s]|$))\b")
             .unwrap()
     });
     node.attr("hidden").is_some()

@@ -86,6 +86,15 @@ pub struct Response {
     pub cached: bool,
 }
 
+impl Response {
+    pub fn challenge(&self) -> bool {
+        self.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("cf-mitigated")
+                && value.trim().eq_ignore_ascii_case("challenge")
+        })
+    }
+}
+
 impl BrowserClient {
     pub(crate) async fn transfer(&self, action: Command) -> io::Result<Snapshot> {
         match self.execute(BrowserCommand::Transfer(action)).await? {

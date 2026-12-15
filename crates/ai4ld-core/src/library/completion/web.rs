@@ -9,6 +9,7 @@ use crate::{
     },
 };
 use std::time::{Duration, SystemTime};
+const PAGE_TIMEOUT: Duration = Duration::from_secs(600);
 type Visit<T> = std::result::Result<T, Failure>;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -582,7 +583,7 @@ impl Operation<'_> {
             let (observed, capture) = if capture.landing == "authentication" {
                 self.target
                     .clone()
-                    .intervene(client, page, observed.document, false, |pending| {
+                    .intervene(client, page, observed.document, Goal::Web, |pending| {
                         if pending.is_none() {
                             self.recheck()?;
                         }
@@ -667,7 +668,7 @@ impl Library {
             summary,
             target,
             wait: &wait,
-            deadline: SystemTime::now() + Duration::from_secs(600),
+            deadline: SystemTime::now() + PAGE_TIMEOUT,
         };
         let result = match operation.recheck() {
             Ok(()) => operation.collect().await,
@@ -1008,15 +1009,22 @@ pub(in crate::library) enum PdfVisit {
     Ready(Box<DocumentPdf>, Option<Native>),
 }
 
+enum Goal {
+    Web,
+    Discovery,
+    Verification,
+}
+
 impl Article {
     async fn intervene(
         &self,
         client: &BrowserClient,
         page: TaskPage,
         mut document: String,
-        pdf_only: bool,
+        goal: Goal,
         mut progress: impl FnMut(Option<prepare::Pending>) -> Visit<()>,
     ) -> Visit<(PageResult, Capture)> {
+        let pdf_only = !matches!(goal, Goal::Web);
         loop {
             let request = client
                 .request_intervention(
@@ -1045,7 +1053,9 @@ impl Article {
                     .iter()
                     .find(|p| p.page == page && !p.closing)
                     .ok_or(Failure::Cancelled)?;
-                if current.main_document.error.is_some() {
+                if current.main_document.error.is_some()
+                    || (current.pdf_get && matches!(goal, Goal::Verification))
+                {
                     return Err(Failure::PageUnavailable);
                 }
                 let Some(doc) = current
@@ -1078,7 +1088,8 @@ impl Article {
                             .status
                             .is_some_and(|s| (200..300).contains(&s))
                         && evidence.landing == "target"
-                        && self.verify(&evidence, &latest.address).is_ok();
+                        && (matches!(goal, Goal::Verification)
+                            || self.verify(&evidence, &latest.address).is_ok());
                     if client.resolve_intervention(&active, passed).await.is_err() || waiting {
                         continue;
                     }
@@ -1090,6 +1101,64 @@ impl Article {
                 return Ok((latest, evidence));
             }
         }
+    }
+
+    // The page can establish access, never a new source. Even after
+    // intervention only the original, qualified stream GET may resume.
+    pub(in crate::library) async fn verify_access(
+        &self,
+        client: &BrowserClient,
+        page: TaskPage,
+        address: String,
+        progress: impl FnMut(Option<prepare::Pending>) -> Visit<()>,
+    ) -> Visit<()> {
+        let document = async {
+            let (observed, capture) = article_landing(
+                client,
+                page,
+                address,
+                None,
+                SystemTime::now() + PAGE_TIMEOUT,
+                true,
+            )
+            .await?;
+            let (observed, capture) = if capture.landing == "authentication" {
+                self.intervene(
+                    client,
+                    page,
+                    observed.document,
+                    Goal::Verification,
+                    progress,
+                )
+                .await?
+            } else {
+                (observed, capture)
+            };
+            if !observed
+                .main_document
+                .status
+                .is_some_and(|s| (200..300).contains(&s))
+                || capture.landing != "target"
+            {
+                return Err(Failure::PageUnavailable);
+            }
+            Ok(())
+        }
+        .await;
+        // Attachments are deliberately rejected by the task download
+        // handler. They can still establish that the GET made progress.
+        if matches!(
+            document,
+            Err(Failure::PageUnavailable | Failure::PageChanged)
+        ) && client
+            .task_pages(page.task)
+            .await?
+            .iter()
+            .any(|p| p.page == page && !p.closing && p.pdf_get)
+        {
+            return Ok(());
+        }
+        document
     }
 
     pub(in crate::library) async fn visit_pdf(
@@ -1105,12 +1174,12 @@ impl Article {
             page,
             record_id.clone(),
             from_document,
-            SystemTime::now() + Duration::from_secs(600),
+            SystemTime::now() + PAGE_TIMEOUT,
             true,
         )
         .await?;
         let (observed, capture) = if capture.landing == "authentication" {
-            self.intervene(client, page, observed.document, true, progress)
+            self.intervene(client, page, observed.document, Goal::Discovery, progress)
                 .await?
         } else {
             (observed, capture)

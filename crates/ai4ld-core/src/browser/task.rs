@@ -173,6 +173,10 @@ pub struct PopupOrigin {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskPageState {
+    /// A main-frame GET received PDF headers, even if no DOM committed.
+    /// This says nothing about file completeness or identity.
+    #[serde(default)]
+    pub pdf_get: bool,
     pub main_document: MainDocument,
     pub popup: Option<PopupOrigin>,
     pub page: TaskPage,
