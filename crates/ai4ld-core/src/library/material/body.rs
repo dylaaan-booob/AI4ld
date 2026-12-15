@@ -226,7 +226,7 @@ impl Library {
         db: &mut Connection,
         task: &mut Acquisition,
         session: &mut BodySession<'_>,
-        request: discovery::Candidate,
+        mut request: discovery::Candidate,
         inspect: &mut impl FnMut(CurrentResponse<'_>),
     ) -> Result<Report<Material>> {
         let BodySession {
@@ -324,6 +324,12 @@ impl Library {
                 device: device as i64,
                 inode: inode as i64,
             });
+            if let (Some(evidence), Some(response)) = (&request.evidence, &outcome.response)
+                && let Some(version) =
+                    discovery::preprint::endpoint(&evidence.target, &response.url)
+            {
+                request.version = version;
+            }
             let verified = self.check_body_response(
                 &output,
                 task,
@@ -346,9 +352,7 @@ impl Library {
                         ));
                     };
                     // Temporary grants go back to discovery for a fresh entry.
-                    if crate::provider::stable_url(&get.url).is_none()
-                        || crate::access::url::sensitive(&get.url)
-                    {
+                    if crate::provider::stable_url(&get.url).is_none() {
                         return Err(Error::new(
                             ErrorKind::InvalidBody,
                             "临时正文入口需要更新",
@@ -438,7 +442,12 @@ impl Library {
                 redirects,
                 file: &mut file,
             });
-            if login {
+            if login
+                && !task
+                    .article
+                    .as_ref()
+                    .is_some_and(|article| article.preprint && !task.attempts.is_empty())
+            {
                 return Ok(CheckedBody::Login(identity));
             }
             return Err(failed(ErrorKind::InvalidBody, "响应不是可用的正文 PDF"));

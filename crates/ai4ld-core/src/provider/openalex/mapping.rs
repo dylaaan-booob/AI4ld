@@ -100,6 +100,13 @@ pub(super) fn position(value: &Value) -> PublicationPosition {
         }
     }
     PublicationPosition {
+        raw_type: text(&value["raw_type"]),
+        invalid_doi: !value["doi"].is_null()
+            && value["doi"].as_str().and_then(super::doi).is_none(),
+        preprint_repository: source["is_preprint_repository"] == true,
+        refresh_pdf: value["pdf_url"].as_str().is_some_and(|raw| {
+            crate::provider::stable_url(raw).is_none() && crate::access::url::sensitive(raw)
+        }),
         id: text(&value["id"]),
         doi,
         conflicting_dois: claims,
@@ -327,6 +334,33 @@ pub(crate) fn work(item: &Value, id: &str, observed_at: u64, selection: Option<u
             })
         }),
         selected,
+        partial_pdf: item
+            .get("best_oa_location")
+            .is_none_or(|v| !v.is_null() && !v.is_object())
+            || !item["locations"].is_array()
+            || item
+                .get("locations_count")
+                .is_some_and(|n| n.as_u64() != Some(positions.len() as u64))
+            || std::iter::once(&item["best_oa_location"])
+                .chain(array(&item["locations"]))
+                .any(|v| {
+                    !v.is_null()
+                        && (!v.is_object() || !v["pdf_url"].is_null() && !v["pdf_url"].is_string())
+                }),
+        best_oa_location: item["best_oa_location"].as_object().map(|_| {
+            let best = &item["best_oa_location"];
+            let stable = |field: &str| {
+                best[field]
+                    .as_str()
+                    .and_then(crate::provider::stable_url)
+                    .map(Into::into)
+            };
+            Box::new(BestLocation {
+                position: position(best),
+                landing_page_url: stable("landing_page_url"),
+                pdf_url: stable("pdf_url"),
+            })
+        }),
         positions,
         locations_count: item["locations_count"].as_u64(),
     });
@@ -417,7 +451,7 @@ fn preprint_platform(raw: &Value, pos: &PublicationPosition) -> bool {
             && raw["source"]["is_preprint_repository"] == true)
 }
 
-fn known_preprint_platform(pos: &PublicationPosition) -> bool {
+pub(crate) fn known_preprint_platform(pos: &PublicationPosition) -> bool {
     pos.source_type.as_deref() == Some("repository")
         && (matches!(
             pos.source_id.as_deref(),

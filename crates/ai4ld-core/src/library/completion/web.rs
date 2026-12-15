@@ -899,8 +899,7 @@ impl Article {
                     }
                     continue;
                 }
-                let temporary = crate::provider::stable_url(&url).is_none()
-                    || crate::access::url::sensitive(&url);
+                let temporary = crate::provider::stable_url(&url).is_none();
                 let location = Location {
                     target: Some(target.clone()),
                     field: field.into(),

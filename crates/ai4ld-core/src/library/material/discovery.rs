@@ -1,5 +1,7 @@
 //! Source eligibility is decided from observations of the selected record.
 //! Only the provenance below is durable. The request remains in memory.
+mod openalex;
+pub(super) mod preprint;
 mod publisher;
 use super::*;
 use crate::browser::transfer::{Get, Source};
@@ -19,7 +21,11 @@ pub struct BodyEvidence {
 impl BodyEvidence {
     pub(super) fn accepts(&self, url: &str) -> bool {
         match &self.target {
+            Identifier::Arxiv(_) | Identifier::Biorxiv(_) | Identifier::Medrxiv(_) => {
+                preprint::endpoint(&self.target, url).is_some()
+            }
             Identifier::Pmlr(key) => crate::provider::pmlr::pdf_matches(key, url),
+            _ if self.rule == "OPENALEX" => openalex::formal(&self.target, url),
             _ => crate::library::pdf::eligible(&self.target, url, false),
         }
     }
@@ -52,9 +58,30 @@ impl Library {
     ) -> Result<Report<Material>> {
         let mut paper =
             crate::library::read_paper(db, task.paper_id).map_err(|e| self.problem(e))?;
-        let article = task.article.as_deref().unwrap().clone();
-        let mut candidates = pmlr(&paper, &article);
+        let mut article = task.article.as_deref().unwrap().clone();
+        if article.preprint
+            && let Some(Identifier::Doi(doi)) = &article.identity
+        {
+            // A DOI prefix shared by the two servers cannot choose the host.
+            // Use the same record-specific evidence as native API completion.
+            use crate::provider::rxiv;
+            if let Some(server) = paper
+                .preprint_of(&article.version)
+                .and_then(|p| rxiv::platform(p, doi))
+            {
+                article.identity = Some(match server {
+                    rxiv::Server::Biorxiv => Identifier::Biorxiv(doi.clone()),
+                    rxiv::Server::Medrxiv => Identifier::Medrxiv(doi.clone()),
+                });
+            }
+        }
+        let mut candidates = if article.preprint {
+            preprint::candidates(&paper, &article)
+        } else {
+            pmlr(&paper, &article)
+        };
         candidates.extend(publisher::known(&paper, &article));
+        let mut fallback = openalex::Fallback::default();
         candidates.extend(article::stored(&paper, &article));
         let mut queries = publisher::Queries::default();
         let mut refresh = true;
@@ -74,12 +101,20 @@ impl Library {
                 let expired = !refresh && !renewed && session.refresh_web;
                 if std::mem::take(&mut refresh) || expired {
                     renewed = expired;
-                    let known=publisher::known(&paper,&article).into_iter().filter_map(|c|match c.source{Source::Get(get)=>Some(get.url), _=>None}).collect::<std::collections::HashSet<_>>();
-                    match article::refresh(self, db, task, session,&mut paper,&article) {
+                    let known = publisher::known(&paper, &article)
+                        .into_iter()
+                        .filter_map(|c| match c.source {
+                            Source::Get(get) => Some(get.url),
+                            _ => None,
+                        })
+                        .collect::<std::collections::HashSet<_>>();
+                    match article::refresh(self, db, task, session, &mut paper, &article) {
                         Ok(mut batch) => {
                             // New article fields can activate a previously
                             // ineligible template without restarting discovery.
-                            batch.extend(publisher::known(&paper,&article).into_iter().filter(|c| matches!(&c.source, Source::Get(get) if !known.contains(&get.url))));
+                            batch.extend(publisher::known(&paper, &article).into_iter().filter(|c| {
+                                matches!(&c.source, Source::Get(get) if !known.contains(&get.url))
+                            }));
                             if expired {
                                 batch.retain(|c| matches!(c.source, Source::Get(_)));
                             }
@@ -94,7 +129,13 @@ impl Library {
                         Err(error) => return Err(error),
                     }
                 }
-                obstacle.take().map_or_else(|| Ok(Vec::new()), Err)
+                let batch = fallback.next(self, db, task, &paper, &article)?;
+                if batch.is_empty()
+                    && let Some(error) = obstacle.take()
+                {
+                    return Err(error);
+                }
+                Ok(batch)
             },
             |_| {},
         )
