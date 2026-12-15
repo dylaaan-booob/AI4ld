@@ -2702,6 +2702,32 @@ mod web_completion {
         })
     }
 
+    #[test]
+    fn oxford_article_resources_require_a_confirmed_article_path() {
+        isolated(|| {
+            let paper = admit_recovery_record();
+            for (url, expected) in [
+                (
+                    "https://academic.oup.com/bioinformatics/article/35/23/4872/5481109",
+                    serde_json::json!({"resource":"5481109"}),
+                ),
+                (
+                    "https://academic.oup.com/bioinformatics/advance-article/doi/10.1234/recovery/5481109",
+                    serde_json::json!({"resource":"5481109"}),
+                ),
+                (
+                    "https://academic.oup.com/search?q=5481109",
+                    serde_json::Value::Null,
+                ),
+            ] {
+                let web = during_visit(&paper, url, |_, _| {}).web.unwrap();
+                let pdf = web.pdf.unwrap();
+                assert_eq!(serde_json::to_value(&pdf).unwrap()["platform"], expected);
+                assert!(pdf.locations.iter().any(|l| l.url == url));
+            }
+        })
+    }
+
     const PII: &str = "https://www.sciencedirect.com/science/article/pii/S1234567812345678";
     #[test]
     fn platform_identity_and_refresh_survive_without_signed_or_other_article_links() {

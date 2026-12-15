@@ -419,6 +419,7 @@ async fn article_landing(
     address: String,
     from_document: Option<String>,
     deadline: SystemTime,
+    pdf_only: bool,
 ) -> Visit<(PageResult, Capture)> {
     let op = client
         .start_page_action(
@@ -444,7 +445,7 @@ async fn article_landing(
     loop {
         let mut invalidated = None;
         if let Some(doc) = document.as_ref() {
-            match observe(client, page, doc, false).await {
+            match observe(client, page, doc, pdf_only).await {
                 Ok((result, capture))
                     if matches!(capture.landing.as_str(), "empty" | "loading")
                         && matches!(result.main_document.status, Some(200 | 202 | 203)) => {}
@@ -654,7 +655,7 @@ impl Operation<'_> {
             let address = self.target.address.clone().ok_or(Failure::NoEntry)?;
             let resumed = from_document.is_some();
             let (observed, capture) =
-                article_landing(client, page, address, from_document, deadline).await?;
+                article_landing(client, page, address, from_document, deadline, false).await?;
             let (observed, capture) = if capture.landing == "authentication" {
                 self.intervene(client, page, observed.document).await?
             } else {
@@ -838,6 +839,8 @@ pub async fn respond(
 #[derive(Deserialize)]
 struct Clues {
     meta: Vec<String>,
+    #[serde(default)]
+    fulltext: Vec<String>,
     links: Vec<String>,
     #[serde(default)]
     dynamic: bool,
@@ -899,6 +902,7 @@ impl Article {
         for (field, urls, kind) in [
             ("document", landing, LinkKind::Landing),
             ("citation_pdf_url", clues.meta, LinkKind::Pdf),
+            ("fulltext_pdf_url", clues.fulltext, LinkKind::Pdf),
             ("article_link", clues.links, LinkKind::Pdf),
         ] {
             for (index, url) in urls.into_iter().enumerate() {
@@ -978,5 +982,34 @@ impl Article {
             return Err(Failure::PageChanged);
         }
         Ok(capture)
+    }
+}
+
+impl Article {
+    pub(in crate::library) async fn visit_pdf(
+        &self,
+        client: &BrowserClient,
+        page: TaskPage,
+    ) -> Visit<PdfDiscoveryFacts> {
+        let record_id = self.address.clone().ok_or(Failure::NoEntry)?;
+        let (observed, capture) = article_landing(
+            client,
+            page,
+            record_id.clone(),
+            None,
+            SystemTime::now() + Duration::from_secs(600),
+            true,
+        )
+        .await?;
+        let capture = self.checked(client, page, observed, capture).await?;
+        Ok(self.pdf(
+            Observation {
+                provider: "web".into(),
+                record_id,
+                observed_at: now(),
+            },
+            capture.pdf,
+            &capture.address,
+        ))
     }
 }

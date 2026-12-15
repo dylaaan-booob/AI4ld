@@ -1,0 +1,172 @@
+//! The same article evidence is shared by Web Completion and acquisition.
+//! Request context belongs only to the current material task.
+use super::{discovery::Candidate, *};
+use crate::{
+    browser::transfer::{Get, Source},
+    library::{LinkKind, Paper, completion::web::Article},
+};
+
+pub(super) fn stored(paper: &Paper, article: &Article) -> Vec<Candidate> {
+    if article.preprint {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for facts in paper
+        .bibliography
+        .discovery
+        .iter()
+        .rev()
+        .filter_map(|f| f.value.pdf.as_deref())
+        .filter(|facts| {
+            facts.source.provider == "web"
+                && facts.target == article.version
+                && facts.revision == article.revision
+        })
+    {
+        let referer = facts
+            .locations
+            .iter()
+            .find(|l| l.kind == LinkKind::Landing)
+            .map(|l| l.url.clone());
+        for loc in &facts.locations {
+            if loc.kind != LinkKind::Pdf
+                || loc.target != article.identity
+                || !seen.insert(loc.url.clone())
+            {
+                continue;
+            }
+            let evidence = BodyEvidence {
+                rule: match loc.field.as_str() {
+                    "citation_pdf_url" | "fulltext_pdf_url" => "P3",
+                    _ => "P4",
+                }
+                .into(),
+                target: article.identity.clone().unwrap(),
+                provider: facts.source.provider.clone(),
+                observed_at: facts.source.observed_at,
+                field: loc.field.clone(),
+                index: loc.index,
+                version_of_record: false,
+            };
+            if evidence.accepts(&loc.url) {
+                out.push(Candidate {
+                    source: Source::Get(Get {
+                        url: loc.url.clone(),
+                        referer: referer.clone(),
+                        ..Default::default()
+                    }),
+                    version: None,
+                    evidence: Some(evidence),
+                });
+            }
+        }
+    }
+    out.sort_by_key(
+        |candidate| match candidate.evidence.as_ref().unwrap().field.as_str() {
+            "citation_pdf_url" => 0,
+            "fulltext_pdf_url" => 1,
+            _ => 2,
+        },
+    );
+    out
+}
+
+pub(super) fn refresh(
+    lib: &Library,
+    db: &mut Connection,
+    task: &mut Acquisition,
+    session: &mut body::BodySession<'_>,
+) -> Result<Vec<Candidate>> {
+    use crate::library::{Discovery, Fact, read_paper};
+    let article = task.article.as_ref().unwrap();
+    if article.preprint || article.address.is_none() {
+        return Ok(vec![]);
+    }
+    lib.check_body_access(db, task)?;
+    let host = session.host;
+    let facts = session.runtime.block_on(async {
+        let id = host
+            .begin_task()
+            .await
+            .map_err(|e| Error::io(&lib.path, e))?;
+        let result = async {
+            let page = host.new_task_page(id).await?;
+            article.visit_pdf(host, page).await
+        }
+        .await;
+        if result.is_err() || host.finish_task(id).await.is_err() {
+            let _ = host.cancel_task(id).await;
+        }
+        host.wait_task_end(id)
+            .await
+            .map_err(|_| Error::new(ErrorKind::Runtime, "无法确认正文页面已关闭", &lib.path))?;
+        Ok(result)
+    })?;
+    let Ok(facts) = facts else { return Ok(vec![]) };
+    let fact = Fact {
+        source: Some(facts.source.clone()),
+        value: Discovery {
+            pdf: Some(Box::new(facts)),
+            ..Default::default()
+        },
+    };
+    lib.save_body_facts(db, task, fact.clone())?;
+    let mut paper = read_paper(db, task.paper_id).map_err(|e| lib.problem(e))?;
+    paper.bibliography.discovery = vec![fact];
+    Ok(stored(&paper, article))
+}
+
+impl Library {
+    /// Discovery forwards observations only. Re-read inside the write
+    /// transaction so a stale request cannot update a promoted record.
+    pub(super) fn save_body_facts(
+        &self,
+        db: &mut Connection,
+        task: &Acquisition,
+        fact: crate::library::Fact<crate::library::Discovery>,
+    ) -> Result<()> {
+        use crate::library::{Metadata, Publication, metadata, read_paper};
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| self.problem(e))?;
+        self.check_body_access(&tx, task)?;
+        let mut paper = read_paper(&tx, task.paper_id).map_err(|e| self.problem(e))?;
+        let record = Publication {
+            source: fact.source.as_ref(),
+            metadata: Metadata {
+                discovery: Some(&fact.value),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let changed = if let Some(draft) = paper
+            .preprints
+            .iter_mut()
+            .find(|p| p.primary_identity == paper.primary_identity)
+        {
+            let book = draft.bibliography.clone();
+            draft
+                .bibliography
+                .merge_observation(&paper.primary_identity, record);
+            if draft.bibliography != book {
+                draft
+                    .save(&tx, task.paper_id)
+                    .map_err(|e| self.problem(e))?;
+                true
+            } else {
+                false
+            }
+        } else {
+            metadata::supplement(&tx, &mut paper, record, None).map_err(|e| self.problem(e))?
+        };
+        if changed {
+            tx.execute(
+                "UPDATE papers SET revision=?1 WHERE paper_id=?2",
+                params![Uuid::new_v4(), task.paper_id],
+            )
+            .map_err(|e| self.problem(e))?;
+        }
+        tx.commit().map_err(|e| self.problem(e))
+    }
+}

@@ -12,9 +12,57 @@ PDF = b"%PDF-body"
 SAGE = "/https/journals.sagepub.com/doi/pdf/10.1234/example"
 
 
+MANUSCRIPT = b"%PDF-manuscript"
+ACCEPTED = "/https/repository.example/manuscript.pdf"
+# Allfold 336f47f2 tests/test_pdf_rules.py. A common DOI prefix is deliberate.
+TEMPLATES = [
+    ("Springer/AbC", "link.springer.com", "/content/pdf/10.1234%2FSpringer%2FAbC.pdf", "R001"),
+    ("wiley", "onlinelibrary.wiley.com", "/doi/pdfdirect/10.1234/wiley?download=true", "R002"),
+    ("taylor", "www.tandfonline.com", "/doi/pdf/10.1234/taylor", "R003"),
+    ("siam", "epubs.siam.org", "/doi/pdf/10.1234/siam", "R039"),
+    ("spie", "www.spiedigitallibrary.org", "/Proceedings/Download?urlId=10.1234%2Fspie", "R013"),
+]
+
+
+def work(key, article=None, **fields):
+    row = dict(DOI=f"10.1234/{key}", type="journal-article", title=[key],
+               abstract="<p>Abstract</p>")
+    if article:
+        row["resource"] = {"primary": {"URL": article}}
+    return {**row, **fields}
+
+
+SD = "/https/www.sciencedirect.com/science/article/pii/S014067362400123X/pdfft"
+IEEE = "/https/ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber=7654321&ref="
+IEEE_READER = "/https/ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber=7654321"
+DIRECT = [
+    (work("elsevier", "https://www.sciencedirect.com/science/article",
+          **{"alternative-id": ["invalid", "S014067362400123X"]}),
+     [SD + "?download=true", SD], "R024"),
+    (work("ieee", "https://ieeexplore.ieee.org/document/7654321",
+          link=[{"content-type": "application/pdf", "URL": "https://ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber=7654321"}]),
+     [IEEE], "R025"),
+    (work("cell", "https://www.cell.com/cell/fulltext/S0092-8674(24)00123-4"),
+     ["/https/www.cell.com/action/showPdf?pii=S0092-8674(24)00123-4"], "R023"),
+    (work("AbC/Part2", "https://www.jstor.org/stable/10.1234/AbC/Part2"),
+     ["/https/www.jstor.org/stable/pdfplus/10.1234/AbC/Part2.pdf"], "R022"),
+    (work("reader", "https://www.ahajournals.org/doi/reader/10.1234/reader"),
+     ["/https/www.ahajournals.org/doi/pdf/10.1234/reader"], "R032"),
+    (work("iop", "https://iopscience.iop.org/article/10.1234/iop/meta"),
+     ["/https/iopscience.iop.org/article/10.1234/iop/pdf"], "R029"),
+    (work("conference", "https://epubs.siam.org/doi/10.1234/conference", type="proceedings-article",
+          link=[{"content-type": "application/pdf", "URL": "https://example.org/other"}] * 2
+          + [{"content-type": "application/pdf", "URL": "https://example.org/current"}]),
+     ["/https/example.org/other", "/https/example.org/current"], "API02"),
+]
+
+
 class Site(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.startswith("/https/api.openalex.org/"):
+        scoped = self.path.startswith("/https/api.crossref.org/")
+        if self.headers.get("crossref-api-key") != ("Bearer synthetic" if scoped else None):
+            self.server.bad_scope.append(self.path)
+        if not self.server.measuring:
             self.send_error(404)
             return
         self.server.paths.append(self.path)
@@ -23,7 +71,11 @@ class Site(BaseHTTPRequestHandler):
                 {"type": "HS_ADMIN", "data": {"value": "https://onlinelibrary.wiley.com"}},
                 {"type": "URL", "data": {"value": "https://journals.sagepub.com/doi/10.1234/example"}}
             ]}).encode()
-        elif self.path == SAGE:
+        elif self.path in self.server.files:
+            data = PDF
+        elif self.path == ACCEPTED:
+            data = MANUSCRIPT
+        elif self.path == SAGE or (self.path in self.server.direct and not self.server.replace):
             data = PDF
         else:
             self.send_error(404)
@@ -48,31 +100,76 @@ def exercise(home, site):
         return json.loads(subprocess.check_output(
             ["/usr/bin/sandbox-exec", "-p", profile, cli, *args], cwd=home, env=env, timeout=20))
 
-    rows = [dict(DOI="10.1234/example", type="journal-article", title=["Publisher"],
-                 abstract="<p>Abstract</p>")]
+    subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, cli, "config", "provider", "set", "crossref-key"],
+                   input=b"synthetic\n", cwd=home, env=env, check=True, timeout=10)
+    rows = [work("example"), *(r for r, _, _ in DIRECT)]
+    for key, host, path, rule in TEMPLATES:
+        rows.append(work(key, f"https://{host}/article/10.1234/{key}",
+                         type="proceedings-article" if rule == "R013" else "journal-article",
+                         link=[{"URL": "https://repository.example/manuscript.pdf",
+                                "content-type": "application/pdf", "content-version": "am"}]))
     session = query("search", "session", "create")["session_id"]
     subprocess.run([CALLER, "--ignored", "--exact", "session_research"], cwd=home,
                    env={**env, "AI4LD_SAMPLE_SESSION": session, "AI4LD_SAMPLE_CROSSREF": json.dumps(rows)},
                    check=True, timeout=15)
     with desktop(home, env) as ui:
-        candidate = query("search", "candidates", session)[0]["candidate_id"]
-        selected = query("search", "select", session, candidate)[0]
-        if selected.get("completion_id"):
-            query("completion", "wait", selected["completion_id"])
-        paper = selected["paper_id"]
-        assert query("library", "show", paper, "--abstract")["bibliography"]["abstract_text"]
-        site.paths.clear()
+        papers = {}
+        for candidate in query("search", "candidates", session):
+            selected = query("search", "select", session, candidate["candidate_id"])[0]
+            if selected.get("completion_id"):
+                query("completion", "wait", selected["completion_id"])
+            paper = selected["paper_id"]
+            detail = query("library", "show", paper, "--abstract")
+            assert detail["bibliography"]["abstract_text"]
+            papers[detail["title"]] = paper
+        site.measuring = True
+        paper = papers["example"]
         receipt = query("material", "body", paper)
         task = query("material", "wait", receipt["acquisition_id"])
         print(task, site.paths)
         assert site.paths == ["/https/doi.org/api/handles/10.1234/example", SAGE]
         assert not task["fallback"] and task["attempts"][0]["rule"] == "R005"
         assert Path(task["material"]["path"]).read_bytes() == PDF
+        for key, host, path, rule in TEMPLATES:
+            site.paths.clear()
+            paper = papers[key]
+            task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
+            print(key, task, site.paths)
+            assert site.paths == ["/https/" + host + path]
+            assert task["attempts"][0]["rule"] == rule and not task["fallback"]
+            original = task["material"]
+            assert original["version_evidence"]["version_of_record"]
+        site.paths.clear()
+        site.replace = True
+        receipt = query("material", "body", paper, "--replace", original["material_id"], original["original_id"])
+        task = query("material", "wait", receipt["acquisition_id"])
+        print(task, site.paths)
+        assert site.paths == ["/https/" + host + path, ACCEPTED]
+        material = task["material"]
+        assert task["fallback"] and material["material_id"] == original["material_id"]
+        assert material["version"] == "am" and not material["version_evidence"]["version_of_record"]
+        assert material["source"] == "https://repository.example"
+        assert query("material", "list", paper)["items"] == [material]
+        assert Path(material["path"]).read_bytes() == MANUSCRIPT
+        for row, paths, rule in DIRECT:
+            site.paths.clear()
+            paper = papers[row["title"][0]]
+            task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
+            print(rule, task, site.paths)
+            assert paths == site.paths
+            assert task["fallback"] == (len(paths) > 1)
+            assert task["material"]["version_evidence"]["rule"] == rule
+            assert Path(task["material"]["path"]).read_bytes() == PDF
+        assert not site.bad_scope, site.bad_scope
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 
 
 with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as root:
+    site.direct = {"/https/" + host + path for _, host, path, _ in TEMPLATES}
+    site.measuring = site.replace = False
+    site.files = {paths[-1] for _, paths, _ in DIRECT}
+    site.bad_scope = []
     site.paths = []
     threading.Thread(target=site.serve_forever, daemon=True).start()
     try:
