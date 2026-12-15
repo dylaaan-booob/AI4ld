@@ -25,6 +25,7 @@ impl BodyEvidence {
                 preprint::endpoint(&self.target, url).is_some()
             }
             Identifier::Pmlr(key) => crate::provider::pmlr::pdf_matches(key, url),
+            _ if self.rule == "OPENALEX" => openalex::formal(&self.target, url),
             _ => crate::library::pdf::eligible(&self.target, url, false),
         }
     }
@@ -64,7 +65,7 @@ impl Library {
             pmlr(&paper, &article)
         };
         candidates.extend(publisher::known(&paper, &article));
-        let mut fallback = false;
+        let mut fallback = openalex::Fallback::default();
         let mut queries = publisher::Queries::default();
         self.transfer_body(
             db,
@@ -75,11 +76,7 @@ impl Library {
                 if !batch.is_empty() {
                     return Ok(batch);
                 }
-                if fallback {
-                    return Ok(vec![]);
-                }
-                fallback = true;
-                Ok(openalex::known(&paper, &article))
+                fallback.next(self, db, task, &paper, &article)
             },
             |_| {},
         )

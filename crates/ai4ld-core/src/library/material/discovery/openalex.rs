@@ -3,28 +3,118 @@ use super::*;
 use crate::library::{Discovery, PublicationPosition, PublicationType, pdf};
 use std::collections::HashSet;
 
-pub(super) fn known(paper: &Paper, article: &Article) -> Vec<Candidate> {
-    let mut result = vec![];
-    let Some(target @ Identifier::Doi(doi)) = &article.identity else {
-        return result;
-    };
-    let mut seen = HashSet::new();
-    let kind = paper
-        .bibliography
-        .publication_type
-        .as_ref()
-        .map(|v| v.value);
-    for fact in paper.bibliography.discovery.iter().rev() {
-        let (Some(source), Some(work)) = (&fact.source, &fact.value.openalex) else {
-            continue;
+use crate::library::{LookupStatus, LookupTarget, Observation, WorkAssociation};
+use crate::provider::{Request, openalex};
+use serde_json::Value;
+
+#[derive(Default)]
+pub(super) struct Fallback {
+    loaded: bool,
+    refresh: Option<String>,
+    seen: HashSet<String>,
+}
+
+impl Fallback {
+    pub(super) fn next(
+        &mut self,
+        library: &Library,
+        db: &Connection,
+        task: &Acquisition,
+        paper: &Paper,
+        article: &Article,
+    ) -> Result<Vec<Candidate>> {
+        let Some(target) = article.identity.as_ref() else {
+            return Ok(vec![]);
         };
-        if source.provider != "openalex" || article.preprint || work.top_doi.as_ref() != Some(doi) {
-            continue;
+        if article.preprint {
+            return Ok(vec![]);
         }
+        let mut result = vec![];
+        if !self.loaded {
+            self.loaded = true;
+            let mut complete = paper.bibliography.coverage.iter().any(|c| {
+                c.source.provider == "openalex"
+                    && c.lookup.status == LookupStatus::Empty
+                    && c.lookup.purpose == "exact"
+                    && c.lookup.target == LookupTarget::Direct(target.clone())
+            });
+            for fact in paper.bibliography.discovery.iter().rev() {
+                let (Some(source), Some(work)) = (&fact.source, &fact.value.openalex) else {
+                    continue;
+                };
+                if source.provider != "openalex" || !matches_work(paper, target, work) {
+                    continue;
+                }
+                self.collect(paper, target, source, &fact.value, None, &mut result);
+                complete |= !fact
+                    .value
+                    .gaps
+                    .iter()
+                    .any(|g| matches!(g.as_str(), "locations" | "pdf_url" | "location_doi"));
+            }
+            if !complete {
+                self.refresh = match target {
+                    Identifier::Doi(d) => Some(format!("doi:{d}")),
+                    Identifier::Pmid(id) => Some(format!("pmid:{id}")),
+                    Identifier::Pmcid(id) => Some(format!("pmcid:{id}")),
+                    _ => None,
+                };
+            }
+            if !result.is_empty() {
+                return Ok(result);
+            }
+        }
+        if let Some(key) = self.refresh.take()
+            && let Some(reply) = library.lookup_body(db, task, Request::OpenAlexWork(key))?
+            && let Ok(parsed) = openalex::parse(reply, true)
+            && let Some(item) = parsed.items.first()
+            && let Some(id) = item["id"].as_str().and_then(openalex::work_id)
+        {
+            let observed = openalex::mapping::work(item, &id, crate::library::search::now(), None);
+            if observed
+                .discovery
+                .openalex
+                .as_ref()
+                .is_some_and(|work| matches_work(paper, target, work))
+            {
+                self.collect(
+                    paper,
+                    target,
+                    &observed.source,
+                    &observed.discovery,
+                    Some(item),
+                    &mut result,
+                );
+            }
+        }
+        Ok(result)
+    }
+
+    fn collect(
+        &mut self,
+        paper: &Paper,
+        target: &Identifier,
+        source: &Observation,
+        discovery: &Discovery,
+        raw: Option<&Value>,
+        result: &mut Vec<Candidate>,
+    ) {
+        let Some(work) = &discovery.openalex else {
+            return;
+        };
+        let kind = paper
+            .bibliography
+            .publication_type
+            .as_ref()
+            .map(|v| v.value);
+        let doi = match target {
+            Identifier::Doi(id) => Some(id),
+            _ => None,
+        };
         let competing = work
             .positions
             .iter()
-            .any(|p| p.doi.as_ref().is_some_and(|d| d != doi) && !draft(p));
+            .any(|p| p.doi.as_ref().is_some_and(|d| Some(d) != doi) && !draft(p));
         let mut add = |pos: &PublicationPosition,
                        landing: Option<&str>,
                        raw: Option<&str>,
@@ -39,7 +129,7 @@ pub(super) fn known(paper: &Paper, article: &Article) -> Vec<Candidate> {
                     Some("dataset" | "book" | "supplementary-material")
                 )
                 || landing.is_some_and(|url| !formal(target, url))
-                || pos.doi.as_ref().is_some_and(|d| d != doi)
+                || pos.doi.as_ref().is_some_and(|d| Some(d) != doi)
                 || !pos.conflicting_dois.is_empty()
                 || matches!(
                     (kind, pos.source_type.as_deref()),
@@ -47,12 +137,13 @@ pub(super) fn known(paper: &Paper, article: &Article) -> Vec<Candidate> {
                         | (Some(PublicationType::Conference), Some("journal"))
                 )
                 || !formal(target, url)
-                || !seen.insert(url.to_owned())
+                || !self.seen.insert(url.to_owned())
             {
                 return;
             }
             let published = pos.version.as_deref() == Some("publishedVersion")
-                && pos.doi.as_ref() == Some(doi)
+                && pos.doi.is_some()
+                && pos.doi.as_ref() == doi
                 && matches!(pos.source_type.as_deref(), Some("journal" | "conference"));
             let version = match pos.version.as_deref() {
                 Some("acceptedVersion") => Some("acceptedVersion".to_owned()),
@@ -80,7 +171,8 @@ pub(super) fn known(paper: &Paper, article: &Article) -> Vec<Candidate> {
             add(
                 &best.position,
                 best.landing_page_url.as_deref(),
-                best.pdf_url.as_deref(),
+                raw.and_then(|item| item["best_oa_location"]["pdf_url"].as_str())
+                    .or(best.pdf_url.as_deref()),
                 "best_oa_location.pdf_url",
                 0,
             );
@@ -88,14 +180,37 @@ pub(super) fn known(paper: &Paper, article: &Article) -> Vec<Candidate> {
         for (index, pos) in work.positions.iter().enumerate() {
             add(
                 pos,
-                location(&fact.value, index, LinkKind::Landing),
-                location(&fact.value, index, LinkKind::Pdf),
+                location(discovery, index, LinkKind::Landing),
+                raw.and_then(|item| item["locations"][index]["pdf_url"].as_str())
+                    .or_else(|| location(discovery, index, LinkKind::Pdf)),
                 "locations.pdf_url",
                 index,
             );
         }
     }
-    result
+}
+
+fn matches_work(paper: &Paper, target: &Identifier, work: &WorkAssociation) -> bool {
+    let mut matched = false;
+    for id in paper
+        .direct_identifiers
+        .iter()
+        .filter(|id| paper.preprint_of(id).is_none())
+    {
+        let (expected, reported) = match id {
+            Identifier::Doi(id) => (id, work.top_doi.as_ref()),
+            Identifier::Pmid(id) => (id, work.pmid.as_ref()),
+            Identifier::Pmcid(id) => (id, work.pmcid.as_ref()),
+            _ => continue,
+        };
+        if let Some(actual) = reported {
+            if actual != expected {
+                return false;
+            }
+            matched |= id == target;
+        }
+    }
+    matched
 }
 
 fn location(discovery: &Discovery, index: usize, kind: LinkKind) -> Option<&str> {

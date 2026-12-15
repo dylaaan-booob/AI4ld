@@ -12,6 +12,15 @@ from session import offline_cli
 
 class Site(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/https/doi.org/10."):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<title>Article</title><main>Body</main>")
+            return
+        if self.path.endswith("/favicon.ico"):
+            self.send_error(404)
+            return
         self.server.paths.append(self.path)
         if self.path == self.server.hold:
             self.server.received.set()
@@ -198,16 +207,21 @@ def exercise(home, site):
         assert ui.app.wait(timeout=10) == 0
 
 
-with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as root:
-    server.paths = []
-    server.routes = {}
-    server.hold = None
-    server.received = threading.Event()
-    server.resume = threading.Event()
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        (Path(root) / "home").mkdir()
-        exercise(Path(root) / "home", server)
-    finally:
-        server.shutdown()
-print("PASS", EVIDENCE)
+def run(exercise):
+    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as root:
+        server.paths = []
+        server.routes = {}
+        server.hold = None
+        server.received = threading.Event()
+        server.resume = threading.Event()
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            (Path(root) / "home").mkdir()
+            exercise(Path(root) / "home", server)
+        finally:
+            server.shutdown()
+    print("PASS", EVIDENCE)
+
+
+if __name__ == "__main__":
+    run(exercise)
