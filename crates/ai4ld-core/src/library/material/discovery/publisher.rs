@@ -19,10 +19,12 @@ fn target<'a>(paper: &Paper, article: &'a Article) -> Option<&'a Identifier> {
 }
 
 struct Publisher<'a> {
+    paper: &'a Paper,
     target: &'a Identifier,
     doi: Option<&'a str>,
     journal: bool,
     facts: Vec<PdfDiscoveryFacts>,
+    access: crate::provider::publisher::Access<'a>,
     landing: Option<(Observation, Location, Url)>,
 }
 
@@ -50,7 +52,10 @@ impl<'a> Publisher<'a> {
             .filter(|f| {
                 f.revision.is_none()
                     && (f.target == *target || f.target == article.version)
-                    && matches!(f.source.provider.as_str(), "web" | "handle" | "crossref")
+                    && matches!(
+                        f.source.provider.as_str(),
+                        "web" | "handle" | "crossref" | "API03" | "API04" | "API09"
+                    )
             })
             .collect();
         let landing = facts
@@ -73,10 +78,13 @@ impl<'a> Publisher<'a> {
                 )
             });
         Some(Self {
+            paper,
             target,
             doi,
             journal,
             facts,
+            // The current Provider configuration has no publisher API grants.
+            access: Default::default(),
             landing,
         })
     }
@@ -162,23 +170,59 @@ impl<'a> Publisher<'a> {
             entries.push(self.entry(source, location, route, Some("publishedVersion")));
         }
         for fact in &self.facts {
-            if fact.source.provider != "crossref" {
-                continue;
-            }
+            let rule = match fact.source.provider.as_str() {
+                "crossref" => "API02",
+                "API03" => "API03",
+                "API04" => "API04",
+                "API09" => "API09",
+                _ => continue,
+            };
             for l in &fact.locations {
                 if l.kind == LinkKind::Pdf && l.target.as_ref() == Some(self.target) {
                     let version = l
                         .version
                         .as_deref()
                         .filter(|v| !matches!(*v, "unspecified" | "unknown"));
-                    entries.push(self.entry(&fact.source, l, ("API02", l.url.clone()), version));
+                    entries.push(self.entry(&fact.source, l, (rule, l.url.clone()), version));
                 }
             }
         }
         if let Some((source, location, article)) = &self.landing {
             if let Some(id) = self.platform() {
                 for route in routes::identified(article, &id) {
-                    entries.push(self.entry(source, location, route, Some("publishedVersion")));
+                    let mut entry = self.entry(source, location, route, Some("publishedVersion"));
+                    // The article confirms the platform. The identifier can
+                    // have come from another observation of this same record.
+                    if PdfPlatform::from_url(article.as_str()).is_none()
+                        && let Some((source, index)) = self
+                            .paper
+                            .bibliography
+                            .discovery
+                            .iter()
+                            .rev()
+                            .find_map(|f| {
+                                let source = f.source.as_ref()?;
+                                if source.provider != "crossref"
+                                    || crate::library::normalize_doi(&source.record_id).as_ref()
+                                        != Some(self.target)
+                                {
+                                    return None;
+                                }
+                                let (index, _) = f
+                                    .value
+                                    .alternative_ids
+                                    .iter()
+                                    .find(|(_, value)| value == &id)?;
+                                Some((source, *index))
+                            })
+                        && let Some(evidence) = &mut entry.evidence
+                    {
+                        evidence.provider = source.provider.clone();
+                        evidence.observed_at = source.observed_at;
+                        evidence.field = "alternative-id".into();
+                        evidence.index = index;
+                    }
+                    entries.push(entry);
                 }
             }
             if let Some(route) = routes::transform(article)
@@ -186,6 +230,24 @@ impl<'a> Publisher<'a> {
             {
                 let version = (route.0 != "R036").then_some("publishedVersion");
                 entries.push(self.entry(source, location, route, version));
+            }
+            if let Some((rule, get)) = self.access.file(
+                self.host().unwrap_or_default(),
+                self.doi,
+                self.platform().as_ref(),
+            ) {
+                let mut entry = self.entry(
+                    source,
+                    location,
+                    (rule, get.url.clone()),
+                    (rule != "R019").then_some("publishedVersion"),
+                );
+                entry.source = Source::Get(get);
+                if rule == "R019" {
+                    entries.insert(1, entry)
+                } else {
+                    entries.push(entry)
+                }
             }
         }
         entries
@@ -200,6 +262,7 @@ pub(super) fn known(paper: &Paper, article: &Article) -> Vec<Candidate> {
 pub(super) struct Queries {
     handle: bool,
     crossref: bool,
+    publisher: bool,
 }
 
 impl Queries {
@@ -250,6 +313,42 @@ impl Queries {
             {
                 self.crossref = true;
                 (Request::CrossrefDoi(doi.clone()), "crossref")
+            } else if !self.publisher
+                && (missing
+                    || route.host() == Some("link.springer.com")
+                        && !route
+                            .facts
+                            .iter()
+                            .any(|f| f.source.provider == "API09" && !f.locations.is_empty()))
+                && let Some(lookup) = route
+                    .host()
+                    .and_then(|host| route.access.metadata(host, doi))
+            {
+                self.publisher = true;
+                let Some(facts) = library
+                    .lookup_body(db, task, Request::Publisher(lookup.clone()))?
+                    .and_then(|reply| lookup.observation(reply))
+                else {
+                    continue;
+                };
+                let mut stable = facts.clone();
+                stable
+                    .locations
+                    .retain(|l| crate::provider::stable_url(&l.url).is_some());
+                if stable.locations.len() != facts.locations.len() {
+                    stable.coverage = crate::library::PdfCoverage::Partial;
+                    stable.limitations.push("refresh_publisher".into());
+                }
+                let observation = |facts: PdfDiscoveryFacts| Fact {
+                    source: Some(facts.source.clone()),
+                    value: Discovery {
+                        pdf: Some(Box::new(facts)),
+                        ..Default::default()
+                    },
+                };
+                library.save_body_facts(db, task, observation(stable))?;
+                paper.bibliography.discovery.push(observation(facts));
+                return Ok(known(paper, article));
             } else {
                 return Ok(vec![]);
             };

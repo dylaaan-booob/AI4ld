@@ -71,6 +71,7 @@ scripts/review-desktop HEAD --all
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
 | body_access | 正文 GET 和原生表单受阻、介入与共享恢复 | 呈现原页、复核与弹窗验证 |
+| body_publisher | CLI 选入、出版方直达、标识转换和按需补查 | 仅后台 |
 | body_discovery | CLI 选入、PMLR 来源回退、换件、取消及故障结算 | 仅后台 |
 | body_get | 正文流式传输、原响应、取消、失联和正式 CLI 回读 | 仅后台 |
 | body_native | 原始文档表单、子 Frame、弹窗原响应、真实原生下载与执行服务结算 | 仅后台 |
@@ -293,6 +294,10 @@ scripts/review-desktop --worktree --case body_discovery --case body_get --case g
 - 对照首项成功、首项 403 后回退、严格子范围 206、完整 206 和截断。核对同一任务中的实际请求、传输终态、关闭、版本依据和原件关联，排除跳转至错卷、其他论文、附件和预印本的 PDF。
 - 替换时暂缓第二来源，核对旧件可读、竞争写入及移除被拒、附件和笔记仍可更新。中断等待后继续，检查替换与修复后的标识、路径和字节。
 - 测试包在 CEF 输出处注入写入与关闭错误。暂缓关闭后分别占用发布目录、换入外来文件、阻止临时目录清理、取消、删除重收录或结束执行器。核对关联与清理的不同结果，后续来源未经派发。打开和定位见[集中前台验收](library.md#单件操作和-macos-验收)。
+
+[body_publisher](../../../desktop/tests/body_publisher.py) 用 `scripts/review-desktop --worktree --case body_publisher` 验证。复用 [Allfold 平台规则及案例](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_pdf_rules.py)，由 `session_research` 提交受控 Crossref 响应。使用隔离 CLI `ai4ld-loopback` 和桌面测试包，执行服务的 Provider 与真实 CEF 都只向环回服务器发送样本请求。分别核对 DOI 模板、ScienceDirect 变体与错误终点、IEEE Reader 顺序、Cell、JSTOR、按需查询、换为作者接受稿和跨进程版本证据。合成密钥仅供本机核对 Crossref 头的作用域。
+
+在离线 Core 用 `scripts/test-offline -p ai4ld-core --test browser -- optional_publisher_access conditional_routes` 和 `scripts/test-offline -p ai4ld-core --lib -- publisher_lookup_requires publisher_doi_uses pdf_facts` 核对尚无正式凭据配置的条件路径、授权边界、专用接口与字段归属。授权范围沿用 [Allfold 的文件接口约束](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/workflows/body-stream.cjs#L168-L181)。这些样本不证明具有真实订阅或官方 API 权限。
 
 [body_get](../../../desktop/tests/body_get.py) 使用隔离的后台 CEF 包和环回站点。内部入口 `run::submit_body` 接收已确认的 Paper、`Article::current`、请求和有依据的版本，实际执行服务接管任务。保留未知版本时传入 `None`。正文没有手填网址命令。
 

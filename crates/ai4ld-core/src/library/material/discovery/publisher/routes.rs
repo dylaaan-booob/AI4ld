@@ -1,30 +1,9 @@
 //! Allfold 336f47f2 pdf_rules.py R001–R036 and R039. Host is a content
 //! host observed for this publication, never a publisher name or DOI prefix.
+use crate::provider::publisher::encode;
 use reqwest::Url;
-use std::fmt::Write;
 
 pub(super) type Route = (&'static str, String);
-
-// Preserve valid escaped octets and DOI spelling, including multi-level paths.
-pub(super) fn encode(value: &str, component: bool) -> String {
-    let bytes = value.as_bytes();
-    let mut out = String::new();
-    for (i, &byte) in bytes.iter().enumerate() {
-        if byte.is_ascii_alphanumeric()
-            || b"~()*!.'-_".contains(&byte)
-            || (!component && b"/:$&+,;=@".contains(&byte))
-            || (byte == b'%'
-                && bytes
-                    .get(i + 1..i + 3)
-                    .is_some_and(|p| p.iter().all(u8::is_ascii_hexdigit)))
-        {
-            out.push(byte as char);
-        } else {
-            write!(out, "%{byte:02X}").unwrap();
-        }
-    }
-    out
-}
 
 pub(super) fn template(article: &Url, doi: &str, journal: bool) -> Option<Route> {
     let host = article.host_str()?;

@@ -902,3 +902,57 @@ async fn identical_source_lookups_share_a_keyed_request_but_cancel_independently
             .contains("fixture-key")
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn publisher_lookup_requires_its_own_grant_and_exact_doi() {
+    use super::publisher::Access;
+    use crate::library::PdfPlatform;
+    let tmp = tempfile::tempdir().unwrap();
+    let (client, mut wire) = super::fixture::controlled(tmp.path());
+    let doi = "10.1234/AbC";
+    let mut access = Access::default();
+    assert!(access.metadata("ieeexplore.ieee.org", doi).is_none());
+    access.ieee = Some("synthetic");
+    assert!(access.metadata("link.springer.com", doi).is_none());
+    access.springer = Some("other");
+    assert!(access.metadata("www.nature.com", doi).is_none());
+    for (host, expected, by_doi) in [
+        (
+            "ieeexplore.ieee.org",
+            "https://ieeexploreapi.ieee.org/api/v1/search/articles?doi=10.1234%2FAbC&apikey=synthetic",
+            false,
+        ),
+        (
+            "ieeexplore.ieee.org",
+            "https://ieeexploreapi.ieee.org/api/v1/articles/doi/10.1234%2FAbC?apikey=synthetic",
+            true,
+        ),
+        (
+            "link.springer.com",
+            "https://api.springernature.com/meta/v2/json?q=doi%3A10.1234%2FAbC&api_key=other",
+            false,
+        ),
+    ] {
+        access.ieee_doi_metadata = by_doi;
+        let lookup = access.metadata(host, doi).unwrap();
+        let request = Request::Publisher(lookup.clone());
+        assert!(!format!("{request:?}").contains("synthetic"));
+        let (response, ()) = tokio::join!(client.execute(request, Wait::default()), async {
+            let (request, reply) = wire.recv().await.unwrap();
+            assert_eq!(request.url().as_str(), expected);
+            let rows=br#"{
+               "articles":[{"doi":"10.1234/other","article_number":12345},{"doi":"10.1234/ABC","article_number":7654321,"pdf_url":"https://example.org/ieee"}],
+               "records":[{"doi":"10.1234/other","url":[{"format":"pdf","value":"https://example.org/wrong"}]},{"doi":"10.1234/abc","url":[{"format":"html","value":"https://example.org/page"},{"format":"PDF","value":"https://example.org/springer"}]}]
+            }"#;
+            reply.send(Ok(super::fixture::response(200, rows))).unwrap();
+        });
+        let facts = lookup.observation(response.unwrap()).unwrap();
+        assert_eq!(facts.locations.len(), 1);
+        if host == "link.springer.com" {
+            assert_eq!(facts.locations[0].url, "https://example.org/springer");
+        } else {
+            assert_eq!(facts.platform, Some(PdfPlatform::Ieee("7654321".into())));
+            assert_eq!(facts.locations[0].url, "https://example.org/ieee");
+        }
+    }
+}

@@ -129,8 +129,12 @@ impl Hop {
         let url = address(&self.get.url)?;
         let request = request_create()?;
         #[cfg(feature = "desktop-test")]
-        let url = crate::fixture::pdf_fixture(&url).unwrap_or(url);
-        request.set_url(Some(&url.as_str().into()));
+        let endpoint = crate::fixture::pdf_fixture(&url);
+        #[cfg(feature = "desktop-test")]
+        let endpoint = endpoint.as_ref().unwrap_or(&url);
+        #[cfg(not(feature = "desktop-test"))]
+        let endpoint = &url;
+        request.set_url(Some(&endpoint.as_str().into()));
         request.set_method(Some(&"GET".into()));
         request.set_flags(
             (Flags::UR_FLAG_STOP_ON_REDIRECT
@@ -164,11 +168,17 @@ impl Hop {
                 } else {
                     format!("{}/", source.origin().ascii_serialization())
                 };
+                // Apply the actual publisher policy before mapping the test
+                // request, so HTTPS fixtures do not simulate a downgrade.
+                self.get.referer = Some(sent.clone());
+                #[cfg(feature = "desktop-test")]
+                let sent = crate::fixture::pdf_fixture(&address(&sent)?)
+                    .map(String::from)
+                    .unwrap_or(sent);
                 request.set_referrer(
                     Some(&sent.as_str().into()),
                     ReferrerPolicy::REDUCE_REFERRER_GRANULARITY_ON_TRANSITION_CROSS_ORIGIN,
                 );
-                self.get.referer = Some(sent);
             }
         }
         Some(request)
@@ -198,14 +208,7 @@ impl Hop {
         }
         let mut next = self.clone();
         next.redirects += 1;
-        next.get.url = to.to_string();
-        // Only representation preferences survive a change of origin. The
-        // profile itself chooses destination cookies for each new request.
-        if from.origin() != to.origin() {
-            next.get.headers.retain(|(k, _)| {
-                k.eq_ignore_ascii_case("accept") || k.eq_ignore_ascii_case("accept-language")
-            });
-        }
+        next.get = self.get.redirected(&from, &to);
         Some(next)
     }
 }
