@@ -25,8 +25,8 @@
                 if (first instanceof HTMLAnchorElement) return false;
                 const encoding = submitter?.hasAttribute("formenctype") ? submitter.formEnctype : form.enctype;
                 const fields = [...data];
-                reference ??= {href: action.href, encoding, fields};
-                if (action.href !== reference.href || encoding !== reference.encoding ||
+                reference ??= {encoding, fields};
+                if (encoding !== reference.encoding ||
                     fields.length !== reference.fields.length || fields.some(([name, value], i) =>
                         typeof value !== "string" || name !== reference.fields[i][0] ||
                         value !== reference.fields[i][1])) return false;

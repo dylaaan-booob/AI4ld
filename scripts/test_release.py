@@ -112,6 +112,16 @@ class Release(unittest.TestCase):
         self.assertTrue(link.is_symlink())
         self.assertEqual(outside.read_text(), 'keep')
 
+    def test_link_must_name_a_regular_file_without_crossing_another_link(self):
+        alias = self.folder / 'alias'
+        link = self.folder / 'link'
+        alias.symlink_to('artifact')
+        for name in ('artifact/', 'artifact/.', 'alias', 'alias/../artifact'):
+            link.symlink_to(name)
+            self.check(reason='Link or special file')
+            link.unlink()
+        self.assertTrue(self.file.exists())
+
     def test_links_and_special_files(self):
         alias = self.base.parent / 'alias'
         alias.symlink_to(self.tree)

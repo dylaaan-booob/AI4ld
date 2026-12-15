@@ -29,11 +29,13 @@ class Publisher(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/html")
             self.send_header("Set-Cookie", "article=active; Path=/; HttpOnly")
             # Same successful controls in the wide and narrow layouts.
-            data = FORM.split(b"<iframe")[0] + FORM + FORM.split(b"<iframe")[0].replace(b'target="body"', b'target="_blank"')
-            data += FORM.split(b"<iframe")[0].replace(b'target="body"', b'target="other"') * 2
-            data = data.replace(b'target="other" method="post">', b'target="other" method="post"><input name="revision" value="old">', 1)
+            form = FORM.split(b"<iframe")[0] + b"</article>"
+            data = form + FORM + form.replace(b'target="body"', b'target="_blank"')
+            other = form.replace(b'target="body"', b'target="other"')
+            data += other + other.replace(b'active + only', b'different revision')
             data += b"""<iframe name="other"></iframe>
-                <a id="collision" href="/collision" target="body">PDF</a>
+                <form action="/collision?wide" target="body"><button class="collision" name="id" value="1">PDF</button></form>
+                <form action="/collision?narrow" target="body"><button class="collision" name="id" value="1">PDF</button></form>
                 <a id="inline" href="/inline" target="new-body"
                  onclick="let f=document.createElement('iframe');f.name='new-body';document.querySelector('body').appendChild(f);f.src=this.href;return false">PDF</a><a id="duplicate" href="/duplicate" target="body"
                  onclick="setTimeout(() => frames.other.location='/duplicate', 0)">PDF</a>"""
@@ -41,7 +43,7 @@ class Publisher(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             data = b'<form method="post" action="/slow"><button id="download">PDF</button></form>'
-        elif self.path == "/collision":
+        elif self.path == "/collision?id=1":
             # Inject another file after the request reached the server, before
             # Chromium has received permission to save the item.
             documents = home / "Library/Application Support/AI4ld/Documents"
@@ -186,7 +188,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Publisher) as server, tempfile.Tempor
             assert Path(item["path"]).read_bytes() == b"%PDF-original"
             assert [r for r in server.requests if r[1] != "/favicon.ico"] == [
                 ("GET", "/article"), ("POST", POST), ("GET", PDF), ("POST", POST), ("GET", PDF),
-                ("GET", "/duplicate"), ("GET", "/duplicate"), ("GET", "/article"), ("GET", "/collision"), ("GET", "/inline")]
+                ("GET", "/duplicate"), ("GET", "/duplicate"), ("GET", "/article"), ("GET", "/collision?id=1"), ("GET", "/inline")]
             for case in ("cancel", "partial", "short", "late", "clear", "lost", "quit"):
                 stop(home, env, ui, case, cli)
             assert ui.app.wait(timeout=10) == 0

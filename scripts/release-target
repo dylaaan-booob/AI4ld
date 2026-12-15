@@ -62,7 +62,7 @@ def inventory(args):
         raw = os.readlink(path)
         parts = Path(raw)
         reason = f'Link or special file: {path}'
-        require(not parts.is_absolute(), reason)
+        require(not parts.is_absolute() and not raw.endswith(('/', '/.')), reason)
         current = path.parent
         for part in parts.parts:
             require(stat.S_ISDIR(current.lstat().st_mode), reason)
