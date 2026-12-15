@@ -63,7 +63,7 @@ scripts/review-desktop HEAD --all
 | web | 正式 CLI 查证文章、隐藏验证、服务恢复、共享与取消 | 原页验证、弹窗与自动复核 |
 | access | 机构选择、服务增删、来源映射、文献访问查询、CLI 共用配置和过期编辑 | 核对目录、映射、期刊发现和文献适用服务 |
 | prepare | Direct 跨站跳转、页面关联、等待介入、同址复核、取消和保留旧页 | 首次打开、回到原页、关闭再开、原页与弹窗介入 |
-| authentication | 合成厦大登录、拒绝、人工接手、Shibboleth、凭据变更和存储失败 | 仅截取未输入账号密码的桌面设置 |
+| authentication | 合成厦大登录、拒绝、人工接手、Shibboleth、凭据变更和存储失败 | 设置、CLI 呈现原页及合成登录框编辑 |
 | portal | 首次选校、资源筛选与查询、精确会话失效、原页和弹窗访问 | 仅后台 |
 | wayfless | CARSI 模板编码、跨站跳转、错误落点、原页认证与换校保护 | 从机构页面打开弹窗，保留弹窗中的实际目标 |
 | mixed | 同机构混合批次、站点冷却、共享会话失效、取消与按需恢复 | 选择 CARSI 和 Direct，检查逐项进度和取消 |
@@ -204,7 +204,7 @@ scripts/review-desktop HEAD --all
 
 ## 机构认证与系统钥匙串
 
-`scripts/review-desktop HEAD --case authentication` 使用后台测试包的内存存储和合成身份。通过桌面设置保存、更新和删除凭据，核对 CLI 只读状态，模拟钥匙串读写失败。对照普通配置、命令输出和诊断，检查日志不含表单、凭据和临时查询内容。前台只在输入前截取 `credentials-empty.png`。
+`scripts/review-desktop HEAD --case authentication` 使用后台测试包的内存存储和合成身份。通过桌面设置保存、更新和删除凭据，核对 CLI 只读状态，模拟钥匙串读写失败。对照普通配置、命令输出和诊断，检查日志不含表单、凭据和临时查询内容。前台在输入前截取 `credentials-empty.png` 和 `authentication-manual.png`。用 CLI 呈现原页，核对合成 CAS 页的双击选择、复制及两栏粘贴。放行后验证同一准备请求取得原页。
 
 环回站点用 `127.0.0.1` 表示当前机构，`localhost` 表示另一来源。对照原页、入口、表单实际到达次数及最终结果。检查旧入口在发出前被改写、扫码页延迟显示账号入口与密码表单、未保存凭据时仍能切换、凭据拒绝、额外验证、缺少凭据、跨来源表单、非可信页面、其他机构、Direct、等待中变更凭据及取消。更新凭据时核对所有共享调用和排队请求的结束原因、Direct 继续等待，以及新登录使用更新后的凭据。分别检查登录已提交、删除凭据和保存失败时的原页及实际提交次数。让主文档提交后丢失动作回执，核实表单没有再次提交。用站点放行模拟人工登录完成，核实同一页继续通过 Shibboleth 条款及属性释放，检查原表单字段、提交按钮、额外验证和返回相同条款时的提交次数。在 `portal` 样本中另查选校后进入厦大 CAS、回到资源页后访问产品，以及登录拒绝后未点击 Visit、未访问下一项 CARSI 入口且 Direct 成功。该样本不验证公网、学校 TLS、订阅权限或研究者真实登录。
 
@@ -382,7 +382,9 @@ scripts/review-desktop --worktree --case body_discovery --case body_get --case g
 
 ## 人工介入
 
-`intervention` 脚本运行 Core 的 `intervention` 和 `intervention_races` 两个忽略样本。需要图形会话、临时 Profile 和环回 HTTP。脚本通过受信任 UI 的实际按钮与 CEF 鼠标事件完成操作。
+`intervention` 脚本运行 Core 的 `intervention` 和 `intervention_races` 两个忽略样本。需要图形会话、临时 Profile 和环回 HTTP。脚本通过受信任 UI 的实际按钮与 CEF 鼠标事件完成任务流程。
+
+编辑操作经 AppKit 向测试宿主窗口发送鼠标、⌘A、⌘C、⌘V 事件，并调用实际 Edit 菜单项。仅开启编辑样本的 `desktop-test` 进程在 CEF 启动前把 `generalPasteboard` 指向独立命名的剪贴板，不读取或恢复个人剪贴板。对照 `editing-paper.png`、`editing-entry.png`、`editing-manual.png`。环回页只报告合成文本的选择、焦点和输入是否符合预期。检查密码框不能复制内容、网页可以阻止粘贴。另在切页、接管、撤回及关闭后尝试粘贴。仅看 Chromium 是否忽略键盘事件会漏掉 AppKit 仍能向旧页面发送的菜单命令。
 
 - 业务通过 `BrowserClient::request_intervention` 指定任务页、当前 Document、步骤和原因。另一调用方可以在同步等待期间并发使用 `wait_for_intervention`，也可以用 `interventions` 查询该任务的所有请求。撤回观察不改变任务。研究者选择处理后，GUI 或 `present_intervention` 呈现原页。对照 `intervention-pending.png`、`intervention-entry.png` 和 `intervention-popup.png`，核对两个任务独立等待、用户页焦点、隐藏重开及访问次数。两项请求都已进入等待后，在隐藏期间重新加载受信任 UI，检查新监听器能同步当前任务、请求和选页，原文献不重载。
 - 点击继续或 `review_intervention` 只提出复核请求。业务读取最新快照，核实后将该快照与结论交给 `resolve_intervention`。未通过时保留等待，也可以在业务自动确认后直接通过。核对原 Document 中的随机值及同一任务继续执行的结果。人工点击创建的原生弹窗由同一请求接管，核实真实 opener 和实际点击。对照 `intervention-manual.png`、`intervention-resumed.png` 和本地请求记录，确认继续执行后人工输入失效。

@@ -42,6 +42,8 @@ class Site(BaseHTTPRequestHandler):
             self.server.switches += 1
         if path == "/hold":
             self.server.release.wait(10)
+        if path.startswith("/edit/"):
+            self.server.edits.append(path)
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -56,6 +58,20 @@ class Site(BaseHTTPRequestHandler):
             if self.server.mode == "challenge":
                 self.wfile.write(b'<input autocomplete="one-time-code">')
             if self.server.mode == "manual":
+                if not BACKGROUND:
+                    self.wfile.write(b"""
+                      <style>body{font:20px system-ui;margin:24px}div{line-height:50px}
+                      input{font:inherit;width:220px;height:46px;display:block}</style>
+                      <div>Research</div><script>
+                        document.addEventListener('selectionchange',()=>{
+                          if(getSelection().toString()==='Research')fetch('/edit/selected')
+                        })
+                        addEventListener('copy',()=>fetch('/edit/copy'))
+                        addEventListener('focusin',e=>fetch('/edit/focus-'+e.target.name))
+                        addEventListener('input',e=>{
+                          if(e.target.value==='Research')fetch('/edit/'+e.target.name)
+                        })
+                      </script>""")
                 self.wfile.write(b"<script>fetch('/hold').then(() => location.replace('/idp/profile/terms'))</script>")
             if self.server.mode in ("delayed", "no-account"):
                 self.wfile.write("""<main>企业微信扫码登录</main><a hidden onclick="
@@ -114,6 +130,8 @@ def visit(home, server):
                AI4LD_TEST_AUTH_RECEIPT="lost",
                AI4LD_TEST_CARSI_TARGETS="incites.clarivate.com",
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/wayfless")
+    if not BACKGROUND:
+        env["AI4LD_TEST_EDITING"] = "1"
     keychain = server.keychain
     if keychain:
         assert BACKGROUND
@@ -313,6 +331,17 @@ def visit(home, server):
         assert server.switches == 2
         server.mode = "manual"
         attempt, page = pending(sid)
+        if not BACKGROUND:
+            request, = access("progress", attempt)["latest"]["interventions"]
+            access("present", sid, request["id"], request["revision"])
+            wait_for(lambda: not ui.view()["access"] and ui.view().get("selected") == "任务 · CAS")
+            ui.screenshot("authentication-manual")
+            for cmd, expected in [(f"click {page} 49 49 2", "selected"), ("c", "copy"),
+                                  (f"click {page} 49 99 1", "focus-username"), ("v", "username"),
+                                  (f"click {page} 49 149 1", "focus-password"), ("v", "password")]:
+                ui.step("edit " + cmd)
+                wait_for(lambda: "/edit/" + expected in server.edits)
+                print("CAS", expected)
         server.release.set()
         wait_for(lambda: len(server.posts) == 2)
         resumed = access("wait", attempt)["latest"]
@@ -347,6 +376,7 @@ def visit(home, server):
 with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
     site.temporary = None
     site.keychain = uuid.uuid4().hex if os.environ.get("AI4LD_REVIEW_KEYCHAIN") else None
+    site.edits = []
     site.finish_login = threading.Event()
     site.started = threading.Event()
     site.proceed = threading.Event()

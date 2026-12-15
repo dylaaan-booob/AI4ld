@@ -32,6 +32,8 @@ fn start() -> std::io::Result<()> {
         #[cfg(not(feature = "desktop-test"))]
         return ai4ld_core::run::serve();
     }
+    #[cfg(feature = "desktop-test")]
+    fixture::editing::isolate();
     let background = std::env::args_os().any(|arg| arg == "--background");
     let Some(owner) = host::claim(background)? else {
         return Ok(());
