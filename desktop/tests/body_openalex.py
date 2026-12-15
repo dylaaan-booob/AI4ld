@@ -64,10 +64,34 @@ def exercise(home, site):
     rxiv = observe(dict(kind="openalex_exact", work_id=["W912"], doi=[]),
                    dict(meta=dict(count=1), results=[dict(source, id="W912", type="preprint", doi=pre,
                         primary_location=preprint, locations=[preprint], locations_count=1, best_oa_location=None)]))
+    natives = {}
+    for platform, doi in [("biorxiv", "10.1101/339747"), ("medrxiv", "10.1101/2020.09.09.20191205")]:
+        row = dict(server=platform, doi=doi, version="2", category="cell biology",
+                   authors="Doe, Jane", title="Revision two", abstract="Summary",
+                   date="2021-01-02", published="NA")
+        natives[platform, doi] = observe(dict(kind="rxiv_exact", server=platform, doi=[doi]),
+                                        dict(messages=[dict(status="ok", category="all")], collection=[row]))
     subprocess.run([CALLER, "--ignored", "--exact", "session_research"], cwd=home,
                    env={**env, "AI4LD_SAMPLE_SESSION": pubmed,
                         "AI4LD_SAMPLE_OBSERVATIONS": json.dumps(samples)}, check=True, timeout=15)
     with desktop(home, env) as ui:
+        for (platform, doi), session in natives.items():
+            paper = select(session)
+            url = f"https://www.{platform}.org/content/{doi}"
+            path = "/https/" + url[8:]
+            api = f"/https/api.biorxiv.org/details/{platform}/{doi}/na/json"
+            site.routes = {path + ".full.pdf": url + "v3.full.pdf", path + "v3.full.pdf": b"%PDF-v3", api: 403}
+            done = download(paper)
+            history = query("completion", "history", paper)
+            refresh, = [r for r in history if "refresh" in r["mode"]]
+            assert refresh["mode"]["refresh"][platform] == [doi]
+            report = query("completion", "wait", refresh["completion_id"])
+            print(report, site.paths)
+            assert report["state"] == "failed" and site.paths == list(site.routes)
+            assert query("library", "show", paper)["title"] == "Revision two"
+            assert query("material", "list", paper)["items"] == [done["material"]]
+            assert done["state"] == "succeeded" and done["material"]["version"] == "v3"
+
         paper = select(rxiv)
         current = "/https/www.biorxiv.org/content/" + pre + ".full.pdf"
         site.routes = {current: b"%PDF-native"}
@@ -141,11 +165,66 @@ def exercise(home, site):
         other = "https://arxiv.org/pdf/2412.12345"
         site.routes = {current: 404, lookup: json.dumps(work).encode(), current+"v9": other,
                        "/https/"+other[8:]: b"%PDF-wrong", current+"v8": b"%PDF-v8"}
-        done = download(paper)
-        assert site.paths == list(site.routes)
-        assert [a["rule"] for a in done["attempts"]] == ["PREPRINT", "OPENALEX", "OPENALEX"]
-        assert done["material"]["version"] == "v8"
-        assert Path(done["material"]["path"]).read_bytes() == b"%PDF-v8"
+        latest = "/https/export.arxiv.org/api/query?id_list=2604.07191"
+        site.routes[latest] = atom.replace("v1</id>", "v10</id>").encode()
+        site.hold = latest
+        try:
+            done = download(paper)
+            assert [a["rule"] for a in done["attempts"]] == ["PREPRINT", "OPENALEX", "OPENALEX"]
+            body = done["material"]
+            assert body["version"] == "v8" and Path(body["path"]).read_bytes() == b"%PDF-v8"
+            assert site.received.wait(6) and site.paths == list(site.routes)
+            assert query("library", "show", paper)["preprints"][0]["bibliography_revision"]["version"] == "v1"
+            assert query("material", "body", paper, "--wait") == body
+            history = query("completion", "history", paper)
+            refresh, = [row for row in history if "refresh" in row["mode"]]
+            assert refresh["mode"]["refresh"]["arxiv"] == ["2604.07191"]
+            assert refresh["state"] == "running"
+        finally:
+            site.resume.set()
+            site.hold = None
+        report = query("completion", "wait", refresh["completion_id"])
+        print(report)
+        assert report["state"] == "completed" and len(report["attempts"]) == 1
+        assert query("library", "show", paper)["preprints"][0]["bibliography_revision"]["version"] == "v10"
+        assert query("material", "list", paper)["items"] == [body]
+
+        for version in ("v10", "v9", ""):
+            site.paths.clear()
+            site.routes = {current: b"%PDF-other"} if not version else {
+                current: "https://arxiv.org/pdf/2604.07191" + version, current + version: b"%PDF-other"}
+            body = download(paper, "--replace", body["material_id"], body["original_id"])["material"]
+            assert body["version"] == (version or None)
+            assert len(query("completion", "history", paper)) == len(history)
+            assert site.paths == list(site.routes)
+        # Fail delivery only after the service owns the download. The isolated
+        # parent stays private. Browser IPC uses its own endpoint.
+        site.paths.clear()
+        site.hold = current + "v11"
+        site.routes = {current: "https://arxiv.org/pdf/2604.07191v11", site.hold: b"%PDF-v11"}
+        site.received.clear()
+        site.resume.clear()
+        receipt = query("material", "body", paper, "--replace", body["material_id"], body["original_id"])
+        endpoint = home / ".ai4ld/exec.sock"
+        mode = endpoint.stat().st_mode & 0o777
+        try:
+            assert site.received.wait(8)
+            endpoint.chmod(mode | 0o040)
+            site.resume.set()
+            done = query("material", "wait", receipt["acquisition_id"])
+        finally:
+            site.resume.set()
+            site.hold = None
+            if endpoint.exists():
+                endpoint.chmod(mode)
+        print("blocked delivery", done)
+        assert site.paths == list(site.routes) and done["state"] == "succeeded"
+        warning, = done["warnings"]
+        blocked = query("completion", "status", warning["completion_id"])
+        assert blocked["delivery"] == "blocked" and blocked["state"] == "failed"
+        assert blocked["mode"]["refresh"]["arxiv"] == ["2604.07191"]
+        assert query("material", "list", paper)["items"] == [done["material"]]
+        assert Path(done["material"]["path"]).read_bytes() == b"%PDF-v11"
         wait_for(lambda: not (home / ".ai4ld/exec.sock").exists())
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0

@@ -1064,7 +1064,9 @@ ai4ld material body "$paper_id" --replace "$material_id" "$original_id" --wait
 
 对于没有 DOI 的 PMLR 论文，按出版记录和已观测的 PDF 地址尝试官方论文文件或对应卷的 mlresearch 仓库文件。核对最终地址的卷、论文标识和文件名。取得第一份完整、写入关闭且以 `%PDF-` 开头的正文后停止选源。没有合格入口时报告 `no_body_source`。发布或关联失败时不再尝试其他来源。
 
-当前书目来自 arXiv、bioRxiv 或 medRxiv 时，优先请求同一记录的官方当前正文，再考虑已知的版本化入口。原件的 `version` 取自实际交付 PDF 的原生地址。书目仍为 v2 时可以保存 v3。终点未标修订号时版本为 `null`。下载不更新书目。执行期间书目晋升或切换到另一修订时，旧任务失去写入资格。
+当前书目来自 arXiv、bioRxiv 或 medRxiv 时，优先请求同一记录的官方当前正文，再考虑已知的版本化入口。原件的 `version` 取自实际交付 PDF 的原生地址。书目仍为 v2 时可以保存 v3。终点未标修订号时版本为 `null`。执行期间书目晋升或切换到另一修订时，旧任务失去写入资格。
+
+成功关联的预印本正文修订高于当前书目修订时，系统异步刷新同一记录的元数据。arXiv 按裸号查最新版，bioRxiv 和 medRxiv 按该平台的 DOI 查证。书目依据平台实际返回的证据更新，正文获取无需等待。复用已有正文、修订相同或更早、无法判断先后时跳过刷新。刷新交付失败时获取结果附带警告。用 `completion history "$paper_id"` 查看刷新记录。刷新失败不影响已关联的正文。
 
 前序来源未成功时，OpenAlex 回退先试合格的最佳位置，再按原顺序尝试其他位置。可以使用已核实的仓储副本。作者接受稿标为 `acceptedVersion`。仓储位置的 `publishedVersion` 标签不能单独证明原件为正式版。用 `material list` 查看 `version_evidence` 中的目标、来源、字段及位置，按 `version_of_record` 判断是否具有正式版证据。
 

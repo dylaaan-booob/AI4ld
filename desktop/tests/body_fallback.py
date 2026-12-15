@@ -159,6 +159,7 @@ def exercise(home, site):
             site.hold = current + "v3"
             site.received.clear()
             site.resume.clear()
+            before = query("completion", "history", paper)
             task = query("material", "body", paper, "--replace", body["material_id"], body["original_id"])
             try:
                 assert site.received.wait(8)
@@ -174,6 +175,8 @@ def exercise(home, site):
             assert site.paths == [current, current + "v3"] and done["attempts"][0]["pdf_accepted"]
             if session == newer:
                 assert done["error"]["kind"] == "material_association_failed"
+                assert [r["completion_id"] for r in query("completion", "history", paper) if "refresh" in r["mode"]] == [
+                    r["completion_id"] for r in before if "refresh" in r["mode"]]
                 assert query("library", "show", paper)["preprints"][0]["bibliography_revision"]["version"] == "v3"
             else:
                 assert done["state"] == "succeeded"

@@ -1,5 +1,5 @@
 use super::*;
-use crate::library::completion::Delivery;
+use crate::library::completion::{self, Delivery};
 use crate::library::search::{decode, encode};
 
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -391,7 +391,26 @@ impl Library {
                 )));
                 Ok(task)
             },
-            |db, task| self.discover_body(db, task),
+            |db, task| {
+                let mut report = self.discover_body(db, task)?;
+                // Association is committed. Only hand off the metadata refresh,
+                // never wait for the provider or revoke the new original.
+                if let Some(refresh) = task
+                    .article
+                    .as_deref()
+                    .and_then(|article| discovery::preprint::refresh(article, &report.value))
+                {
+                    match crate::run::complete(
+                        task.paper_id,
+                        completion::Mode::Refresh(refresh),
+                        false,
+                    ) {
+                        Ok(delivery) => report.warnings.extend(delivery.warnings),
+                        Err(problem) => report.warnings.push(problem),
+                    }
+                }
+                Ok(report)
+            },
         )
     }
 

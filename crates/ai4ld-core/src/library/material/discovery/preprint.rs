@@ -150,3 +150,28 @@ fn route(target: &Identifier, raw: &str, pdf: bool) -> Option<Option<String>> {
     (!number.is_empty() && !number.starts_with('0') && number.bytes().all(|d| d.is_ascii_digit()))
         .then(|| Some(suffix.into()))
 }
+
+pub(in crate::library::material) fn refresh(
+    article: &Article,
+    body: &Material,
+) -> Option<crate::library::completion::Refresh> {
+    let old = article.revision.as_ref()?;
+    let new = body.version.as_ref()?;
+    let target = &body.version_evidence.as_ref()?.target;
+    // Canonical native revisions have no leading zeroes. Keep the order used
+    // by Preprint::newer, and do not infer an order for an unnumbered release.
+    if &old.record != target
+        || old.version.is_empty()
+        || (new.len(), new) <= (old.version.len(), &old.version)
+    {
+        return None;
+    }
+    let mut refresh = crate::library::completion::Refresh::default();
+    match target {
+        Identifier::Arxiv(id) => refresh.arxiv.push(id.clone()),
+        Identifier::Biorxiv(doi) => refresh.rxiv.biorxiv.push(doi.clone()),
+        Identifier::Medrxiv(doi) => refresh.rxiv.medrxiv.push(doi.clone()),
+        _ => return None,
+    }
+    Some(refresh)
+}

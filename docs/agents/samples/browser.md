@@ -300,6 +300,8 @@ scripts/review-desktop --worktree --case body_discovery --case body_get --case g
 
 [body_openalex](../../../desktop/tests/body_openalex.py) 以 `test-support` CLI 将 Provider 请求限制在本次环回端口。复用 PubMed 样本并移除自身 DOI，核对 PMID 精确补查、直接标识冲突、临时签名处理，以及原生入口失败后 OpenAlex 对同记录预印本终点的复核。两组均通过正式命令、隔离执行服务、真实 CEF 环回与跨进程回读核对结果。
 
+用 `body_openalex` 阻塞 arXiv 裸号刷新，在另一 CLI 进程中读取已关联的 v8 和正在执行的刷新任务，放行后核对书目采用 Atom 实际返回的 v10。对照复用、同版、旧版和无号正文。让 bioRxiv、medRxiv 两项 DOI 刷新各自返回 403。仅在隔离服务接管换件后临时改变执行服务端点权限，独立核对刷新交付失败的警告、补全记录和仍可读的原件。
+
 [body_get](../../../desktop/tests/body_get.py) 使用隔离的后台 CEF 包和环回站点。内部入口 `run::submit_body` 接收已确认的 Paper、`Article::current`、请求和有依据的版本，实际执行服务接管任务。保留未知版本时传入 `None`。正文没有手填网址命令。
 
 - `body::profile_get` 发起无页面请求，服务器逐跳记录方法、请求头和合成 Cookie。跨站后仅保留适用的 Accept 和 Accept-Language，Referer 裁到来源站点，跳回时不恢复原路径。用[单页 PDF](../../../crates/ai4ld-cli/tests/material/manuscript.pdf)追加二进制字节，将前两个字节先单独送出，不提供总长。检查无额外请求、无新标签页、执行服务退出后的 `material status`、`material list` 和整个文件的字节。
