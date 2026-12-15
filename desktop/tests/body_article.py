@@ -1,0 +1,68 @@
+"""Official material commands and article discovery in the isolated browser."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+
+from browser import CALLER, EVIDENCE, TEMP_ROOT, desktop
+from session import offline_cli
+
+ARTICLE = """<title>Article</title><meta name="citation_doi" content="10.1234/recovery">
+<meta name="fulltext_pdf_url" content="/full">
+<meta property="citation_pdf_url" content="/first">
+<meta name="citation_pdf_url" content="/second">
+<article>Journal article</article>"""
+
+
+class Journal(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if not self.path.endswith("/favicon.ico"):
+            self.server.paths.append(self.path)
+        article = self.path == "/article"
+        self.send_response(200)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "text/html" if article else "application/pdf")
+        self.end_headers()
+        self.wfile.write(self.server.article.encode() if article else
+                         b"%PDF-paper" if self.path.endswith("/full") else b"missing")
+
+
+def visit(home, site):
+    port = site.server_port
+    env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
+               AI4LD_TEST_ARTICLE_PORT=str(port),
+               AI4LD_TEST_URL=f"http://127.0.0.1:{port}/unused")
+    (home / "AI4LD_DESKTOP_SAMPLE").touch()
+    _, cli = offline_cli(home, env)
+    subprocess.run([CALLER, "--ignored", "--exact", "web_completion_article", "--nocapture"],
+                   cwd=home, env=env, check=True)
+    paper = cli("library", "show", "10.1234/recovery")["paper_id"]
+    with desktop(home, env) as ui:
+        report = cli("library", "web-complete", paper, "--wait")
+        print(report, site.paths)
+        assert site.paths == ["/article"]
+        site.paths.clear()
+        task = cli("material", "body", paper)
+        done = cli("material", "wait", task["acquisition_id"])
+        print(done, site.paths)
+        assert site.paths == ["/" + p for p in ("first", "second", "full")]
+        assert [a["field"] for a in done["attempts"]] == [
+            "citation_pdf_url", "citation_pdf_url", "fulltext_pdf_url"]
+        body = done["material"]
+        assert cli("material", "list", paper)["items"] == [body]
+        assert Path(body["path"]).read_bytes() == b"%PDF-paper"
+        ui.step("exit")
+        assert ui.app.wait(timeout=10) == 0
+
+
+with ThreadingHTTPServer(("127.0.0.1", 0), Journal) as server, tempfile.TemporaryDirectory(dir=TEMP_ROOT) as root:
+    server.paths = []
+    server.article = ARTICLE
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        (Path(root) / "home").mkdir()
+        visit(Path(root) / "home", server)
+    finally:
+        server.shutdown()
+print("PASS", EVIDENCE)

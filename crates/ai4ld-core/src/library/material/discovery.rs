@@ -17,7 +17,10 @@ pub struct BodyEvidence {
 
 impl BodyEvidence {
     pub(super) fn accepts(&self, url: &str) -> bool {
-        matches!(&self.target, Identifier::Pmlr(key) if crate::provider::pmlr::pdf_matches(key,url))
+        match &self.target {
+            Identifier::Pmlr(key) => crate::provider::pmlr::pdf_matches(key, url),
+            _ => crate::library::pdf::suitable(&self.target, url, false),
+        }
     }
 }
 
@@ -48,7 +51,8 @@ impl Library {
     ) -> Result<Report<Material>> {
         let paper = crate::library::read_paper(db, task.paper_id).map_err(|e| self.problem(e))?;
         let article = task.article.as_ref().unwrap();
-        let candidates = pmlr(&paper, article);
+        let mut candidates = pmlr(&paper, article);
+        candidates.extend(article::stored(&paper, article));
         if candidates.is_empty() {
             return Err(Error::new(
                 ErrorKind::NoBodySource,

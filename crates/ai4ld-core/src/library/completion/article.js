@@ -100,7 +100,7 @@
   }
   let pdf = null;
   try {
-    const clues = {meta:[], links:[], truncated:false, dynamic:false};
+    const clues = {meta:[], fulltext:[], links:[], truncated:false, dynamic:false};
     // Budget each evidence list for IPC, including space for the location
     // metadata added by Core. Keep scanning after an oversized entry.
     const collector = list => {
@@ -109,7 +109,7 @@
       return value => {
         if (!value) { clues.truncated = true; return; }
         try {
-          const url = new URL(value, document.baseURI).href;
+          const url = new URL(value, location.href).href;
           if (seen.has(url)) return;
           const cost = new TextEncoder().encode(url).length + 128;
           if (cost > remaining) { clues.truncated = true; return; }
@@ -119,9 +119,12 @@
         } catch { clues.truncated = true; }
       };
     };
-    const meta = collector(clues.meta), link = collector(clues.links);
-    for (const el of document.head.querySelectorAll('meta[name="citation_pdf_url" i]'))
-      meta(el.content.trim());
+    const link = collector(clues.links);
+    for (const [field, values] of [["citation_pdf_url", clues.meta], ["fulltext_pdf_url", clues.fulltext]]) {
+      const add = collector(values);
+      for (const el of document.head.querySelectorAll("meta[content]"))
+        if ((el.name || el.getAttribute("property") || "").toLowerCase() === field) add(el.content.trim());
+    }
     if (roots.length === 1) {
       for (const el of roots[0].querySelectorAll("a[href],button,input[type=submit]")) {
         if (!visible(el) || el.closest(related+",.supplement,.supplementary,.appendix,[role=doc-endnotes]")) continue;

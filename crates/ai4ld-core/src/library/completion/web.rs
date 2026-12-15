@@ -838,6 +838,8 @@ pub async fn respond(
 #[derive(Deserialize)]
 struct Clues {
     meta: Vec<String>,
+    #[serde(default)]
+    fulltext: Vec<String>,
     links: Vec<String>,
     #[serde(default)]
     dynamic: bool,
@@ -899,6 +901,7 @@ impl Article {
         for (field, urls, kind) in [
             ("document", landing, LinkKind::Landing),
             ("citation_pdf_url", clues.meta, LinkKind::Pdf),
+            ("fulltext_pdf_url", clues.fulltext, LinkKind::Pdf),
             ("article_link", clues.links, LinkKind::Pdf),
         ] {
             for (index, url) in urls.into_iter().enumerate() {

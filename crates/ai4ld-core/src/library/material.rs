@@ -1,5 +1,6 @@
 //! Shared originals. File bytes never cross the execution service socket.
 mod acquisition;
+mod article;
 mod body;
 mod discovery;
 pub use body::{BodyDownload, CurrentResponse};
