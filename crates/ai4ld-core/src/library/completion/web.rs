@@ -5,7 +5,7 @@ use crate::{
     library::{
         Discovery, EventDate, EventKind, LinkKind, Location, Metadata, Observation, PdfCoverage,
         PdfDiscoveryFacts, PdfPlatform, Publication, PublicationEvent, Revision, metadata,
-        normalize_doi, pdf::suitable,
+        normalize_doi, pdf::eligible as eligible_url,
     },
 };
 use std::time::{Duration, SystemTime};
@@ -858,7 +858,7 @@ impl Article {
                 | Identifier::Medrxiv(_)
                 | Identifier::Pmlr(_)
         ) {
-            return suitable(target, url, self.preprint);
+            return eligible_url(target, url, self.preprint);
         }
         if kind == &LinkKind::Landing {
             return self.address.as_deref() == Some(url);
@@ -877,6 +877,17 @@ impl Article {
     }
 
     fn pdf(&self, source: Observation, raw: serde_json::Value, address: &str) -> PdfDiscoveryFacts {
+        self.document_pdf(source, raw, address).facts
+    }
+
+    fn document_pdf(
+        &self,
+        source: Observation,
+        raw: serde_json::Value,
+        address: &str,
+    ) -> DocumentPdf {
+        let mut links = Vec::new();
+
         let target = self.identity.as_ref().unwrap();
         let mut facts = PdfDiscoveryFacts {
             platform: PdfPlatform::from_url(address),
@@ -890,7 +901,7 @@ impl Article {
         let Ok(clues) = serde_json::from_value::<Clues>(raw) else {
             facts.coverage = PdfCoverage::Failed;
             facts.limitations.push("document_read".into());
-            return facts;
+            return DocumentPdf { facts, links };
         };
         if clues.dynamic {
             facts.limitations.push("refresh_document".into());
@@ -915,14 +926,24 @@ impl Article {
                     }
                     continue;
                 }
-                facts.locations.push(Location {
+                let temporary = crate::provider::stable_url(&url).is_none()
+                    || crate::access::url::sensitive(&url);
+                let location = Location {
                     target: Some(target.clone()),
                     field: field.into(),
                     index,
                     kind: kind.clone(),
                     url,
                     version: self.revision.as_ref().map(|r| r.version.clone()),
-                });
+                };
+                if kind == LinkKind::Pdf {
+                    links.push(location.clone());
+                }
+                if !temporary {
+                    facts.locations.push(location);
+                } else if !facts.limitations.iter().any(|s| s == "refresh_document") {
+                    facts.limitations.push("refresh_document".into());
+                }
             }
         }
         if !facts.limitations.is_empty() {
@@ -930,7 +951,7 @@ impl Article {
         } else if facts.locations.iter().any(|l| l.kind == LinkKind::Pdf) {
             facts.coverage = PdfCoverage::Found;
         }
-        facts
+        DocumentPdf { facts, links }
     }
 }
 
@@ -985,12 +1006,17 @@ impl Article {
     }
 }
 
+pub(in crate::library) struct DocumentPdf {
+    pub facts: PdfDiscoveryFacts,
+    pub links: Vec<Location>,
+}
+
 impl Article {
     pub(in crate::library) async fn visit_pdf(
         &self,
         client: &BrowserClient,
         page: TaskPage,
-    ) -> Visit<PdfDiscoveryFacts> {
+    ) -> Visit<DocumentPdf> {
         let record_id = self.address.clone().ok_or(Failure::NoEntry)?;
         let (observed, capture) = article_landing(
             client,
@@ -1002,7 +1028,7 @@ impl Article {
         )
         .await?;
         let capture = self.checked(client, page, observed, capture).await?;
-        Ok(self.pdf(
+        Ok(self.document_pdf(
             Observation {
                 provider: "web".into(),
                 record_id,

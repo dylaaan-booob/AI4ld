@@ -3,7 +3,7 @@
 use super::{discovery::Candidate, *};
 use crate::{
     browser::transfer::{Get, Source},
-    library::{LinkKind, Paper, completion::web::Article},
+    library::{LinkKind, Location, Paper, PdfDiscoveryFacts, completion::web::Article},
 };
 
 pub(super) fn stored(paper: &Paper, article: &Article) -> Vec<Candidate> {
@@ -11,7 +11,6 @@ pub(super) fn stored(paper: &Paper, article: &Article) -> Vec<Candidate> {
         return vec![];
     }
     let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
     for facts in paper
         .bibliography
         .discovery
@@ -24,43 +23,7 @@ pub(super) fn stored(paper: &Paper, article: &Article) -> Vec<Candidate> {
                 && facts.revision == article.revision
         })
     {
-        let referer = facts
-            .locations
-            .iter()
-            .find(|l| l.kind == LinkKind::Landing)
-            .map(|l| l.url.clone());
-        for loc in &facts.locations {
-            if loc.kind != LinkKind::Pdf
-                || loc.target != article.identity
-                || !seen.insert(loc.url.clone())
-            {
-                continue;
-            }
-            let evidence = BodyEvidence {
-                rule: match loc.field.as_str() {
-                    "citation_pdf_url" | "fulltext_pdf_url" => "P3",
-                    _ => "P4",
-                }
-                .into(),
-                target: article.identity.clone().unwrap(),
-                provider: facts.source.provider.clone(),
-                observed_at: facts.source.observed_at,
-                field: loc.field.clone(),
-                index: loc.index,
-                version_of_record: false,
-            };
-            if evidence.accepts(&loc.url) {
-                out.push(Candidate {
-                    source: Source::Get(Get {
-                        url: loc.url.clone(),
-                        referer: referer.clone(),
-                        ..Default::default()
-                    }),
-                    version: None,
-                    evidence: Some(evidence),
-                });
-            }
-        }
+        out.extend(links(article, facts, &facts.locations));
     }
     out.sort_by_key(
         |candidate| match candidate.evidence.as_ref().unwrap().field.as_str() {
@@ -69,6 +32,50 @@ pub(super) fn stored(paper: &Paper, article: &Article) -> Vec<Candidate> {
             _ => 2,
         },
     );
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|c|matches!(&c.source,Source::Get(get) if seen.insert((get.url.clone(),get.referer.clone()))));
+    out
+}
+
+fn links(article: &Article, facts: &PdfDiscoveryFacts, locations: &[Location]) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    let Some(target) = &article.identity else {
+        return out;
+    };
+    let referer = facts
+        .locations
+        .iter()
+        .find(|l| l.kind == LinkKind::Landing)
+        .map(|l| l.url.clone());
+    for loc in locations {
+        if loc.kind != LinkKind::Pdf || loc.target != article.identity {
+            continue;
+        }
+        let evidence = BodyEvidence {
+            rule: match loc.field.as_str() {
+                "citation_pdf_url" | "fulltext_pdf_url" => "P3",
+                _ => "P4",
+            }
+            .into(),
+            target: target.clone(),
+            provider: facts.source.provider.clone(),
+            observed_at: facts.source.observed_at,
+            field: loc.field.clone(),
+            index: loc.index,
+            version_of_record: false,
+        };
+        if evidence.accepts(&loc.url) {
+            out.push(Candidate {
+                source: Source::Get(Get {
+                    url: loc.url.clone(),
+                    referer: referer.clone(),
+                    ..Default::default()
+                }),
+                version: None,
+                evidence: Some(evidence),
+            });
+        }
+    }
     out
 }
 
@@ -78,7 +85,7 @@ pub(super) fn refresh(
     task: &mut Acquisition,
     session: &mut body::BodySession<'_>,
 ) -> Result<Vec<Candidate>> {
-    use crate::library::{Discovery, Fact, read_paper};
+    use crate::library::{Discovery, Fact};
     let article = task.article.as_ref().unwrap();
     if article.preprint || article.address.is_none() {
         return Ok(vec![]);
@@ -103,7 +110,11 @@ pub(super) fn refresh(
             .map_err(|_| Error::new(ErrorKind::Runtime, "无法确认正文页面已关闭", &lib.path))?;
         Ok(result)
     })?;
-    let Ok(facts) = facts else { return Ok(vec![]) };
+    let Ok(current) = facts else {
+        return Ok(vec![]);
+    };
+    let facts = current.facts;
+    let out = links(article, &facts, &current.links);
     let fact = Fact {
         source: Some(facts.source.clone()),
         value: Discovery {
@@ -111,10 +122,8 @@ pub(super) fn refresh(
             ..Default::default()
         },
     };
-    lib.save_body_facts(db, task, fact.clone())?;
-    let mut paper = read_paper(db, task.paper_id).map_err(|e| lib.problem(e))?;
-    paper.bibliography.discovery = vec![fact];
-    Ok(stored(&paper, article))
+    lib.save_body_facts(db, task, fact)?;
+    Ok(out)
 }
 
 impl Library {

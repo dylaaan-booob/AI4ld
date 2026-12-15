@@ -16,6 +16,9 @@ ARTICLE = """<title>Article</title><meta name="citation_doi" content="10.1234/re
 
 
 class Journal(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
     def do_GET(self):
         if not self.path.endswith("/favicon.ico"):
             self.server.paths.append(self.path)
@@ -76,6 +79,20 @@ def visit(home, site):
         site.paths.clear()
         body = replace(body)["material"]
         assert site.paths == ["/first", "/second", "/full", "/stable"]
+        site.paths.clear()
+        site.valid = "/signed?sig=ephemeral"
+        site.article = """<title>Article</title><meta name=citation_doi content="10.1234/recovery">
+        <meta name=citation_pdf_url content="/signed?sig=another">
+        <article>Article <a href="/signed?sig=another">Entire issue</a>
+        <a download href="/signed?sig=ephemeral">Download PDF</a></article>"""
+        done = replace(body)
+        print("signed", done)
+        assert site.paths[-2:] == ["/article", site.valid]
+        body = done["material"]
+        book = cli("library", "show", paper)["bibliography"]
+        assert "ephemeral" not in str([done, book])
+        facts = book["discovery"][-1]["value"]["pdf"]
+        assert facts["coverage"] == "partial" and "refresh_document" in facts["limitations"]
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 
