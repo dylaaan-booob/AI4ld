@@ -19,6 +19,7 @@ fn target<'a>(paper: &Paper, article: &'a Article) -> Option<&'a Identifier> {
 }
 
 struct Publisher<'a> {
+    paper: &'a Paper,
     target: &'a Identifier,
     doi: Option<&'a str>,
     journal: bool,
@@ -77,6 +78,7 @@ impl<'a> Publisher<'a> {
                 )
             });
         Some(Self {
+            paper,
             target,
             doi,
             journal,
@@ -188,7 +190,39 @@ impl<'a> Publisher<'a> {
         if let Some((source, location, article)) = &self.landing {
             if let Some(id) = self.platform() {
                 for route in routes::identified(article, &id) {
-                    entries.push(self.entry(source, location, route, Some("publishedVersion")));
+                    let mut entry = self.entry(source, location, route, Some("publishedVersion"));
+                    // The article confirms the platform. The identifier can
+                    // have come from another observation of this same record.
+                    if PdfPlatform::from_url(article.as_str()).is_none()
+                        && let Some((source, index)) = self
+                            .paper
+                            .bibliography
+                            .discovery
+                            .iter()
+                            .rev()
+                            .find_map(|f| {
+                                let source = f.source.as_ref()?;
+                                if source.provider != "crossref"
+                                    || crate::library::normalize_doi(&source.record_id).as_ref()
+                                        != Some(self.target)
+                                {
+                                    return None;
+                                }
+                                let (index, _) = f
+                                    .value
+                                    .alternative_ids
+                                    .iter()
+                                    .find(|(_, value)| value == &id)?;
+                                Some((source, *index))
+                            })
+                        && let Some(evidence) = &mut entry.evidence
+                    {
+                        evidence.provider = source.provider.clone();
+                        evidence.observed_at = source.observed_at;
+                        evidence.field = "alternative-id".into();
+                        evidence.index = index;
+                    }
+                    entries.push(entry);
                 }
             }
             if let Some(route) = routes::transform(article)

@@ -64,7 +64,9 @@ DIRECT = [
     (work("iop", "https://iopscience.iop.org/article/10.1234/iop/meta"),
      ["/https/iopscience.iop.org/article/10.1234/iop/pdf"], "R029"),
     (work("conference", "https://epubs.siam.org/doi/10.1234/conference", type="proceedings-article",
-          link=[{"content-type": "application/pdf", "URL": "https://example.org/other"}] * 2
+          link=[{**LINK, "URL":"https://api.wiley.com/onlinelibrary/tdm/v1/articles/10.1234%2Fconference"},
+                {**LINK, "URL":"https://api.elsevier.com/content/article/doi/10.1234%2Fconference"}]
+          + [{"content-type": "application/pdf", "URL": "https://example.org/other"}] * 2
           + [{"content-type": "application/pdf", "URL": "https://example.org/current"}]),
      ["/https/example.org/other", "/https/example.org/current"], "API02"),
 ]
@@ -79,6 +81,7 @@ class Site(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.server.paths.append(self.path)
+        self.server.referers[self.path]=self.headers.get("Referer")
         if self.path == SD.replace("24", "25") + "?download=true":
             self.send_response(302)
             self.send_header("Location","https://" + SD.replace("24", "26").removeprefix("/https/"))
@@ -194,6 +197,12 @@ def exercise(home, site):
             task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
             print(rule, task, site.paths)
             assert paths == site.paths
+            if row["title"] == ["elsevier"]:
+                evidence = task["material"]["version_evidence"]
+                assert evidence["field"] == "alternative-id" and evidence["index"] == 1
+                assert site.referers[SD] == f"http://127.0.0.1:{site.server_port}/https/www.sciencedirect.com/science/article"
+            if row["title"] == ["registered"]:
+                assert site.referers[REGISTERED] is None
             if row["title"] == ["foreign"]:
                 assert len(task["attempts"]) == 2 and task["attempts"][0]["failure"]["kind"] == "invalid_body"
             assert task["fallback"] == (len(task["attempts"]) > 1)
@@ -219,6 +228,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
     site.files = {paths[-1] for _, paths, _ in DIRECT}
     site.files.add(SD.replace("24", "26"))
     site.bad_scope = []
+    site.referers = {}
     site.paths = []
     threading.Thread(target=site.serve_forever, daemon=True).start()
     try:
