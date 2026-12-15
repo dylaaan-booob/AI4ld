@@ -206,10 +206,14 @@ impl<'a> Publisher<'a> {
                     source,
                     location,
                     (rule, get.url.clone()),
-                    Some("publishedVersion"),
+                    (rule != "R019").then_some("publishedVersion"),
                 );
                 entry.source = Source::Get(get);
-                entries.push(entry);
+                if rule == "R019" {
+                    entries.insert(1, entry)
+                } else {
+                    entries.push(entry)
+                }
             }
         }
         entries

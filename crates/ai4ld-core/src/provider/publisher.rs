@@ -39,6 +39,9 @@ pub struct Access<'a> {
     pub aps: Option<&'a str>,
     pub aps_authorized: bool,
     pub aps_oa: bool,
+    pub springer_in_press: bool,
+    pub iop_doi_article: bool,
+    pub aps_journal: Option<&'a str>,
     pub clinicalkey_access: bool,
     pub clinicalkey_ready: bool,
 }
@@ -113,6 +116,40 @@ impl Access<'_> {
                     Some((APS, self.aps?))
                 },
             ),
+            "link.springer.com" if self.springer_in_press => (
+                "R019",
+                format!(
+                    "https://link.springer.com/content/pdf/{}_reference.pdf",
+                    encode(doi?, false)
+                ),
+                None,
+            ),
+            "iopscience.iop.org" if self.iop_doi_article => (
+                "R029",
+                format!(
+                    "https://iopscience.iop.org/article/{}/pdf",
+                    encode(doi?, false)
+                ),
+                None,
+            ),
+            "journals.aps.org" => {
+                let journal = self.aps_journal?;
+                if !journal.starts_with(|c: char| c.is_ascii_lowercase())
+                    || !journal
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                {
+                    return None;
+                }
+                (
+                    "R030",
+                    format!(
+                        "https://journals.aps.org/{journal}/pdf/{}",
+                        encode(doi?, false)
+                    ),
+                    None,
+                )
+            }
             "www.clinicalkey.com" if self.clinicalkey_ready && self.clinicalkey_access => {
                 let PdfPlatform::Pii(pii) = id? else {
                     return None;

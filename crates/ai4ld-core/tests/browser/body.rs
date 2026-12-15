@@ -580,3 +580,32 @@ fn optional_publisher_access_stays_on_its_authorized_interface() {
         "https://www.clinicalkey.com/service/content/pdf/watermarked/1-s2.0-S014067362400123X.pdf"
     );
 }
+
+#[test]
+fn conditional_routes_require_the_specific_publisher_evidence() {
+    use ai4ld_core::provider::publisher::Access;
+    let doi = Some("10.1234/AbC%2Fpart(1)?x=Y");
+    let mut access = Access::default();
+    assert!(access.file("link.springer.com", doi, None).is_none());
+    access.springer_in_press = true;
+    assert!(access.file("www.nature.com", doi, None).is_none());
+    let (rule, get) = access.file("link.springer.com", doi, None).unwrap();
+    assert_eq!(rule, "R019");
+    assert_eq!(
+        get.url,
+        "https://link.springer.com/content/pdf/10.1234/AbC%2Fpart(1)%3Fx=Y_reference.pdf"
+    );
+    assert!(access.file("iopscience.iop.org", doi, None).is_none());
+    access.iop_doi_article = true;
+    assert_eq!(
+        access.file("iopscience.iop.org", doi, None).unwrap().0,
+        "R029"
+    );
+    access.aps_journal = Some("../other");
+    assert!(access.file("journals.aps.org", doi, None).is_none());
+    access.aps_journal = Some("prl");
+    assert_eq!(
+        access.file("journals.aps.org", doi, None).unwrap().0,
+        "R030"
+    );
+}
