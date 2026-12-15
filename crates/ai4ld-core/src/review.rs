@@ -109,6 +109,7 @@ pub fn landing(page: i32, value: &str) {
             "target" => "landing.target",
             "login" => "landing.login",
             "challenge" => "landing.challenge",
+            "processing" => "landing.processing",
             "authentication" => "landing.authentication",
             "institutional_sign_in_error" => "landing.institutional_error",
             "error" => "landing.error",

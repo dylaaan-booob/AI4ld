@@ -1562,12 +1562,27 @@ impl Control {
                 {
                     nav.request = Some(request.into());
                     nav.cooldown = cooldown(&params["response"]);
+                    // CDP combines repeated header values with a newline.
+                    let mut markers = params["response"]["headers"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter(|(k, _)| k.eq_ignore_ascii_case("cf-mitigated"))
+                        .filter_map(|(_, v)| v.as_str())
+                        .flat_map(str::lines);
+                    nav.evidence.challenge = markers
+                        .next()
+                        .is_some_and(|v| v.trim().eq_ignore_ascii_case("challenge"))
+                        && markers.next().is_none();
                     nav.evidence.status = params["response"]["status"]
                         .as_u64()
                         .filter(|code| (100..600).contains(code))
                         .map(|code| code as u16);
                     if let Some(page) = page {
                         review::record(page.id, "document.response", nav.evidence.status);
+                        if nav.evidence.challenge {
+                            review::record(page.id, "access.challenge_header", nav.evidence.status);
+                        }
                     }
                 }
             }

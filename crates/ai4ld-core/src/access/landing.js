@@ -10,6 +10,7 @@
   if (any("h1", el => visible(el) &&
       /^An error has occurred with this Institutional Sign In request\.?$/i.test(el.innerText.trim())))
     return "institutional_sign_in_error";
+  const challengeTitle = /^(?:just a moment|attention required)(?:[.!…\s]|$)/i.test(title);
   const content = any('article,main,[role=main]', el => {
     if (!visible(el) || accessHeading.test(el.querySelector('h1,h2,[role=heading]')?.innerText.trim() ?? "")) return false;
     const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -27,10 +28,15 @@
   if (any('.h-captcha,iframe[src*="hcaptcha.com/"]', el =>
       blocking(el) || (visible(el) && !el.closest("aside,nav,header,footer"))))
     return "challenge";
+  if (any('#challenge-form,.g-recaptcha,iframe[src*="/recaptcha/"]', blocking))
+    return "challenge";
+  const orchestrator = !!document.querySelector('script[src*="/cdn-cgi/challenge-platform/"][src*="orchestrate/chl_page/"]');
+  const options = (orchestrator || challengeTitle) && any('script', el => /\b_cf_chl_opt\s*=\s*\{/.test(el.textContent));
+  if (challengeTitle && (orchestrator || options) || !content && orchestrator && options ||
+      /^(?:just a moment|attention required)[.!…\s]*$/i.test(title)) return "processing";
   if (any('input[type=password],input[autocomplete=one-time-code]', blocking) ||
-      any('iframe[src*="challenges.cloudflare.com/"],iframe[src*="/recaptcha/"]', blocking) ||
-      (!content && (/^(sign in|log in|login|authentication required|verify you are human|just a moment|安全验证|登录|统一身份认证)/i.test(title) ||
-        any('#challenge-form,.g-recaptcha', blocking)))) return "authentication";
+      any('iframe[src*="challenges.cloudflare.com/"]', blocking) ||
+      (!content && /^(sign in|log in|login|authentication required|verify (?:that )?you are human|安全验证|登录|统一身份认证)/i.test(title))) return "authentication";
   if (!content && /^(access denied|forbidden|unusual traffic detected|internal server error|访问被拒绝)/i.test(title))
     return "error";
   // A download iframe named "body" can shadow document.body.

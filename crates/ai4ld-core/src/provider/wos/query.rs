@@ -2,6 +2,7 @@ use super::{Range, Report, records::Export};
 use crate::{
     access::{
         self,
+        observation::{Evidence, Watch},
         prepare::{Action, Outcome, Request},
     },
     browser::{
@@ -177,13 +178,7 @@ async fn current(client: &BrowserClient, page: TaskPage) -> QueryResult<TaskPage
             .find(|s| s.page == page && !s.closing)
             .ok_or(WosResultUnconfirmed)?;
         let main = &state.main_document;
-        if main.committed && main.status == Some(401) {
-            return Err(WosAuthenticationRequired);
-        }
-        if !state.error.is_empty()
-            || main.error.is_some()
-            || main.status.is_some_and(|s| !(200..300).contains(&s))
-        {
+        if !state.error.is_empty() || main.error.is_some() {
             return Err(WosServiceError);
         }
         if main.loaded && main.committed && main.status.is_some() && state.document.is_some() {
@@ -191,6 +186,72 @@ async fn current(client: &BrowserClient, page: TaskPage) -> QueryResult<TaskPage
         }
         sleep(Duration::from_millis(75)).await;
     }
+}
+
+// Before any query, observe the editor or a subsequent result without
+// dispatching a query. Export keeps its stricter original-document binding.
+async fn accessible(
+    client: &BrowserClient,
+    page: TaskPage,
+    report: &mut Report,
+    commit: &mut Commit<'_>,
+) -> QueryResult<TaskPageState> {
+    let mut watch = Watch::default();
+    let mut document = None;
+    loop {
+        let state = current(client, page).await?;
+        let url = Url::parse(&state.address).map_err(|_| WosResultUnconfirmed)?;
+        origin(&url)?;
+        if document != state.document {
+            watch = Watch::default();
+            document = state.document.clone();
+        }
+        let read = async {
+            let op = client
+                .start_page_action(
+                    page,
+                    TaskAction::Evaluate {
+                        document: state.document.clone().unwrap(),
+                        expression: include_str!("../../access/landing.js").into(),
+                    },
+                )
+                .await?;
+            client.wait_managed_page_action(op).await
+        }
+        .await;
+        let Ok(result) = read else {
+            if current(client, page).await?.document != document {
+                continue;
+            }
+            return Err(WosResultUnconfirmed);
+        };
+        if result.address != state.address || !result.main_document.committed {
+            continue;
+        }
+        let evidence = Evidence::classify(
+            &result.main_document,
+            result.value.as_str().unwrap_or_default(),
+        );
+        if watch.waiting(evidence, false) {
+            sleep(Duration::from_millis(150)).await;
+            continue;
+        }
+        match evidence {
+            Evidence::ChallengeHeader
+            | Evidence::ChallengePage
+            | Evidence::Authentication
+            | Evidence::Processing => {
+                intervene(client, &state, report, commit).await?;
+            }
+            Evidence::Target | Evidence::Empty => return Ok(state),
+            _ if result.main_document.status == Some(401) => return Err(WosAuthenticationRequired),
+            _ => return Err(WosServiceError),
+        }
+    }
+}
+
+fn query_script() -> String {
+    include_str!("query.js").replace("LANDING", include_str!("../../access/landing.js"))
 }
 
 pub(crate) fn is_service_origin(url: &Url) -> bool {
@@ -218,20 +279,23 @@ async fn submit(
     report: &mut Report,
     commit: &mut Commit<'_>,
 ) -> QueryResult<(TaskPageState, u64)> {
-    let entry = current(client, page).await?;
+    let entry = accessible(client, page, report, commit).await?;
     let url = Url::parse(&entry.address).map_err(|_| WosResultUnconfirmed)?;
     let base = origin(&url)?;
     let open = client
         .start_page_action(page, TaskAction::Navigate(format!("{base}{ADVANCED}")))
         .await
         .map_err(|_| WosServiceError)?;
-    client
-        .wait_managed_page_action(open)
-        .await
-        .map_err(|_| WosServiceError)?;
+    if let Err(e) = client.wait_managed_page_action(open).await
+        && !e
+            .get_ref()
+            .is_some_and(|cause| cause.is::<crate::browser::task::NavigationReplaced>())
+    {
+        return Err(WosServiceError);
+    }
     let mut query = Some(native);
     let mut submitted_document = None;
-    let mut state = current(client, page).await?;
+    let mut state = accessible(client, page, report, commit).await?;
     loop {
         let url = Url::parse(&state.address).map_err(|_| WosResultUnconfirmed)?;
         if origin(&url)? != base {
@@ -239,7 +303,7 @@ async fn submit(
         }
         let expression = format!(
             "({})({}, {}, {})",
-            include_str!("query.js"),
+            query_script(),
             serde_json::json!(base),
             serde_json::json!(query),
             serde_json::json!(native)
@@ -282,7 +346,7 @@ async fn submit(
                         report.sort = reply.value["sort"].as_str().map(str::to_owned);
                         !url.path().contains('(')
                     };
-                    let live = current(client, page).await?;
+                    let live = accessible(client, page, report, commit).await?;
                     if live.document != state.document || live.address != state.address || !route {
                         return Err(WosResultUnconfirmed);
                     }
@@ -298,7 +362,7 @@ async fn submit(
                     && state.document == submitted_document
                     && url.path() == ADVANCED =>
             {
-                let next = current(client, page).await?;
+                let next = accessible(client, page, report, commit).await?;
                 if next.document == state.document
                     || !Url::parse(&next.address).is_ok_and(|to| {
                         to.origin() == url.origin() && to.path().starts_with("/wos/woscc/summary/")
@@ -313,7 +377,7 @@ async fn submit(
             Err(_) => return Err(WosResultUnconfirmed),
         }
         sleep(Duration::from_millis(75)).await;
-        state = current(client, page).await?;
+        state = accessible(client, page, report, commit).await?;
     }
 }
 
@@ -342,7 +406,7 @@ async fn export(
             let expression = format!(
                 "({})({args}, {})",
                 include_str!("export.js"),
-                include_str!("query.js")
+                query_script()
             );
             let action = if phase == "dispatch" {
                 TaskAction::Download {
@@ -494,11 +558,7 @@ async fn intervene(
                 .await
                 .map_err(|_| WosResultUnconfirmed)?;
         } else {
-            let expression = format!(
-                "({})({}, null)",
-                include_str!("query.js"),
-                serde_json::json!(base)
-            );
+            let expression = format!("({})({}, null)", query_script(), serde_json::json!(base));
             let op = client
                 .start_page_action(
                     page,
@@ -512,7 +572,7 @@ async fn intervene(
             let Ok(reply) = client.wait_managed_page_action(op).await else {
                 continue;
             };
-            let waiting = reply.value == "authentication";
+            let waiting = reply.value == "authentication" || reply.main_document.challenge;
             if waiting && !active.review_requested {
                 continue;
             }

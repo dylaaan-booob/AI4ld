@@ -646,6 +646,7 @@ async fn main_document() {
     };
     let original = run(page, TaskAction::Navigate(format!("{base}/study"))).await;
     assert_eq!(original.main_document.status, Some(201));
+    assert!(!original.main_document.challenge);
     let popup = async |expression: &str| {
         run(
             page,
@@ -661,6 +662,7 @@ async fn main_document() {
     let direct = popup("window.open('/article')").await;
     let article = wait(direct, "/article", None).await;
     assert_eq!(article.main_document.status, Some(202), "{article:?}");
+    assert!(article.main_document.challenge);
     let blank = popup("window.pending = window.open('about:blank')").await;
     let empty = client
         .task_pages(task)
@@ -702,6 +704,7 @@ async fn main_document() {
     let changed = wait(page, "/updated", Some(&original.document)).await;
     assert_ne!(changed.document.as_ref(), Some(&original.document));
     assert_eq!(changed.main_document.status, Some(404));
+    assert!(!changed.main_document.challenge);
     // The fixture suppresses the original response and delivers it late,
     // after the next navigation has loaded but before its commit is observed.
     let missing = run(page, TaskAction::Navigate(format!("{base}/unobserved"))).await;
@@ -711,6 +714,7 @@ async fn main_document() {
     assert_ne!(late.document, missing.document);
     assert!(late.main_document.loaded && late.main_document.committed);
     assert_eq!(late.main_document.status, Some(200));
+    assert!(!late.main_document.challenge);
     client.finish_task(task).await.unwrap();
     client.wait_task_end(task).await.unwrap();
 }
@@ -2081,6 +2085,7 @@ fn managed_preparation_settles_only_after_native_closure() {
                                         TaskCommand::Poll(_) => {
                                             TaskReply::Result(Some(PageResult {
                                                 main_document: MainDocument {
+                                                    challenge: false,
                                                     committed: true,
                                                     status: Some(200),
                                                     loaded: true,
@@ -2643,7 +2648,7 @@ mod web_completion {
         runtime.block_on(async {
             let handler = move |cmd| async move {
                 let BrowserCommand::Task(command) = cmd else { return Err("unexpected service".into()) };
-                let main_document = MainDocument { committed:true, loaded:true, status:Some(200), error:None };
+                let main_document = MainDocument { challenge:false, committed:true, loaded:true, status:Some(200), error:None };
                 let address = url.to_owned();
                 let document = "article".to_string();
                 let reply = match command {

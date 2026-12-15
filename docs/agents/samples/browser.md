@@ -38,6 +38,7 @@ tail -f "$HOME/.ai4ld-review/trace.log"
 
 停止查看后将文件移出该目录即停止记录。只留必要的脱敏片段。按毫秒时间、进程号、原生页号与业务进度核对阶段。页号 0 表示任务级事件。按挂接或取得页面时的临时任务标识核对结束请求与实际终态。重启后页号可能复用。
 
+- `access.challenge_header` 是宿主对匹配主响应的判断，`access.waiting` 是 Prepare 进入复核阶段，`access.intervention` 表示请求介入。以同一页的 `document.replace` 和 CLI 的 `latest.access` 判断进展，`service.retained` 和 `Opened` 核实最终落点。
 - `auth.*_dispatched` 表示发起动作，`document.school_post` 表示浏览器观测到学校登录请求。结合主文档响应、替换、`landing.*` 分类及实际落点确认结果。请求不证明学校已接受登录。
 - `controls.*` 标明控件失败位置。先看失败时的隐藏状态和 `portal.*`，再按需从同一套验收包启动桌面可执行文件，呈现已有窗口并选择任务标签只读查看。前台显示可能改变渲染。本人介入仅用正式入口，任务照常结算，已关闭的页面不能恢复。
 - 对照 `export.*`、`download.*`、`file.received` 和 CLI 历史。原生回调和网页回执顺序可变，文件交付后仍需解析和回读。结合服务页保留、占用、释放、任务结束请求和 `page.closed` 核对资源去向。日志按需尽力记录，缺少事件时保留未确认结论。
@@ -117,6 +118,15 @@ scripts/review-desktop HEAD --all
 第一轮冷构建与其他 Rust 实验重叠，第二轮启动时 1 分钟平均负载为 6.85，冷构建结束时为 18.34。桌面宿主配置保持不变，编译耗时也从 106 秒降至 58.57 秒。各条件仅测一次，不能把耗时变化归因于行表。第一轮另给 `fixture::drive` 加一行日志并恢复原 mtime，26.33 秒后样本通过，日志同时出现宿主和驱动标记。
 
 保留驱动改动时，`scripts/review-desktop 8ff50c9 --case task` 从独立归档冷构建并运行，用时 271.56 秒，日志没有工作树标记。持有桌面锁时，`--lock-timeout 1` 在制品安装后超时退出，未运行样本。另一次在安装后释放锁，等待中的后台样本通过。
+
+## 动态访问
+
+`scripts/review-desktop --worktree --case prepare --case wayfless --case recovery` 核实每个页面的主响应、加载和原页变化。对照 Allfold [主响应判定](https://github.com/dylaaan-booob/allfold/blob/336f47f2/electron/src/browser/browser-errors.cjs) 和 [本地化页](https://github.com/dylaaan-booob/allfold/blob/e67e136/electron/tests/document-probes.fixture.cjs)。CEF 按主框架、导航和请求记录单一明确的挑战头，按文档读取，不把整组响应头带出宿主。只观察站点自行处理，验证控件由研究者操作。
+
+- `prepare` 先以普通用户页访问相同的环回站点，再以 Direct 任务页访问。两者都从数字环回地址发出请求，Direct 的 `entry.test` 由测试包映射。记录站点收到的导航和 `document.visibilityState`。在隐藏宿主中，普通页和任务页可能报告不同的可见性。比较两者是否等到站点跳转。对照初看有普通正文的 403 后出现处理提示、计时文字不断改变的 403，以及稍后才出现可见验证控件的 403。核对进度、介入请求、同址换文档、取消、过期请求、旧服务页及成功回读。用以 Attention Required 开头的普通文章标题排除单一词组误判。
+- `wayfless` 对照带挑战头、具有正常主内容结构的 200、403、503 和普通拒绝。检查服务器实收次数和最终 `Opened`。在 `recovery` 的 `main_document` 核对子框架、独立弹窗、重复头和迟到响应。`portal` 的挑战文档也带有表面可用的详情控件，核对同址重载后才点击一次，服务器没有收到 `/premature-click`。
+- `web` 的中间文档含相同 DOI 和不同摘要。核对原页到达 IEEE 后才采信文章内容。`body_article` 和 `body_access` 另检查验证 GET、原生表单、一次性动作、换文档和单次恢复。`wos` 的编辑页先返回带挑战头的 503，页面自行重载后才允许提交，按实收查询及导出结果核对提交次数和结果文档。
+- 复核时限沿用 WoS 渲染和文章跳转两个已有窗口。仅证据不足的页面短暂复核，明确仍在处理时给站点继续运行的时间，明确需要本人操作时提示介入。窗口按文档及访问阶段计算，普通文本更新不会延长等待。总期限和取消仍由原任务控制。环回延迟仅用于检验阶段变化。
 
 ## 网页补全
 
@@ -349,7 +359,7 @@ scripts/review-desktop --worktree --case body_discovery --case body_get --case g
 
 `scripts/review-desktop --worktree --case body_access` 在同一隔离宿主上运行 `body_native::body_access`。沿用 [Allfold 的登录与可选表单样本](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_pdf_discovery.py#L1753-L1775)和 `portal` 环回目录。通过服务端实收顺序、CLI 任务状态、原件列表及文件字节，检查已登录的直接访问、普通 403、签名过期、无默认服务、多服务冲突、一次恢复预算和共享会话失效。确认准备期间取消单项需求不影响另一调用方，旧介入请求不能再操作原页。
 
-在同一文档中解除验证或登录障碍后，原表单只派发一次。验证期间取消、换文档或准备后仍受阻时，服务器不得收到 POST。已派发的表单遇到登录页也不得重发。传输期间取消和正常完成后的迟到取消另见 `body_native` 和 `body_get`。
+在同一文档中解除验证或登录障碍后，原表单只派发一次。处理中的页面必须先收到 `/usable` 再收到唯一的 POST。验证期间取消、换文档或准备后仍受阻时，服务器不得收到 POST。已派发的表单遇到登录页也不得重发。传输期间取消和正常完成后的迟到取消另见 `body_native` 和 `body_get`。
 
 集中前台验收时选 `--foreground --case body_access`。对照 `body-intervention.png` 的原页及未通过反馈、`body-popup.png` 的验证弹窗。确认通知、原文档与最终文件属于同一次请求。环回样本不访问真实机构或出版平台。
 

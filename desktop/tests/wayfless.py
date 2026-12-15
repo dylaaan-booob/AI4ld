@@ -34,6 +34,9 @@ class Site(BaseHTTPRequestHandler):
             host = "127.0.0.1" if role == "wrong" else "localhost"
             destination = "/idp/profile/continue" if role == "intervention" else "/results"
             self.send_header("Location", f"http://{host}:{self.server.server_port}{destination}")
+        elif path == "/results" and self.server.mode.startswith("dynamic"):
+            self.send_response(int(self.server.mode[-3:]))
+            self.send_header("Cf-Mitigated", "Challenge")
         else:
             if path == "/release":
                 assert self.server.release.wait(20)
@@ -41,6 +44,10 @@ class Site(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html")
         self.end_headers()
+        if path == "/results" and self.server.mode.startswith("dynamic"):
+            self.wfile.write("""<title>进一步检查</title><main>请稍候。正在验证连接。</main>
+              <script>setTimeout(() => location.replace('/verified'), 1200)</script>""".encode())
+            return
         if path == "/results" and self.server.mode == "institution-error":
             # Real Clarivate response was HTTP 200 with an error in the h1.
             self.wfile.write(b"<title>Web of Science</title><div><h1>An error has occurred with this Institutional Sign In request.</h1></div>")
@@ -83,6 +90,8 @@ def visit(home, server):
                                         "link.gale.com,pcip.zhitongda.cn,statista.com",
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}/wayfless")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
+    trace = home / "trace.log"
+    trace.touch(mode=0o600)
     _, access = access_cli(home, env)
 
     school = access("institution", SCHOOL)
@@ -98,6 +107,22 @@ def visit(home, server):
             "&ShibFederation=ChineseFederation", "/federation", "/results"]
         wait_for(lambda: ui.view()["tabs"] == ["Citation index"])
         if BACKGROUND:
+            for code in (403, 200, 503):
+                server.mode = f"dynamic{code}"
+                start = len(server.paths)
+                opened = access("prepare", sid)
+                assert opened["latest"]["outcome"] == "Opened", opened
+                assert server.paths[start:].count("/results") == server.paths[start:].count("/verified") == 1
+                assert sum(p.startswith("/?") for p in server.paths[start:]) == 1
+                history = opened["latest"]["access"]
+                assert history[0] == {"stage":"entry", "route":"wayfless"}
+                assert {"stage":"waiting", "evidence":"challenge_header", "status":code} in history
+                assert {"stage":"document_replaced"} in history
+                assert not any(e["stage"]=="intervention" for e in history)
+                assert opened["latest"] == access("status", sid)["last_success"]
+                observed = trace.read_text()
+                assert observed.count(f"access.challenge_header status={code}") == 1, observed
+                assert not any(s in observed for s in ("http:", "entityID", "127.0.0.1", "进一步检查", "请稍候"))
             server.mode = "early-redirect"
             before = len(server.paths)
             opened = access("prepare", sid)

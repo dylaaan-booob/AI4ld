@@ -73,11 +73,15 @@ class Journal(BaseHTTPRequestHandler):
                 <main style="padding-top:70px"><h1>Verify you are human</h1><p>Confirm access to this article.</p>
                 <form id="challenge-form"><button type="button" style="position:absolute;left:0;top:0;width:180px;height:70px"
                 onclick="window.open('/confirm')">Verify</button></form></main>""" + paint_signal(button=True).decode()
+        elif mode=="marked" and self.path == "/article":
+            # Even an apparent DOI match from the challenged document cannot qualify.
+            body = ARTICLE.replace("Evidence from the current publication.", "Interstitial") + """
+                <script>setTimeout(() => location.replace('/resolved'), 550)</script>"""
         elif mode=="nature":
             body = NATURE
         elif mode=="nature-related":
             body = NATURE.replace(">Abstract</h2>", ">Introduction</h2>")
-        elif mode=="ieee":
+        elif mode in ("ieee", "marked"):
             body = IEEE
         elif mode=="ieee-wrong":
             body = IEEE.replace("10.1234/recovery", "10.1234/different").replace(
@@ -142,6 +146,8 @@ class Journal(BaseHTTPRequestHandler):
         if self.path == "/article" and mode in ("pending", "pending-wrong"):
             status = 203 if mode=="pending" else 202
         self.send_response(status)
+        if mode == "marked" and self.path == "/article":
+            self.send_header("cf-mitigated", "challenge")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -165,8 +171,9 @@ def visit(home, site):
     paper = cli("library", "show", "10.1234/recovery")["paper_id"]
     with desktop(home, env) as ui:
         if BACKGROUND:
-            site.mode = "ieee"
+            site.mode = "marked"
             evidence = cli("library", "web-complete", paper, "--wait")["web"]
+            assert site.paths.count("/article") == site.paths.count("/resolved") == 1, site.paths
             assert evidence["abstract_result"] == "collected", evidence
             assert "refresh_document" in evidence["pdf"]["limitations"]
             book = cli("library", "show", paper, "--abstract")["bibliography"]

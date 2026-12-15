@@ -122,6 +122,7 @@ fn reply_to_article_task(cmd: BrowserCommand) -> Result<BrowserReply, String> {
         return Err("unexpected command".into());
     };
     let main_document = MainDocument {
+        challenge: false,
         committed: true,
         loaded: true,
         status: Some(200),

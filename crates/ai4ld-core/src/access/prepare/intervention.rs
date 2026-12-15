@@ -1,5 +1,8 @@
 use super::carsi::{PortalReason, Route, VisitError};
-use super::{AccessService, Action, Request, authentication_page, error, http_error, service};
+use super::{
+    AccessEvent, AccessService, Action, Evidence, Request, authentication_page, error, http_error,
+    service,
+};
 use crate::{
     ErrorKind,
     browser::{BrowserClient, task::*},
@@ -55,6 +58,7 @@ async fn observe(
     page: TaskPage,
     document: &str,
     route: Option<&Route>,
+    report: Option<&(dyn Fn(AccessEvent) + Sync)>,
 ) -> std::io::Result<PageResult> {
     let wos = route.is_some_and(|r| r.wos && r.portal.is_none());
     let landing = include_str!("../landing.js");
@@ -63,7 +67,8 @@ async fn observe(
     } else {
         landing.to_owned()
     };
-    let until = tokio::time::Instant::now() + Duration::from_secs(2);
+    let mut watch = crate::access::observation::Watch::default();
+    let mut previous = None;
     loop {
         let op = client
             .start_page_action(
@@ -75,20 +80,41 @@ async fn observe(
             )
             .await?;
         let observed = client.wait_managed_page_action(op).await?;
-        crate::review::landing(page.id, observed.value.as_str().unwrap_or_default());
-        // A WoS document can load before its application renders. Give redirects,
-        // explicit errors and challenges time to appear without reloading the page.
-        if !wos
-            || observed.main_document.status != Some(200)
-            || !matches!(
-                observed.value.as_str(),
-                Some("loading" | "empty" | "wos_shell")
-            )
-            || tokio::time::Instant::now() >= until
+        let status = observed.main_document.status;
+        let mut evidence = Evidence::classify(
+            &observed.main_document,
+            observed.value.as_str().unwrap_or_default(),
+        );
+        if evidence == Evidence::Target
+            && let Some(route) = route
+            && route.portal.is_none()
+            && let Ok(url) = Url::parse(&observed.address)
+            && (route.initiator(&url)
+                || (!authentication_page(&observed.address)
+                    && matches!(route.landing(&url), Err(VisitError::Portal(_)))))
         {
+            evidence = Evidence::Location;
+        }
+        // When already in intervention, inspect the latest state once per
+        // review. Never restart the automatic grace for the original obstacle.
+        if report.is_none() && evidence.requires_intervention() {
             return Ok(observed);
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        if !watch.waiting(evidence, false) {
+            if let Some(report) = report {
+                report(AccessEvent::Observed { evidence, status });
+            }
+            crate::review::landing(page.id, observed.value.as_str().unwrap_or_default());
+            return Ok(observed);
+        }
+        if previous != Some(evidence) {
+            previous = Some(evidence);
+            if let Some(report) = report {
+                report(AccessEvent::Waiting { evidence, status });
+                crate::review::record(page.id, "access.waiting", status);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
 }
 
@@ -104,7 +130,8 @@ fn blocked(
     if observed.value == "institutional_sign_in_error" {
         return Err("机构登录请求出错，未确认服务访问权限".into());
     }
-    if observed.value == "authentication" || observed.value == "challenge" {
+    if Evidence::classify(main, observed.value.as_str().unwrap_or_default()).requires_intervention()
+    {
         return Ok(true);
     }
     if let Some(reason) = http_error(main) {
@@ -220,14 +247,30 @@ async fn landing(
                 .advance(client, page, result, service, &route.idp)
                 .await?;
         }
-        match observe(client, page, &result.document, route).await {
+        match observe(
+            client,
+            page,
+            &result.document,
+            route,
+            Some(&|event| flow.session.record(service.id, event)),
+        )
+        .await
+        {
             Ok(observed) => return Ok(observed),
-            Err(_) if route.is_some() => {
+            Err(_) => {
                 result = replacement(client, page, Some(&result.document)).await?;
+                flow.session
+                    .record(service.id, AccessEvent::DocumentReplaced);
             }
-            Err(_) => return Err("无法核实当前文档".into()),
         }
     }
+}
+
+// Portal controls have their own exact origin, URL and action checks.
+// Do not run institution actions or accept a popup on their behalf.
+pub(super) enum Goal<'a> {
+    Service(Option<&'a Route>),
+    PortalControl,
 }
 
 pub(super) async fn verify(
@@ -235,11 +278,31 @@ pub(super) async fn verify(
     page: TaskPage,
     result: PageResult,
     service: &AccessService,
-    route: Option<&Route>,
+    goal: Goal<'_>,
     flow: &mut super::auth::Flow<'_>,
 ) -> Result<(TaskPage, String), VisitError> {
+    let route = match goal {
+        Goal::Service(route) => route,
+        Goal::PortalControl => None,
+    };
+    let waiting_for_access = |result: &PageResult, initial| {
+        if matches!(goal, Goal::PortalControl) {
+            // The caller separately validates load, status, location and
+            // readiness (including the hidden CARSI body fade).
+            match Evidence::classify(
+                &result.main_document,
+                result.value.as_str().unwrap_or_default(),
+            ) {
+                Evidence::Target | Evidence::Empty => Ok(false),
+                e if e.requires_intervention() => Ok(true),
+                _ => Err("无法核实门户访问状态".into()),
+            }
+        } else {
+            blocked(result, route, initial)
+        }
+    };
     let mut observed = landing(client, page, result, service, route, flow).await?;
-    if !blocked(&observed, route, !flow.dispatched)? {
+    if !waiting_for_access(&observed, !flow.dispatched)? {
         return Ok((page, observed.document));
     }
     let step = format!("准备服务 · {}", &service.id.to_string()[..8]);
@@ -250,6 +313,17 @@ pub(super) async fn verify(
             .request_intervention(page, &observed.document, &step, reason)
             .await
             .map_err(|_| "无法在当前页面请求介入")?;
+        crate::review::event(page.id, "access.intervention");
+        flow.session.record(
+            service.id,
+            AccessEvent::Intervention {
+                evidence: Evidence::classify(
+                    &observed.main_document,
+                    observed.value.as_str().unwrap_or_default(),
+                ),
+                status: observed.main_document.status,
+            },
+        );
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
             let snapshot = client
@@ -278,7 +352,7 @@ pub(super) async fn verify(
                 continue;
             };
             // A navigation can invalidate the observation while it is in flight.
-            let Ok(latest) = observe(client, page, &document, route).await else {
+            let Ok(latest) = observe(client, page, &document, route, None).await else {
                 continue;
             };
             // The page may have begun loading a new main frame between the
@@ -287,6 +361,10 @@ pub(super) async fn verify(
                 continue;
             }
             applicable(service)?;
+            if observed.document != document {
+                flow.session
+                    .record(service.id, AccessEvent::DocumentReplaced);
+            }
             if let Some(route) = route {
                 let step = match super::auth::inspect(client, page, &latest, &route.idp).await {
                     Ok(step) => step,
@@ -327,13 +405,13 @@ pub(super) async fn verify(
                     .withdraw_intervention(snapshot.id)
                     .await
                     .map_err(|_| "介入请求已撤回")?;
-                if !blocked(&latest, route, false)? {
+                if !waiting_for_access(&latest, false)? {
                     return Ok((page, document));
                 }
                 observed = latest;
                 break;
             }
-            let waiting = blocked(&latest, route, false)?;
+            let waiting = waiting_for_access(&latest, false)?;
             // A manual authentication popup can itself become the resource.
             // Only consider live children of this exact intervention, never a URL match alone.
             if route.is_some() && snapshot.presented {
@@ -351,7 +429,7 @@ pub(super) async fn verify(
                     else {
                         continue;
                     };
-                    let Ok(candidate) = observe(client, child.page, doc, route).await else {
+                    let Ok(candidate) = observe(client, child.page, doc, route, None).await else {
                         continue;
                     };
                     if matches!(blocked(&candidate, route, false), Ok(false))
