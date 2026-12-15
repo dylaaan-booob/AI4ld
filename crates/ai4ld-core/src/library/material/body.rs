@@ -14,7 +14,7 @@ use discovery::Candidate;
 use std::{collections::VecDeque, time::Duration};
 
 enum Progress {
-    Published(Report<Material>),
+    Published(Box<Report<Material>>),
     Next(Vec<Step>),
 }
 
@@ -116,6 +116,15 @@ pub(super) struct BodySession<'a> {
     pub(super) runtime: tokio::runtime::Runtime,
     pub(super) host: &'a BrowserClient,
     pub(super) recovery: RecordRecovery<'a>,
+}
+
+struct Inspection<'a> {
+    output: &'a PrivateOutput,
+    identity: Option<Identity>,
+    redirects: &'a [Response],
+    excluded: &'a mut std::collections::HashSet<String>,
+    history: &'a mut response::History,
+    index: usize,
 }
 
 enum CheckedBody {
@@ -265,7 +274,7 @@ impl Library {
                 }
                 let index = request.attempt.unwrap_or(task.attempts.len());
                 let error = match self.try_source(db, task, &mut session, request, &mut inspect) {
-                    Ok(Progress::Published(report)) => return Ok(report),
+                    Ok(Progress::Published(report)) => return Ok(*report),
                     Ok(Progress::Next(steps)) => {
                         self.save_acquisition(db, task)?;
                         for step in steps.into_iter().rev() {
@@ -392,7 +401,7 @@ impl Library {
                 .map_err(|e| cleanup_error(e, output.clean_directory()))?;
         }
         let result = runtime.block_on(self.receive_body(db, task, host, &output, source, index));
-        let (outcome, redirects) = match result {
+        let (outcome, redirects, access_context) = match result {
             Ok(outcome) => outcome,
             Err(error) => {
                 task.transfer = Transfer::Unconfirmed;
@@ -438,15 +447,18 @@ impl Library {
         {
             request.version = version;
         }
+        history.access_context = access_context;
         let verified = self.check_body_response(
-            &output,
             task,
-            identity,
             outcome,
-            &redirects,
-            &mut session.excluded,
-            &mut history,
-            index,
+            Inspection {
+                output: &output,
+                identity,
+                redirects: &redirects,
+                excluded: &mut session.excluded,
+                history: &mut history,
+                index,
+            },
             inspect,
         );
 
@@ -532,23 +544,25 @@ impl Library {
             acquisition: AcquisitionMethod::Download,
             source,
         };
-        return self
-            .publish_original(db, task, output, identity, metadata)
-            .map(Progress::Published);
+        self.publish_original(db, task, output, identity, metadata)
+            .map(|result| Progress::Published(Box::new(result)))
     }
 
     fn check_body_response(
         &self,
-        output: &PrivateOutput,
         task: &Acquisition,
-        identity: Option<Identity>,
         outcome: Outcome,
-        redirects: &[Response],
-        excluded: &mut std::collections::HashSet<String>,
-        history: &mut response::History,
-        index: usize,
+        context: Inspection<'_>,
         inspect: &mut impl FnMut(CurrentResponse<'_>),
     ) -> Result<CheckedBody> {
+        let Inspection {
+            output,
+            identity,
+            redirects,
+            excluded,
+            history,
+            index,
+        } = context;
         let failed = |kind, message| Error::new(kind, message, &self.path);
         match outcome.status {
             Status::Completed if outcome.writer_closed => {}
@@ -843,7 +857,7 @@ impl Library {
         output: &PrivateOutput,
         source: Source,
         index: usize,
-    ) -> Result<(Outcome, Vec<Response>)> {
+    ) -> Result<(Outcome, Vec<Response>, Option<u64>)> {
         let id = output.id;
         let mut cmd = Command::Start(TransferRequest {
             id,
@@ -871,7 +885,7 @@ impl Library {
             }
             if let Some(outcome) = snapshot.outcome {
                 let _ = host.transfer(Command::Release(id)).await;
-                return Ok((outcome, snapshot.redirects));
+                return Ok((outcome, snapshot.redirects, snapshot.access_context));
             }
             if !cancelled && self.cancel_requested(db, task.acquisition_id)? {
                 cancelled = true;

@@ -99,6 +99,10 @@ impl Receiver {
     }
 
     pub(super) fn finish(&self, outcome: Outcome) {
+        self.finish_with_context(outcome, None)
+    }
+
+    pub(super) fn finish_with_context(&self, outcome: Outcome, access_context: Option<u64>) {
         let app = self.app.clone();
         let id = self.id;
         let _ = self.app.run_on_main_thread(move || {
@@ -107,6 +111,7 @@ impl Receiver {
             let Some(t) = session.transfers.get_mut(&id).filter(|t| t.active()) else {
                 return;
             };
+            t.snapshot.access_context = access_context;
             t.snapshot.outcome = Some(outcome);
             let resources = (t.cancel.take(), t.worker.take());
             if t.owner_lost {

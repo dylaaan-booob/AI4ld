@@ -209,6 +209,18 @@ def exercise(home, site):
             assert query("material", "list", paper)["items"] == [body]
             assert query("library", "show", paper)["title"] == "Revision 2"
 
+            # Allfold test_native_rxiv_landing_falls_back_to_the_current_pdf_without_service.
+            site.paths.clear()
+            html = (f'<meta name="citation_pdf_url" content="{url}1v4.full.pdf">'
+                    f'<meta name="citation_pdf_url" content="{url}v4.full.pdf">')
+            site.routes = {current + ".full.pdf": url, current: html.encode(),
+                           current + "v4.full.pdf": b"%PDF-current"}
+            done = download(paper, "--replace", body["material_id"], body["original_id"])
+            assert site.paths == list(site.routes) and not done["fallback"]
+            assert done["material"]["version"] == "v4"
+            assert Path(done["material"]["path"]).read_bytes() == b"%PDF-current"
+            assert query("material", "list", paper)["items"] == [done["material"]]
+
         assert not ui.view()["tabs"]
         wait_for(lambda: not (home / ".ai4ld/exec.sock").exists())
         ui.step("exit")

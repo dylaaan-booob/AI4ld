@@ -14,6 +14,7 @@ use std::{collections::HashSet, sync::LazyLock};
 #[derive(Default)]
 pub(super) struct History {
     observed: HashSet<[u8; 32]>,
+    pub access_context: Option<u64>,
     platform: Option<PdfPlatform>,
     uri: Option<String>,
 }
@@ -66,10 +67,10 @@ impl History {
     fn observe(&mut self, response: &Response, bytes: &[u8]) -> bool {
         let mut digest = Sha256::new();
         digest.update(response.url.as_bytes());
+        digest.update(self.access_context.unwrap_or_default().to_ne_bytes());
         digest.update([0]);
         for (name, value) in &response.headers {
-            if name.eq_ignore_ascii_case("set-cookie") || name.eq_ignore_ascii_case("content-type")
-            {
+            if name.eq_ignore_ascii_case("content-type") {
                 digest.update(value.as_bytes());
                 digest.update([0]);
             }
@@ -93,7 +94,11 @@ pub(super) fn next(
 ) -> io::Result<Vec<Next>> {
     let response = current.response;
     let mut links = vec![];
-    if response.status != 200 {
+    if response.status != 200
+        || response.headers.iter().any(|(key, value)| {
+            key.eq_ignore_ascii_case("cf-mitigated") && value.eq_ignore_ascii_case("challenge")
+        })
+    {
         return Ok(links);
     }
     let Ok(base) = Url::parse(&response.url) else {
@@ -137,6 +142,9 @@ pub(super) fn next(
             return;
         };
         url.set_fragment(None);
+        if url.path() == "/_Incapsula_Resource" && url.origin() == base.origin() {
+            return;
+        }
         if !history.allows(&url)
             || !evidence.accepts(url.as_str())
             || !discovery::allowed(&url, "")

@@ -1,5 +1,4 @@
 """Fixed response structures from Allfold 336f47f2 test_pdf_discovery and test_pdf_http."""
-import json
 
 
 def cases(work):
@@ -30,14 +29,24 @@ def cases(work):
         (stamp + "&ok", b'<frameset><frame src="/file.pdf"></frameset>'),
         (ieee + "/file.pdf", None),
     ]
-    # The URL is stable across different documents. Each carries the updated access context.
+    yield work("access-progress", article), "R025", [
+        (get, (None, "stage=first", frame(get))),
+        (get, ("stage=first", "stage=second", frame(get))),
+        (get, ("stage=second", None, None)),
+    ]
+    # A sequence of reader documents can be longer than a single HTTP chain.
     chain = [(get, frame(stamp))]
     for i in range(23):
         chain.append((stamp, f'<!-- {i} -->'.encode() + frame(stamp)))
     chain.append((stamp, None))
     yield work("long-reader", article), "R025", chain
     yield work("loop", article), "R025", [
-        (get, frame(get)), (get, frame(get)), (stamp, None),
+        (get, (None, "stage=same", frame(get))), (get, ("stage=same", "stage=same", frame(get))), (stamp, None),
+    ]
+    yield work("validation", article), "R025", [
+        (get, b'<iframe src="/_Incapsula_Resource?id=123">Request unsuccessful. Incapsula incident ID: 456</iframe>'),
+        (stamp, b'<iframe src="/file.pdf"></iframe>'),
+        (ieee + "/file.pdf", None),
     ]
     yield work("oxford","https://academic.oup.com/abc/article/1/2/3/123"), "R020", [
         (cite, b'% header\n@article{example, doi={10.1234/oxford},url={/article},eprint={/article-pdf/target}}'),
@@ -69,7 +78,15 @@ def reply(site):
         site.send_error(404)
         return
     data = seq.pop(0)
+    cookie = None
+    if isinstance(data, tuple):
+        expected, cookie, data = data
+        if expected and expected not in site.headers.get("Cookie", ""):
+            site.send_error(403)
+            return
     site.send_response(302 if isinstance(data,str) else 200)
+    if cookie:
+        site.send_header("Set-Cookie", cookie + "; Path=/; SameSite=Lax")
     site.send_header("Cache-Control", "no-store")
     if isinstance(data,str):
         site.send_header("Location", data)

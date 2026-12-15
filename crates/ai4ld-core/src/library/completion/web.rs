@@ -1005,7 +1005,7 @@ pub(in crate::library) struct DocumentPdf {
 
 pub(in crate::library) enum PdfVisit {
     Login(String),
-    Ready(DocumentPdf, Option<Native>),
+    Ready(Box<DocumentPdf>, Option<Native>),
 }
 
 impl Article {
@@ -1137,6 +1137,6 @@ impl Article {
             selector: p.selector,
             target: p.target,
         });
-        Ok(PdfVisit::Ready(current, native))
+        Ok(PdfVisit::Ready(Box::new(current), native))
     }
 }

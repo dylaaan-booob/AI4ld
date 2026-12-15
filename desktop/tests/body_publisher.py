@@ -239,7 +239,7 @@ def exercise(home, site):
             task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
             print(key, task, site.paths)
             assert site.paths == [p for p, _ in route]
-            assert task["fallback"] == (key in ("stamp","loop"))
+            assert task["fallback"] == (key in ("stamp","loop","validation"))
             material = task["material"]
             assert material["version_evidence"]["rule"] == rule
             assert query("material", "list", paper)["items"] == [material]

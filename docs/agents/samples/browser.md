@@ -312,7 +312,9 @@ scripts/review-desktop --worktree --case body_discovery --case body_get --case g
 
 [body_publisher](../../../desktop/tests/body_publisher.py) 用 `scripts/review-desktop --worktree --case body_publisher` 验证。复用 [Allfold 平台规则及案例](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_pdf_rules.py)，由 `session_research` 提交受控 Crossref 响应。使用隔离 CLI `ai4ld-loopback` 和桌面测试包，执行服务的 Provider 与真实 CEF 都只向环回服务器发送样本请求。分别核对 DOI 模板、ScienceDirect 变体与错误终点、IEEE Reader 顺序、Cell、JSTOR、按需查询、换为作者接受稿和跨进程版本证据。合成密钥仅供本机核对 Crossref 头的作用域。
 
-在离线 Core 用 `scripts/test-offline -p ai4ld-core --test browser -- optional_publisher_access conditional_routes` 和 `scripts/test-offline -p ai4ld-core --lib -- publisher_lookup_requires publisher_doi_uses pdf_facts` 核对尚无正式凭据配置的条件路径、授权边界、专用接口与字段归属。授权范围沿用 [Allfold 的文件接口约束](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/workflows/body-stream.cjs#L168-L181)。这些样本不证明具有真实订阅或官方 API 权限。
+[body_response](../../../desktop/tests/body_response.py) 随 `body_publisher` 运行。按 Allfold [F7](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/pdf-source-discovery.md#f7-受控中间页面与特殊平台) 核对 ScienceDirect 重定向后的相对签名入口、Reader 延后与恢复、IEEE 的 getPDF 与 Stamp、OUP 引用导出和 Optica 同级 Frame。对比出版方重定向与跨站 HTML 另选链接时的版本证据。分别验证 20 跳 HTTP、连续阅读器文档、相同地址和正文下的授权变化、重复设置同值时停止及验证页排除。临时请求仅用于当次获取。宿主比较当前 URL 的访问状态，使用进程随机密钥就地计算摘要，跳过可能随每次请求变化的时间字段。该结果不能证明实站授权或所有分区 Cookie 的行为。`body_fallback` 另核对 bioRxiv 和 medRxiv 原生入口转到当前文章 HTML 后解析同一记录的修订版 PDF。
+
+在离线 Core 用 `scripts/test-offline -p ai4ld-core --test browser -- optional_publisher_access conditional_routes elsevier_full_text` 和 `scripts/test-offline -p ai4ld-core --lib -- publisher_lookup_requires publisher_doi_uses pdf_facts` 核对尚无正式凭据配置的条件路径、授权边界、专用接口与字段归属。授权范围沿用 [Allfold 的文件接口约束](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/workflows/body-stream.cjs#L168-L181)。这些样本不证明具有真实订阅或官方 API 权限。
 
 [body_get](../../../desktop/tests/body_get.py) 使用隔离的后台 CEF 包和环回站点。内部入口 `run::submit_body` 接收已确认的 Paper、`Article::current`、请求和有依据的版本，实际执行服务接管任务。保留未知版本时传入 `None`。正文没有手填网址命令。
 

@@ -64,6 +64,7 @@ struct State {
     output: Option<Output>,
     total: Option<u64>,
     failed: bool,
+    markup: Option<bool>,
 }
 
 wrap_task! {
@@ -88,6 +89,7 @@ wrap_task! {
                 output: Some(output),
                 total: None,
                 failed: false,
+                markup:None,
             }));
             let hop = Hop {
                 get: (*self.get).clone(),
@@ -224,14 +226,18 @@ wrap_urlrequest_client! {
                 return;
             }
             let mut state = self.state.lock().unwrap();
+            // SAFETY: CEF lends this chunk until the callback returns.
+            let bytes=unsafe {std::slice::from_raw_parts(data,len)};
+            if state.markup.is_none() {
+                state.markup=bytes.trim_ascii_start().first().map(|byte|matches!(byte,b'<'|b'{'|0xef));
+            }
             let Some(output) = state.output.as_mut() else {
                 return;
             };
             #[cfg(feature = "desktop-test")]
             pause("slow-write");
-            // SAFETY: CEF lends this chunk until the callback returns.
             if output
-                .write(unsafe { std::slice::from_raw_parts(data, len) })
+                .write(bytes)
                 .is_err()
             {
                 state.failed = true;
@@ -297,7 +303,7 @@ wrap_urlrequest_client! {
                 }
                 return;
             }
-            let status = match request {
+            let status = match request.as_ref() {
                 _ if state.failed => Status::WriteFailed,
                 Some(r) if r.request_status() == UrlrequestStatus::SUCCESS => Status::Completed,
                 Some(r) if r.request_status() == UrlrequestStatus::CANCELED => Status::Cancelled,
@@ -306,7 +312,20 @@ wrap_urlrequest_client! {
             self.hop.receiver.progress(output.bytes(), state.total);
             #[cfg(feature = "desktop-test")]
             pause("slow-close");
-            self.hop.receiver.finish(output.finish(status, head));
+            let outcome=output.finish(status,head);
+            if state.markup==Some(true) && outcome.status==Status::Completed
+                && outcome.response.as_ref().is_some_and(|head|head.status==200)
+                && let Some(manager)=self.hop.context.cookie_manager(None)
+                && let Some(url)=request.and_then(|r|r.request()).map(|r|r.url()) {
+                let mut visitor=AccessVisitor::new(Arc::new(AccessContext{
+                    receiver:self.hop.receiver.clone(),
+                    outcome:Some(outcome),
+                    stamps:Mutex::new(Vec::new()),
+                }));
+                manager.visit_url_cookies(Some(&CefString::from(&url)),1,Some(&mut visitor));
+            } else {
+                self.hop.receiver.finish(outcome);
+            }
         }
     }
 }
@@ -325,5 +344,46 @@ fn pause(gate: &str) {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+// URLRequest applies Set-Cookie without exposing the change in response
+// headers. Compare only the current URL's state, never timestamps or event
+// counts. Hash CEF's borrowed slices in place with a per-process random key.
+// No cookie data leaves this callback. See Allfold body-stream.cjs:348–356.
+use std::{
+    hash::{BuildHasher, RandomState},
+    sync::LazyLock,
+};
+static CONTEXT_KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+struct AccessContext {
+    receiver: Receiver,
+    outcome: Option<Outcome>,
+    stamps: Mutex<Vec<u64>>,
+}
+
+wrap_cookie_visitor! {
+    struct AccessVisitor { context: Arc<AccessContext> }
+    impl CookieVisitor {
+        fn visit(&self, cookie:Option<&Cookie>, _count:i32,_total:i32,_delete:Option<&mut i32>)->i32 {
+            if let Some(cookie)=cookie {
+                let stamp=CONTEXT_KEY.hash_one((cookie.domain.as_slice(),cookie.path.as_slice(),cookie.name.as_slice(),cookie.value.as_slice()));
+                self.context.stamps.lock().unwrap().push(stamp);
+            }
+            1
+        }
+    }
+}
+
+// CEF releases the visitor after enumeration even when nothing matches.
+impl Drop for AccessContext {
+    fn drop(&mut self) {
+        let values = self.stamps.get_mut().unwrap();
+        values.sort_unstable();
+        let outcome = self.outcome.take().unwrap();
+        let context =
+            CONTEXT_KEY.hash_one((outcome.response.as_ref().map(|head| &head.url), values));
+        self.receiver.finish_with_context(outcome, Some(context));
     }
 }

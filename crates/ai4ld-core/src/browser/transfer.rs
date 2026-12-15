@@ -51,6 +51,10 @@ impl Get {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// Opaque, process-scoped equality token for the current reader URL.
+    /// Only used while consuming this transfer. Not part of an acquisition.
+    #[serde(default)]
+    pub access_context: Option<u64>,
     pub bytes: u64,
     pub total: Option<u64>,
     pub outcome: Option<Outcome>,
