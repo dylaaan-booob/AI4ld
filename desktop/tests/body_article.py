@@ -58,7 +58,7 @@ class Journal(BaseHTTPRequestHandler):
 def visit(home, site):
     port = site.server_port
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
-               AI4LD_TEST_ARTICLE_PORT=str(port),
+               AI4LD_TEST_ARTICLE_PORT=str(port), AI4LD_TEST_DROP_NATIVE_RECEIPT="1",
                AI4LD_TEST_URL=f"http://127.0.0.1:{port}/unused")
     (home / "AI4LD_DESKTOP_SAMPLE").touch()
     _, cli = offline_cli(home, env)
@@ -172,6 +172,30 @@ def visit(home, site):
         assert site.paths[-4:] == ["/article", "/entry", "/article", site.valid]
         body = done["material"]
         assert "temporary" not in str(done)
+        assert "dropped native receipt" in list(ui.events.queue)
+        challenge = '<title>Verify you are human</title><main><h1>Verify you are human</h1></main>'
+        for cancel in (True, False):
+            site.article = challenge
+            site.paths.clear()
+            task = cli("material", "body", paper, "--replace", body["material_id"], body["original_id"])["acquisition_id"]
+            def pending():
+                status = cli("material", "status", task)
+                assert not status["settled"], status
+                return status.get("intervention")
+            wait_for(pending)
+            request = pending()
+            assert not request["presented"] and "/entry" not in site.paths
+            if cancel:
+                assert cli("material", "cancel", task)["accepted"]
+                assert cli("material", "wait", task)["state"] == "cancelled"
+                assert cli("material", "list", paper)["items"] == [body]
+            else:
+                site.article = site.unlocked
+                ui.step(f"swap {request['page']['id']}")
+                done = cli("material", "wait", task)
+                assert done["state"] == "succeeded" and not done.get("intervention")
+                body = done["material"]
+                assert site.paths[-3:] == ["/article", "/article", site.valid]
         ui.step("exit")
         assert ui.app.wait(timeout=10) == 0
 

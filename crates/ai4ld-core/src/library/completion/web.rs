@@ -563,83 +563,6 @@ impl Operation<'_> {
         }
     }
 
-    async fn intervene(
-        &mut self,
-        client: &BrowserClient,
-        page: TaskPage,
-        mut document: String,
-    ) -> Visit<(PageResult, Capture)> {
-        loop {
-            let request = client
-                .request_intervention(page, &document, "网页补全", "请研究者在原页完成验证")
-                .await?;
-            loop {
-                let active = client
-                    .interventions(page.task)
-                    .await?
-                    .into_iter()
-                    .find(|r| r.id == request.id && r.page == page)
-                    .ok_or(Failure::Cancelled)?;
-                let pending = prepare::Pending::from(active.clone());
-                if self.summary.web.as_ref().unwrap().intervention.as_ref() != Some(&pending) {
-                    self.summary.web.as_mut().unwrap().intervention = Some(pending);
-                    self.progress()?;
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                let states = client.task_pages(page.task).await?;
-                let current = states
-                    .iter()
-                    .find(|p| p.page == page && !p.closing)
-                    .ok_or(Failure::Cancelled)?;
-                if current.main_document.error.is_some() {
-                    return Err(Failure::PageUnavailable);
-                }
-                let Some(doc) = current
-                    .document
-                    .as_ref()
-                    .filter(|_| current.main_document.loaded)
-                else {
-                    continue;
-                };
-                let Ok((latest, evidence)) = observe(client, page, doc, false).await else {
-                    continue;
-                };
-                let waiting = evidence.landing == "authentication";
-                if *doc != active.document {
-                    if active.presented {
-                        continue;
-                    }
-                    client.withdraw_intervention(active.id).await?;
-                    if waiting {
-                        document = doc.clone();
-                        break;
-                    }
-                } else {
-                    if waiting && !active.review_requested {
-                        continue;
-                    }
-                    let passed = !waiting
-                        && latest
-                            .main_document
-                            .status
-                            .is_some_and(|s| (200..300).contains(&s))
-                        && evidence.landing == "target"
-                        && self.target.verify(&evidence, &latest.address).is_ok();
-                    if client.resolve_intervention(&active, passed).await.is_err() || waiting {
-                        continue;
-                    }
-                    if !passed {
-                        return Err(Failure::IdentityUnconfirmed);
-                    }
-                }
-                self.recheck()?;
-                self.summary.web.as_mut().unwrap().intervention = None;
-                self.progress()?;
-                return Ok((latest, evidence));
-            }
-        }
-    }
-
     async fn visit(&mut self, client: &BrowserClient, task: TaskId) -> Visit<Capture> {
         let deadline = self.deadline;
         let page = match client.new_task_page(task).await {
@@ -657,7 +580,20 @@ impl Operation<'_> {
             let (observed, capture) =
                 article_landing(client, page, address, from_document, deadline, false).await?;
             let (observed, capture) = if capture.landing == "authentication" {
-                self.intervene(client, page, observed.document).await?
+                self.target
+                    .clone()
+                    .intervene(client, page, observed.document, false, |pending| {
+                        if pending.is_none() {
+                            self.recheck()?;
+                        }
+                        let slot = &mut self.summary.web.as_mut().unwrap().intervention;
+                        if *slot != pending {
+                            *slot = pending;
+                            self.progress()?;
+                        }
+                        Ok(())
+                    })
+                    .await?
             } else {
                 (observed, capture)
             };
@@ -1040,11 +976,95 @@ pub(in crate::library) enum PdfVisit {
 }
 
 impl Article {
+    async fn intervene(
+        &self,
+        client: &BrowserClient,
+        page: TaskPage,
+        mut document: String,
+        pdf_only: bool,
+        mut progress: impl FnMut(Option<prepare::Pending>) -> Visit<()>,
+    ) -> Visit<(PageResult, Capture)> {
+        loop {
+            let request = client
+                .request_intervention(
+                    page,
+                    &document,
+                    if pdf_only {
+                        "获取正文"
+                    } else {
+                        "网页补全"
+                    },
+                    "请研究者在原页完成验证",
+                )
+                .await?;
+            loop {
+                let active = client
+                    .interventions(page.task)
+                    .await?
+                    .into_iter()
+                    .find(|r| r.id == request.id && r.page == page)
+                    .ok_or(Failure::Cancelled)?;
+                let pending = prepare::Pending::from(active.clone());
+                progress(Some(pending))?;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let states = client.task_pages(page.task).await?;
+                let current = states
+                    .iter()
+                    .find(|p| p.page == page && !p.closing)
+                    .ok_or(Failure::Cancelled)?;
+                if current.main_document.error.is_some() {
+                    return Err(Failure::PageUnavailable);
+                }
+                let Some(doc) = current
+                    .document
+                    .as_ref()
+                    .filter(|_| current.main_document.loaded)
+                else {
+                    continue;
+                };
+                let Ok((latest, evidence)) = observe(client, page, doc, pdf_only).await else {
+                    continue;
+                };
+                let waiting = evidence.landing == "authentication";
+                if *doc != active.document {
+                    if active.presented {
+                        continue;
+                    }
+                    client.withdraw_intervention(active.id).await?;
+                    if waiting {
+                        document = doc.clone();
+                        break;
+                    }
+                } else {
+                    if waiting && !active.review_requested {
+                        continue;
+                    }
+                    let passed = !waiting
+                        && latest
+                            .main_document
+                            .status
+                            .is_some_and(|s| (200..300).contains(&s))
+                        && evidence.landing == "target"
+                        && self.verify(&evidence, &latest.address).is_ok();
+                    if client.resolve_intervention(&active, passed).await.is_err() || waiting {
+                        continue;
+                    }
+                    if !passed {
+                        return Err(Failure::IdentityUnconfirmed);
+                    }
+                }
+                progress(None)?;
+                return Ok((latest, evidence));
+            }
+        }
+    }
+
     pub(in crate::library) async fn visit_pdf(
         &self,
         client: &BrowserClient,
         page: TaskPage,
         from_document: Option<String>,
+        progress: impl FnMut(Option<prepare::Pending>) -> Visit<()>,
     ) -> Visit<PdfVisit> {
         let record_id = self.address.clone().ok_or(Failure::NoEntry)?;
         let (observed, capture) = article_landing(
@@ -1056,6 +1076,12 @@ impl Article {
             true,
         )
         .await?;
+        let (observed, capture) = if capture.landing == "authentication" {
+            self.intervene(client, page, observed.document, true, progress)
+                .await?
+        } else {
+            (observed, capture)
+        };
         if capture.landing == "login" {
             return Ok(PdfVisit::Login(observed.document));
         }

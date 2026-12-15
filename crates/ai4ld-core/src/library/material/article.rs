@@ -97,18 +97,69 @@ pub(super) fn refresh(
         .block_on(host.begin_task())
         .map_err(|e| Error::io(&lib.path, e))?;
     session.article_task = Some(id);
+    use crate::library::completion::web::Failure;
     use crate::library::completion::web::PdfVisit;
-    let page = session
-        .runtime
-        .block_on(host.new_task_page(id))
-        .map_err(|_| Error::new(ErrorKind::Runtime, "正文页面不可用", &lib.path))?;
+    use std::time::Duration;
+    let acquisition_id = task.acquisition_id;
     let mut from_document = None;
+    let mut page = None;
     let (current, native) = loop {
         lib.check_body_access(db, task)?;
-        match session
-            .runtime
-            .block_on(article.visit_pdf(host, page, from_document))
-        {
+        let result = session.runtime.block_on(async {
+            let visit = async {
+                let page = match page {
+                    Some(page) => page,
+                    None => {
+                        let current = match host.new_task_page(id).await {
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                host.wait_for_page_capacity(id).await?;
+                                host.new_task_page(id).await?
+                            }
+                            other => other?,
+                        };
+                        page = Some(current);
+                        current
+                    }
+                };
+                article
+                    .visit_pdf(host, page, from_document, |pending| {
+                        if task.intervention != pending {
+                            task.intervention = pending;
+                            lib.save_acquisition(db, task)
+                                .map_err(|_| Failure::ProgressUnavailable)?;
+                        }
+                        Ok(())
+                    })
+                    .await
+            };
+            tokio::pin!(visit);
+            loop {
+                tokio::select! {
+                    value=&mut visit=>break value,
+                    _=tokio::time::sleep(Duration::from_millis(100))=>{
+                        if lib.cancel_requested(db,acquisition_id).unwrap_or(true) {
+                            let _=host.cancel_task(id).await;
+                            break Err(Failure::Cancelled);
+                        }
+                    }
+                }
+            }
+        });
+        match result {
+            Err(Failure::Cancelled) => {
+                return Err(Error::new(
+                    ErrorKind::MaterialCancelled,
+                    "正文验证已取消",
+                    &lib.path,
+                ));
+            }
+            Err(Failure::ProgressUnavailable) => {
+                return Err(Error::new(
+                    ErrorKind::Runtime,
+                    "无法写入正文验证进度",
+                    &lib.path,
+                ));
+            }
             Ok(PdfVisit::Login(document)) => {
                 session
                     .runtime
