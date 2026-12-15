@@ -327,3 +327,32 @@ impl Lookup {
         matched.then_some(facts)
     }
 }
+
+/// An authorised API06 request can return a JSON envelope instead of
+/// the file. Its links carry no authority to reuse the API grant.
+pub fn elsevier_pdf_links(
+    target: &crate::library::Identifier,
+    endpoint: &Url,
+    bytes: &[u8],
+) -> Vec<String> {
+    use crate::library::{normalize_doi, pdf};
+    if !header_allowed(ELSEVIER, endpoint) {
+        return vec![];
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return vec![];
+    };
+    let core = &value["full-text-retrieval-response"]["coredata"];
+    if core["prism:doi"].as_str().and_then(normalize_doi).as_ref() != Some(target) {
+        return vec![];
+    }
+    core["link"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["@rel"] == "scidir-pdf")
+        .filter_map(|entry| endpoint.join(entry["@href"].as_str()?).ok())
+        .filter(|url| pdf::eligible(target, url.as_str(), false))
+        .map(String::from)
+        .collect()
+}

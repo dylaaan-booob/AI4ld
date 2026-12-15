@@ -609,3 +609,30 @@ fn conditional_routes_require_the_specific_publisher_evidence() {
         "R030"
     );
 }
+
+#[test]
+fn elsevier_full_text_requires_the_target_and_scidir_pdf_link() {
+    use ai4ld_core::provider::publisher::{Access, elsevier_pdf_links};
+    let access = Access {
+        elsevier: Some("synthetic"),
+        elsevier_pdf: true,
+        ..Default::default()
+    };
+    let (_, get) = access
+        .file("www.sciencedirect.com", Some("10.1234/AbC"), None)
+        .unwrap();
+    let target = Identifier::Doi("10.1234/abc".into());
+    let payload = serde_json::json!({"full-text-retrieval-response":{"coredata":{
+        "prism:doi":"10.1234/AbC",
+        "link":[{"@href":"https://example.org/not-pdf","@rel":"self"},
+        {"@rel":"scidir-pdf","@href":"https://example.org/doi/pdf/10.1234/wrong"},
+        {"@rel":"scidir-pdf","@href":"https://example.org/file.pdf"}]
+    }}})
+    .to_string();
+    let read = |id: &Identifier, raw: &str| {
+        elsevier_pdf_links(id, &reqwest::Url::parse(raw).unwrap(), payload.as_bytes())
+    };
+    assert_eq!(read(&target, &get.url), ["https://example.org/file.pdf"]);
+    assert!(read(&Identifier::Doi("10.1234/another".into()), &get.url).is_empty());
+    assert!(read(&target, "https://api.elsevier.com/other").is_empty());
+}

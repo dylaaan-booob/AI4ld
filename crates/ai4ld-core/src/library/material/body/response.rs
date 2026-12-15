@@ -171,6 +171,13 @@ pub(super) fn next(
         LazyLock::new(|| Regex::new(r"^/(?:[a-zA-Z0-9_-]+/)?viewmedia\.cfm$").unwrap());
     let osa = optica(&base) && VIEW.is_match(base.path()) && field(&base, "uri").is_some();
     if text.starts_with('{') {
+        if evidence.rule == "API06" {
+            for url in
+                crate::provider::publisher::elsevier_pdf_links(&evidence.target, &base, &bytes)
+            {
+                add(&url, false);
+            }
+        }
         if sd && let Some(url) = download_json(&text) {
             add(&url, false);
         }
