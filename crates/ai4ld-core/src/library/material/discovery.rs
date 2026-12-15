@@ -1,5 +1,6 @@
 //! Source eligibility is decided from observations of the selected record.
 //! Only the provenance below is durable. The request remains in memory.
+pub(super) mod preprint;
 use super::*;
 use crate::browser::transfer::{Get, Source};
 use crate::library::{Identifier, LinkKind, Paper, completion::web::Article};
@@ -17,6 +18,12 @@ pub struct BodyEvidence {
 
 impl BodyEvidence {
     pub(super) fn accepts(&self, url: &str) -> bool {
+        if matches!(
+            self.target,
+            Identifier::Arxiv(_) | Identifier::Biorxiv(_) | Identifier::Medrxiv(_)
+        ) {
+            return preprint::endpoint(&self.target, url).is_some();
+        }
         matches!(&self.target, Identifier::Pmlr(key) if crate::provider::pmlr::pdf_matches(key,url))
     }
 }
@@ -48,7 +55,11 @@ impl Library {
     ) -> Result<Report<Material>> {
         let paper = crate::library::read_paper(db, task.paper_id).map_err(|e| self.problem(e))?;
         let article = task.article.as_ref().unwrap();
-        let candidates = pmlr(&paper, article);
+        let candidates = if article.preprint {
+            preprint::candidates(&paper, article)
+        } else {
+            pmlr(&paper, article)
+        };
         if candidates.is_empty() {
             return Err(Error::new(
                 ErrorKind::NoBodySource,

@@ -1874,6 +1874,24 @@ fn session_research() {
     assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
     let session = env::var("AI4LD_SAMPLE_SESSION").unwrap().parse().unwrap();
     let app = ai4ld_core::app_dir().unwrap();
+    if let Ok(batch) = env::var("AI4LD_SAMPLE_OBSERVATIONS") {
+        for (session, query, record) in serde_json::from_str::<
+            Vec<(uuid::Uuid, ai4ld_core::library::search::Query, String)>,
+        >(&batch)
+        .unwrap()
+        {
+            let result = ai4ld_core::provider::delayed_sample(
+                &app,
+                session,
+                query,
+                record.as_bytes(),
+                || {},
+            )
+            .unwrap();
+            assert!(result.valid > 0, "{result:?}");
+        }
+        return;
+    }
     if env::var_os("AI4LD_SAMPLE_PMLR").is_some() {
         use ai4ld_core::{library::search::Query, provider::delayed_sample};
         let body = include_str!("../src/provider/samples/article.html")
