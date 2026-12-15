@@ -1,4 +1,5 @@
 pub(super) mod download;
+pub(super) mod limits;
 pub(super) mod native;
 use super::BrowserSession;
 use ai4ld_core::{browser::task::*, review};
@@ -20,6 +21,7 @@ pub(super) struct Tasks {
     pub(super) capacity_denied: HashSet<TaskId>,
     recent: VecDeque<(TaskId, TaskStatus)>,
     pub(super) cooldowns: HashMap<String, SystemTime>,
+    pub(super) redirects: HashMap<u64, SystemTime>,
     // Only a verified, retained landing can teach subsequent CARSI visits
     // which origin to wait for. Pending details die with their owning task.
     visit_details: HashMap<TaskId, String>,
@@ -27,7 +29,22 @@ pub(super) struct Tasks {
 }
 
 impl Tasks {
-    fn cooldown(&self, address: &str) -> Option<SystemTime> {
+    pub(super) fn remember(&mut self, address: &str, until: SystemTime) {
+        let Ok(url) = tauri::Url::parse(address) else {
+            return;
+        };
+        let now = SystemTime::now();
+        self.cooldowns.retain(|_, t| *t > now);
+        if until > now {
+            let current = self
+                .cooldowns
+                .entry(url.origin().ascii_serialization())
+                .or_insert(until);
+            *current = (*current).max(until);
+        }
+    }
+
+    pub(super) fn cooldown(&self, address: &str) -> Option<SystemTime> {
         let origin = tauri::Url::parse(address)
             .ok()?
             .origin()
@@ -639,6 +656,10 @@ impl BrowserSession {
                 }
                 Ok(TaskReply::Created(page))
             }
+            TaskCommand::SiteCooldown(origin) => Ok(session
+                .tasks
+                .cooldown(&origin)
+                .map_or(TaskReply::Ready(true), TaskReply::CoolingUntil)),
             TaskCommand::Ready(page) => Ok(TaskReply::Ready(session.held(page)?.1.ready()?)),
             TaskCommand::Pages(task) => {
                 session.tasks.status(task)?;
@@ -1212,29 +1233,30 @@ struct Navigation {
     cooldown: Option<(String, SystemTime)>,
 }
 
+pub(super) fn retry_after<'a>(mut values: impl Iterator<Item = &'a str>) -> Option<SystemTime> {
+    let raw = values.next()?.trim();
+    if values.next().is_some() {
+        return None;
+    }
+    if raw.bytes().all(|b| b.is_ascii_digit()) {
+        SystemTime::now().checked_add(Duration::from_secs(raw.parse().ok()?))
+    } else {
+        httpdate::parse_http_date(raw).ok()
+    }
+}
+
 fn cooldown(response: &Value) -> Option<(String, SystemTime)> {
     if !matches!(response["status"].as_u64(), Some(429 | 503)) {
         return None;
     }
-    let origin = tauri::Url::parse(response["url"].as_str()?)
-        .ok()?
-        .origin()
-        .ascii_serialization();
-    let now = SystemTime::now();
-    let until = response["headers"]
+    let url = response["url"].as_str()?;
+    let values = response["headers"]
         .as_object()?
         .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-        .and_then(|(_, v)| v.as_str())
-        .map(str::trim)
-        .and_then(|raw| {
-            raw.parse::<u64>()
-                .ok()
-                .and_then(|s| now.checked_add(Duration::from_secs(s)))
-                .or_else(|| httpdate::parse_http_date(raw).ok())
-        })
-        .unwrap_or(now + Duration::from_secs(1));
-    Some((origin, until))
+        .filter(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+        .filter_map(|(_, v)| v.as_str());
+    let until = retry_after(values).unwrap_or_else(|| SystemTime::now() + Duration::from_secs(1));
+    Some((url.into(), until))
 }
 
 impl Navigation {
@@ -1840,11 +1862,8 @@ wrap_dev_tools_message_observer! {
                             control.observe(&held, &self.app, holder);
                         }
                     }
-                    if let Some((origin, until)) = control.navigation.cooldown.take() {
-                        let now = SystemTime::now();
-                        tasks.cooldowns.retain(|_, t| *t > now);
-                        let current = tasks.cooldowns.entry(origin).or_insert(until);
-                        *current = (*current).max(until);
+                    if let Some((url, until)) = control.navigation.cooldown.take() {
+                        tasks.remember(&url, until);
                     }
                     if previous != control.context {
                         let current = control.context.clone();

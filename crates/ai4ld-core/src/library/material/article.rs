@@ -134,7 +134,12 @@ fn links(
             index: loc.index,
             version_of_record,
         };
-        if evidence.accepts(&loc.url) {
+        if match target {
+            crate::library::Identifier::Pmlr(key) => {
+                crate::provider::pmlr::pdf_matches(key, &loc.url)
+            }
+            _ => crate::library::pdf::eligible(target, &loc.url, false),
+        } {
             out.push(Candidate {
                 source: Source::Get(Get {
                     url: loc.url.clone(),

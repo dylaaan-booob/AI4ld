@@ -218,6 +218,7 @@ pub enum TaskCommand {
     ResolveIntervention(InterventionId, InterventionRevision, bool),
     WithdrawIntervention(InterventionId),
     Ready(TaskPage),
+    SiteCooldown(String),
     Pages(TaskId),
     Close(TaskPage),
     Start(TaskPage, TaskAction),

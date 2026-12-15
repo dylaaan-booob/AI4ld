@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import threading
 
+import body_limits
 import body_response
 from session import loopback_cli
 from browser import CALLER, EVIDENCE, TEMP_ROOT, desktop
@@ -97,6 +98,8 @@ class Site(BaseHTTPRequestHandler):
             return
         self.server.paths.append(self.path)
         self.server.referers[self.path]=self.headers.get("Referer")
+        if self.path in self.server.limits:
+            return body_limits.reply(self)
         if self.path in self.server.replies:
             return body_response.reply(self)
         if self.path == ENTRY + "?download=true":
@@ -175,13 +178,14 @@ def exercise(home, site):
                          type="proceedings-article" if rule == "R013" else "journal-article",
                          link=[{"URL": "https://repository.example/manuscript.pdf",
                                 "content-type": "application/pdf", "content-version": "am"}]))
+    rows.extend(body_limits.rows(work))
     session = query("search", "session", "create")["session_id"]
     subprocess.run([CALLER, "--ignored", "--exact", "session_research"], cwd=home,
                    env={**env, "AI4LD_SAMPLE_SESSION": session, "AI4LD_SAMPLE_CROSSREF": json.dumps(rows)},
                    check=True, timeout=15)
     with desktop(home, env) as ui:
         papers = {}
-        for candidate in query("search", "candidates", session):
+        for candidate in query("search", "candidates", session, "--limit", str(len(rows))):
             selected = query("search", "select", session, candidate["candidate_id"])[0]
             if selected.get("completion_id"):
                 query("completion", "wait", selected["completion_id"])
@@ -190,6 +194,8 @@ def exercise(home, site):
             assert detail["bibliography"]["abstract_text"]
             papers[detail["title"]] = paper
         site.measuring = True
+        body_limits.exercise(query, site, papers)
+        site.paths.clear()
         paper = papers["example"]
         receipt = query("material", "body", paper)
         task = query("material", "wait", receipt["acquisition_id"])
@@ -228,17 +234,39 @@ def exercise(home, site):
             task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
             print(key, task, site.paths)
             assert site.paths == [p for p, _ in route]
-            assert task["fallback"] == (key in ("stamp","loop","validation","roles","labels"))
+            assert task["fallback"] == (key in ("checkppr","midway","stamp","loop","validation","roles","labels"))
             material = task["material"]
             assert material["version_evidence"]["rule"] == rule
             assert query("material", "list", paper)["items"] == [material]
             assert Path(material["path"]).read_bytes() == b"%PDF-reader"
+            if key in ("midway", "checkppr"):
+                first, last = task["attempts"]
+                assert first["failure"]["kind"] == "invalid_body" and first["status"] == 200
+                assert not first["pdf_accepted"] and last["pdf_accepted"]
+                assert material["source"] == "https://cdn.example.org"
+            if key == "checkppr":
+                assert task["attempts"][0]["rule"] == "R005"
+                assert material["version"] == "am" and not material["version_evidence"]["version_of_record"]
+                # No valid backup on replacement. Keep the original association and bytes.
+                site.paths.clear()
+                for path, data in route:
+                    site.replies[path] = [data if isinstance(data, str) else b"%PDF-wrong"]
+                site.replies[route[-1][0]] = ["https://journals.sagepub.com/doi/pdf/10.1234/other"]
+                site.replies["/https/journals.sagepub.com/doi/pdf/10.1234/other"] = [b"%PDF-wrong"]
+                receipt = query("material", "body", paper, "--replace", material["material_id"], material["original_id"])
+                failed = query("material", "wait", receipt["acquisition_id"])
+                print(key, failed, site.paths)
+                assert site.paths[:4] == list(site.replies)
+                assert failed["state"] == "failed" and all(not a["pdf_accepted"] for a in failed["attempts"])
+                assert query("material", "list", paper)["items"] == [material]
+                assert Path(material["path"]).read_bytes() == b"%PDF-reader"
             if key in ("accepted", "uncertain"):
                 assert not material["version_evidence"]["version_of_record"]
                 assert material["version"] == ("am" if key == "accepted" else None)
-            if key in ("intermediary","redirects"):
-                assert material["version_evidence"]["version_of_record"] == (key == "redirects")
-                assert material["version"] == ("publishedVersion" if key == "redirects" else None)
+            if key in ("intermediary", "reselect", "same-site", "redirects", "atypon"):
+                published = key in ("redirects", "atypon")
+                assert material["version_evidence"]["version_of_record"] == published
+                assert material["version"] == ("publishedVersion" if published else None)
         site.replies.clear()
         for row, paths, rule in DIRECT:
             site.paths.clear()
@@ -295,6 +323,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, tempfile.TemporaryDire
     site.bad_scope = []
     site.held = threading.Event()
     site.closed = threading.Event()
+    site.limits = {}
     site.replies = {}
     site.referers = {}
     site.paths = []

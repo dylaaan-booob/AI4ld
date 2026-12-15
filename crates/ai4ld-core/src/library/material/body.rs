@@ -10,7 +10,7 @@ use crate::{
     library::completion::web::Article,
     provider::CancellationToken,
 };
-use discovery::Candidate;
+use discovery::{BodyRecord, Candidate};
 use std::{collections::VecDeque, time::Duration};
 
 enum Progress {
@@ -81,6 +81,50 @@ impl Batch {
         }
     }
 
+    // Only reorder alternatives we already have. The host rechecks the
+    // selected origin at dispatch, including after any redirect or recovery.
+    fn available(&mut self, session: &BodySession<'_>) -> Option<Step> {
+        use crate::browser::task::{TaskCommand, TaskReply};
+        if self.ready.len() + self.entries.len() + self.paused.len() < 2 {
+            return self.next();
+        }
+        let mut cooling = std::collections::HashMap::new();
+        let mut waiting = VecDeque::new();
+        let mut earliest = None;
+        let chosen = loop {
+            let Some(step) = self.next() else {
+                break earliest.and_then(|(_, index)| waiting.remove(index));
+            };
+            let address = match &step.request.source {
+                Source::Get(get) => &get.url,
+                Source::Native(action) => &action.url,
+            };
+            let Ok(url) = reqwest::Url::parse(address) else {
+                break Some(step);
+            };
+            let origin = url.origin().ascii_serialization();
+            let until = if let Some(until) = cooling.get(&origin) {
+                *until
+            } else if let Ok(TaskReply::CoolingUntil(until)) = session
+                .runtime
+                .block_on(session.host.task(TaskCommand::SiteCooldown(origin.clone())))
+            {
+                cooling.insert(origin, until);
+                until
+            } else {
+                break Some(step);
+            };
+            if earliest.is_none_or(|(best, _)| until < best) {
+                earliest = Some((until, waiting.len()));
+            }
+            waiting.push_back(step);
+        };
+        while let Some(step) = waiting.pop_back() {
+            self.ready.push_front(step);
+        }
+        chosen
+    }
+
     fn next(&mut self) -> Option<Step> {
         if let Some(step) = self.ready.pop_front() {
             return Some(step);
@@ -115,7 +159,7 @@ pub struct CurrentResponse<'a> {
 }
 
 pub(super) struct BodySession<'a> {
-    pub(super) record_ids: Vec<crate::library::Identifier>,
+    record: BodyRecord,
     pub(super) refresh_web: bool,
     pub(super) excluded: std::collections::HashSet<String>,
     pub(super) article_task: Option<crate::browser::task::TaskId>,
@@ -125,7 +169,7 @@ pub(super) struct BodySession<'a> {
 }
 
 struct Inspection<'a> {
-    record_ids: &'a [crate::library::Identifier],
+    record: &'a BodyRecord,
     output: &'a PrivateOutput,
     identity: Option<Identity>,
     redirects: &'a [Response],
@@ -244,7 +288,9 @@ impl Library {
             .map_err(|_| Error::new(ErrorKind::Runtime, "桌面宿主不可用", &self.path))?;
         let mut session = BodySession {
             article_task: None,
-            record_ids: vec![],
+            record: BodyRecord::current(
+                crate::library::read_paper(db, task.paper_id).map_err(|e| self.problem(e))?,
+            ),
             refresh_web: false,
             excluded: Default::default(),
             runtime,
@@ -257,7 +303,7 @@ impl Library {
             let mut last_error = None;
             loop {
                 self.check_body_access(db, task)?;
-                let Some(step) = requests.next() else {
+                let Some(step) = requests.available(&session) else {
                     session.close_article(self)?;
                     let batch = more(db, task, &mut session)?;
                     if batch.is_empty() {
@@ -268,6 +314,13 @@ impl Library {
                     requests = Batch::new(batch);
                     continue;
                 };
+                let url = match &step.request.source {
+                    Source::Get(get) => &get.url,
+                    Source::Native(action) => &action.url,
+                };
+                if !session.record.accepts(step.request.evidence.as_ref(), url) {
+                    continue;
+                }
                 if let Source::Get(get) = &step.request.source {
                     let key = get.request_key();
                     if session.excluded.contains(&key.0)
@@ -465,8 +518,12 @@ impl Library {
             device: device as i64,
             inode: inode as i64,
         });
-        if let (Some(evidence), Some(response)) = (&request.evidence, &outcome.response)
-            && let Some(version) = discovery::preprint::endpoint(&evidence.target, &response.url)
+        let target = request
+            .evidence
+            .as_ref()
+            .map_or(&session.record.target, |e| &e.target);
+        if let Some(response) = &outcome.response
+            && let Some(version) = discovery::preprint::endpoint(target, &response.url)
         {
             request.version = version;
         }
@@ -475,7 +532,7 @@ impl Library {
             task,
             outcome,
             Inspection {
-                record_ids: &session.record_ids,
+                record: &session.record,
                 output: &output,
                 identity,
                 redirects: &redirects,
@@ -491,16 +548,32 @@ impl Library {
             Ok(CheckedBody::Continue(id, next)) => {
                 output.clean(id)?;
                 let mut steps = Vec::new();
-                let verified_origin = history.verified_origin.clone();
+                let alternatives = history.alternative();
                 for link in next {
                     let mut evidence = request.evidence.clone().unwrap();
                     let mut version = request.version.clone();
                     let page = reqwest::Url::parse(link.get.referer.as_deref().unwrap()).unwrap();
-                    if page.origin().ascii_serialization() != task.attempts[index].origin
-                        || (!evidence.version_of_record && page.as_str() != link.get.url)
-                    {
+                    // A redirect can deliver a mirror. An HTML/JSON link selects
+                    // a new resource. Explicit file registrations cover just
+                    // that file, publisher rules can continue on the publisher.
+                    let same_file = repeatable
+                        .as_ref()
+                        .is_some_and(|get| discovery::resource_key(&get.url) == link.get.url);
+                    let publisher = evidence.version_of_record
+                        && link.kind != response::Link::NewFile
+                        && evidence.rule != "OPENALEX"
+                        && page.origin().ascii_serialization() == task.attempts[index].origin;
+                    if !same_file && !publisher {
                         evidence.version_of_record = false;
                         version = None;
+                    }
+                    let mut context = if steps.is_empty() {
+                        std::mem::take(&mut history)
+                    } else {
+                        alternatives.alternative()
+                    };
+                    if !context.record(&link.get.url) {
+                        continue;
                     }
                     let candidate = Candidate {
                         source: Source::Get(link.get),
@@ -508,14 +581,13 @@ impl Library {
                         evidence: Some(evidence),
                     };
                     let mut next = Step::start(candidate);
-                    next.defer = link.reader || discovery::deferred(&next.request);
+                    next.defer =
+                        link.kind == response::Link::Reader || discovery::deferred(&next.request);
                     if steps.is_empty() {
                         next.scope = scope.clone();
                         next.attempt = Some(index);
-                        next.history = std::mem::take(&mut history);
-                    } else {
-                        next.history.verified_origin = verified_origin.clone();
                     }
+                    next.history = context;
                     steps.push(next);
                 }
                 return Ok(Progress::Next(steps));
@@ -637,7 +709,7 @@ impl Library {
         inspect: &mut impl FnMut(CurrentResponse<'_>),
     ) -> Result<CheckedBody> {
         let Inspection {
-            record_ids,
+            record,
             output,
             identity,
             redirects,
@@ -674,18 +746,15 @@ impl Library {
             file.read_exact_at(&mut prefix, 0)
                 .map_err(|e| Error::io(&output.path, e))?;
         }
-        if let Some(attempt) = task.attempts.get(index) {
-            let evidence = &attempt.evidence;
-            for step in redirects.iter().chain([&response]) {
-                if excluded.contains(&discovery::resource_key(&step.url))
-                    || !history.record(&step.url)
-                    || (evidence.rule == "OPENALEX"
-                        && !discovery::openalex::same_record(record_ids.iter(), &step.url))
-                    || !(evidence.accepts(&step.url)
-                        || discovery::preprint::article_matches(&evidence.target, &step.url))
-                {
-                    return Err(failed(ErrorKind::InvalidBody, "正文响应与目标出版记录不符"));
-                }
+        let evidence = task.attempts.get(index).map(|a| &a.evidence);
+        let target = evidence.map_or(&record.target, |e| &e.target);
+        for step in redirects.iter().chain([&response]) {
+            if excluded.contains(&discovery::resource_key(&step.url))
+                || !history.record(&step.url)
+                || !(record.accepts(evidence, &step.url)
+                    || discovery::preprint::article_matches(target, &step.url))
+            {
+                return Err(failed(ErrorKind::InvalidBody, "正文响应与目标出版记录不符"));
             }
         }
         if response.challenge() {
@@ -712,6 +781,7 @@ impl Library {
                 && let Some(attempt) = task.attempts.get(index)
             {
                 let links = response::next(
+                    record,
                     &attempt.evidence,
                     current,
                     history,
@@ -759,9 +829,7 @@ impl Library {
         {
             return Err(failed(ErrorKind::InvalidBody, "仅收到正文的一部分"));
         }
-        if let Some(attempt) = task.attempts.get(index)
-            && !attempt.evidence.accepts(&response.url)
-        {
+        if !record.accepts(evidence, &response.url) {
             return Err(failed(ErrorKind::InvalidBody, "正文响应与目标出版记录不符"));
         }
         let source = reqwest::Url::parse(&response.url)

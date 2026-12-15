@@ -5,7 +5,8 @@ use ai4ld_core::browser::transfer::{Get, Outcome, Response as Head, Status};
 use cef::{sys::cef_urlrequest_flags_t as Flags, *};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
+    time::SystemTime,
 };
 
 type Handle = Arc<Mutex<Option<Urlrequest>>>;
@@ -26,17 +27,20 @@ pub(super) fn start(
     .ok_or("无法启动传输线程")?;
     let runner = thread.task_runner().ok_or("无法取得传输线程")?;
     let handle = Handle::default();
+    let (stop, cancelled) = mpsc::channel();
     let mut task = Start::new(
         context,
         receiver.clone(),
         path,
         Arc::new(get),
         handle.clone(),
+        Arc::new(Mutex::new(cancelled)),
     );
     if runner.post_task(Some(&mut task)) == 0 {
         return Err("无法派发传输".into());
     }
     receiver.on_cancel(move || {
+        let _ = stop.send(());
         runner.post_task(Some(&mut Cancel::new(handle)));
         #[cfg(feature = "desktop-test")]
         for gate in ["slow-write", "slow-close"] {
@@ -65,10 +69,11 @@ struct State {
     total: Option<u64>,
     failed: bool,
     markup: Option<bool>,
+    observed: bool,
 }
 
 wrap_task! {
-    struct Start { context: RequestContext, receiver: Receiver, path: PathBuf, get: Arc<Get>, handle: Handle }
+    struct Start { context: RequestContext, receiver: Receiver, path: PathBuf, get: Arc<Get>, handle: Handle, cancelled: Arc<Mutex<mpsc::Receiver<()>>> }
     impl Task {
         fn execute(&self) {
             let Ok(output) = Output::create(&self.path) else {
@@ -90,6 +95,7 @@ wrap_task! {
                 total: None,
                 failed: false,
                 markup:None,
+                observed:false,
             }));
             let hop = Hop {
                 get: (*self.get).clone(),
@@ -98,8 +104,9 @@ wrap_task! {
                 context: self.context.clone(),
                 receiver: self.receiver.clone(),
                 handle: self.handle.clone(),
+                cancelled: self.cancelled.clone(),
             };
-            hop.send(state);
+            hop.send(state, None);
         }
     }
 }
@@ -112,6 +119,7 @@ struct Hop {
     context: RequestContext,
     receiver: Receiver,
     handle: Handle,
+    cancelled: Arc<Mutex<mpsc::Receiver<()>>>,
 }
 
 fn address(value: &str) -> Option<tauri::Url> {
@@ -186,7 +194,22 @@ impl Hop {
         Some(request)
     }
 
-    fn send(mut self, state: Arc<Mutex<State>>) {
+    fn send(mut self, state: Arc<Mutex<State>>, not_before: Option<SystemTime>) {
+        // This thread belongs to one transfer. Wake it directly on cancel:
+        // its posted Cancel task can only run once this call has returned.
+        while let Some(wait) = self
+            .receiver
+            .cooldown(&self.get.url)
+            .max(not_before)
+            .and_then(|until| until.duration_since(SystemTime::now()).ok())
+        {
+            if self.cancelled.lock().unwrap().recv_timeout(wait).is_ok() {
+                if let Some(output) = state.lock().unwrap().output.take() {
+                    self.receiver.finish(output.finish(Status::Cancelled, None));
+                }
+                return;
+            }
+        }
         let handle = self.request().and_then(|mut request| {
             let mut client = Stream::new(self.clone(), state.clone());
             urlrequest_create(
@@ -213,19 +236,32 @@ impl Hop {
         next.get = self.get.redirected(&from, &to);
         Some(next)
     }
+
+    // Observe the first available response, even if its body is still in flight.
+    fn observe(&self, state: &mut State, request: Option<&Urlrequest>) {
+        if !state.observed
+            && let Some(response) = request.and_then(|r| r.response())
+        {
+            self.receiver.observe(&self.get.url, &response);
+            state.observed = true;
+        }
+    }
 }
 
 wrap_urlrequest_client! {
     struct Stream { hop: Hop, state: Arc<Mutex<State>> }
     impl UrlrequestClient {
         fn on_download_progress(&self, _request: Option<&mut Urlrequest>, _current: i64, total: i64) {
-            self.state.lock().unwrap().total = u64::try_from(total).ok();
+            let mut state = self.state.lock().unwrap();
+            self.hop.observe(&mut state,_request.as_deref());
+            state.total = u64::try_from(total).ok();
         }
         fn on_download_data(&self, request: Option<&mut Urlrequest>, data: *const u8, len: usize) {
             if len == 0 {
                 return;
             }
             let mut state = self.state.lock().unwrap();
+            self.hop.observe(&mut state,request.as_deref());
             // SAFETY: CEF lends this chunk until the callback returns.
             let bytes=unsafe {std::slice::from_raw_parts(data,len)};
             if state.markup.is_none() {
@@ -255,6 +291,7 @@ wrap_urlrequest_client! {
             let Some(output) = state.output.take() else {
                 return;
             };
+            self.hop.observe(&mut state,request.as_deref());
             let head = request.as_ref().and_then(|r| {
                 let response = r.response()?;
                 let mut headers = CefStringMultimap::new();
@@ -294,8 +331,12 @@ wrap_urlrequest_client! {
                     self.hop.receiver.redirect(response);
                     state.output = Some(output);
                     state.total = None;
+                    state.observed = false;
                     drop(state);
-                    next.send(self.state.clone());
+                    let not_before = super::task::retry_after(head.headers.iter()
+                        .filter(|(key, _)| key.eq_ignore_ascii_case("retry-after"))
+                        .map(|(_,value)| value.as_str()));
+                    next.send(self.state.clone(), not_before);
                 } else {
                     self.hop
                         .receiver

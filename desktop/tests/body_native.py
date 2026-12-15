@@ -25,6 +25,14 @@ class Publisher(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.requests.append(("GET", self.path))
         if self.path == "/article":
+            self.server.navigation = time.monotonic()
+            self.send_response(302)
+            self.send_header("Retry-After", "1")
+            self.send_header("Location", "/edition")
+            self.end_headers()
+            return
+        if self.path == "/edition":
+            self.server.nav_times.append(time.monotonic() - self.server.navigation)
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Set-Cookie", "article=active; Path=/; HttpOnly")
@@ -36,9 +44,16 @@ class Publisher(BaseHTTPRequestHandler):
             data += b"""<iframe name="other"></iframe>
                 <form action="/collision?wide" target="body"><button class="collision" name="id" value="1">PDF</button></form>
                 <form action="/collision?narrow" target="body"><button class="collision" name="id" value="1">PDF</button></form>
+                <a id="limited" href="/limited" target="body">PDF</a>
                 <a id="inline" href="/inline" target="new-body"
                  onclick="let f=document.createElement('iframe');f.name='new-body';document.querySelector('body').appendChild(f);f.src=this.href;return false">PDF</a><a id="duplicate" href="/duplicate" target="body"
                  onclick="setTimeout(() => frames.other.location='/duplicate', 0)">PDF</a>"""
+        elif self.path in ("/rate", "/limited", "/after"):
+            self.server.received[self.path] = time.monotonic()
+            self.send_response({"/rate": 429, "/limited": 503, "/after": 404}[self.path])
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Retry-After", "1")
+            data = b"<title>Try again later</title>"
         elif self.path == "/long":
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -67,6 +82,7 @@ class Publisher(BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", "attachment; filename=duplicate.pdf")
             data = b"%PDF-duplicate"
         elif self.path == PDF:
+            self.server.post_times.append(time.monotonic() - self.server.post)
             self.send_response(200)
             if self.server.requests.count(("GET", PDF)) == 1:
                 self.send_header("Content-Type", "application/pdf")
@@ -106,7 +122,9 @@ class Publisher(BaseHTTPRequestHandler):
             return
         assert body == b"once=active+%2B+only&format=pdf"
         assert self.headers["Cookie"] == "article=active"
+        self.server.post = time.monotonic()
         self.send_response(303)
+        self.send_header("Retry-After", "1")
         self.send_header("Location", PDF)
         self.end_headers()
 
@@ -162,6 +180,9 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Publisher) as server, tempfile.Tempor
     env = dict(PATH="/usr/bin:/bin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                AI4LD_TEST_URL=f"http://127.0.0.1:{server.server_port}")
     server.requests = []
+    server.received = {}
+    server.nav_times = []
+    server.post_times = []
     server.closed = threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -186,9 +207,16 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Publisher) as server, tempfile.Tempor
             assert item["version"] == "published" and item["is_pdf"]
             assert item["material_id"] == status["material_id"]
             assert Path(item["path"]).read_bytes() == b"%PDF-original"
+            print("redirect delays", server.nav_times, server.post_times)
+            assert min(server.nav_times + server.post_times) >= 1
+            received = server.received
+            print("GET → native → GET", received)
+            assert received["/limited"] - received["/rate"] >= 1
+            assert received["/after"] - received["/limited"] >= 1
             assert [r for r in server.requests if r[1] != "/favicon.ico"] == [
-                ("GET", "/article"), ("POST", POST), ("GET", PDF), ("POST", POST), ("GET", PDF),
-                ("GET", "/duplicate"), ("GET", "/duplicate"), ("GET", "/article"), ("GET", "/collision?id=1"), ("GET", "/inline")]
+                ("GET", "/article"), ("GET", "/edition"), ("POST", POST), ("GET", PDF), ("POST", POST), ("GET", PDF),
+                ("GET", "/rate"), ("GET", "/limited"), ("GET", "/after"),
+                ("GET", "/duplicate"), ("GET", "/duplicate"), ("GET", "/article"), ("GET", "/edition"), ("GET", "/collision?id=1"), ("GET", "/inline")]
             for case in ("cancel", "partial", "short", "late", "clear", "lost", "quit"):
                 stop(home, env, ui, case, cli)
             assert ui.app.wait(timeout=10) == 0

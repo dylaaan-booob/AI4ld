@@ -18,16 +18,72 @@ pub struct BodyEvidence {
     pub version_of_record: bool,
 }
 
-impl BodyEvidence {
-    pub(super) fn accepts(&self, url: &str) -> bool {
-        match &self.target {
+// Every source, including a direct Core transfer without discovery
+// evidence, is scoped to one record. Other records can share its Paper.
+pub(super) struct BodyRecord {
+    paper: Paper,
+    pub target: Identifier,
+}
+
+impl BodyRecord {
+    pub(super) fn current(paper: Paper) -> Self {
+        let target = Article::current(&paper)
+            .identity
+            .unwrap_or_else(|| paper.primary_identity.clone());
+        Self { paper, target }
+    }
+
+    pub(super) fn accepts(&self, evidence: Option<&BodyEvidence>, url: &str) -> bool {
+        let target = evidence.map_or(&self.target, |e| &e.target);
+        match target {
             Identifier::Arxiv(_) | Identifier::Biorxiv(_) | Identifier::Medrxiv(_) => {
-                preprint::endpoint(&self.target, url).is_some()
+                preprint::endpoint(target, url).is_some()
             }
             Identifier::Pmlr(key) => crate::provider::pmlr::pdf_matches(key, url),
-            _ if self.rule == "OPENALEX" => openalex::formal(&self.target, url),
-            _ => crate::library::pdf::eligible(&self.target, url, false),
+            _ => formal(&self.paper, target, url),
         }
+    }
+}
+
+fn formal(paper: &Paper, target: &Identifier, raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+    if host == "openalex.org"
+        || host.ends_with(".openalex.org")
+        || host == "proceedings.mlr.press"
+        || host == "raw.githubusercontent.com" && url.path().starts_with("/mlresearch/")
+        || !crate::library::pdf::eligible_copy(target, &url, false)
+    {
+        return false;
+    }
+    biomedical_id(&url).is_none_or(|observed| {
+        paper.preprint_of(&observed).is_none()
+            && !paper.direct_identifiers.iter().any(|id| {
+                paper.preprint_of(id).is_none() && crate::library::incompatible(id, &observed)
+            })
+    })
+}
+
+pub(super) fn biomedical_id(url: &reqwest::Url) -> Option<Identifier> {
+    let host = url.host_str()?.trim_end_matches('.');
+    use crate::library::{normalize_pmcid, normalize_pmid};
+    let path = percent_encoding::percent_decode_str(url.path())
+        .decode_utf8_lossy()
+        .to_ascii_uppercase();
+    let parts: Vec<_> = path.trim_matches('/').split('/').collect();
+    match (host, parts.as_slice()) {
+        ("pmc.ncbi.nlm.nih.gov", ["ARTICLES", id, ..])
+        | ("www.ncbi.nlm.nih.gov" | "ncbi.nlm.nih.gov", ["PMC", "ARTICLES", id, ..])
+        | (
+            "europepmc.org" | "www.europepmc.org",
+            ["ARTICLES", id, ..] | ["ARTICLE", "PMC", id, ..],
+        ) => normalize_pmcid(id),
+        ("pubmed.ncbi.nlm.nih.gov", [id, ..])
+        | ("www.ncbi.nlm.nih.gov" | "ncbi.nlm.nih.gov", ["PUBMED", id, ..])
+        | ("europepmc.org" | "www.europepmc.org", ["ARTICLE", "MED", id, ..]) => normalize_pmid(id),
+        _ => None,
     }
 }
 

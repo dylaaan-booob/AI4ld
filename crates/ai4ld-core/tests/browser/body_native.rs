@@ -128,6 +128,27 @@ async fn original_action() {
     })
     .await
     .unwrap();
+    let transfer = |name| {
+        let mut body = candidate(name, &doc.document);
+        body.source = Source::Get(Get {
+            url: format!("{origin}/{name}"),
+            ..Default::default()
+        });
+        body
+    };
+    let requests = [
+        transfer("rate"),
+        candidate("limited", &doc.document),
+        transfer("after"),
+    ];
+    tokio::task::spawn_blocking(move || {
+        let lib = ai4ld_core::library::Library::local().unwrap();
+        for request in requests {
+            assert!(lib.download_body(Uuid::new_v4(), request, |_| {}).is_err());
+        }
+    })
+    .await
+    .unwrap();
     let request = candidate("duplicate", &doc.document);
     tokio::task::spawn_blocking(move || {
         let lib = ai4ld_core::library::Library::local().unwrap();
