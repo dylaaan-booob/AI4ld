@@ -228,17 +228,39 @@ def exercise(home, site):
             task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
             print(key, task, site.paths)
             assert site.paths == [p for p, _ in route]
-            assert task["fallback"] == (key in ("stamp","loop","validation","roles","labels"))
+            assert task["fallback"] == (key in ("checkppr","midway","stamp","loop","validation","roles","labels"))
             material = task["material"]
             assert material["version_evidence"]["rule"] == rule
             assert query("material", "list", paper)["items"] == [material]
             assert Path(material["path"]).read_bytes() == b"%PDF-reader"
+            if key in ("midway", "checkppr"):
+                first, last = task["attempts"]
+                assert first["failure"]["kind"] == "invalid_body" and first["status"] == 200
+                assert not first["pdf_accepted"] and last["pdf_accepted"]
+                assert material["source"] == "https://cdn.example.org"
+            if key == "checkppr":
+                assert task["attempts"][0]["rule"] == "R005"
+                assert material["version"] == "am" and not material["version_evidence"]["version_of_record"]
+                # No valid backup on replacement. Keep the original association and bytes.
+                site.paths.clear()
+                for path, data in route:
+                    site.replies[path] = [data if isinstance(data, str) else b"%PDF-wrong"]
+                site.replies[route[-1][0]] = ["https://journals.sagepub.com/doi/pdf/10.1234/other"]
+                site.replies["/https/journals.sagepub.com/doi/pdf/10.1234/other"] = [b"%PDF-wrong"]
+                receipt = query("material", "body", paper, "--replace", material["material_id"], material["original_id"])
+                failed = query("material", "wait", receipt["acquisition_id"])
+                print(key, failed, site.paths)
+                assert site.paths[:4] == list(site.replies)
+                assert failed["state"] == "failed" and all(not a["pdf_accepted"] for a in failed["attempts"])
+                assert query("material", "list", paper)["items"] == [material]
+                assert Path(material["path"]).read_bytes() == b"%PDF-reader"
             if key in ("accepted", "uncertain"):
                 assert not material["version_evidence"]["version_of_record"]
                 assert material["version"] == ("am" if key == "accepted" else None)
-            if key in ("intermediary","redirects"):
-                assert material["version_evidence"]["version_of_record"] == (key == "redirects")
-                assert material["version"] == ("publishedVersion" if key == "redirects" else None)
+            if key in ("intermediary", "reselect", "same-site", "redirects", "atypon"):
+                published = key in ("redirects", "atypon")
+                assert material["version_evidence"]["version_of_record"] == published
+                assert material["version"] == ("publishedVersion" if published else None)
         site.replies.clear()
         for row, paths, rule in DIRECT:
             site.paths.clear()

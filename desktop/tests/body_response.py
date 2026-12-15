@@ -22,6 +22,37 @@ def cases(work):
     def frame(path):
         return f'<iframe src="{url(path)}"></iframe>'.encode()
 
+    ppr = "/https/europepmc.org/articles/PPR123?pdf=render"
+    backup = cdn + "/backup.pdf"
+    yield work("checkppr", "https://journals.sagepub.com/doi/10.1234/checkppr",
+               link=[{**link(backup), "content-version":"am"}]), "API02", [
+        (sage + "checkppr", url(ppr)), (ppr, None), (backup, None),
+    ]
+
+    # P2 must reject an explicit conflict even when the final PDF is opaque.
+    start = cdn + "/entry"
+    intermediate = "/https/europepmc.org/article/PPR/PPR123"
+    archive = "/https/proceedings.mlr.press/v10/other/other.pdf"
+    yield work("midway", link=[link(ppr), link(archive), link(start), link(backup)]), "API02", [
+        (start, url(intermediate)), (intermediate, url(cdn + "/wrong.pdf")),
+        (cdn + "/wrong.pdf", b"%PDF-wrong"), (backup, None),
+    ]
+
+    # A registered PDF can return HTML instead. Its version declaration
+    # belongs to the named resource, not another link chosen from that HTML.
+    yield work("reselect", link=[{**link(start), "content-version":"vor"}]), "API02", [
+        (start, (f'<meta name="citation_doi" content="10.1234/reselect">'
+                 f'<meta name="citation_pdf_url" content="{url(ppr)}">'
+                 f'<meta name="citation_pdf_url" content="{url(archive)}">'
+                 f'<meta name="citation_pdf_url" content="/new-file.pdf">').encode()),
+        (cdn + "/new-file.pdf", None),
+    ]
+
+    yield work("same-site","https://journals.sagepub.com/article"), "R005", [
+        (sage + "same-site", b'<article><a href="/copy">Download PDF</a></article>'),
+        ("/https/journals.sagepub.com/copy", None),
+    ]
+
     for key, versions in [("accepted", ["am"]), ("uncertain", ["vor", "am"])]:
         path = sage + key
         links = [{**link(path), "content-version": version} for version in versions]

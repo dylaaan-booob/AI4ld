@@ -267,7 +267,20 @@ pub(super) fn eligible_copy(target: &Identifier, url: &reqwest::Url, draft: bool
     {
         return false;
     };
-    let host = url.host_str().unwrap_or_default();
+    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+    if !draft && matches!(host, "europepmc.org" | "www.europepmc.org") {
+        // Europe PMC serves preprints both under /article/PPR/... and
+        // /articles/PPR123?pdf=render, including publisher redirects.
+        let path = percent_encoding::percent_decode_str(url.path())
+            .decode_utf8_lossy()
+            .to_ascii_uppercase();
+        let mut parts = path.trim_start_matches('/').split('/');
+        if matches!(parts.next(), Some("ARTICLE" | "ARTICLES"))
+            && parts.next().is_some_and(|id| id.starts_with("PPR"))
+        {
+            return false;
+        }
+    }
     if host == "arxiv.org" || host.ends_with(".arxiv.org") {
         let path = url.path();
         let Some(key) = path
