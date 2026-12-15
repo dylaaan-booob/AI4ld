@@ -250,7 +250,12 @@ pub(super) fn ordered(mut batch: Vec<Candidate>) -> std::vec::IntoIter<Candidate
             _ => true,
         }
     });
-    batch.sort_by_key(|candidate| match &candidate.source {
+    batch.sort_by_key(deferred);
+    batch.into_iter()
+}
+
+pub(super) fn deferred(candidate: &Candidate) -> bool {
+    match &candidate.source {
         Source::Native(_) => true,
         Source::Get(get) => reqwest::Url::parse(&get.url).is_ok_and(|u| {
             matches!(
@@ -259,6 +264,5 @@ pub(super) fn ordered(mut batch: Vec<Candidate>) -> std::vec::IntoIter<Candidate
                     | (Some("academic.oup.com"), "/Citation/Download")
             )
         }),
-    });
-    batch.into_iter()
+    }
 }

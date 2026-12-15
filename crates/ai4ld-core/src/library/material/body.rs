@@ -10,7 +10,72 @@ use crate::{
     library::completion::web::Article,
     provider::CancellationToken,
 };
-use std::time::Duration;
+use discovery::Candidate;
+use std::{collections::VecDeque, time::Duration};
+
+enum Progress {
+    Published(Report<Material>),
+    Deferred(Step),
+}
+
+struct Step {
+    request: Candidate,
+    attempt: Option<usize>,
+    scope: (String, String),
+    recover: bool,
+}
+
+impl Step {
+    fn start(request: Candidate) -> Self {
+        let endpoint = match &request.source {
+            Source::Get(get) => get.url.split(['?', '#']).next().unwrap().to_owned(),
+            Source::Native(action) => action.url.clone(),
+        };
+        // A Crossref or Meta link can also be the very publisher endpoint
+        // that a template later generates.
+        let rule = match crate::library::PdfPlatform::from_url(&endpoint) {
+            Some(crate::library::PdfPlatform::Pii(_)) => "R024".into(),
+            _ => request
+                .evidence
+                .as_ref()
+                .map(|e| e.rule.clone())
+                .unwrap_or_default(),
+        };
+        Self {
+            request,
+            attempt: None,
+            scope: (rule, endpoint),
+            recover: false,
+        }
+    }
+}
+
+struct Batch {
+    entries: VecDeque<Step>,
+    paused: VecDeque<Step>,
+}
+
+impl Batch {
+    fn new(candidates: Vec<Candidate>) -> Self {
+        Self {
+            entries: discovery::ordered(candidates).map(Step::start).collect(),
+            paused: VecDeque::new(),
+        }
+    }
+
+    fn next(&mut self) -> Option<Step> {
+        if self.paused.is_empty() {
+            return self.entries.pop_front();
+        }
+        // A query variant cannot overtake the reader for that same endpoint.
+        if let Some(index) = self.entries.iter().position(|e| {
+            !discovery::deferred(&e.request) && self.paused.iter().all(|r| r.scope != e.scope)
+        }) {
+            return self.entries.remove(index);
+        }
+        self.paused.pop_front()
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct BodyDownload {
@@ -40,7 +105,7 @@ pub(super) struct BodySession<'a> {
 enum CheckedBody {
     Pdf(Identity, Option<String>),
     Login(Identity),
-    Continue(Identity, crate::browser::transfer::Get),
+    Continue(Identity, response::Next),
 }
 
 impl BodyDownload {
@@ -155,7 +220,7 @@ impl Library {
         };
         let mut result = (|| {
             let mut seen = std::collections::HashSet::new();
-            let mut requests = discovery::ordered(requests);
+            let mut requests = Batch::new(requests);
             let mut last_error = None;
             loop {
                 self.check_body_access(db, task)?;
@@ -167,36 +232,38 @@ impl Library {
                             Error::new(ErrorKind::NoBodySource, "未找到适用的正文来源", &self.path)
                         }));
                     }
-                    requests = discovery::ordered(batch);
+                    requests = Batch::new(batch);
                     continue;
                 };
-                if let Source::Get(get) = &request.source
-                    && (session
-                        .excluded
-                        .contains(get.url.split('#').next().unwrap())
-                        || !seen.insert((
-                            get.url.clone(),
-                            get.referer.clone(),
-                            get.headers.clone(),
-                        )))
-                {
-                    continue;
+                if let Source::Get(get) = &request.request.source {
+                    let key = (
+                        get.url.split('#').next().unwrap().to_string(),
+                        get.referer.clone(),
+                        get.headers.clone(),
+                    );
+                    if session.excluded.contains(&key.0) || (!seen.insert(key) && !request.recover)
+                    {
+                        continue;
+                    }
                 }
-                let index = task.attempts.len();
-                let result = self.try_source(db, task, &mut session, request, &mut inspect);
-
-                let Err(error) = &result else {
-                    return result;
+                let index = request.attempt.unwrap_or(task.attempts.len());
+                let error = match self.try_source(db, task, &mut session, request, &mut inspect) {
+                    Ok(Progress::Published(report)) => return Ok(report),
+                    Ok(Progress::Deferred(step)) => {
+                        self.save_acquisition(db, task)?;
+                        requests.paused.push_back(step);
+                        continue;
+                    }
+                    Err(error) => error,
                 };
                 let Some(last) = task.attempts.get_mut(index) else {
-                    return result;
+                    return Err(error);
                 };
                 if last.pdf_accepted {
-                    return result;
+                    return Err(error);
                 }
                 last.failure = Some(error.clone());
-                last.transfer = task.transfer;
-                last.bytes = task.bytes;
+
                 if !matches!(
                     error.kind,
                     ErrorKind::InvalidBody
@@ -208,7 +275,7 @@ impl Library {
                         .iter()
                         .any(|warning| warning.kind == ErrorKind::MaterialCleanupFailed)
                 {
-                    return result;
+                    return Err(error);
                 }
                 last_error = Some(error.clone());
                 self.save_acquisition(db, task)?;
@@ -228,9 +295,16 @@ impl Library {
         db: &mut Connection,
         task: &mut Acquisition,
         session: &mut BodySession<'_>,
-        mut request: discovery::Candidate,
+        step: Step,
         inspect: &mut impl FnMut(CurrentResponse<'_>),
-    ) -> Result<Report<Material>> {
+    ) -> Result<Progress> {
+        let Step {
+            mut request,
+            attempt,
+            scope,
+            recover,
+        } = step;
+        let index = attempt.unwrap_or(task.attempts.len());
         let BodySession {
             host,
             runtime,
@@ -245,7 +319,10 @@ impl Library {
             task.transfer = Transfer::Running;
             self.save_acquisition(db, task)?;
         }
-        let mut first_request = true;
+        if recover {
+            runtime.block_on(self.recover_body(db, task, recovery))?;
+        }
+        let mut first_request = attempt.is_none();
         let mut source = request.source;
         let mut followed = std::collections::HashSet::new();
         loop {
@@ -278,6 +355,12 @@ impl Library {
                 });
                 task.fallback = task.attempts.len() > 1;
                 first_request = false;
+            }
+            if let Some(attempt) = task.attempts.get_mut(index) {
+                attempt.status = None;
+                attempt.bytes = 0;
+                attempt.writer_closed = false;
+                attempt.transfer = Transfer::Running;
                 task.bytes = 0;
                 task.total = None;
                 task.writer_closed = false;
@@ -285,7 +368,8 @@ impl Library {
                 self.save_acquisition(db, task)
                     .map_err(|e| cleanup_error(e, output.clean_directory()))?;
             }
-            let result = runtime.block_on(self.receive_body(db, task, host, &output, source));
+            let result =
+                runtime.block_on(self.receive_body(db, task, host, &output, source, index));
             let (outcome, redirects) = match result {
                 Ok(outcome) => outcome,
                 Err(error) => {
@@ -300,7 +384,7 @@ impl Library {
                 Status::Failed | Status::WriteFailed => Transfer::Failed,
                 Status::Unconfirmed => Transfer::Unconfirmed,
             };
-            if let Some(attempt) = task.attempts.last_mut() {
+            if let Some(attempt) = task.attempts.get_mut(index) {
                 attempt.status = outcome.response.as_ref().map(|r| r.status);
                 attempt.transfer = task.transfer;
                 attempt.writer_closed = task.writer_closed;
@@ -340,13 +424,24 @@ impl Library {
                 outcome,
                 &redirects,
                 &session.excluded,
+                index,
                 inspect,
             );
 
             let (identity, source) = match verified {
                 Ok(CheckedBody::Pdf(id, origin)) => (id, origin),
-                Ok(CheckedBody::Continue(id, get)) => {
+                Ok(CheckedBody::Continue(id, next)) => {
                     output.clean(id)?;
+                    let get = next.get;
+                    if next.reader {
+                        request.source = Source::Get(get);
+                        return Ok(Progress::Deferred(Step {
+                            request,
+                            attempt: Some(index),
+                            scope,
+                            recover: false,
+                        }));
+                    }
                     if !followed.insert(get.url.clone()) {
                         return Err(Error::new(
                             ErrorKind::InvalidBody,
@@ -380,6 +475,15 @@ impl Library {
                             &self.path,
                         ));
                     }
+                    if request.evidence.is_some() {
+                        request.source = Source::Get(get);
+                        return Ok(Progress::Deferred(Step {
+                            request,
+                            attempt: Some(index),
+                            scope,
+                            recover: true,
+                        }));
+                    }
                     runtime.block_on(self.recover_body(db, task, recovery))?;
                     task.bytes = 0;
                     task.total = None;
@@ -402,7 +506,7 @@ impl Library {
                     return Err(error);
                 }
             };
-            if let Some(attempt) = task.attempts.last_mut() {
+            if let Some(attempt) = task.attempts.get_mut(index) {
                 attempt.pdf_accepted = true;
             }
             let metadata = OriginalMetadata {
@@ -413,7 +517,9 @@ impl Library {
                 acquisition: AcquisitionMethod::Download,
                 source,
             };
-            return self.publish_original(db, task, output, identity, metadata);
+            return self
+                .publish_original(db, task, output, identity, metadata)
+                .map(Progress::Published);
         }
     }
 
@@ -425,6 +531,7 @@ impl Library {
         outcome: Outcome,
         redirects: &[Response],
         excluded: &std::collections::HashSet<String>,
+        index: usize,
         inspect: &mut impl FnMut(CurrentResponse<'_>),
     ) -> Result<CheckedBody> {
         let failed = |kind, message| Error::new(kind, message, &self.path);
@@ -459,7 +566,7 @@ impl Library {
         if !(200..300).contains(&response.status) || &prefix != b"%PDF-" {
             let login = page::blocked(&mut file, Kind::Body, &output.path)?;
             if !login
-                && let Some(attempt) = task.attempts.last()
+                && let Some(attempt) = task.attempts.get(index)
                 && same_platform_record(redirects, &response.url)
                 && let Some(get) = response::next(&attempt.evidence, &response, &mut file)
                     .map_err(|e| Error::io(&output.path, e))?
@@ -488,7 +595,7 @@ impl Library {
         {
             return Err(failed(ErrorKind::InvalidBody, "仅收到正文的一部分"));
         }
-        if let Some(attempt) = task.attempts.last()
+        if let Some(attempt) = task.attempts.get(index)
             && (excluded.contains(response.url.split('#').next().unwrap())
                 || !attempt.evidence.accepts(&response.url)
                 || !same_platform_record(redirects, &response.url))
@@ -700,6 +807,7 @@ impl Library {
         host: &BrowserClient,
         output: &PrivateOutput,
         source: Source,
+        index: usize,
     ) -> Result<(Outcome, Vec<Response>)> {
         let id = output.id;
         let mut cmd = Command::Start(TransferRequest {
@@ -718,7 +826,7 @@ impl Library {
             })?;
             if (task.bytes, task.total) != (snapshot.bytes, snapshot.total) {
                 task.bytes = snapshot.bytes;
-                if let Some(attempt) = task.attempts.last_mut() {
+                if let Some(attempt) = task.attempts.get_mut(index) {
                     attempt.bytes = snapshot.bytes;
                     attempt.transfer = Transfer::Running;
                     attempt.writer_closed = false;

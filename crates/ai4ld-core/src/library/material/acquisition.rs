@@ -129,7 +129,11 @@ impl Library {
                 if task.transfer == Transfer::Running {
                     task.transfer = Transfer::Unconfirmed;
                 }
-                if let Some(attempt) = task.attempts.last_mut() {
+                if let Some(attempt) = task
+                    .attempts
+                    .iter_mut()
+                    .find(|a| a.transfer == Transfer::Running)
+                {
                     attempt.transfer = task.transfer;
                     attempt.bytes = task.bytes;
                     attempt.writer_closed = task.writer_closed;

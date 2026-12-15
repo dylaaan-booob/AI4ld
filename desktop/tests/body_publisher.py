@@ -40,7 +40,13 @@ LINK = {"content-type": "application/pdf"}
 # Allfold test_t15_sd_current_redirect_response_keeps_initial_source_and_actual_base.
 ENTRY = SD.replace("24", "27")
 BODY = "/https/www.sciencedirect.com/science/article/Files/Body.PDF?md5=AbC&pid=Keep"
+PAUSE = SD.replace("24","28")
+ALT = "/https/repository.example/broken"
+EMBED = PAUSE + "?embed"
 DIRECT = [
+    (work("paused", "https://www.sciencedirect.com/science/article/pii/S014067362800123X", link=[
+        {**LINK,"URL":"https://"+url[7:]} for url in [PAUSE + "?download=true", PAUSE, ALT]]),
+     [PAUSE + "?download=true", ALT, EMBED, BODY], "API02"),
     (work("follow", "https://www.sciencedirect.com/science/article/pii/S014067362700123X"),
      [ENTRY + "?download=true", ENTRY + "?reader", BODY], "R024"),
     (work("moved", "https://legacy.example/article/10.1234/moved"),
@@ -132,6 +138,11 @@ class Site(BaseHTTPRequestHandler):
                 {"type": "HS_ADMIN", "data": {"value": "https://onlinelibrary.wiley.com"}},
                 {"type": "URL", "data": {"value": "https://journals.sagepub.com/doi/10.1234/example"}}
             ]}).encode()
+        elif self.path == PAUSE + "?download=true":
+            data = b'<div class="PdfEmbed"><object data="?embed"></object></div>'
+        elif self.path == EMBED:
+            data = (b'<script type="application/json">{"url":"bogus.pdf","article":{"pdfDownload":'
+                    b'{"urlMetadata":"../../Files/Body.PDF?md5=AbC&pid=Keep"}},"tail":"truncated')
         elif self.path == ENTRY + "?reader":
             data = b'<meta http-equiv="refresh" content="0; url=../../Files/Body.PDF?md5=AbC&amp;pid=Keep">'
         elif self.path in self.server.files:
@@ -220,6 +231,11 @@ def exercise(home, site):
             task = query("material", "wait", query("material", "body", paper)["acquisition_id"])
             print(rule, task, site.paths)
             assert paths == site.paths
+            if row["title"] == ["paused"]:
+                assert task["fallback"] and [a["pdf_accepted"] for a in task["attempts"]] == [True,False]
+                assert task["attempts"][1]["status"] == 404
+                assert task["material"]["version_evidence"]["index"] == 0
+                assert site.referers[EMBED] == f"http://127.0.0.1:{site.server_port}{PAUSE}?download=true"
             if row["title"] == ["follow"]:
                 assert not task["fallback"] and len(task["attempts"]) == 1
                 assert site.referers[BODY] == f"http://127.0.0.1:{site.server_port}{ENTRY}?reader"
