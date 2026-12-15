@@ -270,8 +270,17 @@ impl<'a> Publisher<'a> {
             if let Some(route) = routes::transform(article)
                 && !(route.0 == "R036" && matches!(self.target, Identifier::Pmlr(_)))
             {
-                let version = (route.0 != "R036").then_some("publishedVersion");
-                entries.push(self.entry(source, location, route, version));
+                if route.0 == "R036" {
+                    // The registered landing supplies both the volume and the
+                    // slug. A DOI alone cannot authorize arbitrary PMLR files.
+                    if let Some(key) = crate::library::pmlr::lookup(article.as_str()) {
+                        let mut entry = self.entry(source, location, route, None);
+                        entry.evidence.as_mut().unwrap().target = key;
+                        entries.push(entry);
+                    }
+                } else {
+                    entries.push(self.entry(source, location, route, Some("publishedVersion")));
+                }
             }
             if let Some((rule, get)) = self.access.file(
                 self.host().unwrap_or_default(),

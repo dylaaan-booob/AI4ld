@@ -15,7 +15,8 @@ use std::{collections::HashSet, sync::LazyLock};
 pub(super) struct History {
     observed: HashSet<[u8; 32]>,
     pub access_context: Option<u64>,
-    pub(super) verified_origin: Option<String>,
+    verified_origin: Option<String>,
+    identifiers: HashSet<Identifier>,
     platform: Option<PdfPlatform>,
     uri: Option<String>,
 }
@@ -33,6 +34,23 @@ fn field(url: &Url, name: &str) -> Option<String> {
 }
 
 impl History {
+    pub(super) fn alternative(&self) -> Self {
+        Self {
+            verified_origin: self.verified_origin.clone(),
+            identifiers: self.identifiers.clone(),
+            platform: self.platform.clone(),
+            uri: self.uri.clone(),
+            ..Default::default()
+        }
+    }
+
+    fn agrees(&self, id: &Identifier) -> bool {
+        !self
+            .identifiers
+            .iter()
+            .any(|old| crate::library::incompatible(old, id))
+    }
+
     pub fn record(&mut self, raw: &str) -> bool {
         if let Some(id) = PdfPlatform::from_url(raw) {
             return self.platform.get_or_insert(id.clone()) == &id;
@@ -40,6 +58,12 @@ impl History {
         let Ok(url) = Url::parse(raw) else {
             return false;
         };
+        if let Some(id) = discovery::biomedical_id(&url) {
+            if !self.agrees(&id) {
+                return false;
+            }
+            self.identifiers.insert(id);
+        }
         if optica(&url)
             && let Some(uri) = field(&url, "uri")
         {
@@ -59,6 +83,9 @@ impl History {
     }
 
     fn allows(&self, url: &Url) -> bool {
+        if discovery::biomedical_id(url).is_some_and(|id| !self.agrees(&id)) {
+            return false;
+        }
         if let Some(first) = &self.platform
             && let Some(id) = PdfPlatform::from_url(url.as_str())
         {
@@ -93,10 +120,18 @@ impl History {
 
 pub(super) struct Next {
     pub get: Get,
-    pub reader: bool,
+    pub kind: Link,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Link {
+    NewFile,
+    Publisher,
+    Reader,
 }
 
 pub(super) fn next(
+    record: &BodyRecord,
     evidence: &BodyEvidence,
     current: CurrentResponse<'_>,
     history: &mut History,
@@ -145,7 +180,7 @@ pub(super) fn next(
         return Ok(links);
     }
     let text = String::from_utf8_lossy(&bytes);
-    let mut add = |raw: &str, reader: bool| {
+    let mut add = |raw: &str, kind: Link| {
         if raw.trim().is_empty() {
             return;
         }
@@ -157,7 +192,7 @@ pub(super) fn next(
             return;
         }
         if !history.allows(&url)
-            || !evidence.accepts(url.as_str())
+            || !record.accepts(Some(evidence), url.as_str())
             || !discovery::allowed(&url, "")
             || links.iter().any(|item| item.get.url == url.as_str())
         {
@@ -168,7 +203,7 @@ pub(super) fn next(
             referer: Some(base.to_string()),
             ..Default::default()
         };
-        links.push(Next { get, reader });
+        links.push(Next { get, kind });
     };
     if citation {
         if matches!(
@@ -176,7 +211,7 @@ pub(super) fn next(
             Some(PdfPlatform::Resource(_))
         ) && let Some(url) = eprint(&text, &evidence.target, &base)
         {
-            add(&url, false);
+            add(&url, Link::Publisher);
         }
         return Ok(links);
     }
@@ -207,11 +242,11 @@ pub(super) fn next(
             for url in
                 crate::provider::publisher::elsevier_pdf_links(&evidence.target, &base, &bytes)
             {
-                add(&url, false);
+                add(&url, Link::Publisher);
             }
         }
         if sd && let Some(url) = download_json(&text) {
-            add(&url, false);
+            add(&url, Link::Publisher);
         }
         return Ok(links);
     }
@@ -323,17 +358,17 @@ pub(super) fn next(
             match node.value().name() {
                 "meta" if sd || ieee => {
                     if let Some(value) = node.attr("content").and_then(|v| REFRESH.captures(v)) {
-                        add(&value[1], false);
+                        add(&value[1], Link::Publisher);
                     }
                 }
-                "a" if sd => add(node.attr("href").unwrap(), false),
-                "object" if sd => add(node.attr("data").unwrap(), true),
+                "a" if sd => add(node.attr("href").unwrap(), Link::Publisher),
+                "object" if sd => add(node.attr("data").unwrap(), Link::Reader),
                 "script" if sd => {
                     if let Some(value) = download_json(&node.text().collect::<String>()) {
-                        add(&value, false);
+                        add(&value, Link::Publisher);
                     }
                 }
-                "frame" | "iframe" if ieee => add(node.attr("src").unwrap(), true),
+                "frame" | "iframe" if ieee => add(node.attr("src").unwrap(), Link::Reader),
                 "frame"
                     if osa
                         && node
@@ -341,17 +376,17 @@ pub(super) fn next(
                             .filter_map(ElementRef::wrap)
                             .any(|n| n.value().name() == "frame") =>
                 {
-                    add(node.attr("src").unwrap(), true)
+                    add(node.attr("src").unwrap(), Link::Reader)
                 }
                 _ => {}
             }
         }
         if osa && let Some(value) = field(&base, "gotourl") {
-            add(&value, false);
+            add(&value, Link::Publisher);
         }
     } else {
         for url in meta.into_iter().flatten() {
-            add(url, false);
+            add(url, Link::NewFile);
         }
         article_links(&html, &base, &evidence.target, &mut add);
     }
@@ -511,7 +546,7 @@ fn doi_path<'a>(url: &'a Url, target: &Identifier) -> Option<&'a str> {
     (normalize_doi(&decoded).as_ref() == Some(target)).then_some(route)
 }
 
-fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl FnMut(&str, bool)) {
+fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl FnMut(&str, Link)) {
     let host = base.host_str().unwrap_or_default();
     let subdomain = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
     let silver = matches!(
@@ -534,7 +569,7 @@ fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl Fn
             && id == Some("pdf-link")
             && let Some(url) = node.attr("data-article-url")
         {
-            add(url, false);
+            add(url, Link::Publisher);
         }
         let Some(href) = node.attr("href") else {
             continue;
@@ -550,7 +585,7 @@ fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl Fn
             && url.host_str() == Some(host)
             && matches!(doi_path(&url, target), Some("pdf" | "epdf" | "pdfplus"))
         {
-            add(href, false);
+            add(href, Link::Publisher);
         }
         if silver && class("article-pdfLink")
             || subdomain("nature.com") && node.attr("data-track-action") == Some("download pdf")
@@ -567,7 +602,7 @@ fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl Fn
                         .any(|c| c == "article-download-list")
                 })
         {
-            add(href, false);
+            add(href, Link::Publisher);
         }
         if node
             .ancestors()
@@ -587,6 +622,6 @@ fn article_links(html: &Html, base: &Url, target: &Identifier, add: &mut impl Fn
         }
     }
     if generic.len() == 1 {
-        add(generic.into_iter().next().unwrap(), false);
+        add(generic.into_iter().next().unwrap(), Link::NewFile);
     }
 }

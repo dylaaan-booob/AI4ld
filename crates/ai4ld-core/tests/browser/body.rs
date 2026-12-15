@@ -12,6 +12,77 @@ fn downloaded_body_keeps_the_known_version_and_source_without_an_abstract() {
 }
 
 #[test]
+fn direct_download_checks_the_response_against_the_publication_record() {
+    super::isolated(|| {
+        let paper = Publication {
+            title: Some("Article"),
+            doi: Some("10.1234/formal"),
+            pmcid: Some("PMC567"),
+            pmid: Some("123"),
+            ..Default::default()
+        };
+        let entry = "https://paper.example/start";
+        for url in [
+            "https://europepmc.org/articles/PPR123?pdf=render",
+            "https://proceedings.mlr.press/v10/other/other.pdf",
+            "https://journal.test/doi/pdf/10.1234/wrong",
+            "https://pmc.ncbi.nlm.nih.gov/articles/PMC888/pdf/file.pdf",
+            "https://europepmc.org/article/MED/999",
+        ] {
+            download_record(
+                paper,
+                entry,
+                url,
+                b"%PDF-data",
+                200,
+                None,
+                Some(ErrorKind::InvalidBody),
+            );
+        }
+        let pmc = "https://pmc.ncbi.nlm.nih.gov/articles/PMC567/pdf/file.pdf";
+        let item = download_record(paper, entry, pmc, b"%PDF-data", 200, None, None).unwrap();
+        assert_eq!(item.source.as_deref(), Some("https://pmc.ncbi.nlm.nih.gov"));
+        assert_eq!(item.version.as_deref(), Some("published"));
+    });
+}
+
+#[test]
+fn a_redirect_cannot_change_the_article_identified_on_the_way() {
+    super::isolated(|| {
+        let paper = Publication {
+            title: Some("Article"),
+            doi: Some("10.1234/formal"),
+            ..Default::default()
+        };
+        download_record(
+            paper,
+            "https://europepmc.org/articles/PMC567?pdf=render",
+            "https://pmc.ncbi.nlm.nih.gov/articles/PMC888/pdf/file.pdf",
+            b"%PDF-data",
+            200,
+            None,
+            Some(ErrorKind::InvalidBody),
+        );
+    });
+}
+
+#[test]
+fn direct_download_keeps_the_native_revision_of_the_final_file() {
+    super::isolated(|| {
+        let paper = Publication {
+            title: Some("Preprint"),
+            preprint: Some(NativePreprint::Arxiv("2401.10001v2")),
+            ..Default::default()
+        };
+        let entry = "https://arxiv.org/pdf/2401.10001";
+        let latest = "https://arxiv.org/pdf/2401.10001v3";
+        let item = download_record(paper, entry, latest, b"%PDF-data", 200, None, None).unwrap();
+        assert_eq!(item.source.as_deref(), Some("https://arxiv.org"));
+        assert_eq!(item.version.as_deref(), Some("v3"));
+    });
+}
+
+#[test]
 fn strict_subranges_are_not_complete_bodies() {
     super::isolated(|| {
         download_response(b"%PDF-data", 206, Some("bytes 0-8/100"), false);
@@ -118,17 +189,38 @@ fn download_from(
     range: Option<&'static str>,
     expected_error: Option<ErrorKind>,
 ) {
-    let host = DesktopHost::claim().unwrap();
-    let lib = Library::local().unwrap();
-    let Admission::Created(paper) = lib
-        .admit(Publication {
+    if let Some(item) = download_record(
+        Publication {
             title: Some("test"),
             doi: Some(&format!("10.1234/{}", Uuid::new_v4())),
             ..Default::default()
-        })
-        .unwrap()
-    else {
-        panic!()
+        },
+        url,
+        url,
+        data,
+        status,
+        range,
+        expected_error,
+    ) {
+        assert_eq!(item.source.as_deref(), Some("https://paper.example"));
+        assert_eq!(item.version.as_deref(), Some("published"));
+    }
+}
+
+fn download_record(
+    record: Publication<'_>,
+    entry: &'static str,
+    url: &'static str,
+    data: &'static [u8],
+    status: i32,
+    range: Option<&'static str>,
+    expected_error: Option<ErrorKind>,
+) -> Option<Material> {
+    let host = DesktopHost::claim().unwrap();
+    let lib = Library::local().unwrap();
+    let paper = match lib.admit(record).unwrap() {
+        Admission::Created(paper) | Admission::Reused(paper) => paper,
+        other => panic!("{other:?}"),
     };
     let server = host.service().unwrap();
     tokio::runtime::Builder::new_current_thread()
@@ -144,6 +236,14 @@ fn download_from(
                     };
                     let mut reply = Snapshot::default();
                     if let Command::Start(TransferRequest { path, .. }) = command {
+                        if entry != url {
+                            reply.redirects.push(Response {
+                                url: entry.into(),
+                                status: 302,
+                                headers: vec![("Location".into(), url.into())],
+                                cached: false,
+                            });
+                        }
                         fs::write(&path, data).unwrap();
                         let metadata = path.metadata().unwrap();
                         reply.bytes = data.len() as u64;
@@ -175,7 +275,7 @@ fn download_from(
                         paper_id,
                         article: Article::current(&paper),
                         source: Source::Get(Get {
-                            url: url.into(),
+                            url: entry.into(),
                             ..Default::default()
                         }),
                         version: Some("published".into()),
@@ -203,21 +303,20 @@ fn download_from(
                 );
                 assert!(lib.materials(paper_id).unwrap().items.is_empty());
                 service.abort();
-                return;
+                return None;
             }
             result.unwrap();
             let item = lib.materials(paper_id).unwrap().items.pop().unwrap();
             assert_eq!(item.acquisition, AcquisitionMethod::Download);
-            assert_eq!(item.source.as_deref(), Some("https://paper.example"));
-            assert_eq!(item.version.as_deref(), Some("published"));
-            assert_eq!(fs::read(item.path.unwrap()).unwrap(), b"%PDF-data");
+            assert_eq!(fs::read(item.path.as_ref().unwrap()).unwrap(), b"%PDF-data");
             assert!(
                 !serde_json::to_string(&lib.acquisition_status(id).unwrap())
                     .unwrap()
                     .contains("secret")
             );
             service.abort();
-        });
+            Some(item)
+        })
 }
 
 #[test]
