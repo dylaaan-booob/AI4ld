@@ -118,10 +118,13 @@ def exercise(home, site):
         assert Path(done["material"]["path"]).read_bytes() == b"%PDF-accepted"
         assert "transient-value" not in str(done) + str(query("library", "show", paper))
 
-        for ids in [{}, dict(pmid="234"), dict(pmid="123", pmcid="PMC888")]:
+        for wrong in [dict(work, ids={}), dict(work, ids=dict(pmid="234")),
+                      dict(work, ids=dict(pmid="123", pmcid="PMC888")), dict(work, type="preprint"),
+                      dict(work, primary_location=dict(source=dict(type="conference"))),
+                      dict(work, best_oa_location=None, locations=[dict(best, raw_type="proceedings-article")])]:
             original = done["material"]
             site.paths.clear()
-            site.routes[lookup] = json.dumps(dict(work, ids=ids)).encode()
+            site.routes[lookup] = json.dumps(wrong).encode()
             denied = download(paper, "--replace", original["material_id"], original["original_id"])
             assert site.paths == ["/https/pubmed.ncbi.nlm.nih.gov/123/", lookup] and not denied["attempts"]
             assert query("material", "list", paper)["items"] == [original]

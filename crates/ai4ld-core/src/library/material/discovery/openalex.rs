@@ -1,8 +1,9 @@
 //! P5 consumes OpenAlex observations of this publication record only.
 use super::*;
-use crate::library::{Discovery, PublicationPosition, PublicationType, pdf};
-
-use crate::library::{LookupStatus, LookupTarget, Observation, WorkAssociation};
+use crate::library::{
+    Discovery, LookupStatus, LookupTarget, Observation, PublicationPosition, PublicationType,
+    WorkAssociation, pdf,
+};
 use crate::provider::{Request, openalex};
 use serde_json::Value;
 
@@ -51,7 +52,9 @@ impl Fallback {
                 let (Some(source), Some(work)) = (&fact.source, &fact.value.openalex) else {
                     continue;
                 };
-                if source.provider != "openalex" || !matches_work(paper, key, work) {
+                if source.provider != "openalex"
+                    || !matches_work(paper, key, work, fact.value.raw_type.as_deref())
+                {
                     continue;
                 }
                 let index = Self::collect(paper, target, source, &fact.value, None, &mut result);
@@ -81,12 +84,9 @@ impl Fallback {
             && let Some(id) = item["id"].as_str().and_then(openalex::work_id)
         {
             let observed = openalex::mapping::work(item, &id, crate::library::search::now(), None);
-            if observed
-                .discovery
-                .openalex
-                .as_ref()
-                .is_some_and(|work| matches_work(paper, key, work))
-            {
+            if observed.discovery.openalex.as_ref().is_some_and(|work| {
+                matches_work(paper, key, work, observed.discovery.raw_type.as_deref())
+            }) {
                 Self::collect(
                     paper,
                     target,
@@ -141,6 +141,8 @@ impl Fallback {
             .positions
             .iter()
             .any(|p| p.doi.as_ref().is_some_and(|d| Some(d) != doi) && !draft(p));
+        // A Work-level match only admits an unattributed repository copy when
+        // no other publication position could own it.
         let mut add = |pos: &PublicationPosition,
                        landing: Option<&str>,
                        raw: Option<&str>,
@@ -162,6 +164,10 @@ impl Fallback {
                         pos.version.as_deref(),
                         Some("acceptedVersion" | "publishedVersion")
                     )
+                    || matches!(
+                        pos.raw_type.as_deref(),
+                        Some("journal-article" | "proceedings-article")
+                    )
                     || raw.is_some_and(|url| preprint::endpoint(target, url).is_none())
                 {
                     return;
@@ -170,11 +176,8 @@ impl Fallback {
                 || (competing && pos.doi.is_none())
                 || landing.is_some_and(|url| !formal(target, url))
                 || pos.doi.as_ref().is_some_and(|d| Some(d) != doi)
-                || matches!(
-                    (kind, pos.source_type.as_deref()),
-                    (Some(PublicationType::Journal), Some("conference"))
-                        | (Some(PublicationType::Conference), Some("journal"))
-                )
+                || role_conflict(kind, pos.source_type.as_deref())
+                || role_conflict(kind, pos.raw_type.as_deref())
                 || raw.is_some_and(|url| !formal(target, url))
             {
                 return;
@@ -235,11 +238,63 @@ impl Fallback {
     }
 }
 
-fn matches_work(paper: &Paper, target: &Identifier, work: &WorkAssociation) -> bool {
+fn role_conflict(kind: Option<PublicationType>, role: Option<&str>) -> bool {
+    matches!(
+        role,
+        Some(
+            "preprint"
+                | "posted-content"
+                | "dataset"
+                | "book"
+                | "book-chapter"
+                | "supplementary-material"
+        )
+    ) || matches!(
+        (kind, role),
+        (
+            Some(PublicationType::Journal),
+            Some("conference" | "proceedings-article")
+        ) | (
+            Some(PublicationType::Conference),
+            Some("journal" | "journal-article")
+        )
+    )
+}
+
+fn matches_work(
+    paper: &Paper,
+    target: &Identifier,
+    work: &WorkAssociation,
+    raw_type: Option<&str>,
+) -> bool {
+    let selected = work.selected.and_then(|i| work.positions.get(i));
     if let Some(record) = paper.preprint_of(target) {
+        let Identifier::Doi(doi) = target else {
+            return false;
+        };
         return record.primary_identity == paper.primary_identity
-            && matches!(target,Identifier::Doi(doi) if work.top_doi.as_ref()==Some(doi)
-            || work.positions.iter().any(|p|p.doi.as_ref()==Some(doi) && p.conflicting_dois.is_empty() && draft(p)));
+            && (work.top_doi.as_ref() == Some(doi)
+                || work.positions.iter().any(|p| {
+                    p.doi.as_ref() == Some(doi) && p.conflicting_dois.is_empty() && draft(p)
+                }));
+    }
+    let kind = paper
+        .bibliography
+        .publication_type
+        .as_ref()
+        .map(|v| v.value);
+    if role_conflict(kind, raw_type)
+        || selected.is_some_and(|p| {
+            draft(p)
+                || role_conflict(kind, p.source_type.as_deref())
+                || role_conflict(kind, p.raw_type.as_deref())
+        })
+        || work
+            .unindexed_primary
+            .as_ref()
+            .is_some_and(|p| role_conflict(kind, p.source_type.as_deref()))
+    {
+        return false;
     }
     let mut matched = false;
     for id in paper
@@ -257,7 +312,7 @@ fn matches_work(paper: &Paper, target: &Identifier, work: &WorkAssociation) -> b
             if actual != expected {
                 return false;
             }
-            matched |= id == target;
+            matched = true;
         }
     }
     matched
