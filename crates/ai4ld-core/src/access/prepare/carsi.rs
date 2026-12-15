@@ -15,8 +15,10 @@ fn encode(value: &str) -> String {
     utf8_percent_encode(value, ESCAPE).to_string()
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum PortalReason {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortalReason {
+    Explicit,
     Wos,
     NoTemplate,
     MissingParameter,
@@ -51,6 +53,7 @@ impl VisitError {
             Self::Stopped(reason) => reason.code().into(),
             Self::Portal(reason) => {
                 let reason = match reason {
+                    Explicit => return "本次指定 CARSI 门户".into(),
                     Wos => return "Web of Science 使用 CARSI 门户".into(),
                     NoTemplate => "产品无 WAYFless 模板".into(),
                     MissingParameter => "缺少 WAYFless 参数".into(),
@@ -100,7 +103,7 @@ impl Route {
         // WoS enters through the purchased resource. Its catalog template is
         // retained as source data, not an alternative login or landing host.
         let wos = product.production == "Web of Science";
-        let portal = if wos { Some(Wos) } else { portal };
+        let portal = portal.or(wos.then_some(Wos));
         let template = if wos {
             ""
         } else {

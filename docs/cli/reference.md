@@ -123,13 +123,16 @@ Arguments:
 
 
 Options:
-      --background
-          提交后立即返回，用 latest.id 或 batch_id 查询、等待或取消
-
   -C, --directory <DIR>
           本次调用的工作目录，默认为进程当前目录
 
           [default: .]
+
+      --portal
+          仅本次通过 Portal 准备单个 CARSI 服务，跳过 WAYFless
+
+      --background
+          提交后立即返回，用 latest.id 或 batch_id 查询、等待或取消
 
       --timeout <TIMEOUT>
           缩短本次调用期限，单位秒。单服务执行最长 600 秒，含人工等待

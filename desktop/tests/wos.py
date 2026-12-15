@@ -252,6 +252,7 @@ def visit(home, site):
                                        ("landing-error", "机构登录请求出错")]:
                 failure = access("prepare", sid, "--timeout", "8")["latest"]
                 assert failure["outcome"] == "Failed" and message in failure["error"], failure
+                assert failure["access"][0] == {"stage":"entry", "route":"portal", "reason":"wos"}
             site.case = "landing-challenge"
             request = access("prepare", sid, "--background")["latest"]["id"]
             wait_for(lambda: access("progress", request)["latest"].get("interventions"))

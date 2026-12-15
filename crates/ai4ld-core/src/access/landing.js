@@ -37,7 +37,9 @@
   if (any('input[type=password],input[autocomplete=one-time-code]', blocking) ||
       any('iframe[src*="challenges.cloudflare.com/"]', blocking) ||
       (!content && /^(sign in|log in|login|authentication required|verify (?:that )?you are human|安全验证|登录|统一身份认证)/i.test(title))) return "authentication";
-  if (!content && /^(access denied|forbidden|unusual traffic detected|internal server error|访问被拒绝)/i.test(title))
+  if (!content && /^(access denied|forbidden|访问被拒绝)/i.test(title)) return "denied";
+  if (/^(unusual traffic detected|too many requests|rate limit exceeded|请求过于频繁)/i.test(title) ||
+      !content && /^internal server error/i.test(title))
     return "error";
   // A download iframe named "body" can shadow document.body.
   const body = document.querySelector('body,frameset');

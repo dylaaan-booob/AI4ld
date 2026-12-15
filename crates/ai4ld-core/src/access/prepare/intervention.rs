@@ -130,15 +130,17 @@ fn blocked(
     if observed.value == "institutional_sign_in_error" {
         return Err("机构登录请求出错，未确认服务访问权限".into());
     }
-    if Evidence::classify(main, observed.value.as_str().unwrap_or_default()).requires_intervention()
-    {
+    let evidence = Evidence::classify(main, observed.value.as_str().unwrap_or_default());
+    if evidence.requires_intervention() {
         return Ok(true);
     }
     if let Some(reason) = http_error(main) {
         if initial
             && let Some(route) = route
             && route.portal.is_none()
-            && let Some(status @ (404 | 410)) = main.status
+            && evidence == Evidence::Http
+            && let Some(status @ (403 | 404 | 410)) = main.status
+            && (status != 403 || matches!(observed.value.as_str(), Some("denied" | "target")))
             && Url::parse(&observed.address).is_ok_and(|u| u.origin() == route.address.origin())
         {
             return Err(VisitError::Portal(PortalReason::Refused(status)));
@@ -175,13 +177,7 @@ fn blocked(
                 "认证后仍停留在发起页".into()
             });
         }
-        let path = url.path().to_ascii_lowercase();
-        if authentication
-            || Url::parse(&route.idp).is_ok_and(|idp| idp.host() == url.host())
-            || path.starts_with("/idp/profile/")
-            || path.split('/').any(|part| part == "shibagent.aspx")
-            || url.host_str() == Some("wayf.springernature.com")
-        {
+        if super::authentication_redirect(&route.idp, &url) {
             return Ok(true);
         }
         if let Err(reason) = route.landing(&url) {
@@ -302,8 +298,19 @@ pub(super) async fn verify(
         }
     };
     let mut observed = landing(client, page, result, service, route, flow).await?;
-    if !waiting_for_access(&observed, !flow.dispatched)? {
-        return Ok((page, observed.document));
+    match waiting_for_access(&observed, !flow.dispatched) {
+        Err(issue @ VisitError::Portal(_)) => {
+            // The page can submit a form even after the final DOM observation.
+            // Bind the decision to the document at native close, before Portal.
+            let close = TaskCommand::RetireWayfless(page, observed.document, observed.address);
+            if !matches!(client.task(close).await, Ok(TaskReply::Closing)) {
+                return Err("无法确认仍处在认证前的 WAYFless 入口，未切换到门户".into());
+            }
+            return Err(issue);
+        }
+        Err(issue) => return Err(issue),
+        Ok(false) => return Ok((page, observed.document)),
+        Ok(true) => {}
     }
     let step = format!("准备服务 · {}", &service.id.to_string()[..8]);
     let reason = "请研究者在原页完成登录或验证";

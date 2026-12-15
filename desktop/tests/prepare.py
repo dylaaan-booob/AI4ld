@@ -158,6 +158,7 @@ def visit(home, server):
             assert state["latest"]["outcome"] == "Opened", state
             assert server.paths.count("/entry") == server.paths.count("/record") == 2
             assert [p for p in server.paths if p.startswith("/state/")] == ["/state/visible", "/state/hidden"], server.paths
+            assert state["latest"]["access"][0] == {"stage":"entry", "route":"direct"}
             assert [e["evidence"] for e in state["latest"]["access"] if e["stage"] == "waiting"] == ["http", "processing"]
             ui.step("first")
             ui.step("close")

@@ -46,6 +46,7 @@ pub(crate) async fn search(
         id: service.id,
         revision: service.revision,
         action: Action::Status,
+        portal: false,
         deadline: Some(SystemTime::now() + Duration::from_secs(600)),
     };
     let status = request.send(&client).await.map_err(|_| WosServiceError)?;
