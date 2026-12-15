@@ -1,0 +1,256 @@
+// HTML5 tokenization decodes character references and handles raw script
+// text. The emitter keeps no DOM, script, comment or attribute payload.
+use super::{Kind, Label, Text};
+use html5gum::{Emitter, IoReader, State, Tokenizer, naive_next_state};
+use std::{
+    convert::Infallible,
+    io::{self, Read},
+};
+
+#[derive(Default)]
+struct Form {
+    password: bool,
+    submit: bool,
+}
+
+#[derive(Default)]
+struct Area {
+    heading_blocked: bool,
+    text: bool,
+    figure: bool,
+}
+
+#[derive(Default)]
+struct Page {
+    tag: Tag,
+    last: Vec<u8>,
+    text: Label,
+    heading: bool,
+    button: bool,
+    ignored: usize,
+    form: Option<Form>,
+    area: Option<Area>,
+    content: bool,
+    login: bool,
+    password: bool,
+    denied: bool,
+    tagged_submit: bool,
+}
+
+pub(super) fn blocked(input: impl Read, kind: Kind) -> io::Result<bool> {
+    let mut page = Page::default();
+    Tokenizer::new_with_emitter(IoReader::new(input), &mut page).finish()?;
+    page.finish_text();
+    page.finish_form();
+    page.finish_area();
+    Ok(match kind {
+        Kind::Body => page.password && page.login && !page.content,
+        Kind::Supplement => {
+            page.denied || !page.content && (page.tagged_submit || page.password && page.login)
+        }
+    })
+}
+
+impl Page {
+    fn finish_text(&mut self) {
+        let text = self.text.finish();
+        if self.button {
+            if let Some(form) = &mut self.form {
+                form.submit |= text.blocked();
+            }
+        } else if self.form.is_none() {
+            self.login |= text == Text::Login;
+            if self.heading {
+                self.denied |= text.blocked();
+            }
+            if let Some(area) = &mut self.area {
+                area.heading_blocked |= self.heading && text.blocked();
+                area.text |= !self.heading && text == Text::Other;
+            }
+        }
+    }
+
+    fn finish_area(&mut self) {
+        if let Some(area) = self.area.take() {
+            self.content |= !area.heading_blocked && (area.text || area.figure);
+        }
+    }
+
+    fn finish_form(&mut self) {
+        if let Some(form) = self.form.take() {
+            self.password |= form.password;
+            self.tagged_submit |= form.password && form.submit;
+        }
+    }
+
+    fn observe(&mut self) {
+        let end = self.tag.end;
+        let name = self.tag.name.as_slice();
+        if matches!(
+            name,
+            b"script" | b"style" | b"nav" | b"aside" | b"header" | b"footer" | b"label"
+        ) {
+            self.ignored = if end {
+                self.ignored.saturating_sub(1)
+            } else {
+                self.ignored + 1
+            };
+            return;
+        }
+        if self.ignored > 0 {
+            return;
+        }
+        // Combine inline descendants of a heading or submitter before
+        // deciding whether the complete label is an obstacle.
+        if self.heading && !matches!(name, b"h1" | b"title") || self.button && name != b"button" {
+            return;
+        }
+        self.finish_text();
+        match self.tag.name.as_slice() {
+            b"h1" | b"title" => self.heading = !end,
+            b"main" | b"article" => {
+                self.finish_area();
+                if !end {
+                    self.area = Some(Area::default());
+                }
+            }
+            b"form" => {
+                self.finish_form();
+                if !end {
+                    self.form = Some(Form::default());
+                }
+            }
+            b"button" | b"input" => {
+                self.button = !end && self.tag.name == b"button";
+                if let Some(form) = &mut self.form {
+                    form.password |= self.tag.password;
+                    form.submit |= (self.button || self.tag.submit) && self.tag.blocked_value;
+                }
+            }
+            b"td" | b"th" if !end && self.form.is_none() => self.content = true,
+            b"img" | b"figure" if !end && self.form.is_none() => {
+                if let Some(area) = &mut self.area {
+                    area.figure = true;
+                }
+            }
+            _ if self.tag.main => self.area = Some(Area::default()),
+            _ => {}
+        }
+    }
+}
+
+// Retain only names and keywords small enough to equal one we inspect.
+// A longer name must never be compared as a truncated prefix.
+fn append(name: &mut Vec<u8>, bytes: &[u8]) {
+    if name.len() <= b"plaintext".len() {
+        name.extend(
+            bytes
+                .iter()
+                .take(b"plaintext".len() + 1)
+                .map(u8::to_ascii_lowercase),
+        );
+    }
+}
+
+#[derive(Default)]
+struct Tag {
+    name: Vec<u8>,
+    end: bool,
+    attr: Vec<u8>,
+    keyword: Vec<u8>,
+    value: Label,
+    main: bool,
+    password: bool,
+    submit: bool,
+    blocked_value: bool,
+}
+
+impl Tag {
+    fn finish_attribute(&mut self) {
+        match self.attr.as_slice() {
+            b"type" => {
+                self.password = self.keyword == b"password";
+                self.submit = self.keyword == b"submit";
+            }
+            b"role" => self.main = self.keyword == b"main",
+            b"value" => self.blocked_value = self.value.finish().blocked(),
+            _ => {}
+        }
+        self.attr.clear();
+        self.keyword.clear();
+    }
+}
+
+impl Emitter for &mut Page {
+    type Token = Infallible;
+    fn emit_string(&mut self, bytes: &[u8]) {
+        if self.ignored == 0 {
+            self.text.push(bytes);
+        }
+    }
+    fn init_start_tag(&mut self) {
+        self.tag = Tag::default();
+    }
+    fn init_end_tag(&mut self) {
+        self.tag = Tag {
+            end: true,
+            ..Tag::default()
+        };
+    }
+    fn push_tag_name(&mut self, bytes: &[u8]) {
+        append(&mut self.tag.name, bytes);
+    }
+    fn init_attribute(&mut self) {
+        self.tag.finish_attribute();
+    }
+    fn push_attribute_name(&mut self, bytes: &[u8]) {
+        append(&mut self.tag.attr, bytes);
+    }
+    fn push_attribute_value(&mut self, bytes: &[u8]) {
+        match self.tag.attr.as_slice() {
+            b"type" | b"role" => append(&mut self.tag.keyword, bytes),
+            b"value" => self.tag.value.push(bytes),
+            _ => {}
+        }
+    }
+    fn emit_current_tag(&mut self) -> Option<State> {
+        self.tag.finish_attribute();
+        self.observe();
+        if self.tag.end {
+            return None;
+        }
+        self.last.clone_from(&self.tag.name);
+        naive_next_state(&self.last)
+    }
+    fn set_last_start_tag(&mut self, name: Option<&[u8]>) {
+        self.last.clear();
+        append(&mut self.last, name.unwrap_or_default());
+    }
+    fn current_is_appropriate_end_tag_token(&mut self) -> bool {
+        self.tag.end && self.tag.name == self.last
+    }
+    fn pop_token(&mut self) -> Option<Infallible> {
+        None
+    }
+    fn should_emit_errors(&mut self) -> bool {
+        false
+    }
+    fn emit_error(&mut self, _: html5gum::Error) {}
+    fn emit_eof(&mut self) {}
+    fn set_self_closing(&mut self) {}
+    fn init_comment(&mut self) {}
+    fn push_comment(&mut self, _: &[u8]) {}
+    fn emit_current_comment(&mut self) {}
+    fn init_doctype(&mut self) {}
+    fn emit_current_doctype(&mut self) {}
+    fn set_force_quirks(&mut self) {}
+    fn push_doctype_name(&mut self, _: &[u8]) {}
+    fn set_doctype_public_identifier(&mut self, _: &[u8]) {}
+    fn set_doctype_system_identifier(&mut self, _: &[u8]) {}
+    fn push_doctype_public_identifier(&mut self, _: &[u8]) {}
+    fn push_doctype_system_identifier(&mut self, _: &[u8]) {}
+    fn init_processing_instruction(&mut self) {}
+    fn emit_current_processing_instruction(&mut self) {}
+    fn push_processing_instruction_target(&mut self, _: &[u8]) {}
+    fn push_processing_instruction_data(&mut self, _: &[u8]) {}
+}

@@ -271,6 +271,9 @@ fn large_datasets_and_appendix_with_an_optional_login_keep_all_bytes() {
         format!(r#"{{"error":"Access denied","results":"{padding}"}}"#).into_bytes(),
         format!(r#"{{"error":"{padding}","samples":[42]}}"#).into_bytes(),
         format!("<title>Sign in{padding} statistics</title><main>42</main>").into_bytes(),
+        format!("<h1>Access denied <span>statistics</span></h1><form><input type=password><button>Sign in</button></form><table><tr><td>{padding}</td></tr></table>").into_bytes(),
+        format!("<main><h1>Appendix</h1><img src='data:image/png;base64,{}'></main><form><input type=password><button>Sign in</button></form>", "a".repeat(5_200_000)).into_bytes(),
+        br#"{"status":403,"error":"calibration","rows":[1,2]}"#.to_vec(),
         vec![0xff; 1_000_000],
     ] {
         let id = submit(&s, &paper, "http://papers.example/appendix");
@@ -303,6 +306,19 @@ fn replace_only_after_complete_attachment_then_repair_by_identity() {
         &denied(65_535),
         &denied(65_536),
         &denied(65_537),
+        r#"{"status":401,"error":"Authentication required","data":[1]}"#,
+        &format!(
+            r#"{{"status":401,"error":"Authentication required","detail":{}0{}}}"#,
+            "[".repeat(256),
+            "]".repeat(256)
+        ),
+        &format!(
+            r#"{{"{}":1,"st\u0061tus":401,"error":"Authentication required"}}"#,
+            "x".repeat(1_000_000)
+        ),
+        "<main><h1>Access <strong>denied</strong></h1></main>",
+        "<title>Sign&#32;in</title><form><input type=password></form>",
+        "<main><p>Welcome back</p><form><input type=password><button>Sign in</button></form></main>",
         &format!("<title>{}Verify you are human</title>", " ".repeat(100_000)),
         "<main><h1>Access denied</h1><p>Please use your institution.</p></main>",
         &format!(

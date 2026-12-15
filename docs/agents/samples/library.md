@@ -41,8 +41,6 @@ scripts/test-offline -p ai4ld-cli --test material download
 
 `replace_only_after_complete_attachment_then_repair_by_identity` 仅改变 JSON 说明字段使响应跨过 65,536 字节，另将登录、验证线索放在长脚本和样式之后。每次拒收后核对原件身份、文件字节和关联。`large_datasets_and_appendix_with_an_optional_login_keep_all_bytes` 检查可选登录后的表格、大型 JSON 和二进制附件。`unicode_attachment_url_is_checked_after_normalization_without_a_byte_cutoff` 核对端点实收的多字节路径。
 
-`replace_only_after_complete_attachment_then_repair_by_identity` 对照 HTTP 200 下的嵌套认证错误、登录表单和正常附录，检查失败时旧原件的身份和字节。`appendix_with_an_optional_login_keeps_its_table` 核实页面在账户表单之外提供数据表时，仍可取得完整 HTML。
-
 ### 单件操作和 macOS 验收
 
 `replace_a_body_at_a_fresh_path_and_reject_old_requests` 使用[可打开的单页 PDF](../../../crates/ai4ld-cli/tests/material/manuscript.pdf)核实新旧字节、过期请求及旧删除授权。`while_replacing_one_supplement_keep_it_readable_and_block_only_its_writers_until_settled` 在 Core 复制期间从另一个 CLI 进程尝试替换、移除及取消，确认仅阻止同一目标的写入。Core 的 `replacement_preserves_the_previous_original_on_copy_publication_or_association_failure` 分别在复制、发布和 SQLite 关联时注入故障，并检查同路径换件。

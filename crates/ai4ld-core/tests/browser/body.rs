@@ -41,6 +41,12 @@ fn only_blocking_login_requires_a_body_access_service() {
         let check = |status, data, error| {
             download_from("https://paper.example/doc", data, status, None, Some(error))
         };
+        check(200, b"<main><h1>Sign <b>in</b></h1><p>Please use your institution</p><form><input type=password></form></main>", AccessConflict);
+        check(
+            200,
+            b"<title>Sign&#32;in</title><form><input type=password></form>",
+            AccessConflict,
+        );
         check(
             200,
             br#"{"status":401,"error":{"message":"Authentication required","code":401}}"#,
