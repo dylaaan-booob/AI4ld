@@ -33,8 +33,28 @@ pub struct Get {
     pub headers: Vec<(String, String)>,
 }
 
+impl Get {
+    /// Only representation preferences survive a change of origin.
+    /// A publisher grant has a narrower scope even on the original host.
+    pub fn redirected(&self, from: &reqwest::Url, to: &reqwest::Url) -> Self {
+        let mut next = self.clone();
+        next.url = to.to_string();
+        next.headers.retain(|(k, _)| {
+            k.eq_ignore_ascii_case("accept")
+                || k.eq_ignore_ascii_case("accept-language")
+                || (from.origin() == to.origin()
+                    && crate::provider::publisher::header_allowed(k, to))
+        });
+        next
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// Opaque, process-scoped equality token for the current reader URL.
+    /// Only used while consuming this transfer. Not part of an acquisition.
+    #[serde(default)]
+    pub access_context: Option<u64>,
     pub bytes: u64,
     pub total: Option<u64>,
     pub outcome: Option<Outcome>,

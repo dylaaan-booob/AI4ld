@@ -31,7 +31,9 @@ fn exact_key(request: &Request, wire: &reqwest::Request) -> Option<Key> {
             | super::pubmed::Utility::History { .. },
         )
         | Request::ArxivKeyword(_) => false,
-        Request::Gokb(_)
+        Request::Publisher(_)
+        | Request::DoiHandle(_)
+        | Request::Gokb(_)
         | Request::RegistryManifest
         | Request::RegistryArtifact(_)
         | Request::Pubmed(_)

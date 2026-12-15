@@ -72,6 +72,19 @@ fn local_body_survives_source_move_and_restart_across_projects() {
     );
     assert_eq!(fs::read(path).unwrap(), bytes);
     assert!(!s.path(".ai4ld/exec.sock").exists());
+    let receipt = s.json(".", &["material", "body", &paper]);
+    let reuse = s.json(
+        PROJECT,
+        &[
+            "material",
+            "wait",
+            receipt["acquisition_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(reuse["reused"], true);
+    assert_eq!(reuse["transfer"], "not_started");
+    assert_eq!(reuse["material"], body);
+    assert_eq!(s.json(".", &["material", "body", &paper, "--wait"]), body);
 }
 
 #[test]
@@ -1008,3 +1021,90 @@ fn download_rejects_non_public_targets_and_body_without_disclosing_urls() {
 
 #[path = "material/download.rs"]
 mod download;
+
+#[test]
+fn body_requires_the_observed_original_and_never_repairs_implicitly() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    fs::write(s.path("source"), b"%PDF-local").unwrap();
+    let import = |kind| s.json(".", &["material", "import", &paper, kind, "source"]);
+    let supplement = import("supplement");
+    let body = import("body");
+    let [id, material, current] = original(&body);
+    let [_, extra, other] = original(&supplement);
+    for (m, o) in [(material, other), (extra, other)] {
+        s.failure(
+            ".",
+            &["material", "body", id, "--replace", m, o],
+            "stale_original",
+        );
+    }
+    s.failure(
+        ".",
+        &["material", "body", id, "--repair", material, current],
+        "original_present",
+    );
+    let path = Path::new(body["path"].as_str().unwrap());
+    let check = |error| {
+        s.failure(".", &["material", "body", id], error);
+        s.failure(
+            ".",
+            &["material", "body", id, "--replace", material, current],
+            error,
+        );
+    };
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    check("original_inaccessible");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(path, s.path("original")).unwrap();
+    fs::write(path, b"foreign").unwrap();
+    check("original_changed");
+    assert_eq!(fs::read(path).unwrap(), b"foreign");
+    fs::remove_file(path).unwrap();
+    check("original_missing");
+    let items = &s.json(".", &["material", "list", id])["items"];
+    assert_eq!(items[0]["original_id"], current);
+    assert_eq!(items[0]["availability"], "missing");
+    assert_eq!(items[1], supplement);
+}
+
+#[test]
+fn missing_body_receipt_returns_the_accepted_reuse_by_id() {
+    let s = RunSandbox::new();
+    let paper = select(&s);
+    fs::write(s.path("source"), b"%PDF-local").unwrap();
+    let body = s.json(
+        ".",
+        &[
+            "material",
+            "import",
+            &paper,
+            "body",
+            "source",
+            "--version",
+            "publishedVersion",
+        ],
+    );
+    assert!(body["version_evidence"].is_null());
+    s.wait_for_exit();
+    let mut runtime = network::service(&s);
+    let (client, incoming) = network::intercept(&s, &["material", "body", &paper], || {});
+    drop(incoming);
+    let output = client.wait_with_output().unwrap();
+    assert!(runtime.wait().unwrap().success());
+    assert!(output.status.success(), "{output:?}");
+    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let task = s.json(
+        ".",
+        &[
+            "material",
+            "status",
+            receipt["acquisition_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(task["delivery"], "accepted");
+    assert_eq!(task["material"], body);
+    assert_eq!(task["reused"], true);
+    assert_eq!(task["attempts"], json!([]));
+}

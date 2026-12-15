@@ -40,7 +40,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const SERVICE_MODE: &str = "--execution-runtime";
-const VERSION: u8 = 17;
+const VERSION: u8 = 18;
 // A single control byte on the submitting connection only. EOF never cancels.
 const CANCEL_PREPARATION: u8 = 1;
 
@@ -80,6 +80,10 @@ enum Request {
     Import {
         id: Uuid,
         request: Import,
+    },
+    AcquireBody {
+        id: Uuid,
+        target: Target,
     },
     Body {
         id: Uuid,
@@ -149,6 +153,7 @@ async fn request_socket(request: Request) -> io::Result<UnixStream> {
         request,
         Request::Start(_)
             | Request::Import { .. }
+            | Request::AcquireBody { .. }
             | Request::Body { .. }
             | Request::Supplement { .. }
             | Request::LookupSources(_)
@@ -194,7 +199,10 @@ async fn handle(
     .await??;
     let request = match request {
         Request::Start(request) => request,
-        request @ (Request::Import { .. } | Request::Body { .. } | Request::Supplement { .. }) => {
+        request @ (Request::Import { .. }
+        | Request::AcquireBody { .. }
+        | Request::Body { .. }
+        | Request::Supplement { .. }) => {
             let (accepted, receipt) = tokio::sync::oneshot::channel();
             let task = tokio::task::spawn_blocking(move || {
                 let library = Library::local()?;
@@ -204,6 +212,9 @@ async fn handle(
                 match request {
                     Request::Import { id, request } => {
                         library.execute_import(id, request, accepted, |_, _| {})
+                    }
+                    Request::AcquireBody { id, target } => {
+                        library.acquire_body(id, target, accepted)
                     }
                     Request::Body { id, request } => {
                         library.execute_body(id, *request, accepted, |_| {})
@@ -503,6 +514,17 @@ pub async fn submit_material(id: Uuid, request: Import) -> Result<()> {
     let path = request.file.clone();
     let target = request.target;
     deliver_material(id, target, &path, Request::Import { id, request }).await
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn acquire_body(id: Uuid, target: Target) -> Result<()> {
+    deliver_material(
+        id,
+        target,
+        Path::new(""),
+        Request::AcquireBody { id, target },
+    )
+    .await
 }
 
 #[tokio::main(flavor = "current_thread")]

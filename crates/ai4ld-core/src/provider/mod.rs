@@ -71,6 +71,8 @@ pub enum Request {
     OpenAlexWork(String),
     OpenAlexReferences(String),
     OpenAlexWorks(Vec<(String, String)>),
+    DoiHandle(String),
+    Publisher(publisher::Lookup),
     CrossrefDoi(String),
     CrossrefWorks(Vec<(String, String)>),
 }
@@ -131,7 +133,9 @@ impl Coordinator {
             .try_acquire()
             .map_err(|_| Failure::LocalResource)?;
         let access = match request {
-            Request::Gokb(_)
+            Request::Publisher(_)
+            | Request::DoiHandle(_)
+            | Request::Gokb(_)
             | Request::RegistryManifest
             | Request::RegistryArtifact(_)
             | Request::RxivInterval(..)
@@ -265,6 +269,29 @@ impl Shared {
                     "https://api.biorxiv.org/details/{}/{doi}/na/json",
                     server.name()
                 ))
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
+        if let Request::Publisher(lookup) = request {
+            return self
+                .client
+                .get(lookup.url())
+                .header("accept", "application/json")
+                .build()
+                .map_err(|_| Failure::InvalidRequest);
+        }
+        if let Request::DoiHandle(doi) = request {
+            let mut url = Url::parse("https://doi.org/api/handles").unwrap();
+            if crate::library::normalize_doi(doi).is_none()
+                || doi.split('/').any(|s| matches!(s, "." | ".."))
+            {
+                return Err(Failure::InvalidRequest);
+            }
+            url.path_segments_mut().unwrap().extend(doi.split('/'));
+            return self
+                .client
+                .get(url)
                 .header("accept", "application/json")
                 .build()
                 .map_err(|_| Failure::InvalidRequest);
@@ -416,7 +443,9 @@ impl Shared {
         )
         .unwrap();
         match request {
-            Request::Gokb(_)
+            Request::Publisher(_)
+            | Request::DoiHandle(_)
+            | Request::Gokb(_)
             | Request::RegistryManifest
             | Request::RegistryArtifact(_)
             | Request::RxivInterval(..)
@@ -502,6 +531,25 @@ impl Shared {
             tx.send((wire, reply)).unwrap();
             return rx.await.unwrap();
         }
+        // The isolated CLI fixture permits only its own loopback server.
+        #[cfg(feature = "test-support")]
+        let wire = if let Ok(port) = std::fs::read_to_string("AI4LD_TEST_PROVIDER_PORT") {
+            let port = port.parse::<u16>().map_err(|_| Failure::InvalidRequest)?;
+            let url = wire.url();
+            let mut mapped = Url::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+            mapped.set_path(&format!(
+                "/{}/{}{}",
+                url.scheme(),
+                url.host_str().ok_or(Failure::InvalidRequest)?,
+                url.path()
+            ));
+            mapped.set_query(url.query());
+            let mut wire = wire;
+            *wire.url_mut() = mapped;
+            wire
+        } else {
+            wire
+        };
         let gokb = wire.url().host_str() == Some("gokb.org");
         let mut response = self
             .client
@@ -607,6 +655,7 @@ pub mod openalex;
 pub mod opencitations;
 pub mod pages;
 pub(crate) mod pmlr;
+pub mod publisher;
 pub mod pubmed;
 pub mod rxiv;
 #[cfg(test)]
@@ -614,6 +663,11 @@ mod tests;
 pub mod wos;
 
 pub(crate) fn stable_url(raw: &str) -> Option<reqwest::Url> {
+    // The browser and API paths must exclude the same one-time parameters,
+    // including encoded values nested in a redirect.
+    if crate::access::url::sensitive(raw) {
+        return None;
+    }
     let url = reqwest::Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()

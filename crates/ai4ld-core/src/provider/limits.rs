@@ -19,6 +19,19 @@ fn interval(rate: u32) -> Duration {
 
 impl Scope {
     pub fn new(request: &Request, access: &Credentials) -> Self {
+        // Keep registration and publisher lookups independent of Crossref.
+        if let Some(service) = match request {
+            Request::DoiHandle(_) => Some("doi-handle"),
+            Request::Publisher(lookup) => Some(lookup.service()),
+            _ => None,
+        } {
+            return Self {
+                service,
+                pool: service.into(),
+                rates: vec![(service.into(), interval(1))],
+                concurrent: 1,
+            };
+        }
         // Public GOKB discovery, one request at a time across callers.
         if matches!(request, Request::Gokb(_)) {
             return Self {

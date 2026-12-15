@@ -71,6 +71,12 @@ scripts/review-desktop HEAD --all
 | host | 并发冷启、焦点、崩溃重连 | 重开窗口、执行服务闲退后恢复原文档 |
 | get | 无页面 GET、取消、失回执和崩溃 | 页面共享、选页和可见窗口对照 |
 | body_access | 正文 GET 和原生表单受阻、介入与共享恢复 | 呈现原页、复核与弹窗验证 |
+| body_article | CLI 从已存线索及当前文章取文，处理原页动作、介入和认证 | 仅后台 |
+| body_platform | 按文章 Host 识别平台选择器和引用字段，按新取得的标识继续选源 | 仅后台 |
+| body_fallback | 原生预印本、任务过期和 OpenAlex 已存位置 | 仅后台 |
+| body_openalex | OpenAlex 按需补查、临时链接和预印本回退 | 仅后台 |
+| body_publisher | CLI 选入、出版方直达、标识转换和按需补查 | 仅后台 |
+| body_discovery | CLI 选入、PMLR 来源回退、换件、取消及故障结算 | 仅后台 |
 | body_get | 正文流式传输、原响应、取消、失联和正式 CLI 回读 | 仅后台 |
 | body_native | 原始文档表单、子 Frame、弹窗原响应、真实原生下载与执行服务结算 | 仅后台 |
 | task | 连续建页、等待中断和取消 | 用户页焦点、任务占用、隐藏后继续 |
@@ -282,10 +288,33 @@ scripts/test-offline -p ai4ld-cli --test runtime
 
 ```sh
 scripts/test-offline -p ai4ld-core --test browser -- body::
-scripts/review-desktop --worktree --case body_get --case get
+scripts/review-desktop --worktree --case body_discovery --case body_get --case get
 ```
 
-[Core 样本](../../../crates/ai4ld-core/tests/browser/body.rs)通过真实桌面 IPC 提供受控响应。检查缺摘要时下载、来源与版本、完整和部分 206，下载期间改变预印本修订、同版补全和笔记。受控宿主只用于稳定安排提交顺序。
+[Core 样本](../../../crates/ai4ld-core/tests/browser/body.rs)通过真实桌面 IPC 提供受控响应。检查缺摘要时下载、来源与版本、完整和部分 206，下载期间改变预印本修订、晋升、同版补全和笔记。受控宿主只用于稳定安排提交顺序。
+
+[body_discovery](../../../desktop/tests/body_discovery.py) 由 `session_research` 提供两次受控 PMLR 观测，正式 CLI 选入并执行 `material body`。在网页补全仍等待文章时取得正文。沿用 [Hirose 的文章结构](../../../crates/ai4ld-core/src/provider/samples/article.html)，移除摘要，用第二次观测补充另一个官方 PDF 地址。[R036](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/src/allfold/providers/pmlr.py#L83-L94) 使用已核实记录实际提供的地址。仅测试包将 CEF 请求映射到环回站点，不能据此推断实站可用性。
+
+- 对照首项成功、首项 403 后回退、严格子范围 206、完整 206 和截断。核对同一任务中的实际请求、传输终态、关闭、版本依据和原件关联，排除跳转至错卷、其他论文、附件和预印本的 PDF。
+- 替换时暂缓第二来源，核对旧件可读、竞争写入及移除被拒、附件和笔记仍可更新。中断等待后继续，检查替换与修复后的标识、路径和字节。
+- 测试包在 CEF 输出处注入写入与关闭错误。暂缓关闭后分别占用发布目录、换入外来文件、阻止临时目录清理、取消、删除重收录、结束执行器或终止宿主。失联时核对任务与单次尝试的未确认终态、最后确认的字节数和写入关闭状态。核对关联与清理的不同结果，后续来源未经派发。打开和定位见[集中前台验收](library.md#单件操作和-macos-验收)。
+
+运行 `scripts/review-desktop --worktree --case web --case body_article --case body_platform`。两组正文样本共用 `web_completion_article` 选入的合成期刊记录，执行服务只通过本地套接字连接隔离宿主。对照 Allfold [F6](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/pdf-source-discovery.md#f6-html-meta-与-dom-发现) 及[原生表单结构](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/tests/body-native.fixture.cjs)。
+
+- [body_article](../../../desktop/tests/body_article.py) 以正式 CLI 比对两类 Meta 的有效顺序、页面重开次数、稳定事实回读、已过期的签名及下载字节。原页表单、命名子 Frame 和跨站弹窗核对方法、Referer、成功字段、回执丢失和服务器实收。验证无服务、映射冲突、仍需登录、恢复成功、隐藏介入、取消和换文档后的原任务继续。已派发的 POST 不因收到登录页而重放。原生下载完成后的迟到取消保留已关联正文。
+- [body_platform](../../../desktop/tests/body_platform.py) 只在 `desktop-test` 通过 `article_sample` 为选择器与文档核对提供受控文章地址。CEF 实际文档和下载使用环回服务器。核对 Nature、Silverchair 系列控件、JAMA、Optica、De Gruyter、Emerald、eLife、SIAM、ScienceDirect 及引用中的资源标识。该样本不验证真实域名下的跨站行为或出版方权限。
+
+[body_fallback](../../../desktop/tests/body_fallback.py) 复用 Hirose Atom、bioRxiv 与 medRxiv 原生修订结构和 OpenAlex 多版本 Work。核对当前入口、错误终点、已知修订回退、原件实际版本及字节。传输时交错写笔记、同版补充和换版。正式记录在文章页要求登录且没有可用服务时继续尝试独立公开仓储，对照最佳位置与其他位置、跨版歧义、错误 DOI、附件、接受稿与未知版本。
+
+[body_openalex](../../../desktop/tests/body_openalex.py) 以 `test-support` CLI 将 Provider 请求限制在本次环回端口。复用 PubMed 样本并移除自身 DOI，核对 PMID 精确补查、同址位置反证、临时签名处理，以及原生入口失败后 OpenAlex 对同记录预印本终点的复核。另用 PMCID 精确命中的外部接受稿作正例，分别在位置和重定向终点混入其他 PMC 正文、PMLR 论文及 Europe PMC 预印本。两组均通过正式命令、隔离执行服务、真实 CEF 环回与跨进程回读核对结果。
+
+用 `body_openalex` 阻塞 arXiv 裸号刷新，在另一 CLI 进程中读取已关联的 v8 和正在执行的刷新任务，放行后核对书目采用 Atom 实际返回的 v10。对照复用、同版、旧版和无号正文。让 bioRxiv、medRxiv 两项 DOI 刷新各自返回 403。仅在隔离服务接管换件后临时改变执行服务端点权限，独立核对刷新交付失败的警告、补全记录和仍可读的原件。
+
+[body_publisher](../../../desktop/tests/body_publisher.py) 用 `scripts/review-desktop --worktree --case body_publisher` 验证。复用 [Allfold 平台规则及案例](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/tests/test_pdf_rules.py)，由 `session_research` 提交受控 Crossref 响应。使用隔离 CLI `ai4ld-loopback` 和桌面测试包，执行服务的 Provider 与真实 CEF 都只向环回服务器发送样本请求。分别核对 DOI 模板、ScienceDirect 变体与错误终点、IEEE Reader 顺序、Cell、JSTOR、按需查询、换为作者接受稿和跨进程版本证据。同一 SAGE 请求对照 Crossref 明确标注接受稿和版本标注互相冲突两种情形。合成密钥仅供本机核对 Crossref 头的作用域。
+
+[body_response](../../../desktop/tests/body_response.py) 随 `body_publisher` 运行。按 Allfold [F7](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/docs/pdf-source-discovery.md#f7-受控中间页面与特殊平台) 核对 ScienceDirect 重定向后的相对签名入口、Reader 延后与恢复、IEEE 的 getPDF 与 Stamp、OUP 引用导出和 Optica 同级 Frame。对比出版方重定向与跨站 HTML 另选链接时的版本证据。核对同站后续文档省略 DOI、出现其他 DOI 或明确预印本类型时的取舍。用隐藏文字、换行及同址 Meta 验证附件排除。分别验证 20 跳 HTTP、连续阅读器文档、相同地址和正文下的授权变化、重复设置同值时停止及验证页排除。临时请求仅用于当次获取。宿主比较当前 URL 的访问状态，使用进程随机密钥就地计算摘要，跳过可能随每次请求变化的时间字段。该结果不能证明实站授权或所有分区 Cookie 的行为。`body_fallback` 另核对 bioRxiv 和 medRxiv 原生入口转到当前文章 HTML 后解析同一记录的修订版 PDF。
+
+在离线 Core 用 `scripts/test-offline -p ai4ld-core --test browser -- optional_publisher_access conditional_routes elsevier_full_text` 和 `scripts/test-offline -p ai4ld-core --lib -- publisher_lookup_requires publisher_doi_uses pdf_facts` 核对尚无正式凭据配置的条件路径、授权边界、专用接口与字段归属。授权范围沿用 [Allfold 的文件接口约束](https://github.com/dylaaan-booob/allfold/blob/336f47f2f9a5bafd78cd9063f9954102c80ec792/electron/src/workflows/body-stream.cjs#L168-L181)。这些样本不证明具有真实订阅或官方 API 权限。
 
 [body_get](../../../desktop/tests/body_get.py) 使用隔离的后台 CEF 包和环回站点。内部入口 `run::submit_body` 接收已确认的 Paper、`Article::current`、请求和有依据的版本，实际执行服务接管任务。保留未知版本时传入 `None`。正文没有手填网址命令。
 

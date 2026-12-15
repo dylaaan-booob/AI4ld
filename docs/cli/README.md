@@ -1041,10 +1041,42 @@ ai4ld material list "$paper_id"
 | --- | --- |
 | `material_id`、`original_id` | 材料的稳定标识、本次关联的具体原件标识。 |
 | `kind`、`filename`、`is_pdf` | 正文 `body` 或补充材料 `supplement`、文件名、按实际字节识别的 PDF 标记。 |
-| `acquisition`、`source`、`version` | 本地导入为 `import`，来源为 `null`，可用 `--version` 说明版本。公开下载为 `download`，来源只保留最终站点的协议、主机和端口。版本未知为 `null`。书目补全和晋升不改写已有原件的版本。 |
+| `acquisition`、`source`、`version` | 本地导入为 `import`，来源为 `null`，可用 `--version` 说明版本。下载为 `download`，来源只保留最终站点的协议、主机和端口。版本未知为 `null`。书目补全和晋升不改写已有原件的版本。 |
+| `version_evidence` | 获取正文的规则、出版记录、观测来源、字段和次序。仅在 `version_of_record` 为真时确认正式版，手填说明本身不构成证明。 |
 | `availability`、`path` | `available` 时可从绝对路径读取文件。缺失 `missing`、无法访问 `inaccessible`、身份变化 `changed` 时路径为 `null`，保留获取记录。文件身份核对不检测原地改写。 |
 
 源文件复制、原件发布、数据库关联失败分别可见 `material_copy_failed`、`material_publication_failed`、`material_association_failed`。目标 UUID 已删除时报告 `paper_not_found`。确认关联后，临时文件清理失败会保留成功结果，同步导入在 stderr 报告 `material_cleanup_failed`，任务记录保留警告。
+
+### 按 Paper 获取正文
+
+选入后可以立即请求正文。无需等待摘要或补全任务，也无需提供网址。普通选入和网页补全只采集线索，不会自动执行本命令。
+
+```sh
+ai4ld material body "$paper_id"
+ai4ld material body "$paper_id" --wait
+ai4ld material body "$paper_id" --repair "$material_id" "$original_id" --wait
+ai4ld material body "$paper_id" --replace "$material_id" "$original_id" --wait
+```
+
+默认返回 `acquisition_id`，加 `--wait` 返回材料详情。已有可用正文时直接复用，包括手动导入的文件。原件缺失、无法访问或文件身份变化时，普通获取保留现场并分别报告 `original_missing`、`original_inaccessible` 或 `original_changed`。
+
+用 `material list` 核对正文和原件标识。仅在确认文件缺失时使用 `--repair`。已有可用原件时可用 `--replace` 明确换件，**替换可能改变版本**。两者沿用正常选源，成功保留材料标识，生成新的原件标识和路径。新原件成功关联前旧件仍可用。执行期间不能移除或再次写入同一正文，可以独立操作附件或笔记。
+
+期刊和会议论文按已确认的出版平台、文章地址及目标记录选择正文。优先尝试平台适用的 DOI 入口、已有 PDF 链接和可由可靠标识确定的直达地址。缺少平台或必要标识时按需查询 DOI Handle 或 Crossref。现有配置没有提供出版商专用 API 密钥和授权，获取正文不会要求补配这些服务。Crossref 提供的 `am` 表示作者接受稿，`vor` 表示正式版。任务按实际正文请求记录 `attempts`，查询登记信息、跳过重复链接和一次请求的重定向不另计来源。
+
+入口返回中间页或引用导出时，任务直接从本次响应提取目标链接。可延后的阅读器或登录恢复让其他独立直达入口先试，接续时仍沿用原来的尝试序号。例如第二个来源失败后，第一个来源的阅读器仍可能取得正文。此时 `fallback` 为 `true`，应按 `pdf_accepted` 和最终原件的 `version_evidence` 核对结果。出版方直达地址正常跳转到文件站点时可以保留版本依据。跨站中间页给出另一链接时，原版本依据不自动适用。
+
+已有文章线索可直接使用时不会重开文章。先尝试文章头部的 `citation_pdf_url` 和 `fulltext_pdf_url`，再按平台控件和文章区域确定正文入口。只有现有来源不足或失败时，才按需重新采集 PDF 线索。该访问不会补录摘要或出版日期。可复用的线索见 `library show` 输出中的 `bibliography.discovery[].value.pdf`。签名和表单字段只用于本次请求。
+
+依赖当前文档的动作在原页执行。提交后收到登录页或丢失回执时不自动再次提交。需要研究者验证时可通过材料任务查看介入请求。自动认证恢复按当前出版记录的服务映射执行，同一次获取的各来源共享一次机会。
+
+对于没有 DOI 的 PMLR 论文，按出版记录和已观测的 PDF 地址尝试官方论文文件或对应卷的 mlresearch 仓库文件。核对最终地址的卷、论文标识和文件名。取得第一份完整、写入关闭且以 `%PDF-` 开头的正文后停止选源。没有合格入口时报告 `no_body_source`。发布或关联失败时不再尝试其他来源。
+
+当前书目来自 arXiv、bioRxiv 或 medRxiv 时，优先请求同一记录的官方当前正文，再考虑已知的版本化入口。原件的 `version` 取自实际交付 PDF 的原生地址。书目仍为 v2 时可以保存 v3。终点未标修订号时版本为 `null`。执行期间书目晋升或切换到另一修订时，旧任务失去写入资格。
+
+成功关联的预印本正文修订高于当前书目修订时，系统异步刷新同一记录的元数据。arXiv 按裸号查最新版，bioRxiv 和 medRxiv 按该平台的 DOI 查证。书目依据平台实际返回的证据更新，正文获取无需等待。复用已有正文、修订相同或更早、无法判断先后时跳过刷新。刷新交付失败时获取结果附带警告。用 `completion history "$paper_id"` 查看刷新记录。刷新失败不影响已关联的正文。
+
+前序来源未成功时，OpenAlex 回退先试合格的最佳位置，再按原顺序尝试其他位置。可以使用已核实的仓储副本。作者接受稿标为 `acceptedVersion`。仓储位置的 `publishedVersion` 标签不能单独证明原件为正式版。用 `material list` 查看 `version_evidence` 中的目标、来源、字段及位置，按 `version_of_record` 判断是否具有正式版证据。
 
 ### 下载公开附件
 
@@ -1064,7 +1096,7 @@ ai4ld material download "$paper_id" "$url" --replace "$material_id" "$original_i
 
 ### 后台获取和取消
 
-本地导入加 `--background` 或公开下载省略 `--wait` 时，其他终端可凭 `acquisition_id` 查看或等待。导入须保留源文件直到传输结束。
+本地导入加 `--background` 或下载省略 `--wait` 时，其他终端可凭 `acquisition_id` 查看或等待。导入须保留源文件直到传输结束。
 
 ```sh
 ai4ld material import "$paper_id" supplement ./data.csv --background
@@ -1075,13 +1107,15 @@ ai4ld material cancel "$acquisition_id"
 ai4ld material wait "$acquisition_id"
 ```
 
-`status` 和 `wait` 成功读取任务时退出 0，任务成败见 `state`。`wait --progress` 在 stderr 逐行输出进度 JSON，stdout 仅在结算后输出结果。等待时按 Ctrl+C 只中断本次观察，退出 1，诊断 `acquisition_interrupted` 附任务 ID。默认同步导入和 `download --wait` 在任务失败或取消时退出 1。
+`status` 和 `wait` 成功读取任务时退出 0，任务成败见 `state`。`wait --progress` 在 stderr 逐行输出进度 JSON，stdout 仅在结算后输出结果。等待时按 Ctrl+C 只中断本次观察，退出 1，诊断 `acquisition_interrupted` 附任务 ID。默认同步导入、`body --wait` 和 `download --wait` 在任务失败或取消时退出 1。
 
 | 任务字段 | 如何判断 |
 | --- | --- |
 | `target` | 新增材料时 `new` 给出文献与材料种类。修复或替换时 `repair` 或 `replace` 记录提交时指定的文献、材料和原件标识。 |
 | `delivery` | `accepted` 表示执行服务已接管。交付受阻为 `blocked`，回执无法确认且未查到接管记录为 `unconfirmed`。交付失败时按诊断中的任务 ID 核对。 |
-| `bytes`、`total` | 已写入字节、已知总量。总量未知时为 `null`。 |
+| `reused`、`fallback` | 是否复用可用原件，是否发生来源回退。复用时传输为 `not_started`。 |
+| `attempts` | 按实际尝试顺序记录正文来源、依据、响应状态、传输和关闭结果、失败原因及是否取得合格 PDF（`pdf_accepted`）。最终关联结果另见 `state` 和 `material`。 |
+| `bytes`、`total` | 当前传输已写入字节、已知总量。总量未知时为 `null`。 |
 | `cancel_requested` | `cancel` 返回 `accepted: true` 表示已登记停止请求。还要等待传输和写入实际结束。传输已完成且仍有资格关联时继续发布。 |
 | `transfer`、`writer_closed` | 区分未开始、传输中、完成、失败、取消和无法确认。只有 `writer_closed: true` 才已确认文件写入关闭。 |
 | `state`、`material` | `running` 表示尚未关联。`succeeded` 和 `material` 同时记录成功关联及当时的原件。当前可用性请重新查看 `material list`。失败、取消和失联未确认分别为 `failed`、`cancelled`、`unconfirmed`。 |

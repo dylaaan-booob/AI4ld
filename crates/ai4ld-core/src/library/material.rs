@@ -1,7 +1,10 @@
 //! Shared originals. File bytes never cross the execution service socket.
 mod acquisition;
+mod article;
 mod body;
+mod discovery;
 pub use body::{BodyDownload, CurrentResponse};
+pub use discovery::{Attempt, BodyEvidence};
 mod download;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -42,6 +45,7 @@ CREATE TABLE IF NOT EXISTS materials (
     acquisition TEXT NOT NULL,
     source TEXT,
     version TEXT,
+    version_evidence TEXT NOT NULL,
     is_pdf INTEGER NOT NULL,
     device INTEGER NOT NULL,
     inode INTEGER NOT NULL
@@ -87,6 +91,7 @@ impl FromSql for AcquisitionMethod {
 struct OriginalMetadata {
     filename: String,
     version: Option<String>,
+    version_evidence: Option<BodyEvidence>,
     is_pdf: bool,
     acquisition: AcquisitionMethod,
     source: Option<String>,
@@ -114,6 +119,7 @@ pub struct Material {
     pub kind: Kind,
     pub filename: String,
     pub version: Option<String>,
+    pub version_evidence: Option<BodyEvidence>,
     pub is_pdf: bool,
     pub acquisition: AcquisitionMethod,
     pub source: Option<String>,
@@ -251,7 +257,7 @@ impl Library {
         let dir = self.documents(paper_id)?;
         let mut query = db
             .prepare(
-                "SELECT material_id, original_id, body, filename, version, is_pdf, device, inode, acquisition, source
+                "SELECT material_id, original_id, body, filename, version, is_pdf, device, inode, acquisition, source, version_evidence
              FROM materials WHERE paper_id=?1 AND (?2 IS NULL OR material_id=?2) ORDER BY body DESC, rowid",
             )
             .map_err(|e| self.problem(e))?;
@@ -272,6 +278,7 @@ impl Library {
                     },
                     filename: row.get(3)?,
                     version: row.get(4)?,
+                    version_evidence: super::search::decode(row, 10)?,
                     is_pdf: row.get(5)?,
                     acquisition: row.get(8)?,
                     source: row.get(9)?,
@@ -505,6 +512,7 @@ impl Library {
         let metadata = OriginalMetadata {
             filename,
             version,
+            version_evidence: None,
             is_pdf: &prefix == b"%PDF-",
             acquisition: AcquisitionMethod::Import,
             source: None,
@@ -530,6 +538,7 @@ impl Library {
             kind: task.kind,
             filename: metadata.filename,
             version: metadata.version,
+            version_evidence: metadata.version_evidence,
             is_pdf: metadata.is_pdf,
             acquisition: metadata.acquisition,
             source: metadata.source,
@@ -616,11 +625,11 @@ impl Library {
             .execute(
                 if previous.is_some() {
                     "UPDATE materials SET original_id=?3, filename=?5, version=?6, is_pdf=?7,
-                 device=?8, inode=?9, acquisition=?10, source=?11 WHERE paper_id=?1 AND material_id=?2 AND body=?4"
+                 device=?8, inode=?9, acquisition=?10, source=?11,version_evidence=?12 WHERE paper_id=?1 AND material_id=?2 AND body=?4"
                 } else {
                     "INSERT INTO materials (paper_id, material_id, original_id, body, filename,
-                                        version, is_pdf, device, inode, acquisition, source)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
+                                        version, is_pdf, device, inode, acquisition, source, version_evidence)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"
                 },
                 params![
                     task.paper_id,
@@ -633,7 +642,7 @@ impl Library {
                     identity.device,
                     identity.inode,
                     item.acquisition,
-                    item.source
+                    item.source,super::search::encode(&item.version_evidence).map_err(failure)?
                 ],
             )
             .map_err(failure)?;

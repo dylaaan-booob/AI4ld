@@ -1874,6 +1874,54 @@ fn session_research() {
     assert!(Path::new("AI4LD_DESKTOP_SAMPLE").is_file());
     let session = env::var("AI4LD_SAMPLE_SESSION").unwrap().parse().unwrap();
     let app = ai4ld_core::app_dir().unwrap();
+    if let Ok(batch) = env::var("AI4LD_SAMPLE_OBSERVATIONS") {
+        for (session, query, record) in serde_json::from_str::<
+            Vec<(uuid::Uuid, ai4ld_core::library::search::Query, String)>,
+        >(&batch)
+        .unwrap()
+        {
+            let result = ai4ld_core::provider::delayed_sample(
+                &app,
+                session,
+                query,
+                record.as_bytes(),
+                || {},
+            )
+            .unwrap();
+            assert!(result.valid > 0, "{result:?}");
+        }
+        return;
+    }
+    if let Ok(rows) = env::var("AI4LD_SAMPLE_CROSSREF") {
+        use ai4ld_core::{library::search::Query, provider::delayed_sample};
+        for record in serde_json::from_str::<Vec<serde_json::Value>>(&rows).unwrap() {
+            let query = Query::CrossrefExact {
+                doi: vec![record["DOI"].as_str().unwrap().into()],
+            };
+            let body = serde_json::json!({"message":record, "message-type":"work","status":"ok"});
+            let result =
+                delayed_sample(&app, session, query, body.to_string().as_bytes(), || {}).unwrap();
+            assert_eq!(result.valid, 1);
+        }
+        return;
+    }
+    if env::var_os("AI4LD_SAMPLE_PMLR").is_some() {
+        use ai4ld_core::{library::search::Query, provider::delayed_sample};
+        let body = include_str!("../src/provider/samples/article.html")
+            .replace("Testing &amp; estimation", "");
+        let publisher = body.replace(
+            "https://raw.githubusercontent.com/mlresearch/v300/main/assets/",
+            "https://proceedings.mlr.press/v300/",
+        );
+        for record in [body, publisher] {
+            let query = Query::PmlrExact {
+                article: vec!["pmlr-v300-hirose26a".into()],
+            };
+            let result = delayed_sample(&app, session, query, record.as_bytes(), || {}).unwrap();
+            assert_eq!(result.valid, 1);
+        }
+        return;
+    }
     ai4ld_core::provider::crossref_sample(&app, session);
     if env::var_os("AI4LD_SAMPLE_SHARED_JOURNAL").is_some() {
         use ai4ld_core::library::{
@@ -2651,6 +2699,32 @@ mod web_completion {
             let result = Library::local().unwrap().execute_completion(id,Mode::Web,&Coordinator::local().unwrap(),Wait::default()).await.unwrap();
             service.abort();
             result
+        })
+    }
+
+    #[test]
+    fn oxford_article_resources_require_a_confirmed_article_path() {
+        isolated(|| {
+            let paper = admit_recovery_record();
+            for (url, expected) in [
+                (
+                    "https://academic.oup.com/bioinformatics/article/35/23/4872/5481109",
+                    serde_json::json!({"resource":"5481109"}),
+                ),
+                (
+                    "https://academic.oup.com/bioinformatics/advance-article/doi/10.1234/recovery/5481109",
+                    serde_json::json!({"resource":"5481109"}),
+                ),
+                (
+                    "https://academic.oup.com/search?q=5481109",
+                    serde_json::Value::Null,
+                ),
+            ] {
+                let web = during_visit(&paper, url, |_, _| {}).web.unwrap();
+                let pdf = web.pdf.unwrap();
+                assert_eq!(serde_json::to_value(&pdf).unwrap()["platform"], expected);
+                assert!(pdf.locations.iter().any(|l| l.url == url));
+            }
         })
     }
 

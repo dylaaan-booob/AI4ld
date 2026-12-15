@@ -31,6 +31,20 @@ pub enum Material {
         #[arg(long)]
         background: bool,
     },
+    /// 按当前出版记录获取正文，已有可用原件时直接复用。默认返回 acquisition_id，无需摘要
+    Body {
+        /// 选入后取得的 Paper UUID
+        paper_id: Uuid,
+        /// 修复已确认缺失的正文
+        #[arg(long, num_args = 2, value_names = ["MATERIAL_ID", "ORIGINAL_ID"], conflicts_with = "replace")]
+        repair: Option<Vec<Uuid>>,
+        /// 明确替换当前正文，可能改变版本。关联成功后才退役旧件
+        #[arg(long, num_args = 2, value_names = ["MATERIAL_ID", "ORIGINAL_ID"])]
+        replace: Option<Vec<Uuid>>,
+        /// 等到任务完成并返回材料详情
+        #[arg(long)]
+        wait: bool,
+    },
     /// 匿名下载公网 HTTP(S) 附件，默认返回 acquisition_id。需要登录时在普通用户页下载后显式导入
     Download {
         /// 选入后取得的 Paper UUID
@@ -165,6 +179,15 @@ impl Material {
             Self::List { paper_id } => {
                 print_value(Library::local().and_then(|lib| lib.materials(paper_id)))
             }
+            Self::Body {
+                paper_id,
+                repair,
+                replace,
+                wait,
+            } => {
+                let target = destination(paper_id, Kind::Body, repair, replace);
+                acquire(!wait, |id| run::acquire_body(id, target))
+            }
             Self::Download {
                 paper_id,
                 url,
@@ -172,21 +195,7 @@ impl Material {
                 replace,
                 wait,
             } => {
-                let original = |ids: Vec<Uuid>| Original {
-                    paper_id,
-                    material_id: ids[0],
-                    original_id: ids[1],
-                };
-                let target = if let Some(ids) = repair {
-                    Destination::Repair(original(ids))
-                } else if let Some(ids) = replace {
-                    Destination::Replace(original(ids))
-                } else {
-                    Destination::New {
-                        paper_id,
-                        kind: Kind::Supplement,
-                    }
-                };
+                let target = destination(paper_id, Kind::Supplement, repair, replace);
                 acquire(!wait, |id| run::submit_supplement(id, target, url))
             }
             Self::Replace(change) => change.execute(&dir, Destination::Replace),
@@ -274,4 +283,24 @@ fn acquisition_error(id: Uuid, error: &ai4ld_core::Error) -> ExitCode {
     diagnostic["acquisition_id"] = id.to_string().into();
     eprintln!("{diagnostic}");
     crate::failure_status(&error.kind)
+}
+
+fn destination(
+    paper_id: Uuid,
+    kind: Kind,
+    repair: Option<Vec<Uuid>>,
+    replace: Option<Vec<Uuid>>,
+) -> Destination {
+    let original = |ids: Vec<Uuid>| Original {
+        paper_id,
+        material_id: ids[0],
+        original_id: ids[1],
+    };
+    if let Some(ids) = repair {
+        Destination::Repair(original(ids))
+    } else if let Some(ids) = replace {
+        Destination::Replace(original(ids))
+    } else {
+        Destination::New { paper_id, kind }
+    }
 }

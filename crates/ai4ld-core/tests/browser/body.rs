@@ -267,6 +267,7 @@ fn later_revision_rejects_the_original_but_same_revision_and_notes_do_not() {
         let lib = Library::local().unwrap();
         let draft = |version| Publication {
             title: Some("Reefs"),
+            published_dois: &["10.1234/reefs"],
             preprint: Some(NativePreprint::Arxiv(version)),
             ..Default::default()
         };
@@ -305,6 +306,22 @@ fn later_revision_rejects_the_original_but_same_revision_and_notes_do_not() {
                                     },
                                 )
                                 .unwrap();
+                            // Promotion happens while the third transfer owns its private file.
+                            if note.markdown == "!!" {
+                                let formal = Publication {
+                                    title: Some("Published reefs"),
+                                    doi: Some("10.1234/reefs"),
+                                    metadata: Metadata {
+                                        publication_type: Some(PublicationType::Journal),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                };
+                                assert!(matches!(
+                                    library.complete(paper_id, formal).unwrap(),
+                                    Admission::Promoted { .. }
+                                ));
+                            }
                             fs::write(&path, b"%PDF-v").unwrap();
                             let meta = path.metadata().unwrap();
                             reply.bytes = 6;
@@ -347,8 +364,20 @@ fn later_revision_rejects_the_original_but_same_revision_and_notes_do_not() {
                         ai4ld_core::ErrorKind::MaterialAssociationFailed
                     );
                     assert!(lib.materials(paper_id).unwrap().items.is_empty());
-                    download(&current).unwrap();
-                    assert_eq!(lib.read_note(paper_id).unwrap().markdown, "!!");
+                    let body = download(&current).unwrap().value;
+                    lib.remove_material(Original {
+                        paper_id,
+                        material_id: body.material_id,
+                        original_id: body.original_id,
+                    })
+                    .unwrap();
+                    assert_eq!(
+                        download(&current).unwrap_err().kind,
+                        ErrorKind::MaterialAssociationFailed
+                    );
+                    assert_eq!(lib.get("10.1234/reefs").unwrap().paper_id, paper_id);
+                    assert!(lib.materials(paper_id).unwrap().items.is_empty());
+                    assert_eq!(lib.read_note(paper_id).unwrap().markdown, "!!!");
                 })
                 .await
                 .unwrap();
@@ -469,4 +498,141 @@ fn response_reuse() {
         .unwrap()
         .value;
     assert_eq!(fs::read(item.path.unwrap()).unwrap(), b"%PDF-compressed");
+}
+
+#[test]
+fn optional_publisher_access_stays_on_its_authorized_interface() {
+    use ai4ld_core::provider::publisher::Access;
+    let cases = [
+        (
+            "www.sciencedirect.com",
+            "https://api.elsevier.com/content/article/doi/10.1234%2FAbC",
+            "X-ELS-APIKey",
+        ),
+        (
+            "onlinelibrary.wiley.com",
+            "https://api.wiley.com/onlinelibrary/tdm/v1/articles/10.1234%2FAbC",
+            "Wiley-TDM-Client-Token",
+        ),
+        (
+            "journals.aps.org",
+            "https://harvest.aps.org/v2/journals/articles/10.1234/AbC",
+            "X-API-Key",
+        ),
+    ];
+    let mut access = Access {
+        elsevier: Some("synthetic"),
+        wiley: Some("synthetic"),
+        aps: Some("synthetic"),
+        ..Default::default()
+    };
+    for (host, _, _) in cases {
+        assert!(access.file(host, Some("10.1234/AbC"), None).is_none());
+    }
+    access.elsevier_pdf = true;
+    access.wiley_tdm = true;
+    access.aps_authorized = true;
+    for (host, url, header) in cases {
+        let (_, get) = access.file(host, Some("10.1234/AbC"), None).unwrap();
+        assert_eq!(get.url, url);
+        assert!(get.headers.contains(&(header.into(), "synthetic".into())));
+        let target = reqwest::Url::parse(url).unwrap();
+        let scoped = get.redirected(&target, &target.join("other").unwrap());
+        assert_eq!(scoped.headers, get.headers);
+        for next in [
+            target.join("/other").unwrap(),
+            target.join("https://other.example/").unwrap(),
+        ] {
+            let redirected = get.redirected(&target, &next);
+            assert_eq!(
+                redirected.headers,
+                [("Accept".into(), "application/pdf".into())]
+            );
+        }
+    }
+    let public = Access {
+        aps_oa: true,
+        ..Default::default()
+    };
+    let (_, oa) = public
+        .file("journals.aps.org", Some("10.1234/AbC"), None)
+        .unwrap();
+    assert_eq!(oa.headers, [("Accept".into(), "application/pdf".into())]);
+    let pii = PdfPlatform::Pii("S014067362400123X".into());
+    assert!(
+        access
+            .file("www.clinicalkey.com", None, Some(&pii))
+            .is_none()
+    );
+    access.clinicalkey_access = true;
+    assert!(
+        access
+            .file("www.clinicalkey.com", None, Some(&pii))
+            .is_none()
+    );
+    access.clinicalkey_ready = true;
+    assert_eq!(
+        access
+            .file("www.clinicalkey.com", None, Some(&pii))
+            .unwrap()
+            .1
+            .url,
+        "https://www.clinicalkey.com/service/content/pdf/watermarked/1-s2.0-S014067362400123X.pdf"
+    );
+}
+
+#[test]
+fn conditional_routes_require_the_specific_publisher_evidence() {
+    use ai4ld_core::provider::publisher::Access;
+    let doi = Some("10.1234/AbC%2Fpart(1)?x=Y");
+    let mut access = Access::default();
+    assert!(access.file("link.springer.com", doi, None).is_none());
+    access.springer_in_press = true;
+    assert!(access.file("www.nature.com", doi, None).is_none());
+    let (rule, get) = access.file("link.springer.com", doi, None).unwrap();
+    assert_eq!(rule, "R019");
+    assert_eq!(
+        get.url,
+        "https://link.springer.com/content/pdf/10.1234/AbC%2Fpart(1)%3Fx=Y_reference.pdf"
+    );
+    assert!(access.file("iopscience.iop.org", doi, None).is_none());
+    access.iop_doi_article = true;
+    assert_eq!(
+        access.file("iopscience.iop.org", doi, None).unwrap().0,
+        "R029"
+    );
+    access.aps_journal = Some("../other");
+    assert!(access.file("journals.aps.org", doi, None).is_none());
+    access.aps_journal = Some("prl");
+    assert_eq!(
+        access.file("journals.aps.org", doi, None).unwrap().0,
+        "R030"
+    );
+}
+
+#[test]
+fn elsevier_full_text_requires_the_target_and_scidir_pdf_link() {
+    use ai4ld_core::provider::publisher::{Access, elsevier_pdf_links};
+    let access = Access {
+        elsevier: Some("synthetic"),
+        elsevier_pdf: true,
+        ..Default::default()
+    };
+    let (_, get) = access
+        .file("www.sciencedirect.com", Some("10.1234/AbC"), None)
+        .unwrap();
+    let target = Identifier::Doi("10.1234/abc".into());
+    let payload = serde_json::json!({"full-text-retrieval-response":{"coredata":{
+        "prism:doi":"10.1234/AbC",
+        "link":[{"@href":"https://example.org/not-pdf","@rel":"self"},
+        {"@rel":"scidir-pdf","@href":"https://example.org/doi/pdf/10.1234/wrong"},
+        {"@rel":"scidir-pdf","@href":"https://example.org/file.pdf"}]
+    }}})
+    .to_string();
+    let read = |id: &Identifier, raw: &str| {
+        elsevier_pdf_links(id, &reqwest::Url::parse(raw).unwrap(), payload.as_bytes())
+    };
+    assert_eq!(read(&target, &get.url), ["https://example.org/file.pdf"]);
+    assert!(read(&Identifier::Doi("10.1234/another".into()), &get.url).is_empty());
+    assert!(read(&target, "https://api.elsevier.com/other").is_empty());
 }

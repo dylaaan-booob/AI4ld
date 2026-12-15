@@ -13,8 +13,10 @@ pub fn cool_except(s: &RunSandbox, duration: Duration, allowed: &[&str]) {
     let services = [
         "arxiv-service",
         "crossref-service",
+        "doi-handle",
         "europe-pmc-service",
         "gokb-service",
+        "ieee-metadata",
         "lcsh-service",
         "mesh-service",
         "ncbi-service",
@@ -23,6 +25,7 @@ pub fn cool_except(s: &RunSandbox, duration: Duration, allowed: &[&str]) {
         "pmlr-service",
         "registry-service",
         "rxiv-service",
+        "springer-metadata",
     ];
     let cooldowns = services
         .into_iter()

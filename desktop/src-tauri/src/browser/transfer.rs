@@ -99,6 +99,10 @@ impl Receiver {
     }
 
     pub(super) fn finish(&self, outcome: Outcome) {
+        self.finish_with_context(outcome, None)
+    }
+
+    pub(super) fn finish_with_context(&self, outcome: Outcome, access_context: Option<u64>) {
         let app = self.app.clone();
         let id = self.id;
         let _ = self.app.run_on_main_thread(move || {
@@ -107,6 +111,7 @@ impl Receiver {
             let Some(t) = session.transfers.get_mut(&id).filter(|t| t.active()) else {
                 return;
             };
+            t.snapshot.access_context = access_context;
             t.snapshot.outcome = Some(outcome);
             let resources = (t.cancel.take(), t.worker.take());
             if t.owner_lost {
@@ -208,6 +213,10 @@ impl Output {
 
     pub(super) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         use io::Write;
+        #[cfg(feature = "desktop-test")]
+        if Path::new("fail-write").is_file() {
+            return Err(io::Error::other("injected transfer write failure"));
+        }
         self.file.write_all(bytes)?;
         self.bytes += bytes.len() as u64;
         Ok(())
@@ -216,6 +225,9 @@ impl Output {
     pub(super) fn finish(self, status: Status, response: Option<Response>) -> Outcome {
         let flushed = status != Status::Completed || self.file.sync_all().is_ok();
         let writer_closed = ai4ld_core::library::material::close_writer(self.file).is_ok();
+        // Always close the real descriptor before simulating the failing return.
+        #[cfg(feature = "desktop-test")]
+        let writer_closed = writer_closed && !Path::new("fail-close").is_file();
         let status = if flushed && writer_closed {
             status
         } else {

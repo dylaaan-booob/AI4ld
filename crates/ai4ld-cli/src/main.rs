@@ -703,6 +703,7 @@ fn diagnostic(level: &str, error: &core::Error) -> serde_json::Value {
         MaterialDownloadFailed => "material_download_failed",
         InvalidSupplementTarget => "invalid_supplement_target",
         MaterialCopyFailed => "material_copy_failed",
+        NoBodySource => "no_body_source",
         InvalidBody => "invalid_body",
         BodyExists => "body_exists",
         StaleOriginal => "stale_original",

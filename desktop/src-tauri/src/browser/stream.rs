@@ -64,6 +64,7 @@ struct State {
     output: Option<Output>,
     total: Option<u64>,
     failed: bool,
+    markup: Option<bool>,
 }
 
 wrap_task! {
@@ -88,6 +89,7 @@ wrap_task! {
                 output: Some(output),
                 total: None,
                 failed: false,
+                markup:None,
             }));
             let hop = Hop {
                 get: (*self.get).clone(),
@@ -128,7 +130,13 @@ impl Hop {
     fn request(&mut self) -> Option<Request> {
         let url = address(&self.get.url)?;
         let request = request_create()?;
-        request.set_url(Some(&url.as_str().into()));
+        #[cfg(feature = "desktop-test")]
+        let endpoint = crate::fixture::pdf_fixture(&url);
+        #[cfg(feature = "desktop-test")]
+        let endpoint = endpoint.as_ref().unwrap_or(&url);
+        #[cfg(not(feature = "desktop-test"))]
+        let endpoint = &url;
+        request.set_url(Some(&endpoint.as_str().into()));
         request.set_method(Some(&"GET".into()));
         request.set_flags(
             (Flags::UR_FLAG_STOP_ON_REDIRECT
@@ -162,11 +170,17 @@ impl Hop {
                 } else {
                     format!("{}/", source.origin().ascii_serialization())
                 };
+                // Apply the actual publisher policy before mapping the test
+                // request, so HTTPS fixtures do not simulate a downgrade.
+                self.get.referer = Some(sent.clone());
+                #[cfg(feature = "desktop-test")]
+                let sent = crate::fixture::pdf_fixture(&address(&sent)?)
+                    .map(String::from)
+                    .unwrap_or(sent);
                 request.set_referrer(
                     Some(&sent.as_str().into()),
                     ReferrerPolicy::REDUCE_REFERRER_GRANULARITY_ON_TRANSITION_CROSS_ORIGIN,
                 );
-                self.get.referer = Some(sent);
             }
         }
         Some(request)
@@ -196,14 +210,7 @@ impl Hop {
         }
         let mut next = self.clone();
         next.redirects += 1;
-        next.get.url = to.to_string();
-        // Only representation preferences survive a change of origin. The
-        // profile itself chooses destination cookies for each new request.
-        if from.origin() != to.origin() {
-            next.get.headers.retain(|(k, _)| {
-                k.eq_ignore_ascii_case("accept") || k.eq_ignore_ascii_case("accept-language")
-            });
-        }
+        next.get = self.get.redirected(&from, &to);
         Some(next)
     }
 }
@@ -219,14 +226,18 @@ wrap_urlrequest_client! {
                 return;
             }
             let mut state = self.state.lock().unwrap();
+            // SAFETY: CEF lends this chunk until the callback returns.
+            let bytes=unsafe {std::slice::from_raw_parts(data,len)};
+            if state.markup.is_none() {
+                state.markup=bytes.trim_ascii_start().first().map(|byte|matches!(byte,b'<'|b'{'|0xef));
+            }
             let Some(output) = state.output.as_mut() else {
                 return;
             };
             #[cfg(feature = "desktop-test")]
             pause("slow-write");
-            // SAFETY: CEF lends this chunk until the callback returns.
             if output
-                .write(unsafe { std::slice::from_raw_parts(data, len) })
+                .write(bytes)
                 .is_err()
             {
                 state.failed = true;
@@ -248,8 +259,14 @@ wrap_urlrequest_client! {
                 let response = r.response()?;
                 let mut headers = CefStringMultimap::new();
                 response.header_map(Some(&mut headers));
+                let url = CefString::from(&response.url()).to_string();
+                #[cfg(feature = "desktop-test")]
+                let url = match address(&self.hop.get.url).and_then(|u|crate::fixture::pdf_fixture(&u)) {
+                    Some(mapped) if mapped.as_str() == url => self.hop.get.url.clone(),
+                    _ => url,
+                };
                 Some(Head {
-                    url: CefString::from(&response.url()).to_string(),
+                    url,
                     status: response.status(),
                     headers: headers
                         .into_iter()
@@ -286,7 +303,7 @@ wrap_urlrequest_client! {
                 }
                 return;
             }
-            let status = match request {
+            let status = match request.as_ref() {
                 _ if state.failed => Status::WriteFailed,
                 Some(r) if r.request_status() == UrlrequestStatus::SUCCESS => Status::Completed,
                 Some(r) if r.request_status() == UrlrequestStatus::CANCELED => Status::Cancelled,
@@ -295,7 +312,20 @@ wrap_urlrequest_client! {
             self.hop.receiver.progress(output.bytes(), state.total);
             #[cfg(feature = "desktop-test")]
             pause("slow-close");
-            self.hop.receiver.finish(output.finish(status, head));
+            let outcome=output.finish(status,head);
+            if state.markup==Some(true) && outcome.status==Status::Completed
+                && outcome.response.as_ref().is_some_and(|head|head.status==200)
+                && let Some(manager)=self.hop.context.cookie_manager(None)
+                && let Some(url)=request.and_then(|r|r.request()).map(|r|r.url()) {
+                let mut visitor=AccessVisitor::new(Arc::new(AccessContext{
+                    receiver:self.hop.receiver.clone(),
+                    outcome:Some(outcome),
+                    stamps:Mutex::new(Vec::new()),
+                }));
+                manager.visit_url_cookies(Some(&CefString::from(&url)),1,Some(&mut visitor));
+            } else {
+                self.hop.receiver.finish(outcome);
+            }
         }
     }
 }
@@ -314,5 +344,46 @@ fn pause(gate: &str) {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+// URLRequest applies Set-Cookie without exposing the change in response
+// headers. Compare only the current URL's state, never timestamps or event
+// counts. Hash CEF's borrowed slices in place with a per-process random key.
+// No cookie data leaves this callback. See Allfold body-stream.cjs:348–356.
+use std::{
+    hash::{BuildHasher, RandomState},
+    sync::LazyLock,
+};
+static CONTEXT_KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+struct AccessContext {
+    receiver: Receiver,
+    outcome: Option<Outcome>,
+    stamps: Mutex<Vec<u64>>,
+}
+
+wrap_cookie_visitor! {
+    struct AccessVisitor { context: Arc<AccessContext> }
+    impl CookieVisitor {
+        fn visit(&self, cookie:Option<&Cookie>, _count:i32,_total:i32,_delete:Option<&mut i32>)->i32 {
+            if let Some(cookie)=cookie {
+                let stamp=CONTEXT_KEY.hash_one((cookie.domain.as_slice(),cookie.path.as_slice(),cookie.name.as_slice(),cookie.value.as_slice()));
+                self.context.stamps.lock().unwrap().push(stamp);
+            }
+            1
+        }
+    }
+}
+
+// CEF releases the visitor after enumeration even when nothing matches.
+impl Drop for AccessContext {
+    fn drop(&mut self) {
+        let values = self.stamps.get_mut().unwrap();
+        values.sort_unstable();
+        let outcome = self.outcome.take().unwrap();
+        let context =
+            CONTEXT_KEY.hash_one((outcome.response.as_ref().map(|head| &head.url), values));
+        self.receiver.finish_with_context(outcome, Some(context));
     }
 }

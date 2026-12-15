@@ -21,9 +21,9 @@ pub use files::{Association, Current, FilePlan, ManagedCopy, Phase, attach};
 pub(crate) use ipc::serve_inner;
 pub(crate) use ipc::verify;
 pub use ipc::{
-    RegistryAction, SERVICE_MODE, cancel_completion, cancel_search, complete, deliver_completion,
-    discover, discover_until, lookup_sources, search, search_with_progress, serve, source_registry,
-    submit_body, submit_material, submit_supplement, wait_completion,
+    RegistryAction, SERVICE_MODE, acquire_body, cancel_completion, cancel_search, complete,
+    deliver_completion, discover, discover_until, lookup_sources, search, search_with_progress,
+    serve, source_registry, submit_body, submit_material, submit_supplement, wait_completion,
     wait_completion_with_progress, wait_material, wait_material_with_progress, wait_search,
     wait_search_with_progress,
 };
